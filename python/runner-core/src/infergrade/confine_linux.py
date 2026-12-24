@@ -90,14 +90,21 @@ _SYSCALLS = {
     "mount_setattr": (442, 442),
     "pivot_root": (155, 41),
     "capset": (126, 91),
+    # Looked at by the seccomp filter, see RULES below.
     "ioctl": (16, 29),
-    # Refused at both levels: the kernel's key store is shared with the user's session.
+    "socket": (41, 198),
+    "socketpair": (53, 199),
+    "clone": (56, 220),
+    "clone3": (435, 435),
+    "unshare": (272, 97),
+    "kill": (62, 129),
+    # Refused at both levels. The kernel's key store is shared with the user's session;
+    # io_uring can open sockets without the socket call that the filter looks at.
     "add_key": (248, 217),
     "request_key": (249, 218),
     "keyctl": (250, 219),
-    # Refused at the reduced level.
-    "socket": (41, 198),
     "io_uring_setup": (425, 425),
+    # Refused at the reduced level.
     "chmod": (90, None),
     "fchmod": (91, 52),
     "fchmodat": (268, 53),
@@ -133,9 +140,9 @@ _SYSCALLS = {
     "mq_open": (240, 180),
     "mq_unlink": (241, 181),
 }
-DENIED_ALWAYS = ("add_key", "request_key", "keyctl")
+DENIED_ALWAYS = ("add_key", "request_key", "keyctl", "io_uring_setup")
 DENIED_REDUCED = (
-    "socket", "io_uring_setup",
+    "socket",
     "chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat",
     "utime", "utimes", "futimesat", "utimensat",
     "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr",
@@ -147,6 +154,38 @@ DENIED_REDUCED = (
 # inherited; the other two change file flags through a read-only descriptor.
 IOCTLS_ALWAYS = (0x5412, 0x541C)  # TIOCSTI, TIOCLINUX
 IOCTLS_REDUCED = (0x40086602, 0x401C5820)  # FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR
+# The kinds of socket the full level leaves: UNIX, IPv4, IPv6 and netlink (which the C
+# library uses to list interfaces). The rest either ignore the network namespace, as
+# AF_VSOCK does when it talks to the machine's hypervisor, or are not needed.
+SOCKET_FAMILIES = (1, 2, 10, 16)
+_AF_UNIX = 1
+_EVERYONE = 0xFFFFFFFF  # kill(-1, ...): every process the caller may signal
+
+
+def rules(level):
+    """What the seccomp filter looks at inside a call: (name, argument, test, values, errno)."""
+    listed = [
+        # Tell the C library there is no clone3, so that it uses clone, whose flags can be seen.
+        ("clone3", None, "always", (), errno.ENOSYS),
+        # No user namespace inside: it would hand the command privileges over a namespace
+        # of its own, and with them much more of the kernel to attack.
+        ("clone", 0, "any bit of", (_CLONE_NEWUSER,), errno.EPERM),
+        ("unshare", 0, "any bit of", (_CLONE_NEWUSER,), errno.EPERM),
+        ("socketpair", 0, "other than", (_AF_UNIX,), errno.EPERM),
+        ("ioctl", 1, "one of", IOCTLS_ALWAYS + (IOCTLS_REDUCED if level == "reduced" else ()), errno.EPERM),
+    ]
+    if level == "full":
+        listed.append(("socket", 0, "other than", SOCKET_FAMILIES, errno.EPERM))
+    else:
+        # Only where Landlock is too old does this reach anyone outside; refused all the same.
+        listed.append(("kill", 0, "one of", (_EVERYONE,), errno.EPERM))
+    return listed
+
+_CLONE_NEWNS = 0x00020000
+_CLONE_NEWIPC = 0x08000000
+_CLONE_NEWUSER = 0x10000000
+_CLONE_NEWPID = 0x20000000
+_CLONE_NEWNET = 0x40000000
 
 _PR_SET_PDEATHSIG = 1
 _PR_SET_SECCOMP = 22
@@ -160,11 +199,6 @@ _SECCOMP_RET_ERRNO = 0x00050000
 _SECCOMP_RET_ALLOW = 0x7FFF0000
 _LINUX_CAPABILITY_VERSION_3 = 0x20080522
 
-_CLONE_NEWNS = 0x00020000
-_CLONE_NEWIPC = 0x08000000
-_CLONE_NEWUSER = 0x10000000
-_CLONE_NEWPID = 0x20000000
-_CLONE_NEWNET = 0x40000000
 _MS_NOSUID = 2
 _MS_NODEV = 4
 _MS_NOEXEC = 8
@@ -297,8 +331,10 @@ def _landlock(level, abi, read, write):
         allow("/tmp", everything)
         allow("/dev/shm", everything)
     else:
-        for name in SYSTEM_FOLDERS + ("proc", "sys", "dev"):
+        for name in SYSTEM_FOLDERS + ("proc", "sys"):
             allow("/" + name, _FS_READ)
+        for name in DEVICES:  # not the whole of /dev: it holds the user's other terminals
+            allow("/dev/" + name, _FS_READ_FILE)
         for path in read:
             allow(path, _FS_READ)
     for path in write:
@@ -318,10 +354,7 @@ def seccomp_filter(level, machine=None):
     """The filter for a level as (code, jump if true, jump if false, k) tuples."""
     machine = machine or _MACHINE
     arch = ("x86_64", "aarch64").index(machine)
-    load, equal, at_least, give = 0x20, 0x15, 0x35, 0x06
-    refuse = _SECCOMP_RET_ERRNO | errno.EPERM
-    names = DENIED_ALWAYS + (DENIED_REDUCED if level == "reduced" else ())
-    requests = IOCTLS_ALWAYS + (IOCTLS_REDUCED if level == "reduced" else ())
+    load, equal, at_least, any_bit, give = 0x20, 0x15, 0x35, 0x45, 0x06
     program = [
         (load, 0, 0, 4),  # seccomp_data.arch
         (equal, 1, 0, _AUDIT_ARCH[arch]),
@@ -331,17 +364,26 @@ def seccomp_filter(level, machine=None):
     ]
     if machine == "x86_64":
         program += [(at_least, 0, 1, _X32_SYSCALL_BIT), (give, 0, 0, _SECCOMP_RET_KILL_PROCESS)]
-    for name in names:
+    for name in DENIED_ALWAYS + (DENIED_REDUCED if level == "reduced" else ()):
         if _SYSCALLS[name][arch] is not None:
-            program += [(equal, 0, 1, _SYSCALLS[name][arch]), (give, 0, 0, refuse)]
-    # ioctl: look at the request, the low half of the second argument.
-    count = len(requests)
-    program += [(equal, 0, count + 2, _SYSCALLS["ioctl"][arch]), (load, 0, 0, 16 + 8)]
-    for index, request in enumerate(requests):
-        last = index == count - 1
-        program.append((equal, count - 1 - index, 1 if last else 0, request))
-    program += [(give, 0, 0, refuse), (give, 0, 0, _SECCOMP_RET_ALLOW)]
-    return program
+            program += [(equal, 0, 1, _SYSCALLS[name][arch]), (give, 0, 0, _SECCOMP_RET_ERRNO | errno.EPERM)]
+    for name, argument, test, values, number in rules(level):
+        refuse = (give, 0, 0, _SECCOMP_RET_ERRNO | number)
+        count = len(values)
+        if test == "always":
+            body = [refuse]
+        else:
+            # The low half of the argument: the kernel reads these as 32-bit values.
+            body = [(load, 0, 0, 16 + 8 * argument)]
+            if test == "one of":
+                body += [(equal, count - 1 - index, int(index == count - 1), value) for index, value in enumerate(values)]
+            elif test == "other than":
+                body += [(equal, count - index, 0, value) for index, value in enumerate(values)]
+            else:
+                body += [(any_bit, 0, 1, values[0])]
+            body += [refuse, (load, 0, 0, 0)]  # and the call number again, for the rules that follow
+        program += [(equal, 0, len(body), _SYSCALLS[name][arch])] + body
+    return program + [(give, 0, 0, _SECCOMP_RET_ALLOW)]
 
 
 def _seccomp(level):
@@ -525,6 +567,8 @@ def _limits(options, helpers=0):
     import resource
 
     megabyte = 1024 * 1024
+    # No core files: a crash must not write the command's memory anywhere.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if options.max_processes is not None:
         # The processes of this wrapper that stay are counted by the kernel too.
         resource.setrlimit(resource.RLIMIT_NPROC, (options.max_processes + helpers,) * 2)
@@ -899,7 +943,7 @@ Run a command confined: no network beyond its own loopback, writes only where al
   --max-processes N    processes the command may have at once (full level only)
   --max-memory-mb N    address space of each process
   --max-file-mb N      size of any one file written
-  --tmpfs-mb N         size of the private /tmp and of /dev/shm (full level; default 1024)
+  --tmpfs-mb N         size of the private /tmp and of /dev/shm (full level; default 256)
   --status             print what this machine offers, as JSON, and stop
 """
 
@@ -908,7 +952,7 @@ class Options(object):
     def __init__(self):
         self.write, self.read, self.level, self.status = [], [], "full", False
         self.max_processes = self.max_memory_mb = self.max_file_mb = None
-        self.tmpfs_mb = 1024
+        self.tmpfs_mb = 256
 
 
 def parse(arguments):

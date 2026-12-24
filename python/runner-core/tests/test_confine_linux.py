@@ -47,13 +47,15 @@ def read(path):
 EPILOGUE = "\nprint(json.dumps(results))\n"
 
 
-def run_filter(program, machine, number, second_argument=0, arch=None):
+MACHINES = ("x86_64", "aarch64")
+
+
+def run_filter(program, machine, number, arguments=(), arch=None):
     """Run a classic BPF seccomp program the way the kernel would. Returns the action."""
-    data = {
-        0: number,
-        4: confine_linux._AUDIT_ARCH[("x86_64", "aarch64").index(machine)] if arch is None else arch,
-        24: second_argument & 0xFFFFFFFF,
-    }
+    data = {0: number, 4: confine_linux._AUDIT_ARCH[MACHINES.index(machine)] if arch is None else arch}
+    for index in range(6):
+        value = arguments[index] if index < len(arguments) else 0
+        data[16 + 8 * index] = value & 0xFFFFFFFF  # the low half, as on a little-endian machine
     accumulator, position = 0, 0
     for _ in range(len(program) + 1):
         code, if_true, if_false, k = program[position]
@@ -64,6 +66,8 @@ def run_filter(program, machine, number, second_argument=0, arch=None):
             position += if_true if accumulator == k else if_false
         elif code == 0x35:
             position += if_true if accumulator >= k else if_false
+        elif code == 0x45:
+            position += if_true if accumulator & k else if_false
         elif code == 0x06:
             return k
         else:
@@ -76,33 +80,70 @@ class FilterTests(unittest.TestCase):
 
     ALLOW = 0x7FFF0000
     REFUSE = 0x00050000 | errno.EPERM
+    NO_SUCH_CALL = 0x00050000 | errno.ENOSYS
     KILL = 0x80000000
 
-    def test_refuses_exactly_the_listed_calls(self):
-        for machine in ("x86_64", "aarch64"):
-            arch = ("x86_64", "aarch64").index(machine)
+    def each(self):
+        for machine in MACHINES:
             for level in ("full", "reduced"):
-                program = confine_linux.seccomp_filter(level, machine)
-                self.assertLess(len(program), 256)
-                names = confine_linux.DENIED_ALWAYS + (confine_linux.DENIED_REDUCED if level == "reduced" else ())
-                refused = {confine_linux._SYSCALLS[name][arch] for name in names} - {None}
-                self.assertGreater(len(refused), 2)
-                for number in range(0, 600):
-                    expected = self.REFUSE if number in refused else self.ALLOW
-                    self.assertEqual(run_filter(program, machine, number), expected, (machine, level, number))
+                yield machine, level, confine_linux.seccomp_filter(level, machine)
+
+    def action(self, program, machine, name, *arguments):
+        number = confine_linux._SYSCALLS[name][MACHINES.index(machine)]
+        return run_filter(program, machine, number, arguments)
+
+    def test_refuses_exactly_the_listed_calls(self):
+        for machine, level, program in self.each():
+            arch = MACHINES.index(machine)
+            self.assertLess(len(program), 256)
+            names = confine_linux.DENIED_ALWAYS + (confine_linux.DENIED_REDUCED if level == "reduced" else ())
+            refused = {confine_linux._SYSCALLS[name][arch] for name in names} - {None}
+            looked_into = {confine_linux._SYSCALLS[rule[0]][arch] for rule in confine_linux.rules(level)}
+            self.assertGreater(len(refused), 3)
+            for number in set(range(0, 600)) - looked_into:
+                expected = self.REFUSE if number in refused else self.ALLOW
+                self.assertEqual(run_filter(program, machine, number), expected, (machine, level, number))
 
     def test_looks_at_the_ioctl_request(self):
-        for machine in ("x86_64", "aarch64"):
-            ioctl = confine_linux._SYSCALLS["ioctl"][("x86_64", "aarch64").index(machine)]
-            for level in ("full", "reduced"):
-                program = confine_linux.seccomp_filter(level, machine)
-                refused = confine_linux.IOCTLS_ALWAYS + (confine_linux.IOCTLS_REDUCED if level == "reduced" else ())
-                for request in refused:
-                    self.assertEqual(run_filter(program, machine, ioctl, request), self.REFUSE)
-                    # The kernel reads only the low half of the request.
-                    self.assertEqual(run_filter(program, machine, ioctl, request | (1 << 40)), self.REFUSE)
-                for request in (0x5401, 0x5413, 0x541B) + (confine_linux.IOCTLS_REDUCED if level == "full" else ()):
-                    self.assertEqual(run_filter(program, machine, ioctl, request), self.ALLOW)
+        for machine, level, program in self.each():
+            refused = confine_linux.IOCTLS_ALWAYS + (confine_linux.IOCTLS_REDUCED if level == "reduced" else ())
+            for request in refused:
+                self.assertEqual(self.action(program, machine, "ioctl", 0, request), self.REFUSE)
+                # The kernel reads only the low half of the request.
+                self.assertEqual(self.action(program, machine, "ioctl", 0, request | (1 << 40)), self.REFUSE)
+            for request in (0x5401, 0x5413, 0x541B) + (confine_linux.IOCTLS_REDUCED if level == "full" else ()):
+                self.assertEqual(self.action(program, machine, "ioctl", 0, request), self.ALLOW)
+
+    def test_looks_at_the_kind_of_socket(self):
+        unix, inet, inet6, netlink, packet, tipc, alg, vsock = 1, 2, 10, 16, 17, 30, 38, 40
+        for machine, level, program in self.each():
+            for family in (unix, inet, inet6, netlink):
+                expected = self.ALLOW if level == "full" else self.REFUSE
+                self.assertEqual(self.action(program, machine, "socket", family), expected, (level, family))
+            for family in (0, packet, tipc, alg, vsock, 45, 255):
+                self.assertEqual(self.action(program, machine, "socket", family), self.REFUSE, (level, family))
+            self.assertEqual(self.action(program, machine, "socketpair", unix), self.ALLOW)
+            for family in (0, inet, tipc):
+                self.assertEqual(self.action(program, machine, "socketpair", family), self.REFUSE)
+
+    def test_refuses_a_user_namespace_inside(self):
+        new_user, new_net, thread_flags, child_signal = 0x10000000, 0x40000000, 0x003D0F00, 17
+        for machine, level, program in self.each():
+            self.assertEqual(self.action(program, machine, "unshare", new_user), self.REFUSE)
+            self.assertEqual(self.action(program, machine, "unshare", new_user | new_net), self.REFUSE)
+            self.assertEqual(self.action(program, machine, "unshare", new_net), self.ALLOW)  # the kernel refuses it
+            self.assertEqual(self.action(program, machine, "clone", child_signal), self.ALLOW)
+            self.assertEqual(self.action(program, machine, "clone", thread_flags), self.ALLOW)
+            self.assertEqual(self.action(program, machine, "clone", new_user | child_signal), self.REFUSE)
+            # clone3 takes its flags in memory, where a filter cannot look: the C library falls back to clone.
+            self.assertEqual(self.action(program, machine, "clone3"), self.NO_SUCH_CALL)
+
+    def test_reduced_level_refuses_a_signal_to_everyone(self):
+        for machine, level, program in self.each():
+            expected = self.REFUSE if level == "reduced" else self.ALLOW
+            self.assertEqual(self.action(program, machine, "kill", -1, 15), expected)
+            for target in (0, 1, 4321, -4321):
+                self.assertEqual(self.action(program, machine, "kill", target, 15), self.ALLOW)
 
     def test_kills_calls_made_another_way(self):
         for level in ("full", "reduced"):
@@ -113,8 +154,9 @@ class FilterTests(unittest.TestCase):
             self.assertEqual(run_filter(arm, "aarch64", 198, arch=0x40000028), self.KILL)  # 32-bit ARM
 
     def test_reduced_level_refuses_every_way_to_change_metadata_or_open_a_socket(self):
-        for name in ("socket", "io_uring_setup", "fchmodat", "fchmodat2", "fchownat", "utimensat", "fsetxattr"):
+        for name in ("socket", "fchmodat", "fchmodat2", "fchownat", "utimensat", "fsetxattr"):
             self.assertIn(name, confine_linux.DENIED_REDUCED)
+        self.assertIn("io_uring_setup", confine_linux.DENIED_ALWAYS)
 
     def test_numbers_exist_for_both_architectures(self):
         for name, numbers in confine_linux._SYSCALLS.items():
@@ -538,6 +580,48 @@ results["random"] = len(os.urandom(8))
         )
         self.assertEqual(results, {"write": "done", "shell": 0, "random": 8})
 
+    def test_output_file_cannot_be_reopened_for_more(self):
+        log = os.path.join(self.outside, "log")
+        body = """
+import sys
+print("first line", flush=True)
+results["reopen to read"] = attempt(read, "/proc/self/fd/1")
+results["reopen to write"] = attempt(write, "/proc/self/fd/1")
+results["truncate by name"] = attempt(os.truncate, "/proc/self/fd/1", 0)
+sys.stdout = sys.stderr
+"""
+        command = self.prefix() + [sys.executable, "-I", "-c", PRELUDE + body + "print(json.dumps(results))\n"]
+        with open(log, "w") as handle:
+            done = subprocess.run(command + [json.dumps(self.given)], stdout=handle, stderr=subprocess.PIPE)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRefused(json.loads(done.stderr.decode().strip().splitlines()[-1]), "reopen to read",
+                           "reopen to write", "truncate by name")  # fmt: skip
+        with open(log) as handle:
+            self.assertEqual(handle.read(), "first line\n")
+
+    def test_threads_work_and_namespaces_inside_are_refused(self):
+        results = self.inside(
+            """
+import ctypes, resource, socket, threading
+done = []
+workers = [threading.Thread(target=done.append, args=(number,)) for number in range(4)]
+[worker.start() for worker in workers]
+[worker.join() for worker in workers]
+results["threads"] = sorted(done)
+libc = ctypes.CDLL(None, use_errno=True)
+results["user namespace"] = [libc.unshare(0x10000000), ctypes.get_errno()]
+results["core"] = list(resource.getrlimit(resource.RLIMIT_CORE))
+for name, family in (("vsock", 40), ("alg", 38), ("tipc", 30), ("packet", 17)):
+    results[name] = attempt(socket.socket, family, socket.SOCK_STREAM)
+results["pair of another kind"] = attempt(socket.socketpair, 30)
+"""
+        )
+        self.assertEqual(results["threads"], [0, 1, 2, 3])
+        self.assertEqual(results["user namespace"], [-1, errno.EPERM])
+        self.assertEqual(results["core"], [0, 0])
+        for name in ("vsock", "alg", "tipc", "packet", "pair of another kind"):
+            self.assertIn("PermissionError", results[name], name)
+
     def test_inherited_descriptors_are_closed(self):
         path = os.path.join(self.outside, "open")
         handle = os.open(path, os.O_WRONLY | os.O_CREAT)
@@ -639,6 +723,7 @@ results["unmount in a namespace"] = libc.umount2(b"/tmp", 2)
         names = confine_linux.DENIED_ALWAYS + (confine_linux.DENIED_REDUCED if self.level == "reduced" else ())
         numbers = {name: confine_linux._SYSCALLS[name][arch] for name in names}
         requests = confine_linux.IOCTLS_ALWAYS + (confine_linux.IOCTLS_REDUCED if self.level == "reduced" else ())
+        numbers.update((name, confine_linux._SYSCALLS[name][arch]) for name in ("socket", "socketpair", "unshare", "kill"))
         results = self.inside(
             """
 import ctypes, errno
@@ -652,6 +737,7 @@ def call(number, *arguments):
 for name, number in given["numbers"].items():
     if number is not None:
         results[name] = call(number, minus, minus, minus, minus, minus, minus)
+results["clone3"] = call(435, minus, minus)
 for request in given["requests"]:
     results["ioctl %#x" % request] = call(given["ioctl"], minus, ctypes.c_long(request), minus)
 results["ioctl allowed"] = call(given["ioctl"], minus, ctypes.c_long(0x5401), minus)
@@ -664,6 +750,10 @@ results["getpid"] = call(given["getpid"])
         )  # fmt: skip
         self.assertEqual(results.pop("ioctl allowed"), "EBADF")
         self.assertEqual(results.pop("getpid"), "none")
+        self.assertEqual(results.pop("clone3"), "ENOSYS")
+        # With every argument -1: a socket of no known kind, every namespace, a signal to everyone.
+        if self.level == "full":
+            self.assertNotEqual(results.pop("kill"), "EPERM")  # let through; -1 is no signal, so nothing is sent
         self.assertGreater(len(results), 4)
         self.assertEqual(set(results.values()), {"EPERM"}, results)
 
@@ -908,6 +998,45 @@ results["tmpdir"] = os.environ.get("TMPDIR")
         self.assertRefused(results, "tcp", "unix", "chmod inside", "tmp")
         self.assertDone(results, "tempfile")
         self.assertEqual(results["tmpdir"], self.scratch)
+
+    def test_other_terminals_and_shared_memory_are_out_of_reach(self):
+        results = self.inside(
+            """
+results["dev"] = attempt(os.listdir, "/dev")
+results["pts"] = attempt(os.listdir, "/dev/pts")
+results["shm"] = attempt(os.listdir, "/dev/shm")
+results["shm write"] = attempt(write, "/dev/shm/confine-test-%d" % os.getpid())
+results["zero"] = attempt(open, "/dev/zero", "rb")
+"""
+        )
+        self.assertRefused(results, "dev", "pts", "shm", "shm write")
+        self.assertDone(results, "zero")
+
+    def test_command_leads_its_own_group_so_that_one_signal_stops_all_of_it(self):
+        ticks = os.path.join(self.scratch, "ticks")
+        code = (
+            "import os, subprocess, sys, time\n"
+            "tick = 'import time\\nwhile True:\\n    open(%r, \"a\").write(\"x\"); time.sleep(0.02)' % sys.argv[1]\n"
+            "subprocess.Popen([sys.executable, '-I', '-c', tick])\n"
+            "while not os.path.exists(sys.argv[1]):\n    time.sleep(0.02)\n"
+            "print(os.getpid() == os.getpgid(0) == os.getsid(0), flush=True)\ntime.sleep(300)\n"
+        )
+        process = subprocess.Popen(self.prefix() + [sys.executable, "-I", "-c", code, ticks], stdout=subprocess.PIPE)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.assertEqual(process.stdout.readline(), b"True\n")
+        os.killpg(process.pid, signal.SIGKILL)
+        self.assertEqual(process.wait(30), -signal.SIGKILL)
+        time.sleep(0.5)
+        size = os.path.getsize(ticks)
+        time.sleep(0.5)
+        self.assertEqual(os.path.getsize(ticks), size)
+
+    def test_signal_to_everyone_is_refused(self):
+        # Signal 0 only asks; nothing is delivered even if this were let through.
+        results = self.inside("results['everyone'] = attempt(os.kill, -1, 0)")
+        self.assertIn("PermissionError", results["everyone"])
 
     def test_process_limit_is_refused_rather_than_miscounted(self):
         done = subprocess.run(self.prefix(max_processes=8) + ["true"], stderr=subprocess.PIPE)
