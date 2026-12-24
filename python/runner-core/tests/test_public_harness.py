@@ -1345,6 +1345,13 @@ class InspectLogTests(unittest.TestCase):
             path.write_text(json.dumps({"eval": dict(good, **change)}))
             with self.subTest(change):
                 self.assertEqual(lane.inspect_log.settings_problem(path, "m", generation), expected)
+        # What one benchmark sets on top has to be in the log too, and nowhere else.
+        history = {"reasoning_history": "none"}
+        path.write_text(json.dumps({"eval": good}))
+        self.assertEqual(lane.inspect_log.settings_problem(path, "m", generation, history), "harness_used_other_settings")
+        path.write_text(json.dumps({"eval": dict(good, model_generate_config=dict(good["model_generate_config"], **history))}))
+        self.assertEqual((lane.inspect_log.settings_problem(path, "m", generation, history), lane.inspect_log.settings_problem(path, "m", generation)),
+                         (None, "harness_used_other_settings"))
         # A log that sent a thinking switch is not a run of the protocol that sends none.
         unswitched = dict(generation, extra_body={key: value for key, value in generation["extra_body"].items() if key != "chat_template_kwargs"})
         path.write_text(json.dumps({"eval": good}))

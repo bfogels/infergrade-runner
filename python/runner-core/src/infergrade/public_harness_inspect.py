@@ -85,10 +85,10 @@ def newest_status(logs: Path) -> Optional[str]:
     return _read(logs / names[-1]).get("status") if names else None
 
 
-def settings_problem(path: Optional[Path], model: str, generation: Mapping[str, Any]) -> Optional[str]:
-    """Inspect also reads options from its environment, so compare what it says it used."""
+def settings_problem(path: Optional[Path], model: str, generation: Mapping[str, Any], also: Mapping[str, Any] = {}) -> Optional[str]:
+    """Inspect also reads options from its environment, so compare what it says it used. `also` is what one benchmark sets on top."""
     used = (_read(path).get("eval") or {}) if path else {}
-    wanted = {name: generation[name] for name in ("temperature", "seed", "max_tokens", "timeout", "extra_body")}
+    wanted = {**{name: generation[name] for name in ("temperature", "seed", "max_tokens", "timeout", "extra_body")}, **also}
     config = {name: value for name, value in (used.get("model_generate_config") or {}).items()
               if value is not None and name not in ("max_connections", "max_retries")}
     if used.get("model") != "openai-api/%s/%s" % (PROVIDER, model) or config != wanted:

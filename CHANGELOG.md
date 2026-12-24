@@ -48,6 +48,9 @@ incremental changes only — see the git history.
   Two LongBench v2 panels ask about whole documents, up to eight at once, to check that
   a setup still answers well at the load it was chosen for. `check-load` judges the change
   on questions that took no part in choosing the settings.
+- SciCode in `public-benchmark` no longer sends a model its earlier thinking again with every step
+  (the harness's own `--reasoning-history none`). Problems of many steps then fit the context with
+  thinking on. SciCode runs made before this cannot be continued by this version.
 - Adds BFCL single-turn to `public-benchmark` as a counted benchmark: three nested panels of 40, 120 and
   359 single requests with tools from ten categories, asked and graded by the same unmodified harness as
   BFCL multi-turn. Items for which the harness marks the benchmark's own answer wrong are left out. Run

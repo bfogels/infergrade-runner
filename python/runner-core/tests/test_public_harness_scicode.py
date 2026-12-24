@@ -389,11 +389,12 @@ class LogTests(unittest.TestCase):
         command = scicode.command(Path("py"), self.panel, "m", generation, self.logs)
         self.assertEqual(command[command.index("--sandbox") + 1], "docker:%s" % (scicode._resources() / "compose.yaml"))
         self.assertEqual(command[command.index("--max-subprocesses") + 1], "1")
+        self.assertEqual(command[command.index("--reasoning-history") + 1], "none")  # earlier thinking is not sent again
         self.assertIn("provide_scientific_background=true", command)
         self.assertFalse({"--system-message", "--solver", "--prompt", "--no-score", "--limit"} & set(command))
         self.ingest(self.samples[0])
         again = scicode.command(Path("py"), self.panel, "m", generation, self.logs)
-        self.assertEqual((again[4], "--sandbox" in again), ("eval-retry", False))
+        self.assertEqual((again[4], "--sandbox" in again, "--reasoning-history" in again), ("eval-retry", False, False))  # a retry takes both from the log
 
     def test_saved_replies_answer_only_the_same_conversation(self):
         self.ingest(*self.samples)
@@ -605,7 +606,7 @@ class BenchTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "prepare --scicode"):
             scicode.verified(self.cache)
         home = self.prepare()
-        self.assertEqual(scicode.verified(self.cache), {"task_args": scicode.TASK_ARGS, "container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
+        self.assertEqual(scicode.verified(self.cache), {"task_args": scicode.TASK_ARGS, "generate": {"reasoning_history": "none"}, "container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
         for state, message in (({"image": "sha256:other"}, "replaced"), ({}, "not available"), ({"image": "sha256:abc", "down": True}, "not available"), ({"image": "sha256:abc", "cpus": 1}, "2 processors"),
                                ({"image": "sha256:abc", "memory": 8 * 2**30 - 1}, "8 GB of memory"), ({"image": "sha256:abc", "memory": None}, "8 GB of memory")):
             self.docker(**state)

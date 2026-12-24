@@ -31,6 +31,11 @@ from infergrade.process_locks import file_lock
 STEPS, PROBLEMS = "subproblems", "main_problem"  # the headline, and the authors' stricter count
 # With the scientists' background text in the prompt, and the harness's own time limit per step.
 TASK_ARGS = {"provide_scientific_background": True, "timeout": 300}
+# A problem is one conversation, and the harness's default sends the model all its earlier thinking again with every
+# step. A model that thinks 10,000 tokens a step then outgrows any context after a few steps, the server refuses the
+# request, and the problem has no grade. Inspect's own option leaves earlier thinking out, as chat templates and model
+# cards do for earlier turns. The model still gets every earlier question and its own earlier answers.
+GENERATE = {"reasoning_history": "none"}
 # The harness appends its tests to the model's code and looks only at how the program ended. Code that ends it
 # first passes untested, and so does every later step, because it runs the earlier code again. Our container's
 # sitecustomize.py prints this line when the harness's module is loaded, just before the first test. Its absence shows
@@ -170,7 +175,7 @@ def verified(cache: Path) -> Dict[str, Any]:
         raise lane.HarnessError("SciCode's test container needs %d processors, and Docker offers %s" % (_CPUS, offered.get("NCPU")))
     if (offered.get("MemTotal") or 0) < _MEMORY:  # right code could then fail for lack of memory
         raise lane.HarnessError("SciCode's test container needs 8 GB of memory, and Docker has %d MB" % ((offered.get("MemTotal") or 0) // 2**20))
-    return {"task_args": TASK_ARGS, "container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
+    return {"task_args": TASK_ARGS, "generate": GENERATE, "container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
 
 
 # One start of the harness ----------------------------------------------------------------
@@ -221,7 +226,9 @@ def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapp
     and could run out of time, so they run one after another.
     """
     words = inspect_log.command(python, panel, model, generation, logs) + ["--max-subprocesses", "1"]
-    return words if "eval-retry" in words else words + ["--sandbox", "docker:%s" % (_resources() / "compose.yaml")]
+    if "eval-retry" in words:
+        return words
+    return words + ["--sandbox", "docker:%s" % (_resources() / "compose.yaml"), "--reasoning-history", GENERATE["reasoning_history"]]
 
 
 # The harness's log -----------------------------------------------------------------------

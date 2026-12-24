@@ -1585,7 +1585,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         reason = mrcr.run_problem(reply, panel, items) or reason
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
-        reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request)) or reason
+        reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request), getattr(own, "GENERATE", {})) or reason
     if own and reason in ("finished", "harness_failed"):
         reason = own.log_problem(work, items, reason == "finished") or reason
     attempt["outcome"] = reason

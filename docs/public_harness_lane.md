@@ -573,6 +573,12 @@ That fetches 1 GB of test data and builds a container on your machine. Nothing i
 - **The headline is `subproblems`, the share of steps passed.** `main_problem`, where every step
   has to pass, is always shown beside it. The authors rank by the second. With background, the best model in
   their paper solved 12.3% of the problems and 35.4% of the steps, and the weakest one problem in 65. So for small local models only the steps can show a difference.
+- **Earlier thinking is not sent again.** A problem is one conversation. By the harness's default every step would
+  send the model all its thinking of the steps before, and a model that thinks 10,000 tokens a step outgrows any
+  context after a few steps: the server then refuses the request and the problem has no grade. Runner sets the
+  harness's own option `--reasoning-history none`, so a step gets every earlier question and the model's earlier
+  answers without the thinking, as chat templates do for earlier turns. It is part of a run's identity
+  (`harness.generate`), and a log made without it is refused. It changes nothing for a model that does not think.
 - **Whole problems are resampled, never steps,** because steps build on each other. The report
   gives an interval from 10 problems with a passed step, so never for the 6. `compare` pairs the steps
   and follows the same rule. A passed step never counts as a solved problem.
