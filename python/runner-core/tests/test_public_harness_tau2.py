@@ -218,6 +218,32 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual({**again, "failed_attempts": 0, "customer": {**again["customer"], "failed_attempts": 0}}, plain)
         self.assertIsNone(tau2.failure([again]))
 
+    def test_a_failed_request_that_the_log_holds_no_request_for_is_counted_like_any_other(self):
+        # Inspect logs such an event when a request fails before it is sent. It names nobody's instructions, so there is nothing to check it against.
+        def failed(customer, error="Connection error."):
+            return {"event": "model", **({"role": "user"} if customer else {}), "error": error, "call": None, "output": {"choices": []}}
+
+        plain = self.ingest(*self.good)[0]
+        for customer in (False, True):
+            sample = talk("7")
+            place = next(n for n, event in enumerate(sample["events"]) if event["event"] == "model" and (event.get("role") == "user") == customer)
+            sample["events"].insert(place, failed(customer))  # then the request is sent, and answered
+            item = self.ingest(sample, self.good[1])[0]
+            side = item["customer"] if customer else item
+            self.assertEqual((item["status"], side["failed_attempts"], side["gave_up"], tau2.no_outcome([item])), ("graded", 1, False, None), customer)
+            self.assertEqual({**item, "failed_attempts": 0, "customer": {**item["customer"], "failed_attempts": 0}}, plain)
+        # The agent's request fails, and the customer is asked before the agent is asked again: that turn never happened.
+        sample = talk("7")
+        place = next(n for n, event in enumerate(sample["events"]) if event["event"] == "model" and event.get("role") != "user")
+        sample["events"].insert(place - 1, failed(False))
+        item = self.ingest(sample, self.good[1])[0]
+        self.assertEqual((item["status"], item["failed_attempts"], item["gave_up"], tau2.no_outcome([item])), ("ungraded", 1, True, "the_server_kept_failing_on_one_reply"))
+        # The customer's last request fails and is never answered.
+        sample = talk("7", last=None)
+        sample["events"].append(failed(True, OVERFLOW))
+        item = self.ingest(sample, self.good[1])[0]
+        self.assertEqual((item["status"], item["customer"]["gave_up"], tau2.no_outcome([item])), ("ungraded", True, "a_conversation_did_not_fit_the_customers_context"))
+
     def test_a_turn_that_the_harness_dropped_without_a_server_failing_stays_the_models(self):
         # An error inside a tool ends the agent's turn. Its replies are thrown away, and what its calls changed stays changed.
         rounds = (("I want to cancel my order.", [["find_user", {"name": "Ann"}], ["cancel_order", {"order": 3}]], None), ("Hello?", [], "It is cancelled."))

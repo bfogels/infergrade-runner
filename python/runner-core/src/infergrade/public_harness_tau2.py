@@ -343,10 +343,10 @@ def _total(values: Sequence[Any]) -> Optional[float]:
 def exchanges(sample: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """Every request of a conversation in the order sent: who was asked, what, and the reply or the error that came back.
 
-    Inspect sends a failed request again, and logs each try.
+    Inspect sends a failed request again, and logs each try. A request that failed before it was sent leaves an event without a request.
     """
     texts, pool = sample.get("attachments") or {}, (sample.get("events_data") or {}).get("calls") or []
-    found = []
+    found: List[Dict[str, Any]] = []
     for event in sample.get("events") or []:
         if event.get("event") != "model":
             continue
@@ -356,7 +356,7 @@ def exchanges(sample: Mapping[str, Any]) -> List[Dict[str, Any]]:
             request["messages"] = [message for start, end in call["call_refs"] for message in pool[start:end]]
         choice = (output.get("choices") or [{}])[0]
         found.append(_whole({
-            "customer": event.get("role") == ROLE, "messages": request.get("messages") or [], "tools": request.get("tools"), "response": call.get("response"),
+            "customer": event.get("role") == ROLE, "place": len(found), "messages": request.get("messages") or [], "tools": request.get("tools"), "response": call.get("response"),
             "reply": choice.get("message") or {}, "stop": choice.get("stop_reason"), "usage": output.get("usage") or {},
             "seconds": output.get("time"), "error": event.get("error") or output.get("error") or call.get("error")}, texts))
     return found
@@ -376,15 +376,16 @@ def _lost(talk: List[Mapping[str, Any]]) -> List[str]:
 
     A failed request that is sent again unchanged and then answered is a retry. The harness asks the customer the same again
     in its next round, which uses up a round and changes nothing else. A failed request to the agent is never sent again unchanged.
+    Where the log holds no request for a failure, the next request counts as the same one if the other side was not asked in between.
     """
-    pending: Optional[Tuple[str, str]] = None
+    pending: Optional[Tuple[Optional[str], int, str]] = None
     lost = []
     for exchange in talk:
-        key = _canonical([exchange["messages"], exchange["tools"]])
-        if pending and pending[0] != key:
-            lost.append(pending[1])
-        pending = (key, str(exchange["error"])) if exchange["error"] else None
-    return lost + ([pending[1]] if pending else [])
+        key = _canonical([exchange["messages"], exchange["tools"]]) if exchange["messages"] else None
+        if pending and (pending[0] != key if pending[0] and key else exchange["place"] != pending[1] + 1):
+            lost.append(pending[2])
+        pending = (key, exchange["place"], str(exchange["error"])) if exchange["error"] else None
+    return lost + ([pending[2]] if pending else [])
 
 
 def _side(talk: List[Mapping[str, Any]], kept: Optional[set] = None) -> Dict[str, Any]:
@@ -443,9 +444,11 @@ def facts(sample: Mapping[str, Any]) -> Dict[str, Any]:
         "ended": next((word for token, word in ENDINGS.items() if token in last), None),
         "agent": _side(agent, {message.get("id") for message in kept}), "customer": _side(asked),
         # What the agent was given beside the conversation: the harness's instructions with the shop's policy, and the tools.
-        "agent_sha256": sorted({_canonical({"system": [[message.get("role"), _text(message.get("content"))] for message in exchange["messages"][:1]], "tools": exchange["tools"]}) for exchange in agent}),
+        "agent_sha256": sorted({_canonical({"system": [[message.get("role"), _text(message.get("content"))] for message in exchange["messages"][:1]], "tools": exchange["tools"]})
+                                for exchange in agent if exchange["messages"]}),
         # The customer is given the task's own two messages first, and no tool.
-        "customer_asked_as_pinned": all([[message.get("role"), _text(message.get("content"))] for message in exchange["messages"][:len(given)]] == given and not exchange["tools"] for exchange in asked),
+        "customer_asked_as_pinned": all([[message.get("role"), _text(message.get("content"))] for message in exchange["messages"][:len(given)]] == given and not exchange["tools"]
+                                        for exchange in asked if exchange["messages"]),
         "state_problem": _state_problem(sample, agent, asked, kept),
         "refused_tool_calls": sum(bool(event.get("error")) for event in sample.get("events") or [] if event.get("event") == "tool")}
 
