@@ -519,8 +519,11 @@ class ReportTests(unittest.TestCase):
             edited = json.loads((one / "report.json").read_text())
             edited["items"][0]["steps"][0]["scores"]["passed"] = 0.0
             (one / "report.json").write_text(json.dumps(edited))
-            with self.assertRaisesRegex(lane.HarnessError, "regraded"):
+            # The regrade in the folder is of the report as it was, so it says nothing about this one, which contradicts itself.
+            with self.assertRaisesRegex(lane.HarnessError, "summary does not match its items"):
                 compare.run(one, two, 0.03, 0.05)
+            with self.assertRaisesRegex(lane.HarnessError, "regraded"):
+                compare.load(one)
 
 
 class BenchTests(unittest.TestCase):

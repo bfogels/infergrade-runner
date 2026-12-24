@@ -4,6 +4,7 @@ So adding a package to a lock that panels already use ends the offline regrade o
 even if the harness and the scorer stay the same. That has happened twice. The refusal is right and stays.
 """
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from unittest import mock
@@ -54,10 +55,16 @@ class EarlierRuns(unittest.TestCase):
         before = {path.name: path.read_bytes() for path in self.folder.iterdir()}
         with self.assertRaisesRegex(lane.HarnessError, "not the one that produced this run"):
             self.rescore(self.folder)
-        self.assertEqual({path.name: path.read_bytes() for path in self.folder.iterdir()}, before)
+        # Nothing of the run is touched. The regrade leaves a note of why it ended without grades: it could not be done here, which
+        # says nothing against the run's score.
+        after = {path.name: path.read_bytes() for path in self.folder.iterdir()}
+        note = json.loads(after.pop(lane.REGRADE_FAILED))
+        self.assertEqual((after, note["kind"], "not the one that produced this run" in note["reason"]), (before, lane.REGRADE_NOT_RUN, True))
         # The same run with today's lock gets past this check and stops at the logs, which it does not have.
-        with self.assertRaisesRegex(lane.HarnessError, "what its saved logs say"):
+        # The fixture names no lane code, so it is a run of another version: that it reads otherwise proves nothing against it.
+        with self.assertRaisesRegex(lane.HarnessError, "reads from its saved logs, and another version made the run") as refused:
             self.rescore(self.finished("current", self.now))
+        self.assertEqual(refused.exception.kind, lane.REGRADE_NOT_RUN)
 
     def test_a_regrade_made_in_time_still_counts_but_only_if_it_names_its_report(self):
         self.assertEqual(pair.load(self.folder)["identity"]["harness"]["lock_sha256"], "a" * 64)

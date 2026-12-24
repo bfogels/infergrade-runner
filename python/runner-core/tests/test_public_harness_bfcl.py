@@ -369,7 +369,7 @@ class SingleTurnTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "as the benchmark asks"):
             self.ingest(added)
 
-    def test_anything_but_one_graded_reply_never_scores(self):
+    def test_anything_but_one_graded_reply_has_no_grade_and_only_a_few_of_them_leave_a_score(self):
         failed = ask("s1", error={"message": "InternalServerError"}, scores={})
         failed["events"][0].update(error="Error code: 500 - Failed to parse input at pos 12")
         failed["messages"].pop()
@@ -382,7 +382,11 @@ class SingleTurnTests(unittest.TestCase):
             with self.subTest(label):
                 items = self.ingest(*([sample] if sample else []), *self.good[1:])
                 self.assertEqual([item["status"] for item in items], [status, "graded", "graded", "graded"])
-                self.assertIsNone(lane.summarize(items, ("correct",))["scores"])
+                # By the lane's rule for items without a grade, one of four counts as not right and is named. Two of four leave no score.
+                summary = lane.summarize(items, ("correct",))
+                self.assertEqual((summary["scores"]["correct"]["passed"], summary["without_a_grade"]["items"], summary["without_a_grade"]["counted_as_not_right"]),
+                                 (sum(item["scores"]["correct"] for item in items[1:]), 1, True))
+                self.assertIsNone(lane.summarize([items[0], items[0], *items[2:]], ("correct",))["scores"])
         self.assertEqual(bfcl.log_problem(self.logs, self.ingest(failed, *self.good[1:]), False), "the_server_kept_failing_on_one_reply")
 
     def test_it_is_asked_once_one_at_a_time_and_with_no_limit_of_ours(self):
