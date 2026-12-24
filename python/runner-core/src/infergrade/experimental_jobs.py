@@ -233,7 +233,7 @@ def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[s
 def offer_now(setups: Mapping[str, Mapping[str, Any]], usable: Any = None) -> Tuple[List[str], Mapping[str, Mapping[str, Any]], Optional[str]]:
     """The job types and setups to name to the Hub, and why something is missing. Runner never chooses which setups to leave out.
 
-    The capability index is named only if this copy of Runner carries its run and a setup allows it.
+    The capability index is named only if this copy of Runner carries what its run reads and a setup allows it.
     """
     types, offered, missing = usable.now() if usable else ([name for name in TYPES if name != index_job.JOB_TYPE or not index_job.offer_problem(setups)], setups, None)
     return (types, {}, TOO_MANY) if len(offered) > MOST_SETUPS else (types, offered, missing)
@@ -396,7 +396,8 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
             write_json_atomic(str(pending), {"claim_id": claim_id, "devices": offered_devices}, durable=True)  # kept until this claim is settled
         elif usable:
             ready = []  # the Hub continues an earlier claim anyway, and gives nothing new to one that it does not know
-        claimed = queue.claim(claim_id, {"types": types, "setups": sorted(offered), "ready": ready})
+        # Beside the names, what a capability index job has to fit here. A Hub that does not read it works as before.
+        claimed = queue.claim(claim_id, {"types": types, "setups": sorted(offered), "ready": ready, **index_job.offer(types, offered)})
         if claimed is None:
             pending.unlink()
             problem = missing or (None if ready else problem)
