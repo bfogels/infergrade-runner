@@ -481,6 +481,7 @@ python3 scripts/tau2_customer_check.py --customer customer.gguf --server /path/t
 - `--wording named` tells each step with the name of the customer's tool instead of plain words.
   `--tasks` takes the first so many of one fixed order, 36 by default. `--gpu-layers` puts the
   customer on the GPU to save time. What it says does not depend on where it runs.
+  `--turn-limit` ends a conversation after so many replies of both sides, 200 by default.
 - The result is in `customer_check.json`: passes in all and by the task's persona, how many
   conversations held exactly the changes asked for, how they ended, and every conversation.
 
@@ -488,6 +489,14 @@ The agent's sentences in this check are the script's own. Its result is no bench
 belongs in no index. It decides one thing: whether a customer model is fit for telecom. The
 stand-in agent cannot answer a question, and the "Hard" persona is told to ask many, so read the
 "None" and "Easy" tasks first.
+
+**Measured.** On a rented RTX 4090 with Spark-X2.6-4B (Q4_K_M) as the customer, all 114 tasks:
+with the perfect agent and plain wording 113 passed (Easy 38 of 38, Hard 36 of 36, None 39 of
+40), with named wording all 114, and every conversation ended with a closing word. A check took
+about ten minutes. So this customer does as it is told. The idle check was stopped after 51 minutes:
+with an agent that only says "One moment, please." every conversation ran to the limit of 200
+replies. What the customer changes unasked is therefore not measured yet. `--turn-limit 30`
+makes that check short: an unasked change shows in the customer's first turns.
 
 **What building it would take,** beside panel files: a reader for a customer whose replies can be
 tool calls and whose requests carry tools, a regrade endpoint that tells conversations apart by
@@ -500,3 +509,87 @@ the customer's own changes beside every score.
 - The task ids hold characters that `--sample-id` reads as patterns, such as
   `[mobile_data_issue]airplane_mode_on|…`. Inspect matches an id literally first, and all 114
   are selected by their ids.
+
+## tau3-bench: what it is, and why its retail domain does not replace this one
+
+**What it is.** tau3-bench is release 1.0.0 of the same upstream repository,
+`sierra-research/tau2-bench`, of 18 March 2026, under the MIT licence. The Python package is
+still called `tau2`. It is on no package index: the `tau2` on PyPI is another project. Read
+from the release notes, the changelog and the files of the tags `v1.0.0`, `v1.0.1` and
+`v2.0.0`, and compared with the files in the pinned inspect-evals:
+
+- **A fourth domain, `banking_knowledge`:** 97 tasks and a knowledge base of 698 documents
+  that the agent has to search, with a choice of retrieval tools. The customer has tools in 49
+  of the tasks. 88 tasks are graded on the database and 9 on required actions, all by code.
+- **Voice** for every domain, with real-time providers. Text mode is unchanged and is what
+  model cards report.
+- **Fixes to 27 airline and 26 retail tasks.** Telecom's 114 tasks, both telecom databases and
+  the policies of all three older domains are the same files as before.
+- 1.0.1 (22 July 2026) changed only the grading of `banking_knowledge`: scores rose by up to
+  9 points and are not comparable across it. 2.0.0 (19 October 2026) adds six languages and a
+  new voice benchmark, judges what the agent said with a model, changes the customer model and
+  its prompts, and says that its scores are not comparable with 1.x. Cards that name a version
+  name 1.0.1.
+
+**Retail in tau3 is the same 114 tasks, corrected, and graded differently:**
+
+| | tau2 retail, as pinned here | tau3 retail (1.0.0 and 1.0.1) |
+|---|---|---|
+| Tasks, database, policy | 114, from the commit of 3 December 2025 | The same 114 ids, the same database and policy |
+| Customer's instructions | | Reworded in 21 tasks |
+| Reference actions | | Changed in 7 tasks. One tool added for the agent, `get_item_details` |
+| Graded on | The database, and texts the agent has to say, matched as strings in 38 tasks | The database, and in 40 tasks 61 sentences such as "Agent should tell the user the total refund amount is $8,276.23", **judged by a model** |
+| Graded by code alone | All 114 | 74 |
+
+The judge is `gpt-4.1-2025-04-14` by default. The string match of tau2 no longer counts in any
+retail task.
+
+**Neither pinned harness runs it as the lane needs it:**
+
+- inspect-evals 0.30.0, the newest release, takes retail, airline and telecom from the commit
+  of 3 December 2025, which is tau2. Its `tau2_banking` task is tau3's `banking_knowledge`,
+  from a commit of 28 May 2026: before the grading fixes of 1.0.1, and with one retrieval tool
+  (`grep`) that upstream's leaderboard does not use. Its guide says that its banking results
+  are not comparable with upstream's.
+- EvalScope 1.16.0 ships a `tau3_bench` adapter for all four domains. It drives the upstream
+  package at the tag `v1.0.0`, which is not in the lane's lock file and installs from Git
+  only. It needs Python 3.12 or 3.13 and, for text runs too, upstream's voice packages, among
+  them `pyaudio`, which needs the PortAudio library and a compiler. Its data comes from a copy
+  on ModelScope. **It hands the judging of the 40 retail tasks to the customer model.**
+
+**So tau3 retail cannot be run under the lane's rules,** which ask for grading by code. With
+EvalScope's adapter a 4-billion-parameter customer on processors, with thinking off, would
+judge 40 of 114 tasks, and no published score is made that way. The 74 tasks that code alone
+grades could be run as a panel of their own, but that would be a selection that no card
+reports. Moving the pin would take a second EvalScope environment as for AutomationBench, with
+the upstream package by commit and the voice packages, a reader for upstream's own records in
+EvalScope's output in place of Inspect's log, the customer's server as here, and a decision on
+the judge.
+
+**And retail is not what the cards mean by tau3.** Of the 17 releases between 14 October and
+24 December 2026 that cite it (see `runtime/capability_index/citations/`), twelve report the
+banking domain by name, alone or beside others, two an average of all four domains or "Tau3"
+without a domain, and one maker, in two releases, each domain apart. That is the only card
+with a tau3 retail score:
+
+| Card | Model | tau3 retail | tau3 banking |
+|---|---|---|---|
+| openbmb/MiniCPM5-15B-A2.5B (1.0.1, thinking on, its own runs) | MiniCPM5-15B-A2.5B | 81.6 | 27.6 |
+| | Qwen3.5-9B | 79.6 | 7.2 |
+| | Gemma-4-12B-it | 73.7 | 7.2 |
+| | Gemma-4-26B-A4B-it | 75.4 | 12.9 |
+| | Qwen3.5-27B | 85.3 | 9.0 |
+| | Qwen3.6-35B-A3B | 82.2 | 8.8 |
+
+The card names neither its customer model nor its judge. Retail scores of 74 to 85 for models
+of 9 to 35 billion parameters leave no more room at the top than tau2 retail does. Banking
+does: the same card's models score 7 to 28, a 4-billion-parameter model 11.6
+(nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B), a 9-billion one 20.6 (internlm/Sage-NCP-Preview-9B),
+and the largest models on upstream's leaderboard were at 46 after the fixes of 1.0.1. Cards
+differ in the retrieval tools they give the agent (`terminal_use`, BM25 with grep, or not
+said), so banking scores of different cards are not one measure either.
+
+**What follows for the lane.** tau2 retail stays. The tau3 domain that cards report and that
+has room at the top is banking. It is graded by code and runs offline with the `bm25` or
+`grep` tools. Its customer calls tools, like telecom's, so it needs the reader that telecom
+needs, and its knowledge base makes requests long. It is not built.

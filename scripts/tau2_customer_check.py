@@ -168,7 +168,7 @@ def run(args: argparse.Namespace) -> Dict[str, Any]:
                "--sample-id", ",".join(task["id"] for task in picked), "--model", "openai-api/%s/stand-in-agent" % inspect_log.PROVIDER,
                "--model-role", "%s=openai-api/%s/%s" % (tau2.ROLE, tau2.PROVIDER, tau2.ALIAS), "--log-format", "eval", "--log-dir", str(out / "logs"), "--log-buffer", "1",
                "--display", "none", "--max-connections", "1", "--max-samples", "1", "--max-retries", "2", "--timeout", str(args.request_timeout),
-               "--turn-limit", str(tau2.TURN_LIMIT), "--log-model-api"]
+               "--turn-limit", str(args.turn_limit), "--log-model-api"]
     environment = lane.harness_env(home, out, {**inspect_log.environment(bases[0], home, args.request_timeout), **tau2.environment(bases[1], out)})
     started = time.time()
     with lane.leashed(agent_command, lane._base_env({"HOME": str(out)}), out / "agent.log", out) as agent, \
@@ -210,6 +210,7 @@ def main() -> int:
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--context-tokens", type=int, default=16384)
     parser.add_argument("--request-timeout", type=int, default=600)
+    parser.add_argument("--turn-limit", type=int, default=tau2.TURN_LIMIT, help="Replies of both sides after which a conversation is stopped. A small one keeps the idle check short.")
     parser.add_argument("--stand-in-customer", action="store_true", help="Play the customer with a script instead of a model, to check this script.")
     args = parser.parse_args()
     if not args.stand_in_customer and not (args.customer and args.server):
