@@ -75,14 +75,19 @@ def reply_to(prompt):
     return " ".join((words[start:] + words[:start])[:60]) + "."
 
 
+def named(messages):
+    """The message by which a script knows a conversation: its first one, or with "plays_by": "first_user" its first user message."""
+    first = (next((message for message in messages if message["role"] == "user"), messages[0]) if BEHAVIOR.get("plays_by") == "first_user" else messages[0])["content"]
+    return first if isinstance(first, str) else "".join(part.get("text") or "" for part in first)  # a harness may send a text in parts
+
+
 def played(messages):
     """For tool conversations: the next scripted reply. "plays" maps a first question to the calls of each user turn.
 
     A call is [name, arguments], with arguments as an object or as raw text. [null, text] is a reply without a call.
     With "plays_by": "first_user" the first user message names the conversation, for a harness that begins with a system message of its own.
     """
-    first = (next((message for message in messages if message["role"] == "user"), messages[0]) if BEHAVIOR.get("plays_by") == "first_user" else messages[0])["content"]
-    calls = BEHAVIOR["plays"].get(first if isinstance(first, str) else "".join(part.get("text") or "" for part in first))  # a harness may send a text in parts
+    calls = BEHAVIOR["plays"].get(named(messages))
     roles = [message["role"] for message in messages]
     turn = sum(role == "user" and before != "user" for before, role in zip(["", *roles], roles)) - 1
     step = roles[len(roles) - roles[::-1].index("user"):].count("assistant")
@@ -258,7 +263,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
             return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
         broken = BEHAVIOR.get("breaks")  # a reply that cannot be parsed: llama-server answers 500, also when asked again and after a restart
-        if broken and body["messages"][0]["content"] == broken["question"] and len(body["messages"]) >= broken["messages"]:
+        if broken and named(body["messages"]) == broken["question"] and len(body["messages"]) >= broken["messages"]:
             with open(MODEL + ".broken", "a+", encoding="utf-8") as count:
                 count.seek(0)
                 if len(count.read()) < broken["times"]:

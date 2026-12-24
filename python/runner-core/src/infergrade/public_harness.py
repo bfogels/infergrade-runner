@@ -591,10 +591,13 @@ def _lock_entry(lock: str, package: str) -> str:
     return found.group(0)
 
 
-def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path) -> Dict[str, Any]:
-    """Identity of everything that asks and grades. SciCode also needs its test container."""
+def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path, asked: Mapping[str, Any] = {}) -> Dict[str, Any]:
+    """Identity of everything that asks and grades. SciCode also needs its test container.
+
+    `asked` is the run's request or its recorded settings. tau2 reads its two context sizes from it, to tell a reply that the context cut short.
+    """
     return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {}),
-            **(tau2.verified(home) if panel["benchmark"] in tau2.BENCHMARKS else {})}
+            **(tau2.verified(home, asked) if panel["benchmark"] in tau2.BENCHMARKS else {})}
 
 
 def _site_packages(home: Path) -> Path:
@@ -979,7 +982,7 @@ def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path, 
     """`silent_seconds` is for a run: how long the server may send nothing. A regrade asks no model, so nothing is waited for."""
     own = _OWN.get(panel["benchmark"])
     return {**inspect_log.environment(base, home, silent_seconds), **(own.environment(home, folder, panel["benchmark"]) if own is bfcl else {}),
-            **(tau2.environment(base) if own is tau2 else {})}
+            **(tau2.environment(base, folder) if own is tau2 else {})}
 
 
 def _log_of(panel: Mapping[str, Any]) -> Any:
@@ -1412,7 +1415,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     slots = request.get("concurrency", 1)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
-    harness = _verified(home, spec, panel, cache)
+    harness = _verified(home, spec, panel, cache, request)
     managed = request["server"]["mode"] == "managed"
     record_path = output / "run.json"
     previous = _load(record_path) if record_path.is_file() else None
@@ -1647,6 +1650,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
     report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
+    if panel["benchmark"] in tau2.BENCHMARKS:  # the floor under a tau2 score, beside it
+        report.update(tau2.report_fields(panel))
     if container:
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
@@ -1736,7 +1741,7 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         raise HarnessError("the panel changed since the run")
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
-    if _verified(home, spec, panel, cache) != identity["harness"]:
+    if _verified(home, spec, panel, cache, identity) != identity["harness"]:
         raise HarnessError("the prepared harness is not the one that produced this run")
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
@@ -1794,7 +1799,10 @@ def _differences(panel: Mapping[str, Any], first: List[Any], second: List[Any]) 
 
 
 def _offline(command: List[str], env: Mapping[str, str], cwd: Path, failure: str, timeout: float = 900) -> None:
-    done = subprocess.run(command, env=dict(env), cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    try:
+        done = subprocess.run(command, env=dict(env), cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise HarnessError("%s: it was not done within %d seconds, and was stopped" % (failure, timeout)) from None
     if done.returncode:
         raise HarnessError("%s: %s" % (failure, (done.stderr.strip() or done.stdout.strip())[-400:]))
 
@@ -1864,10 +1872,13 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
     cap, saved = identity["limits"]["output_tokens_per_item"], _log_of(panel).latest_log(private / "harness")
     logs, request = scratch / "harness", _asked(identity)
     (scratch / ".env").write_text("")
+    before = ingest(private / "harness", label, panel, [], cap)
+    # A tau2 conversation is dozens of replies, and the harness runs every tool call of it again. Its limit grows with what was saved.
+    allowed = tau2.regrade_seconds(before) if panel["benchmark"] in tau2.BENCHMARKS else 900
     with _OWN[panel["benchmark"]].replay(saved) if panel["benchmark"] in _OWN else _replay(inspect_log.saved_replies(saved)) as base:
         _offline(harness_command(home, request, panel, base, scratch, logs),
-                 harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies")
-    items, before = ingest(logs, label, panel, [], cap), ingest(private / "harness", label, panel, [], cap)
+                 harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies", allowed)
+    items = ingest(logs, label, panel, [], cap)
     if [item.get("reply_sha256") for item in items] != [item.get("reply_sha256") for item in before]:
         raise HarnessError("regrading did not see the saved replies")
     return [item["scores"] or {} for item in items]
