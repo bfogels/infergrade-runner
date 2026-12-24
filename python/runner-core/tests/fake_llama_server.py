@@ -81,13 +81,28 @@ def named(messages):
     return first if isinstance(first, str) else "".join(part.get("text") or "" for part in first)  # a harness may send a text in parts
 
 
-def played(messages):
+HELD = []  # the conversations that were begun so far, for scripts that go by their order
+
+
+def played_in_order(messages):
+    """For tau2 telecom, where the customer has tools and many tasks share one scenario: "plays_in_order" lists one script for each
+    conversation, in the order in which they are held. A script is like one of "plays": the turns of this side, each its calls and then its words.
+
+    A request without an earlier reply of this side in it begins the next conversation.
+    """
+    if not any(message["role"] == "assistant" for message in messages):
+        HELD.append(len(HELD))
+    scripts = BEHAVIOR["plays_in_order"]
+    return played(messages, scripts[len(HELD) - 1] if len(HELD) <= len(scripts) else [])
+
+
+def played(messages, calls=None):
     """For tool conversations: the next scripted reply. "plays" maps a first question to the calls of each user turn.
 
     A call is [name, arguments], with arguments as an object or as raw text. [null, text] is a reply without a call.
     With "plays_by": "first_user" the first user message names the conversation, for a harness that begins with a system message of its own.
     """
-    calls = BEHAVIOR["plays"].get(named(messages))
+    calls = BEHAVIOR["plays"].get(named(messages)) if calls is None else calls
     roles = [message["role"] for message in messages]
     turn = sum(role == "user" and before != "user" for before, role in zip(["", *roles], roles)) - 1
     step = roles[len(roles) - roles[::-1].index("user"):].count("assistant")
@@ -304,13 +319,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": read, "n_ctx": CONTEXT, "message":
                                 "request (%d tokens) exceeds the available context size (%d tokens), try increasing it" % (read, CONTEXT)}}, 400)
         message = played(body["messages"]) if "plays" in BEHAVIOR else customer(body["messages"]) if "customer" in BEHAVIOR else \
+            played_in_order(body["messages"]) if "plays_in_order" in BEHAVIOR else \
             {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
         asked, long = body.get("chat_template_kwargs", {}).get("enable_thinking", BEHAVIOR.get("unswitched") == "on"), len(body["messages"]) > 2
         wrong = BEHAVIOR.get("wrong")  # True, or only for "long" conversations, with "thinking" on, or for "short" questions with neither
         if wrong is True or wrong == ("thinking" if asked else "long" if long else "short"):
             message["content"] = "####"
-        if body.get("tools") and "plays" not in BEHAVIOR:
+        if body.get("tools") and not {"plays", "customer", "plays_in_order"} & set(BEHAVIOR):
             message.update(tool_reply(body))
         if BEHAVIOR.get("leaks") and (asked or BEHAVIOR["leaks"] == "always"):
             message["content"] = "<think>hidden</think>" + (message["content"] or "")

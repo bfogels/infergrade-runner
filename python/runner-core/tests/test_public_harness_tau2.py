@@ -6,6 +6,7 @@ plays scripted tool calls as the agent and another plays the customer, so no sco
 import contextlib
 import copy
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -1273,6 +1274,31 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "customer_server_exited"))
         with self.assertRaisesRegex(lane.HarnessError, "the customer's server: the server exited while loading the model; see private/customer.log"):
             lane.run(self.request(customer_behavior={"crash": True}), self.work / "never", self.cache, poll_seconds=0.1)
+
+    def test_the_customer_check_passes_a_customer_that_does_as_it_is_told_and_none_with_an_idle_agent(self):
+        # scripts/tau2_customer_check.py measures a customer model for telecom with a scripted agent. Here a scripted customer stands in for the model.
+        script = Path(__file__).resolve().parents[3] / "scripts/tau2_customer_check.py"
+        for agent, wording, passed in (("perfect", "plain", 114), ("idle", "named", 0)):
+            out = self.work / agent
+            done = subprocess.run([sys.executable, str(script), "--output", str(out), "--tasks", "114", "--stand-in-customer", "--agent", agent, "--wording", wording],
+                                  env=dict(os.environ, INFERGRADE_HARNESS_CACHE_DIR=str(self.cache)), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(done.returncode, 0, done.stderr[-800:])
+            found = lane._load(out / "customer_check.json")
+            self.assertEqual((found["harness_exit"], found["all"]["conversations"], found["all"]["passed"], found["all"]["ended_with_a_closing_word"], found["all"]["stopped_by_the_limit"]),
+                             (0, 114, passed, 114, 0))
+            self.assertEqual(sorted(found["by_persona"]), ["Easy", "Hard", "None"])
+            self.assertEqual(found["all"]["made_exactly_the_changes_asked_for"], 114 if agent == "perfect" else None)
+        # Every step of the customer's has words for it, in both wordings, and a customer is told one step a message.
+        described = importlib.util.spec_from_file_location("tau2_customer_check", script)
+        check = importlib.util.module_from_spec(described)
+        described.loader.exec_module(check)
+        every = check.tasks(self.home)
+        steps = [action for task in every for action in task["evaluation_criteria"]["actions"] if action.get("requestor") == "user"]
+        self.assertEqual((len(every), len(steps), len({check.told(step, "plain") for step in steps}), len({check.told(step, "named") for step in steps})), (114, 393, 13, 13))
+        for task in every:
+            turns, obedient = check.scripts(task, "perfect", "plain")
+            asked = sum(action.get("requestor") == "user" for action in task["evaluation_criteria"]["actions"])
+            self.assertEqual((len(turns) - 20, len(obedient)), (asked + 1, asked + 2), task["id"])
 
     def test_every_task_passes_with_its_own_solution_and_seven_pass_when_nothing_is_done(self):
         ids = sorted(self.tasks, key=int)

@@ -108,7 +108,7 @@ message needs. A reply that reaches the limit is passed on cut off, and `custome
   wants something the policy forbids, or only information. The panels hold 1, 5 and 11 of those.
 - **Not used:** the other domains. Airline is graded with the help of a grading model, and
   banking is left aside. Telecom is graded by code too, but its customer has tools of its own:
-  see [telecom](#telecom-is-not-built).
+  see [telecom](#telecom-is-not-built-yet-first-the-customer-has-to-be-measured).
 
 ## How it is graded
 
@@ -372,19 +372,69 @@ the customer, llama-server b13368.
 - llama-server's error for a reply that it cannot read, on a real server. The text Runner looks
   for is the one the lane's stand-in server sends, and b13368 did not produce it in our tries.
 
-## Telecom is not built
+## Telecom is not built yet: first the customer has to be measured
 
-`inspect_evals/tau2_telecom` is graded by code as well, but it needs more than panel files:
+`inspect_evals/tau2_telecom` is graded by code as well, and it is harder than retail. What we
+found without a model, with scripted stand-ins for both sides:
 
-- **Its customer has tools.** Of the 516 reference actions of its 114 tasks, 393 are the
-  customer's. The harness sends the customer 30 tools, the customer model has to call them, and
-  its replies can end in calls. The reader here assumes a customer that only talks: it checks
-  that the customer is offered no tool, and it has no place for the customer's calls.
-- So a stand-in customer would have to play tool calls to verify the tasks, and a small
-  customer model on processors would have to make them reliably. With thinking off that is a
-  much harder part than a retail customer's.
-- A customer that keeps calling its tools is stopped by nothing in the harness. In a trial without
-  a limit, a stand-in customer made 2,700 calls in one conversation before it was stopped by hand.
-- Its task ids hold characters that Inspect's `--sample-id` reads as patterns, such as
-  `[mobile_data_issue]airplane_mode_on|…`. One such id did start a conversation. Whether each id
-  selects its own task and no other was not checked.
+- **The harness is sound on its own solutions.** All 114 tasks pass when the agent and the
+  customer make the task's reference actions in their order: 322 replies of the agent, at most
+  5 in a conversation, and 706 of the customer, at most 14.
+- **No task passes when nothing is done.** In retail seven do.
+- **The customer has 30 tools, the phone's, and makes 393 of the 516 reference actions.** The
+  agent diagnoses and tells the customer what to do, and has 13 tools of its own. 288 of the
+  customer's 393 steps take no argument, 56 take one and 49 two. Most are switches that flip a
+  setting, so a step made twice undoes itself.
+- The customer's first request has 3,750 tokens, 2,780 of them its tools. The agent's has 7,300.
+- Only 15 different scenarios are told to the customer in the 114 tasks. The tasks differ in
+  the state of the phone.
+
+**So a telecom score depends on the customer much more than a retail score does.** Two things
+can go wrong with a small customer model, and both would make the score measure the customer:
+
+- It does not do what it is told: it calls the wrong one of 30 tools, or none, or the same
+  switch twice, or ends the conversation early. Then a right agent fails.
+- It does the agent's work: with the phone's tools in its hands it looks for the fault and
+  fixes it unasked. The solutions of 23 tasks hold no action of the agent at all, so such a
+  customer could pass them alone. Then a wrong agent passes.
+
+A model of 1.7 billion parameters did the second at once. Given the customer's own first
+request on llama-server b13368, with thinking off, it answered as if it were the agent, called
+`check_status_bar` unasked and wrote the closing word in its first message. Told to switch
+Airplane Mode off, it did call `toggle_airplane_mode` once, and then ran a speed test unasked.
+
+**The check.** `scripts/tau2_customer_check.py` measures a customer model alone, through the
+unmodified harness, with a scripted stand-in for the agent:
+
+```bash
+python3 scripts/tau2_customer_check.py --customer customer.gguf --server /path/to/llama-server --output check-perfect
+python3 scripts/tau2_customer_check.py --customer customer.gguf --server /path/to/llama-server --output check-idle --agent idle
+```
+
+- `--agent perfect` (the default): the stand-in agent makes the task's own reference calls and
+  tells the customer each of its reference steps, one step a message. A customer that does as it
+  is told passes every task. What it passes is the ceiling this customer puts on any agent.
+- `--agent idle`: the stand-in agent only says "One moment, please." A customer that waits to
+  be told passes nothing. What it passes, it solved itself.
+- `--wording named` tells each step with the name of the customer's tool instead of plain words.
+  `--tasks` takes the first so many of one fixed order, 36 by default. `--gpu-layers` puts the
+  customer on the GPU to save time. What it says does not depend on where it runs.
+- The result is in `customer_check.json`: passes in all and by the task's persona, how many
+  conversations held exactly the changes asked for, how they ended, and every conversation.
+
+The agent's sentences in this check are the script's own. Its result is no benchmark score and
+belongs in no index. It decides one thing: whether a customer model is fit for telecom. The
+stand-in agent cannot answer a question, and the "Hard" persona is told to ask many, so read the
+"None" and "Easy" tasks first.
+
+**What building it would take,** beside panel files: a reader for a customer whose replies can be
+tool calls and whose requests carry tools, a regrade endpoint that tells conversations apart by
+their order and not by the customer's first request, which 15 scenarios share, and a count of
+the customer's own changes beside every score.
+
+- A customer that keeps calling its tools is stopped by nothing in the harness. Without a limit,
+  a stand-in customer made 2,700 calls in one conversation. Runner's limit of 200 replies of
+  both sides covers the customer's calls too.
+- The task ids hold characters that `--sample-id` reads as patterns, such as
+  `[mobile_data_issue]airplane_mode_on|…`. Inspect matches an id literally first, and all 114
+  are selected by their ids.
