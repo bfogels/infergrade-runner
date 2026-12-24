@@ -100,8 +100,8 @@ def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str
         words += ["--cards", cards]
     if shared:
         words += ["--share-machine"]
-    for name in ("components", "slots", "terminal_bench"):
-        if getattr(args, name):
+    for name in ("components", "slots", "terminal_bench", "python"):
+        if getattr(args, name, None):
             words += ["--" + name.replace("_", "-"), str(getattr(args, name))]
     if args.tool_use_diagnostic:
         words += ["--tool-use-diagnostic"]
@@ -120,6 +120,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS")
     parser.add_argument("--terminal-bench", metavar="TASKS", help="As for `capability_index.py run`. Such a run never shares the machine.")
     parser.add_argument("--tool-use-diagnostic", action="store_true")
+    parser.add_argument("--python", metavar="PATH", help="As for `capability_index.py run`: a Python 3.11 to 3.13 to install the benchmark tools with.")
     parser.add_argument("--one-at-a-time", action="store_true", help="Never run two models side by side, so that times are timing evidence.")
     args = parser.parse_args(argv)
     try:

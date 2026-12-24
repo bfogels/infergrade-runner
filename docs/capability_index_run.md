@@ -41,6 +41,22 @@ anew after each, and prints it at the end. Results are in `~/infergrade-4090/ind
 network, and `index-report.json` for programs. Questions, replies and logs stay in
 `runs/<component>/private/`.
 
+**Python.** The command itself runs under the system's `python3`, 3.9 or later. The benchmark tools are another
+matter: they are installed once, into an environment of their own, and need Python 3.11 to 3.13 (3.12 or 3.13 for
+Terminal-Bench). The command looks for one: the Python it runs under, then `python3.13`, `python3.12` and
+`python3.11` on the PATH. Stock Ubuntu 22.04 has only 3.10. There, install a newer Python beside it, which need
+not become the system's `python3`, and name it:
+
+```bash
+python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier quick --python /usr/bin/python3.12
+```
+
+Where `uv` is not installed, that Python also has to be able to make a virtual environment, which Debian and
+Ubuntu keep in a package of its own (`python3.12-venv` for Python 3.12). The command checks all of this before it
+makes a folder or fetches anything, and says in one sentence what it found and what will do. Once the tools are
+installed, later calls need no `--python`. `capability_index_batch.py` takes `--python` too and hands it to every
+run.
+
 Start with `--tier quick`. Its report gives the hours that `standard` and `full` would take for this model
 on this machine, from the time per question it just measured. That figure covers the components that ran: a run
 without Docker says nothing about SciCode's time.

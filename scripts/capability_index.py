@@ -33,7 +33,7 @@ import sys
 import tarfile
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 import urllib.error
 import urllib.request
 
@@ -1057,20 +1057,71 @@ def plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Optional[Path] = None) -> Dict[str, str]:
+TOOLS = {"evalscope": "EvalScope", "inspect": "Inspect", "harbor": "Harbor"}  # the harnesses by the names their makers give them
+
+
+def python_version(path: str) -> Optional[str]:
+    """Which Python a path or a command name is, such as "3.10", or None if it is none that runs."""
+    found = shutil.which(path)
+    if not found:
+        return None
+    try:
+        done = subprocess.run([found, "-I", "-c", "import sys;print('%d.%d' % sys.version_info[:2])"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def harness_python_problem(harnesses: Iterable[str], requested: Optional[str], cache: Path) -> Optional[str]:
+    """Why the benchmark tools cannot be installed with the Python at hand, in words for the person at the terminal, or None.
+
+    The tools are installed once, into an environment of their own, and need a newer Python than this command does:
+    stock Ubuntu 22.04 has 3.10. This looks before anything is fetched, so the answer comes in the first second. A harness
+    that an earlier call installed needs no Python any more.
+    """
+    pins = lane.load_pins()
+    for name in sorted(harnesses):
+        spec = lane.harness_pins(pins, name)
+        if (lane.harness_home(spec, cache) / "ready.json").is_file():
+            continue
+        low, high = tuple(spec["python_min"]), tuple(spec["python_max"])
+        wanted = "Python %d.%d to %d.%d" % (low + high) if low != high else "Python %d.%d" % low
+        tools = "the benchmark tools (%s)" % TOOLS.get(name, name)
+        try:
+            found = lane._python_for(spec, requested)
+        except lane.HarnessError:
+            if requested:
+                version = python_version(requested)
+                have = "--python %s is %s" % (requested, "Python %s" % version if version else "not a Python that runs")
+            else:
+                names = ["python%d.%d" % (3, minor) for minor in range(low[1], high[1] + 1)]
+                have = "the Python that runs this command is %d.%d and there is no %s on the PATH" % (
+                    sys.version_info[0], sys.version_info[1], " or ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names))
+            return ("%s need %s to be installed, and %s. Any %s will do, and it need not be the system's python3. Install one and run this again, "
+                    "or give the path of one that is there: --python /path/to/python%d.%d" % (tools, wanted, have, wanted, high[0], high[1]))
+        # Without uv the environment is made by `python -m venv`, which Debian and Ubuntu ship in a package of its own.
+        if not shutil.which("uv") and subprocess.run([found, "-I", "-c", "import venv, ensurepip"], capture_output=True).returncode != 0:
+            version = python_version(found) or "3.x"
+            return ("%s would be installed with %s, but that Python cannot make an environment for them: it has no venv or ensurepip module. "
+                    "On Debian and Ubuntu that is the package python%s-venv. Install it, or install uv, which this command uses when it is there" % (tools, found, version))
+    return None
+
+
+def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Optional[Path] = None, python: Optional[str] = None) -> Dict[str, str]:
     """Install the harnesses, which every component needs, then what single components need on top.
 
     Returns why a component could not be prepared. Such a component is left without a score, and the others still run.
+    `python` is the Python to build the harnesses' environment with, when the lane is not to look for one itself.
     """
     cache, homes, problems = cache or lane.default_cache(), {}, {}
     for harness in sorted({COMPONENTS[name]["harness"] for name in panels}):
         say("preparing %s" % harness)
-        homes[harness] = lane.prepare(cache, name=harness)
+        homes[harness] = lane.prepare(cache, python, name=harness)
     for name, panel in panels.items():
         try:
             if not COMPONENTS[name].get("agent") and "sha256" in lane.load_panel(panel).get("dataset", {}):  # a panel that pins its own data file: MRCR's is about 200 MB
                 say("preparing the data of %s" % panel)
-                lane.prepare(cache, name=COMPONENTS[name]["harness"], panels=(panel,))
+                lane.prepare(cache, python, name=COMPONENTS[name]["harness"], panels=(panel,))
             if name == "scicode":
                 say("preparing SciCode: 1 GB of test data and its test container")
                 scicode.prepare(cache, homes["inspect"])
@@ -1096,13 +1147,17 @@ def run(args: argparse.Namespace) -> int:
     cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
     output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
     files = Path(args.files).resolve() if args.files else output.parent / "files"
-    output.mkdir(parents=True, exist_ok=True)
-    say("capability index: %s, tier %s, %s, %d at once -> %s" % (model["label"], args.tier, kind, slots, output))
     shared = bool(args.share_machine)
     if shared and kind != "cuda":
         raise IndexError_("--share-machine is for a machine with several NVIDIA cards, one run on each")
     cache = cache_for(cards, shared)
-    unprepared = prepare(panels, say, cache)
+    # Before a folder is made or anything is fetched: can the benchmark tools be installed here at all?
+    no_python = harness_python_problem({COMPONENTS[name]["harness"] for name in panels}, args.python, cache)
+    if no_python:
+        raise IndexError_(no_python)
+    output.mkdir(parents=True, exist_ok=True)
+    say("capability index: %s, tier %s, %s, %d at once -> %s" % (model["label"], args.tier, kind, slots, output))
+    unprepared = prepare(panels, say, cache, python=args.python)
     files.mkdir(parents=True, exist_ok=True)
     with file_lock(files / ".fetch.lock", blocking=True):  # two runs started together must not unpack the same server at once
         found = server_files(files, kind, args.server_binary, say)
@@ -1441,6 +1496,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             sub.add_argument("--seed", type=int, default=1)
             sub.add_argument("--hours", type=float, default=12.0, help="Most hours for one component. Default 12.")
             sub.add_argument("--server-binary", help="A llama-server to use in place of the pinned one.")
+            sub.add_argument("--python", metavar="PATH", help="A Python 3.11 to 3.13 to install the benchmark tools with (3.12 or 3.13 for Terminal-Bench). "
+                                                              "Needed where the system's python3 is older, as on Ubuntu 22.04. Default: one found on the PATH.")
             sub.add_argument("--terminal-bench-turns", type=int, metavar="N", help="Most agent turns for one Terminal-Bench task. Default 100. "
                                                                                 "Fewer is another measurement; it is for rehearsals.")
             sub.add_argument("--terminal-bench-free-disk", type=int, default=30, metavar="GB", help="Free disk that Terminal-Bench keeps for task images. Default 30.")

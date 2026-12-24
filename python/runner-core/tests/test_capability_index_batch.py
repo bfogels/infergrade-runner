@@ -59,6 +59,11 @@ class OrderTests(unittest.TestCase):
         self.assertNotIn("--share-machine", alone)
         self.assertNotIn("--cards", alone)
         self.assertEqual(alone[-4:], ["--slots", "2", "--terminal-bench", "sample_12"])
+        # The Python for the benchmark tools goes on to every run, and the batch takes the option.
+        named = batch.command(SMALL, argparse.Namespace(tier="quick", folder="/runs", components=None, slots=None, terminal_bench=None, tool_use_diagnostic=False,
+                                                        reply_limit=None, python="/opt/python3.12"), None, False, Path("/runs/s"))
+        self.assertEqual(named[-2:], ["--python", "/opt/python3.12"])
+        self.assertNotIn("--python", alone)
 
 
 STAND_IN = """

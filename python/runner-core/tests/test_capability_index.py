@@ -285,6 +285,47 @@ class PlanTests(unittest.TestCase):
         # Both harnesses are installed first, then MRCR's own data file is fetched by its panel.
         self.assertEqual([call.kwargs for call in harness.call_args_list],
                          [{"name": "evalscope"}, {"name": "inspect"}, {"name": "evalscope", "panels": ("mrcr-8needle-32k-24-v1",)}])
+        self.assertEqual({call.args[1] for call in harness.call_args_list}, {None})  # no Python was named, so the lane looks for one
+        # A Python named with --python is the one every harness is built with.
+        with mock.patch.object(index.lane, "prepare", return_value=Path("/home")) as harness:
+            self.assertEqual(index.prepare({"ifbench": "ifbench-30-v1", "mrcr": "mrcr-8needle-32k-24-v1"}, lambda line: None, python="/opt/python3.12"), {})
+        self.assertEqual([call.args[1] for call in harness.call_args_list], ["/opt/python3.12"] * 2)
+
+    def test_a_machine_without_a_python_for_the_benchmark_tools_is_told_what_to_do(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary)
+            refuse = mock.patch.object(index.lane, "_python_for", side_effect=lane.HarnessError("the harness needs Python 3.11 to 3.13; pass one with --python"))
+            # Stock Ubuntu 22.04: python3 is 3.10 and there is no newer one. The sentence says what is there, what will do, and how to name it.
+            with refuse, mock.patch.object(index.sys, "version_info", (3, 10, 12, "final", 0)):
+                said = index.harness_python_problem({"inspect", "evalscope"}, None, cache)
+            self.assertEqual(said, "the benchmark tools (EvalScope) need Python 3.11 to 3.13 to be installed, and the Python that runs this command is 3.10 "
+                                   "and there is no python3.11, python3.12 or python3.13 on the PATH. Any Python 3.11 to 3.13 will do, and it need not be the "
+                                   "system's python3. Install one and run this again, or give the path of one that is there: --python /path/to/python3.13")
+            # A --python that is too old, or no Python at all, is named as what it is.
+            with refuse, mock.patch.object(index, "python_version", return_value="3.10"):
+                self.assertIn("and --python /usr/bin/python3 is Python 3.10. Any Python 3.11 to 3.13 will do", index.harness_python_problem({"inspect"}, "/usr/bin/python3", cache))
+            with refuse:
+                self.assertIn("and --python /no/such/python is not a Python that runs.", index.harness_python_problem({"inspect"}, "/no/such/python", cache))
+                self.assertIn("the benchmark tools (Harbor) need Python 3.12 to 3.13", index.harness_python_problem({"harbor"}, None, cache))
+            self.assertEqual(index.python_version(sys.executable), "%d.%d" % sys.version_info[:2])
+            self.assertIsNone(index.python_version("/no/such/python"))
+            # A Python that fits and cannot make an environment: Debian and Ubuntu keep that in a package of its own.
+            done = subprocess.CompletedProcess([], 1)
+            with mock.patch.object(index.lane, "_python_for", return_value="/usr/bin/python3.11"), mock.patch.object(index.shutil, "which", return_value=None), \
+                    mock.patch.object(index.subprocess, "run", return_value=done), mock.patch.object(index, "python_version", return_value="3.11"):
+                said = index.harness_python_problem({"inspect"}, None, cache)
+            self.assertIn("would be installed with /usr/bin/python3.11, but that Python cannot make an environment for them", said)
+            self.assertIn("On Debian and Ubuntu that is the package python3.11-venv. Install it, or install uv", said)
+            # With a Python that fits there is nothing to say, and a harness that is already installed needs none.
+            with mock.patch.object(index.lane, "_python_for", return_value=sys.executable), mock.patch.object(index.shutil, "which", return_value="/usr/bin/uv"):
+                self.assertIsNone(index.harness_python_problem({"inspect", "evalscope"}, None, cache))
+            for name in ("inspect", "evalscope"):
+                home = lane.harness_home(lane.harness_pins(lane.load_pins(), name), cache)
+                home.mkdir(parents=True)
+                (home / "ready.json").write_text("{}")
+            with mock.patch.object(index.lane, "_python_for", side_effect=AssertionError("looked for a Python that nothing needs")):
+                self.assertIsNone(index.harness_python_problem({"inspect", "evalscope"}, None, cache))
 
     def test_without_docker_the_coding_component_is_left_out_and_said_so_or_refused_when_asked_for(self):
         out = io.StringIO()
@@ -1364,6 +1405,7 @@ class RunTests(unittest.TestCase):
         self.file = self.root / "model.gguf"
         self.file.write_bytes(b"gguf")
         self.asked, self.interrupt, self.busy, self.unprepared = [], None, None, {}
+        self.no_python, self.prepared_with = None, []  # why the benchmark tools cannot be installed here, and the --python each call prepared with
         self.room, self.at_once = 99, []  # how many questions at once the stand-in cards hold, and what each call asked for
 
         def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
@@ -1391,7 +1433,8 @@ class RunTests(unittest.TestCase):
 
         for target, name, value in (
                 (index, "accelerator", lambda: "metal"), (index, "docker_ready", lambda: False), (index, "commit", lambda: "abc"),
-                (index, "prepare", lambda panels, say, cache=None: dict(self.unprepared)),
+                (index, "prepare", lambda panels, say, cache=None, python=None: self.prepared_with.append(python) or dict(self.unprepared)),
+                (index, "harness_python_problem", lambda harnesses, requested, cache: self.no_python),
                 (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "llama"}),
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}),
@@ -1532,7 +1575,7 @@ class RunTests(unittest.TestCase):
         self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, unheard))
         before = signal.getsignal(signal.SIGTERM)
 
-        def killed(panels, say, cache=None):  # while the command prepares, as the batch's stop or a `kill` would find it
+        def killed(panels, say, cache=None, python=None):  # while the command prepares, as the batch's stop or a `kill` would find it
             os.kill(os.getpid(), signal.SIGTERM)
             for _ in range(200):
                 __import__("time").sleep(0.01)
@@ -1544,6 +1587,21 @@ class RunTests(unittest.TestCase):
         self.assertIn("stopped. The same command continues.", said)
         self.assertIs(signal.getsignal(signal.SIGTERM), before)  # and the command leaves the signal as it found it
         self.assertEqual(self.call()[0], 0)
+
+    def test_without_a_python_for_the_tools_the_run_ends_at_once_and_fetches_nothing(self):
+        self.no_python = "the benchmark tools (Inspect) need Python 3.11 to 3.13 to be installed, and the Python that runs this command is 3.10"
+        with mock.patch.object(index, "server_files", side_effect=AssertionError("fetched the server")), \
+                mock.patch.object(index, "model_file", side_effect=AssertionError("fetched the model")):
+            code, said = self.call()
+        self.assertEqual((code, self.asked, self.prepared_with), (2, [], []))  # before anything was prepared or fetched
+        self.assertEqual(said.strip(), "capability index: " + self.no_python)
+        self.assertFalse((self.root / "run").exists())  # and before a folder was made
+        # The same machine with a Python named: the run goes on and builds the tools with it.
+        self.no_python = None
+        code, _ = self.call("--python", "/opt/python3.12")
+        self.assertEqual((code, self.prepared_with), (0, ["/opt/python3.12"]))
+        self.assertEqual(self.call()[0], 0)
+        self.assertEqual(self.prepared_with, ["/opt/python3.12", None])
 
     def test_a_folder_takes_no_other_sampler_label_hours_or_limit(self):
         self.assertEqual(self.call()[0], 0)
