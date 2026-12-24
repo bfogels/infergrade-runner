@@ -820,7 +820,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    """What a run folder holds, read with the index definition of this version. Writes nothing."""
     results = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}))
                for component in COMPONENTS if component in setup["panels"]]
     summary = {"version": VERSION, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
@@ -829,6 +830,11 @@ def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     summary["index"]["tier_also_has"] = [COMPONENTS[name]["name"] for name in TIERS.get(setup["tier"], {}) if name not in setup["panels"]]
     summary["index"]["not_measured"] = not_measured(summary["index"], results, setup)
     summary["index"]["estimated"] = bool(summary["index"]["not_measured"]) and summary["index"]["value"] is not None
+    return summary
+
+
+def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    summary = build_report(output, setup, notes)
     write_json_atomic(str(output / "index-report.json"), summary)
     (output / "index-report.txt").write_text(text_report(summary), encoding="utf-8")
     (output / "index-report.html").write_text(capability_index_html.page(summary), encoding="utf-8")
@@ -1085,13 +1091,33 @@ def difference(first: Path, second: Path, components: List[str]) -> Dict[str, An
                            for name, part in parts.items()}}
 
 
+def read_run(folder: Path) -> Dict[str, Any]:
+    """A run folder's report, built again from its saved runs as `report` would build it now. Nothing is written.
+
+    The report file in the folder is not read: it says what the version that wrote it counted, and an index that
+    counted other components is another number. A folder that this version cannot read is refused, with the reason.
+    """
+    saved = folder / "index-run.json"
+    if not saved.is_file():
+        raise IndexError_("there is no index run in %s" % folder)
+    try:
+        record = json.loads(saved.read_text(encoding="utf-8"))
+        setup = record["setup"]
+        for key in ("tier", "panels", "seed", "slots"):
+            setup[key]
+        setup["model"]["label"], setup["machine"]["gpus"]
+        setup.setdefault("reply_limits", {})
+        return build_report(folder, setup, record.get("notes", {}))
+    except KeyError as error:
+        why = "its saved run has no %s" % error
+    except (TypeError, ValueError, AttributeError, OSError, lane.HarnessError) as error:
+        why = str(error) or type(error).__name__
+    raise IndexError_("%s cannot be read by this version of the command: %s. Another version made it; ask that model again in a new folder" % (folder, why))
+
+
 def compare(args: argparse.Namespace) -> int:
     folders = [Path(name).resolve() for name in args.runs]
-    summaries = []
-    for folder in folders:
-        if not (folder / "index-report.json").is_file():
-            raise IndexError_("there is no index report in %s" % folder)
-        summaries.append(json.loads((folder / "index-report.json").read_text(encoding="utf-8")))
+    summaries = [read_run(folder) for folder in folders]
     first = summaries[0]["setup"]
     for summary in summaries[1:]:
         setup = summary["setup"]

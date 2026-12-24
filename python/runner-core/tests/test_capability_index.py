@@ -301,6 +301,12 @@ class ReportTests(unittest.TestCase):
         if regrade is not None and report["state"] == "complete":  # as the lane leaves it after `rescore`
             (target / "rescore.json").write_text(json.dumps({"harness_regrade_identical": regrade, "authors_scorer_identical": True if component == "ifbench" else None}))
 
+    def save(self, folder, setup, notes=None):
+        """A run folder as `run` leaves it: the saved run, and the report written from it."""
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "index-run.json").write_text(json.dumps({"version": index.VERSION, "setup": setup, "notes": notes or {}}), encoding="utf-8")
+        return index.write_report(folder, setup, notes or {})
+
     def setup(self, tier="quick", components=("ifbench", "mmlu_pro", "bbeh_mini")):
         return {"tier": tier, "panels": {name: index.TIERS[tier][name] for name in components if name in index.TIERS[tier]}, "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
                 "reply_limits": {}, "model": {"label": "m", "sha256": "2" * 64}, "machine": {"gpus": [{"name": "RTX 4090"}], "system": "Linux"}}
@@ -600,7 +606,7 @@ class ReportTests(unittest.TestCase):
                 self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", passed[0], [500] * 30, 16384))
                 self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", passed[1], [300] * 28, 8192))
                 self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", passed[2], [900] * 46, 16384))
-                index.write_report(folder, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384}, "model": {"label": folder.name, "sha256": "2" * 64}}, {})
+                self.save(folder, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384}, "model": {"label": folder.name, "sha256": "2" * 64}})
             three = ["ifbench", "mmlu_pro", "bbeh_mini"]
             found = index.difference(strong, weak, three)
             # Instructions: 80 - 40. Reasoning: the mean of (24 - 12) / 28 and (30 - 12) / 46. The index is the mean of the two.
@@ -629,18 +635,18 @@ class ReportTests(unittest.TestCase):
             self.assertIn("->  strong is higher", text)
             # A label that holds the word "first" or "second" stays whole in the verdict.
             for folder, label in ((strong, "second-try"), (weak, "base")):
-                record = json.loads((folder / "index-report.json").read_text())
+                record = json.loads((folder / "index-run.json").read_text())
                 record["setup"]["model"]["label"] = label
-                (folder / "index-report.json").write_text(json.dumps(record))
+                (folder / "index-run.json").write_text(json.dumps(record))
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(index.main(["compare", str(strong), str(weak), "--html", str(Path(temporary) / "names.html")]), 0)
             self.assertIn("->  second-try is higher", out.getvalue())
             self.assertNotIn("base-try", out.getvalue() + (Path(temporary) / "names.html").read_text())
             for folder, label in ((strong, "strong"), (weak, "weak")):
-                record = json.loads((folder / "index-report.json").read_text())
+                record = json.loads((folder / "index-run.json").read_text())
                 record["setup"]["model"]["label"] = label
-                (folder / "index-report.json").write_text(json.dumps(record))
+                (folder / "index-run.json").write_text(json.dumps(record))
             page = Path(temporary) / "both.html"
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(index.main(["compare", str(weak), str(strong), "--html", str(page)]), 0)
@@ -652,14 +658,14 @@ class ReportTests(unittest.TestCase):
                 self.assertNotIn(forbidden, markup)
             # Another reply limit is another measurement.
             self.write(other, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 12, [500] * 30, 8192))
-            index.write_report(other, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 8192}}, {})
+            self.save(other, {**self.setup(components=("ifbench",)), "protocol": "reference_v1", "reply_limits": {"ifbench": 8192}})
             self.assertEqual(index.main(["compare", str(strong), str(other)]), 2)
             # A run that lacks a component is still compared on the ones both have, and the missing one is shown as such.
             fewer = Path(temporary) / "fewer"
             self.write(fewer, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 20, [500] * 30, 16384))
             self.write(fewer, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 20, [300] * 28, 8192))
-            index.write_report(fewer, {**self.setup(components=("ifbench", "mmlu_pro")), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384},
-                                       "model": {"label": "fewer", "sha256": "2" * 64}}, {})
+            self.save(fewer, {**self.setup(components=("ifbench", "mmlu_pro")), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384},
+                              "model": {"label": "fewer", "sha256": "2" * 64}})
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(index.main(["compare", str(strong), str(fewer), "--html", str(Path(temporary) / "fewer.html")]), 0)
@@ -673,6 +679,46 @@ class ReportTests(unittest.TestCase):
             self.assertIn("no score", out.getvalue())
             self.assertIn("Not run", (Path(temporary) / "fewer.html").read_text())
             self.assertIn("over the components every run counts", (Path(temporary) / "fewer.html").read_text())
+
+    def compared(self, *words):
+        from contextlib import redirect_stderr
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = index.main(["compare", *map(str, words)])
+        return code, out.getvalue()
+
+    def test_a_comparison_reads_the_runs_again_and_not_the_reports_an_older_version_left(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            panel, folders = index.TIERS["quick"]["bfcl_single"], []
+            # Two folders reported while BFCL single-turn was still counted: equal on IFBench, 36 against 20 of 40 with tools.
+            with mock.patch.dict(index.COMPONENTS["bfcl_single"], {"diagnostic": False}):
+                for name, tools in (("then-a", 36), ("then-b", 20)):
+                    folder = Path(temporary) / name
+                    self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+                    self.write(folder, "bfcl_single", lane_report(panel, "correct", tools, [700] * 40, 8192))
+                    then = self.save(folder, {**self.setup(components=("ifbench", "bfcl_single")), "protocol": "reference_v1", "model": {"label": name, "sha256": "2" * 64}})
+                    self.assertEqual(then["index"]["components_counted"], ["ifbench", "bfcl_single"])
+                    folders.append(folder)
+            before = {path: path.read_bytes() for folder in folders for path in folder.rglob("*") if path.is_file()}
+            code, said = self.compared(*folders)
+            # Today's index counts IFBench alone, on which the two are equal. The old reports would have made the first one higher.
+            self.assertEqual(code, 0)
+            self.assertIn("then-a  vs  then-b:  index +0.0", said)
+            self.assertIn("->  no clear difference", said)
+            self.assertNotIn("is higher", said)
+            self.assertIn("†", said)  # BFCL single-turn is shown and marked as not counted
+            self.assertEqual({path: path.read_bytes() for folder in folders for path in folder.rglob("*") if path.is_file()}, before)  # nothing was written
+            # A folder that this version cannot read is refused in a sentence, and one without a saved run is named.
+            record = json.loads((folders[0] / "index-run.json").read_text())
+            del record["setup"]["panels"]
+            (folders[0] / "index-run.json").write_text(json.dumps(record))
+            code, said = self.compared(*folders)
+            self.assertEqual(code, 2)
+            self.assertIn("cannot be read by this version of the command: its saved run has no 'panels'", said)
+            self.assertNotIn("Traceback", said)
+            (folders[0] / "index-run.json").unlink()
+            code, said = self.compared(*folders)
+            self.assertEqual((code, "there is no index run in" in said), (2, True))
 
     def test_a_score_of_zero_still_brings_its_uncertainty_into_the_index(self):
         with tempfile.TemporaryDirectory() as temporary:
