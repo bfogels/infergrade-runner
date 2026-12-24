@@ -134,7 +134,7 @@ card). The worker calls `scripts/capability_index.py run` for it and sends back 
 
 ```json
 {"job_version": 1, "type": "capability-index", "setup": "small-q4",
- "index": "capability-index-v1.0-candidate.4", "tier": "quick", "protocol": "reference_v1",
+ "index": "capability-index-v1.0-candidate.5", "tier": "quick", "protocol": "reference_v1",
  "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
              "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"},
  "limits": {"component_wall_seconds": 43200}}
@@ -172,13 +172,18 @@ questions at once is the run's own choice.
 
 **What runs.** The benchmarks of the job's tier in the index's own order, with the index's own reply limits, and
 `component_wall_seconds` as the most time for one benchmark (the run's `--hours`). Nothing that runs only on
-request: no Terminal-Bench, no BFCL multi-turn. As in a run started by hand, SciCode is left out where Docker is
-not running, and tau2 retail where memory is too little for the second model. The report then names what was not
-measured, and its index is an estimate. SciCode runs code that the model wrote, in a closed container on this
-machine. Allowing the index for a setup allows that too.
+request: no Terminal-Bench, no AutomationBench, no BFCL. As in a run started by hand, LiveCodeBench is left out where the machine has
+no sandbox for the model's programs, tau2 retail where memory is too little for the second model, and in the full
+tier SciCode where Docker is not running. The report then names what was not measured, and its index is an
+estimate, as every index of the quick tier is, because that tier does not ask MRCR.
+
+**The index runs programs that the model wrote, on this machine.** LiveCodeBench, in every tier, tests them in a
+sandbox and nowhere else: macOS's own, Linux's own where the kernel allows it, or a container that the run builds
+where Docker is running ([what each sandbox does](livecodebench.md#in-a-sandbox)). SciCode, in the full tier,
+tests them in a closed container. Allowing the index for a setup allows both.
 
 **Which index.** The run asks the index that this copy of Runner defines as its current one, today
-`capability-index-v1.0-candidate.4`. A job that names another index is accepted as a job if Runner still has
+`capability-index-v1.0-candidate.5`. A job that names another index is accepted as a job if Runner still has
 that index's definition file, and then fails with the reason that the run asks no other index. A job for an
 index or a tier without a definition here is refused like any job outside the vocabulary.
 
@@ -188,8 +193,10 @@ to the Hub, and a job that reaches them anyway fails with "this copy of Runner d
 index run".
 
 **It fetches and installs.** On first use the run installs the benchmark tools (about 1.2 GB, into the harness
-cache, with a Python 3.11 to 3.13 found on the PATH) and fetches MRCR's conversations, SciCode's test data and
-container, the pinned server (0.8 GB) and the model that plays the customer in tau2 retail (2.6 GB). The server
+cache, with a Python 3.11 to 3.13 found on the PATH) and fetches the questions of GPQA Diamond and LiveCodeBench
+(124 MB), from the standard tier on MRCR's conversations, in the full tier SciCode's test data and container, the
+pinned server (0.8 GB) and the model that plays the customer in tau2 retail (2.6 GB). Where the machine's own
+sandbox cannot be used and Docker is running, it also builds LiveCodeBench's container (about 1.5 GB). The server
 and the customer model go to `capability_index_files` in the worker's state folder, once for all jobs. Each job's
 run is in `<job id>/index` in the state folder, with its questions, replies and logs, the text report and the
 page. They stay there.

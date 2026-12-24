@@ -421,7 +421,7 @@ class RunTests(unittest.TestCase):
             (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": report["identity"], "attempts": [{"asked": True}]}))
             return report
 
-        def lane_rescore(folder, cache):
+        def lane_rescore(folder, cache, model_code_on_this_machine=False):
             seal(folder)
             return {"harness_regrade_identical": True, "authors_scorer_identical": None}
 

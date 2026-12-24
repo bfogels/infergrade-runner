@@ -51,6 +51,7 @@ MOST_BYTES = 64 << 20  # the largest single file the bundle takes
 DRIVER_LEAST, DRIVER_GOOD = 525, 570  # NVIDIA driver branches, as for server packet A
 GB = 1e9
 TOOLS_GB, SCICODE_GB, MRCR_GB, RESULTS_GB = 1.2, 1.0, 0.2, 1.0  # rough sizes, from the index run's guide; RESULTS is one step's replies and logs
+PROGRAMS_GB = 0.1  # the one file that LiveCodeBench's panels are drawn from
 # What a step's folder may give to the bundle, by name. Model files, servers and tool folders have other names.
 REPORTS = {"index-report.json", "index-report.txt", "index-report.html", "index-run.json", "report.json", "rescore.json",
            "compare.json", "compare.html", "compare.txt", "effects-report.json", "effects-report.txt", "effects-report.html", "effects-run.json",
@@ -319,6 +320,10 @@ def unknown_names(queue: Mapping[str, Any]) -> List[str]:
                 problems.append("%s: there is no tier %s. Tiers: %s" % (where, args["tier"], ", ".join(sorted(index.TIERS))))
             problems += ["%s: there is no component %s. Components: %s" % (where, name, ", ".join(index.COMPONENTS))
                          for name in [*args.get("components", []), *args.get("reply_limits", {})] if name not in index.COMPONENTS]
+            # A tier asks its own set, and the script refuses a name from outside it unless that component's own option brings it.
+            asks_for = index.TIERS.get(args.get("tier", "quick"))
+            problems += ["%s: the %s tier does not ask %s. It asks: %s" % (where, args.get("tier", "quick"), name, ", ".join(asks_for))
+                         for name in args.get("components", []) if asks_for is not None and name in index.COMPONENTS and name not in asks_for and name not in index.DEFINITION["on_request"]]
         for file in files_of(step):  # the listed models are kept in the same folder under their own names
             listed = next((name for name, model in index.MODELS.items() if isinstance(file, dict) and model["file"] == file_name(file) and model["sha256"] != file["sha256"]), None)
             if listed:
@@ -894,7 +899,7 @@ def write_back(queue: Mapping[str, Any], where: Where, state: Mapping[str, Any],
 def asks(step: Mapping[str, Any], index: Any) -> Dict[str, Any]:
     """What a step needs from the machine: its benchmark tools, Docker, the cards it names, and whether it has conversations with a customer."""
     args, kind = step["args"], step["kind"]
-    found: Dict[str, Any] = {"harnesses": set(), "docker": None, "cards": [], "customer": False}
+    found: Dict[str, Any] = {"harnesses": set(), "docker": None, "docker_for_shown_only": False, "programs": None, "cards": [], "customer": False, "without_customer": None}
     if kind in RUNS:
         tier = index.TIERS.get(args.get("tier", "quick"), {})
         asked = list(args.get("components") or tier) + (["terminal_bench"] if args.get("terminal_bench") else []) + (["bfcl"] if args.get("tool_use_diagnostic") else [])
@@ -903,7 +908,13 @@ def asks(step: Mapping[str, Any], index: Any) -> Dict[str, Any]:
         needy = [index.COMPONENTS[name]["name"] for name in components if index.COMPONENTS[name].get("needs_docker")]
         # A component that was asked for by name is refused without Docker. One that only the tier brings is left out.
         found["docker"] = None if not needy else ("refused" if args.get("components") or args.get("terminal_bench") else "left out", needy)
+        # What needs Docker may be only shown beside the index. Then the index loses nothing without it.
+        found["docker_for_shown_only"] = bool(needy) and all(index.COMPONENTS[name].get("diagnostic") for name in components if index.COMPONENTS[name].get("needs_docker"))
         found["customer"] = any(index.COMPONENTS[name].get("needs_customer") for name in components)
+        found["without_customer"] = index.left_out_words([name for name in components if index.COMPONENTS[name].get("needs_customer")], components) if found["customer"] else None
+        # A benchmark that is graded by running the model's programs needs a sandbox: refused without one when named, and otherwise left out.
+        programs = [name for name in components if index.COMPONENTS[name].get("model_code")]
+        found["programs"] = ("refused" if args.get("components") else "left out", index.left_out_words(programs, components)) if programs else None
     elif kind == "setup-effects":
         found["harnesses"] = {"evalscope", "inspect"}
     elif kind == "speed-grid":
@@ -938,7 +949,7 @@ def needed(queue: Mapping[str, Any], where: Where, kind: str, cards_here: Sequen
     index = tools()
     files: Dict[str, int] = {}
     tool_homes: Dict[str, Path] = {}
-    scicode = mrcr = False
+    scicode = mrcr = programs = False
     for step in queue["steps"]:
         args, wants = step["args"], asks(step, index)
         for name in args.get("models", []) + ([args["model"]] if isinstance(args.get("model"), str) else []) + ([index.CUSTOMER.get("model")] if wants["customer"] else []):
@@ -953,6 +964,7 @@ def needed(queue: Mapping[str, Any], where: Where, kind: str, cards_here: Sequen
             tier = index.TIERS.get(args.get("tier", "quick"), {})
             mrcr = mrcr or "mrcr" in (args.get("components") or tier)
             scicode = scicode or (docker and "scicode" in (args.get("components") or tier))
+            programs = programs or bool(wants["programs"])
     lines, here, tools_bytes = [], 0.0, 0.0
     for name, size in files.items():
         present = (where.files / name).is_file() and (where.files / name).stat().st_size == size
@@ -967,11 +979,11 @@ def needed(queue: Mapping[str, Any], where: Where, kind: str, cards_here: Sequen
         lines.append(("the pinned llama-server", 0, "no pinned server is listed for this machine"))
     # A tool folder that is there is taken to be complete. One that is not is installed on first use, with the data of its benchmarks.
     new_homes = [folder for folder in tool_homes.values() if not folder.is_dir()]
-    each = TOOLS_GB + (MRCR_GB if mrcr else 0) + (SCICODE_GB if scicode else 0)
+    each = TOOLS_GB + (MRCR_GB if mrcr else 0) + (SCICODE_GB if scicode else 0) + (PROGRAMS_GB if programs else 0)
     if tool_homes:
         tools_bytes = len(new_homes) * each * GB
         lines.append(("benchmark tools", tools_bytes, "already here" if not new_homes else "to install: %d tool folder%s of about %.1f GB%s%s" % (
-            len(new_homes), "" if len(new_homes) == 1 else "s", each, " with MRCR's conversations and SciCode's test data" if each > TOOLS_GB + MRCR_GB else "",
+            len(new_homes), "" if len(new_homes) == 1 else "s", each, " with MRCR's conversations and SciCode's test data" if mrcr and scicode else " with SciCode's test data" if scicode else "",
             ". Runs that share the machine each keep their own" if len(new_homes) > 1 else "")))
     here += RESULTS_GB * GB * len(queue["steps"])
     return {"lines": lines, "session_bytes": here, "tools_bytes": tools_bytes, "tools_folder": index.lane.default_cache()}
@@ -989,7 +1001,7 @@ def look(queue: Mapping[str, Any], where: Where, state: Mapping[str, Any], pytho
     index = tools()
     packet, lane = index.packet, index.lane
     facts: Dict[str, Any] = {"kind": None, "kind_problem": None, "gpus": [], "os": None, "docker": False, "competing": None, "tmux": bool(os.environ.get("TMUX") or os.environ.get("STY")),
-                             "python": [], "customer": [], "left_running": [], "unknown": unknown_names(queue)}
+                             "python": [], "customer": [], "sandbox": [], "left_running": [], "unknown": unknown_names(queue)}
     try:
         facts["kind"] = index.accelerator()
     except index.IndexError_ as error:
@@ -1011,6 +1023,11 @@ def look(queue: Mapping[str, Any], where: Where, state: Mapping[str, Any], pytho
                 problem = index.harness_python_problem(wants["harnesses"], python, folder)
                 if problem and tool_free(problem) not in map(tool_free, facts["python"]):  # one line for one cause, whichever tool names it
                     facts["python"].append(problem)
+        if wants["programs"]:  # the model's programs are tested in a sandbox or not at all
+            with contextlib.suppress(Exception):
+                problem = next((found for found in (index.sandbox_problem(folder) for folder in tool_folders(step, index, cards_here)) if found), None)
+                if problem:
+                    facts["sandbox"].append((wants["programs"][0], "%s in step %s: no sandbox for the programs that the model writes. %s" % (wants["programs"][1], step["id"], problem)))
         if wants["customer"] and step["kind"] == "index" and isinstance(step["args"]["model"], str):
             with contextlib.suppress(Exception):
                 problem = index.customer_problem(kind, index.MODELS[step["args"]["model"]], bool(step["args"].get("share_machine")))
@@ -1083,8 +1100,10 @@ def checks(queue: Mapping[str, Any], where: Where, facts: Mapping[str, Any]) -> 
                 " and ".join(sorted({name for _, names in refused for name in names})) + (" is" if len({name for _, names in refused for name in names}) == 1 else " are"),
                 ", ".join("step %s" % ident for ident, _ in refused)), fix))
         if left_out:
-            found.append(("note", "Docker is not running. %s is left out of %s, coding is not measured there, and the index is an estimate without it." % (
-                ", ".join(sorted({name for _, names in left_out for name in names})), ", ".join("step %s" % ident for ident, _ in left_out)), fix))
+            shown_only = all(facts["wants"][ident].get("docker_for_shown_only") for ident, _ in left_out)
+            found.append(("note", "Docker is not running. %s is left out of %s%s" % (
+                ", ".join(sorted({name for _, names in left_out for name in names})), ", ".join("step %s" % ident for ident, _ in left_out),
+                ". It is only shown beside the index, which does not need it." if shown_only else ", coding is not measured there, and the index is an estimate without it."), fix))
     wanted = facts["needed"]
     (free, device), (free_tools, device_tools) = facts["free"], facts["free_tools"]
     together = device == device_tools
@@ -1109,8 +1128,12 @@ def checks(queue: Mapping[str, Any], where: Where, facts: Mapping[str, Any]) -> 
     for ident, pid in facts["left_running"]:
         found.append(("stop", "Step %s of an earlier call is still running as process %d: the session around it ended and it did not." % (ident, pid),
                       "Wait for it to end, or stop it in order with `kill -INT %d`. Then type the command again." % pid))
-    for problem in facts["customer"]:
-        found.append(("note", "tau2 retail is left out and tool use is not measured in step %s." % problem, "More memory, or fewer programs running. Nothing to do if that is fine."))
+    for level, problem in facts.get("sandbox") or []:  # asked for by name, the script refuses it; brought by the tier, it is left out
+        found.append(("stop" if level == "refused" else "note", problem + ".", "As it says: start Docker, or let the machine's owner allow its own sandbox. Then type the command again."
+                      if level == "refused" else "As it says. Nothing to do if an index without that benchmark is fine."))
+    for problem in facts["customer"]:  # "step: why", for a benchmark in which a second model plays the customer
+        words = (facts["wants"].get(problem.split(":")[0]) or {}).get("without_customer") or "A benchmark with a customer model is left out"
+        found.append(("note", "%s in step %s." % (words, problem), "More memory, or fewer programs running. Nothing to do if that is fine."))
     if not facts["tmux"]:
         found.append(("note", "This is not inside tmux. If this terminal closes or the connection drops, the running step is stopped. Nothing is lost, "
                               "but nothing runs until the command is typed again.", "Start tmux first: `tmux new -s infergrade`. Come back later with `tmux attach -t infergrade`."))

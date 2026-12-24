@@ -25,17 +25,17 @@ from test_experimental_jobs import EXAMPLES, FakeHub
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[3] / "scripts")]
 import capability_index as index  # noqa: E402 - the real run, for the last classes
-from test_capability_index import lane_report  # noqa: E402 - a report as the lane writes it
+from test_capability_index import report_of  # noqa: E402 - a report as the lane writes it, for any component of the index
 
 REAL_SCRIPT = index_job.script
 JOB = next(job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE)
-CURRENT = "capability-index-v1.0-candidate.4"
+CURRENT = index.definition.CURRENT  # the index this Runner runs: whatever its current definition is
 CARD = SimpleNamespace
 
 
 def made_up_report(rows, **headline):
     """A report in the shape the index run writes, as far as this side reads it. The numbers mean nothing."""
-    return {"version": "infergrade.capability_index_run.candidate_2", "experimental": True, "publishable": False, "written": "2026-01-01T00:00:00Z",
+    return {"version": "infergrade.capability_index_run.candidate_3", "experimental": True, "publishable": False, "written": "2026-01-01T00:00:00Z",
             "setup": {"tier": "quick"}, "index": {"index": JOB["index"], "value": 50.0, "interval": [40.0, 60.0], "estimated": False, "not_measured": [], **headline},
             "components": rows}
 
@@ -131,6 +131,15 @@ class StandInRun(Worker):
         for word in ("--components", "--reply-limit", "--tool-use-diagnostic", "--terminal-bench", "--terminal-bench-turns", "--server-binary", "--share-machine", "--seed", "--slots"):
             self.assertNotIn(word, self.calls[0])
         self.assertIn("capability index: some-model-q4, tier quick -> %s" % (self.folder / "index"), self.said)  # what the run prints is this worker's output
+
+    def test_a_job_for_the_current_index_is_a_job_like_any_other(self):
+        job = dict(JOB, index=CURRENT)
+        jobs.validate_job(job)
+        self.run.INDEX = CURRENT
+        for tier in index_job.known_tiers(CURRENT):
+            with self.subTest(tier), tempfile.TemporaryDirectory() as folder:
+                self.work, hub = Path(folder).resolve(), FakeHub(dict(job, tier=tier))
+                self.assertEqual((self.once(hub)["status"], hub.status, self.calls[-1][3:5]), ("completed", "completed", ["--tier", tier]))
 
     def test_the_time_limit_becomes_hours_that_the_run_cuts_to_the_same_seconds(self):
         self.assertEqual(index_job.hours_of(43200), 12.0)
@@ -360,7 +369,8 @@ class VocabularyTests(unittest.TestCase):
         self.assertEqual(index_job.sampler_problem(["temperature"]), "sampler must have exactly settings and source")
 
     def test_the_index_and_its_tier_must_be_ones_this_runner_has_a_definition_of(self):
-        for name in ("capability-index-v1.0-candidate.3", CURRENT):  # the two that the Hub knows today
+        self.assertEqual(CURRENT, "capability-index-v1.0-candidate.5")
+        for name in ("capability-index-v1.0-candidate.3", "capability-index-v1.0-candidate.4", CURRENT):  # every definition this Runner still has
             self.assertEqual(index_job.known_tiers(name), ("quick", "standard", "full"))
             for tier in index_job.known_tiers(name):
                 jobs.validate_job(dict(JOB, index=name, tier=tier))
@@ -441,20 +451,14 @@ def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished
     """`lane.run` for the real index run: every panel of a tier answered by a made-up model, half of it right."""
     def run(request, folder, cache, resume=False, say=None, beside_others=False):
         component = next(name for name, spec in index.COMPONENTS.items() if any(panels.get(name) == request["panel"] for panels in index.TIERS.values()))
-        spec, count = index.COMPONENTS[component], len(lane.load_panel(request["panel"])["item_ids"])
         asked.append((component, resume, request))
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True}]}))
         during(component)
         ending = ends(component)
-        report = lane_report(request["panel"], spec["metric"], count // 2, [500] * (count if ending == "finished" else count // 3), request["limits"]["output_tokens_per_item"],
-                             state="complete" if ending == "finished" else "incomplete")
-        report["attempts"] = [{"outcome": ending, "wall_seconds": 60.0}]
-        if spec.get("continuous") and ending == "finished":  # MRCR: a match from 0 to 1 for each reply, and their mean
-            values = [1.0, 0.5, 0.0, 0.5] * (count // 4)
-            for item, value in zip(report["items"], values):
-                item["scores"] = {spec["metric"]: value}
-            report["summary"]["scores"] = {spec["metric"]: {"mean": sum(values) / count}}
+        # Where a benchmark's programs ran is what the request said, as the lane records it: the index counts no run that names no sandbox.
+        report = report_of(component, request["panel"], 0.5, limit=request["limits"]["output_tokens_per_item"], state="complete" if ending == "finished" else "incomplete",
+                           outcome=ending, where=request.get("model_code"))
         (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
         (folder / "report.json").write_text(json.dumps(report))
         return report
@@ -468,8 +472,9 @@ class RealRun(Worker):
     def setUp(self):
         super().setUp()
         self.asked, self.during, self.ends, self.fetched = [], lambda component: None, lambda component: "finished", []
+        self.no_sandbox = None  # why this stand-in machine cannot test a model's programs, in the lane's words, or None if it can
 
-        def rescore(folder, cache):
+        def rescore(folder, cache, model_code_on_this_machine=False):
             (folder / "rescore.json").write_text(json.dumps({"harness_regrade_identical": True, "authors_scorer_identical": None}))
             return {"harness_regrade_identical": True, "authors_scorer_identical": None}
 
@@ -479,6 +484,7 @@ class RealRun(Worker):
 
         for target, name, value in (
                 (index, "accelerator", lambda: "metal"), (index, "docker_ready", lambda: False), (index, "commit", lambda: "abc"), (index, "memory_gb", lambda: 4.0),
+                (index, "sandbox_problem", lambda cache: self.no_sandbox),
                 (index, "prepare", lambda panels, say, cache=None, python=None: {}), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
                 (index, "server_files", server_files), (index, "fetch", mock.Mock(side_effect=AssertionError("a test fetches nothing"))),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
@@ -515,26 +521,45 @@ class RealRun(Worker):
         self.assertEqual((report["index"]["index"], setup["tier"], setup["protocol"], setup["model"]["sampler"], 3600 * setup["hours"]),
                          (self.job["index"], "quick", "reference_v1", self.job["sampler"], self.job["limits"]["component_wall_seconds"]))
         self.assertEqual((setup["model"]["label"], setup["model"]["sha256"]), ("some-model-q4", self.setups["small-q4"]["model"]["sha256"]))
-        # This stand-in machine has no Docker and too little memory for a second model, so two benchmarks are left out, each with its reason.
-        self.assertEqual(sorted(setup["left_out"]), ["scicode", "tau2_retail"])
+        # This stand-in machine has too little memory for a second model, so what needs a customer is left out, with its reason.
+        self.assertEqual(sorted(setup["left_out"]), sorted(name for name in tier if index.COMPONENTS[name].get("needs_customer")))
+        # A benchmark that is graded by running the model's programs is asked with a sandbox, and no other benchmark says where programs run.
+        self.assertEqual({component: request.get("model_code") for component, _, request in self.asked},
+                         {component: "runs_in_a_sandbox" if index.COMPONENTS[component].get("model_code") else None for component, _, _ in self.asked})
         self.assertEqual(setup["panels"], {name: panel for name, panel in tier.items() if name not in setup["left_out"]})
         self.assertEqual(setup["reply_limits"], {name: index.COMPONENTS[name]["reply"] for name in setup["panels"]})
         self.assertFalse(set(setup["panels"]) & {*index.DEFINITION["on_request"]})  # no Terminal-Bench, no BFCL multi-turn
         self.assertEqual([component for component, _, _ in self.asked], [name for name in index.RUN_ORDER if name in setup["panels"]])
         self.assertEqual({request["limits"]["wall_seconds"] for _, _, request in self.asked}, {43200})
         self.assertEqual((self.fetched, setup["runtime"], setup["seed"]), ([None], "the pinned server", 1))  # the server that the index pins, not the setup's
-        # An index without two of its categories is an estimate and says so. The queue admits that word for this job alone.
-        self.assertEqual((report["index"]["estimated"], bool(report["index"]["not_measured"]), report["index"]["value"] is None), (True, True, False))
+        # An index that lacks what this machine could not ask is an estimate and says so. The queue admits that word for this job alone.
+        self.assertEqual((report["index"]["estimated"], bool(report["index"]["not_measured"]), report["index"]["value"] is None), (bool(setup["left_out"]) or bool(report["index"]["tier_leaves_out"]), True, False))
         for name in ("index-report.txt", "index-report.html", "index-run.json"):
             self.assertTrue((self.folder / "index" / name).is_file(), name)
         self.assertTrue((self.work / "state" / index_job.FILES).is_dir())
 
     def test_a_benchmark_that_ran_out_of_time_leaves_a_report_that_is_delivered(self):
-        hub, self.ends = FakeHub(self.job), lambda component: "wall_time" if component == "mmlu_pro" else "finished"
+        late = next(name for name in index.RUN_ORDER if name in index.TIERS["quick"] and not index.COMPONENTS[name].get("diagnostic"))  # the first counted benchmark that is asked
+        hub, self.ends = FakeHub(self.job), lambda component: "wall_time" if component == late else "finished"
         bodies = self.sent(hub)
         self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
-        row = next(one for one in bodies[0]["components"] if one["component"] == "mmlu_pro")
-        self.assertEqual((row["state"], row["score"], bodies[0]["index"]["complete"], bodies[0]["index"]["components_missing"]), ("incomplete", None, False, ["mmlu_pro"]))
+        row = next(one for one in bodies[0]["components"] if one["component"] == late)
+        self.assertEqual((row["state"], row["score"], bodies[0]["index"]["complete"], bodies[0]["index"]["components_missing"]), ("incomplete", None, False, [late]))
+
+    def test_a_machine_without_a_sandbox_delivers_a_report_that_says_why_a_benchmark_of_programs_is_not_in_it(self):
+        programs = [name for name in index.TIERS["quick"] if index.COMPONENTS[name].get("model_code")]
+        if not programs:
+            self.skipTest("the quick tier of %s tests no programs" % CURRENT)
+        self.no_sandbox = "LiveCodeBench's sandbox is a container here, and it is not prepared; run `infergrade public-benchmark prepare --harness evalscope --livecodebench`. That needs Docker"
+        hub = FakeHub(self.job)
+        bodies = self.sent(hub)
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        report = bodies[0]
+        self.assertFalse(set(programs) & {component for component, _, _ in self.asked})  # the model's programs ran nowhere
+        self.assertTrue(all("model_code" not in request for _, _, request in self.asked))
+        self.assertEqual({name: report["setup"]["left_out"][name] for name in programs}, dict.fromkeys(programs, "no sandbox for the model's programs: " + self.no_sandbox))
+        self.assertTrue(report["index"]["estimated"])
+        self.assertTrue(any("(no sandbox for the model's programs: %s)" % self.no_sandbox in line for line in report["index"]["not_measured"]), report["index"]["not_measured"])
 
     def test_a_stop_reaches_the_run_between_two_questions_and_the_same_job_continues(self):
         hub, waited = FakeHub(self.job), threading.Event()

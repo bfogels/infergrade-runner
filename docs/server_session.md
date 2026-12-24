@@ -19,8 +19,8 @@ No checkout there yet? The [index run's guide](capability_index_run.md#on-the-tw
 
 **What you will see**
 
-1. `Checks`: the Python for the benchmark tools, the cards and the driver, Docker, free disk, tmux, and whether
-   another model server is running. Each line is `ok`, `note` or `STOP`, with the fix under it. All of them
+1. `Checks`: the Python for the benchmark tools, the cards and the driver, Docker, a sandbox for the programs
+   that LiveCodeBench tests, free disk, tmux, and whether another model server is running. Each line is `ok`, `note` or `STOP`, with the fix under it. All of them
    come at once. With a `STOP` nothing starts and nothing is changed: fix it and type the command again.
 2. Each step, as `[2/4] standard-pair · index-batch`, and under it what the step's own script prints.
 3. After every step, and at the end, the **text to paste back**: everything between the two lines of
@@ -105,7 +105,7 @@ A step has an `id`, a `kind`, `args`, and if wanted `needs` (ids of steps that m
 | `fetch` | A download into `files/`, checked against its sha256 and size | `url`, `sha256`, `bytes`, `name` |
 
 - **Arguments are the scripts' own options**, with `_` for `-`. Lists are JSON lists
-  (`"components": ["ifbench", "mmlu_pro"]`), switches are `true`, and `reply_limits` is
+  (`"components": ["ifbench", "gpqa_diamond"]`), switches are `true`, and `reply_limits` is
   `{"ifbench": 32768}`.
 - **A model** is a listed model's name. For another file, `index` takes
   `{"file": ..., "sampler": {"temperature": 0.6, "top_p": 0.95}, "sampler_source": "https://huggingface.co/ORG/MODEL/blob/<commit>/README.md", "label": ...}`

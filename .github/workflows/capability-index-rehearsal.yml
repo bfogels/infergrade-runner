@@ -5,7 +5,9 @@ name: Capability Index Rehearsal
 # command works on Linux from start to report. It proves nothing about GPUs, speed or scores.
 # MRCR is left out: its conversations of 16K to 32K tokens take hours to read on a CPU.
 # tau2 retail is left out too: each reply of a conversation reads the conversation again, and a second model plays the
-# customer on the same processors. Every `run` here names its components, so that a tier's new component never comes in unasked.
+# customer on the same processors. LiveCodeBench is left out as well: on this image its programs would be tested in a
+# container that the run builds first (1.5 GB), which nothing here has tried on x86-64 yet.
+# Every `run` here names its components, so that a tier's new component never comes in unasked.
 on:
   workflow_dispatch:
   push:
@@ -40,11 +42,11 @@ jobs:
           python-version: "3.12"
       - name: Plan
         run: python3 scripts/capability_index.py plan --model lfm3-1.7b --tier standard
-      - name: Stop the run in the middle of the first component
+      - name: Stop the run in the middle of IFBench, its second component
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
-            --components ifbench,mmlu_pro,bbeh_mini \
-            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index" > "$RUNNER_TEMP/first.log" 2>&1 &
+            --components gpqa_diamond,ifbench \
+            --reply-limit gpqa_diamond=64 --reply-limit ifbench=64 --output "$RUNNER_TEMP/index" > "$RUNNER_TEMP/first.log" 2>&1 &
           run=$!
           # Stop it once a few IFBench questions are answered, however fast this machine is.
           for _ in $(seq 1800); do
@@ -62,9 +64,9 @@ jobs:
       - name: The same command finishes it
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
-            --components ifbench,mmlu_pro,bbeh_mini \
-            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index"
-          jq -e '.index.complete == true and (.components | length) == 3 and all(.components[]; .state == "complete" and .regrade == "matches")' \
+            --components gpqa_diamond,ifbench \
+            --reply-limit gpqa_diamond=64 --reply-limit ifbench=64 --output "$RUNNER_TEMP/index"
+          jq -e '.index.complete == true and (.components | length) == 2 and all(.components[]; .state == "complete" and .regrade == "matches")' \
             "$RUNNER_TEMP/index/index-report.json"
           # IFBench was continued, not asked again from the start: its report holds both attempts.
           test "$(jq '.attempts | length' "$RUNNER_TEMP/index/runs/ifbench/report.json")" = 2
@@ -97,7 +99,7 @@ jobs:
       # its own, because reading 40 requests with their tools takes a processor about half an hour.
       - name: BFCL single-turn's forty requests with short replies
         run: |
-          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --components bfcl_single \
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --bfcl-single-turn --components bfcl_single \
             --reply-limit bfcl_single=384 --output "$RUNNER_TEMP/index"
           jq -e '(.components | length) == 1 and .components[0].state == "complete" and .components[0].diagnostic == true
                  and .components[0].regrade == "matches" and .components[0].questions == 40 and .components[0].floor == 0.2' \
@@ -125,13 +127,13 @@ jobs:
         with:
           python-version: "3.12"
       # The coding component needs Docker: it builds the pinned test container and runs the model's code in it.
-      # With replies of 64 tokens no step can pass, so this proves the path and not a score.
-      - name: SciCode's six problems with very short replies
+      # With replies of 64 tokens no step can pass, so this proves the path and not a score. Only the full tier asks SciCode.
+      - name: SciCode's twenty problems with very short replies
         run: |
-          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --components scicode \
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier full --components scicode \
             --reply-limit scicode=64 --output "$RUNNER_TEMP/index"
-          jq -e '(.components | length) == 1 and .components[0].state == "complete"
-                 and .components[0].regrade == "matches" and .components[0].questions == 23 and .components[0].groups == 6' \
+          jq -e '(.components | length) == 1 and .components[0].state == "complete" and .components[0].diagnostic == true
+                 and .components[0].regrade == "matches" and .components[0].questions == 83 and .components[0].groups == 20' \
             "$RUNNER_TEMP/index/index-report.json"
           if docker ps -aq --filter label=infergrade.scicode | grep .; then echo "a test container was left behind"; exit 1; fi
       - name: Keep the reports

@@ -103,8 +103,11 @@ def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str
     for name in ("components", "slots", "terminal_bench", "python"):
         if getattr(args, name, None):
             words += ["--" + name.replace("_", "-"), str(getattr(args, name))]
-    if args.tool_use_diagnostic:
-        words += ["--tool-use-diagnostic"]
+    for component, one in index.DEFINITION["on_request"].items():  # what runs only with its own option, as the index's definition names it
+        if "panel" in one and getattr(args, index.flag_of(component), False):
+            words += [one["flag"]]
+        elif "panels" in one and getattr(args, index.flag_of(component), None):
+            words += [one["flag"].split()[0], str(getattr(args, index.flag_of(component)))]
     for entry in args.reply_limit or []:
         words += ["--reply-limit", entry]
     return words
@@ -119,7 +122,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--slots", type=int, help="As for `capability_index.py run`.")
     parser.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS")
     parser.add_argument("--terminal-bench", metavar="TASKS", help="As for `capability_index.py run`. Such a run never shares the machine.")
-    parser.add_argument("--tool-use-diagnostic", action="store_true")
+    for one in index.DEFINITION["on_request"].values():
+        if "panel" in one:
+            parser.add_argument(one["flag"], action="store_true", help="As for `capability_index.py run`.")
+        elif "panels" in one:
+            parser.add_argument(one["flag"].split()[0], choices=list(one["panels"]), metavar=one["flag"].split()[1], help="As for `capability_index.py run`.")
     parser.add_argument("--python", metavar="PATH", help="As for `capability_index.py run`: a Python 3.11 to 3.13 to install the benchmark tools with.")
     parser.add_argument("--one-at-a-time", action="store_true", help="Never run two models side by side, so that times are timing evidence.")
     args = parser.parse_args(argv)

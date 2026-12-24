@@ -10,8 +10,8 @@ AST checker. Runner writes no prompt, parses no reply and grades nothing.
 
 **The lane treats it as a measurement.** Unlike BFCL multi-turn it is no diagnostic there: its
 reports carry no `diagnostic` mark, and `public_harness.headline_reports` accepts them. The
-[capability index run](capability_index_run.md#tool-use) still shows it beside the index and
-does not count it, because small and large models score too close together on it. The harness authors
+[capability index run](capability_index_run.md#tool-use) asks it only on request, shows it beside the
+index and does not count it, because small and large models score too close together on it. The harness authors
 write that they went through 100 single-turn samples and found the grades normal. What we
 found without any model is [below](#what-we-know-about-the-checker-without-any-model).
 

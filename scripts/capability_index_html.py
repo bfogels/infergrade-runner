@@ -13,7 +13,9 @@ from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 import capability_index_definition as definition
 
-_, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())  # the same names and reasons as the text report
+# The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
+_, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
+ESTIMATED = "An estimated index: not everything that the index counts was measured, and the mean of what was measured stands in for the whole."
 STYLE = """
 .viz-root { color-scheme: light; --plane:#f9f9f9; --surface:#ffffff; --ink:#191919; --ink-2:#666666; --grid:#e7e7e7; --axis:#c2c2c2;
   --series:#257de0; --series-2:#f47230; --series-3:#00b894; --wash:#cce3fd; --ring:rgba(11,11,11,0.10); }
@@ -250,6 +252,9 @@ def page(summary: Mapping[str, Any]) -> str:
     if index.get("estimated"):
         out.append('<p class="note" style="color:var(--ink)">* Estimated. The mean of what was measured stands in for the whole. Not measured: %s.</p>' % escape(
             ", ".join(index.get("not_measured") or [])))
+    if index.get("cut_off_much") and index["value"] is not None:
+        out.append('<p class="note" style="color:var(--ink)"><strong>Reply limit.</strong> %s. Such a score may say how often the model stops in time and not what its '
+                   "benchmark measures, and it is part of this index.</p>" % escape("; ".join(index["cut_off_much"])))
     out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components. Compare it only with an index '
                "from the same tier and the same components.%s</p></section>" % (
                    ("" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
@@ -269,7 +274,9 @@ def page(summary: Mapping[str, Any]) -> str:
             "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else "no score"))
     out.append('<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
         '<text x="%g" y="11" text-anchor="%s">%d%%</text>' % (6 * tick, "start" if tick == 0 else "end" if tick == 100 else "middle", tick) for tick in (0, 25, 50, 75, 100)))
-    out.append('</div><p class="note">The thin line across the end of each bar is the 95% interval. A dashed tick marks the floor where it is not zero: what guessing scores, for MRCR repeating any one of the eight answers, for tau2 retail doing nothing at all, for BFCL single-turn never calling a tool.</p></section>')
+    floors = ["%s, %s" % (one["name"], one.get("floor_is") or definition.GUESSING) for one in components if one.get("floor")]
+    out.append('</div><p class="note">The thin line across the end of each bar is the 95%% interval.%s</p></section>' % escape(
+        " A dashed tick marks the floor where it is not zero, which is what scores: %s." % "; ".join(floors) if floors else ""))
     # What a reader must know first.
     noted = [(one["name"], line) for one in components for line in one.get("remarks", [])] + [
         (one["name"], _state(one)) for one in components if one["score"] is None]
@@ -296,8 +303,10 @@ def page(summary: Mapping[str, Any]) -> str:
             one.get("tokens_per_second") or "-", escape(_state(one))))
     out.append("</tbody></table></div>")
     if summary.get("projected_hours"):
-        out.append('<p class="note">At the speed and reply lengths seen here, the components of this run would need about: %s.</p>' % escape(
-            ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items())))
+        lacks = {name: names for name, names in (summary.get("projection_lacks") or {}).items() if name in summary["projected_hours"]}
+        out.append('<p class="note">At the speed and reply lengths seen here, the components of this run would need about: %s.%s</p>' % (escape(
+            ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items())), escape(
+            " Not in those figures, because this run did not ask them: %s." % "; ".join("%s %s" % (name, ", ".join(names)) for name, names in lacks.items())) if lacks else ""))
     out.append('<p class="note">Model file sha256 %s · %s · %d at once · Runner %s%s</p></section>' % (
         escape(setup["model"]["sha256"]), escape(setup["runtime"]), setup["slots"], escape(setup["commit"] or "unknown"),
         escape("".join(" · " + line for line in summary.get("other_versions") or []))))
@@ -336,8 +345,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
                 "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score"))
         out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95%% interval.%s%s</p></section>' % (
             " Two overlapping intervals decide nothing: the differences below, paired by question, do." if pairs else "",
-            " * An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole."
-            if any(one["index"].get("estimated") for one in ranked) else ""))
+            " * " + ESTIMATED if any(one["index"].get("estimated") for one in ranked) else ""))
     else:
         out.append('<section class="card"><h2>Index</h2><p class="note" style="color:var(--ink)">%s</p></section>' % escape(no_shared))
     shown = [(one["setup"]["model"]["label"], {item["component"]: item for item in one["components"]}) for one in ranked[:len(SERIES)]]
