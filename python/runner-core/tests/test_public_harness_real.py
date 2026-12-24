@@ -2,10 +2,12 @@
 
 Opt-in because it needs the prepared harnesses (1.2 GB):
   infergrade public-benchmark prepare
+  infergrade public-benchmark prepare --panel gpqa-diamond-198-v1    # for the GPQA Diamond tests, which are skipped without it
   INFERGRADE_TEST_PUBLIC_HARNESS=1 python3 -m unittest test_public_harness_real
 No model runs, so no score here says anything about a model.
 """
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,7 @@ from unittest import mock
 
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare
+from infergrade import public_harness_gpqa
 from test_public_harness import make_request
 
 SETTINGS = ("messages", "temperature", "seed", "max_tokens", "chat_template_kwargs")
@@ -172,6 +175,62 @@ class RealHarnessTests(unittest.TestCase):
         direct = self.requests(request)
         self.assertEqual((len(ours), ordered(ours)), (28, ordered(direct)))
         self.assertEqual({hashlib.sha256(body["messages"][0]["content"].encode()).hexdigest() for body in direct}, set(panel["sent_sha256"]))
+
+    def gpqa_home(self):
+        """The prepared Inspect harness, once the authors' archive of GPQA Diamond is beside it."""
+        home = lane.harness_home(lane.harness_pins(lane.load_pins(), "inspect"), self.cache)
+        try:
+            public_harness_gpqa.verified(home, lane.load_panel("gpqa-diamond-198-v1"))
+        except lane.HarnessError as error:
+            self.skipTest("needs `infergrade public-benchmark prepare --panel gpqa-diamond-198-v1` (%s)" % error)
+        return home
+
+    def test_gpqa_diamond_is_asked_once_from_the_authors_archive_and_regraded(self):
+        self.gpqa_home()
+        panel = lane.load_panel("gpqa-diamond-50-v1")
+        request, out = dict(make_request(self.work, delay=0.2, answers="letters"), panel="gpqa-diamond-50-v1"), self.work / "out"
+        (self.work / ".env").write_text("INSPECT_EVAL_SYSTEM_MESSAGE=Be brief.\nINSPECT_EVAL_EPOCHS=3\n")  # must not reach the harness
+        first = self.run_until_interrupt(request, out)
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"]), ("incomplete", "interrupted"))
+        kept = first["summary"]["graded"]
+        self.assertTrue(0 < kept < 50, kept)
+        report = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["graded"], report["summary"]["scheduled"]), ("complete", 50, 50), report["attempts"])
+        self.assertEqual(([item["item_id"] for item in report["items"]], [item["stratum"] for item in report["items"]]), (panel["item_ids"], panel["strata"]))
+        self.assertEqual({key: report["identity"]["harness"][key] for key in ("epochs", "questions_sha256")},
+                         {"epochs": 1, "questions_sha256": panel["dataset"]["member_sha256"]})
+        self.assertNotIn("diagnostic", report)
+        # Each question once, and nothing but the question: no system message, and no second, third or fourth asking.
+        sent = self.requests(request)
+        self.assertLessEqual(len(sent), 51, "at most the reply being written when it stopped is asked for again")
+        self.assertEqual({tuple(message["role"] for message in body["messages"]) for body in sent}, {("user",)})
+        self.assertEqual({hashlib.sha256(body["messages"][0]["content"].encode()).hexdigest() for body in sent}, set(panel["sent_sha256"]))
+        # The harness read the file that Runner took out of the archive, and accepted it by the digest it carries itself.
+        self.assertEqual(lane._sha256_file(out / "private/inspect_evals/gpqa/gpqa_diamond.csv"), panel["dataset"]["member_sha256"])
+        self.assertEqual(lane._load(lane.inspect_log.latest_log(out / "private/harness"))["eval"]["config"]["epochs"], 1)
+        regraded = lane.rescore(out, self.cache)
+        self.assertEqual((regraded["harness_regrade_identical"], regraded["authors_scorer_identical"]), (True, None))
+        # Right, wrong, unreadable and empty replies must all be present for that to mean anything.
+        self.assertTrue(0 < regraded["metrics"]["correct"]["run"] < 50, regraded)
+        self.assertTrue(any(item["empty_answer"] and item["scores"] == {"correct": 0.0} for item in report["items"]))
+        self.assertEqual(public_harness_compare.load(out), report)
+
+    def test_the_gpqa_panels_are_what_the_pinned_harness_loads_and_sends(self):
+        """All 198 questions go through plain Inspect once more. The answer order comes from the harness's fixed seed, so it must come out the same."""
+        home = self.gpqa_home()
+        script = Path(__file__).resolve().parents[3] / "scripts/capability_index_panels.py"
+        spec = importlib.util.spec_from_file_location("capability_index_panels", script)
+        panels = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(panels)
+        made = panels.gpqa_diamond()
+        self.assertEqual(sorted(made), ["gpqa-diamond-100-v1", "gpqa-diamond-198-v1", "gpqa-diamond-50-v1"])
+        for name, panel in made.items():
+            self.assertEqual(panel, lane._load(lane._resources() / "panels" / (name + ".json")), name)
+        # What the unchanged harness would do by itself: the same bytes, from a plain copy on another site, and four askings.
+        task = (lane._site_packages(home) / "inspect_evals/gpqa/gpqa.py").read_text(encoding="utf-8")
+        for expected in (made["gpqa-diamond-198-v1"]["dataset"]["member_sha256"], "https://openaipublic.blob.core.windows.net/simple-evals/gpqa_diamond.csv",
+                         'INSPECT_EVALS_CACHE_PATH / "gpqa" / "gpqa_diamond.csv"', "DEFAULT_EPOCHS = 4", "DEFAULT_SHUFFLE_SEED = 42"):
+            self.assertIn(expected, task)
 
     def test_a_chosen_seed_reaches_the_server_through_both_harnesses(self):
         sampler = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}

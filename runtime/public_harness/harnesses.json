@@ -284,6 +284,20 @@
         }
       }
     },
+    "gpqa_diamond": {
+      "harness": "inspect",
+      "repository": "https://github.com/idavidrein/gpqa",
+      "commit": "56686c06f5e19865c153de0fdb11be3890014df7",
+      "license": "CC-BY-4.0",
+      "base_url": "https://raw.githubusercontent.com/idavidrein/gpqa/56686c06f5e19865c153de0fdb11be3890014df7/",
+      "on_request": true,
+      "files": {
+        "dataset.zip": {
+          "sha256": "461ae7329f15a3e35f8184d2dac24b990f34fdf12f366ca4062d8e6638cd08dc",
+          "size_bytes": 2348038
+        }
+      }
+    },
     "bfcl_multi_turn": {
       "harness": "inspect",
       "repository": "https://github.com/ShishirPatil/gorilla",

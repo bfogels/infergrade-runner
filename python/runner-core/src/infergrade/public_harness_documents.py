@@ -16,7 +16,7 @@ from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tup
 BENCHMARK = "longbench_v2"
 MAX_CONCURRENCY = 8
 # Benchmarks of single, independent questions. Their harnesses take a number of questions to ask at once.
-SEVERAL_AT_ONCE = ("ifbench", "mmlu_pro", "bbeh_mini", "super_gpqa")
+SEVERAL_AT_ONCE = ("ifbench", "mmlu_pro", "bbeh_mini", "super_gpqa", "gpqa_diamond")
 # Token counts differ between models, but none reads English in much fewer tokens than o200k_base.
 READ_AT_LEAST = 0.75
 _LOAD = ("concurrency", "prompt_cache")

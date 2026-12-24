@@ -45,6 +45,7 @@ from infergrade import __version__
 from infergrade import public_harness_bfcl as bfcl
 from infergrade import public_harness_documents as documents
 from infergrade import public_harness_evidence
+from infergrade import public_harness_gpqa as gpqa
 from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_kv_cache as kv_cache
 from infergrade import public_harness_mrcr as mrcr
@@ -86,6 +87,7 @@ MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
            documents.BENCHMARK: ("accuracy",),
            "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), bfcl.SINGLE_TURN: ("correct",),
+           gpqa.BENCHMARK: ("correct",),
            "scicode": ("subproblems", "main_problem"), tau2.BENCHMARK: ("correct",)}
 # Inspect tasks that are more than one plain question and one reply in words. Each has its own reader.
 _OWN = {bfcl.BENCHMARK: bfcl, bfcl.SINGLE_TURN: bfcl, "scicode": scicode, tau2.BENCHMARK: tau2}
@@ -614,7 +616,8 @@ def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cac
     `asked` is the run's request or its recorded settings. tau2 reads its two context sizes from it, to tell a reply that the context cut short.
     """
     return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {}),
-            **(tau2.verified(home, asked) if panel["benchmark"] in tau2.BENCHMARKS else {})}
+            **(tau2.verified(home, asked) if panel["benchmark"] in tau2.BENCHMARKS else {}),
+            **(gpqa.verified(home, panel) if panel["benchmark"] == gpqa.BENCHMARK else {})}
 
 
 def _site_packages(home: Path) -> Path:
@@ -999,7 +1002,8 @@ def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path, 
     """`silent_seconds` is for a run: how long the server may send nothing. A regrade asks no model, so nothing is waited for."""
     own = _OWN.get(panel["benchmark"])
     return {**inspect_log.environment(base, home, silent_seconds), **(own.environment(home, folder, panel["benchmark"]) if own is bfcl else {}),
-            **(tau2.environment(base, folder) if own is tau2 else {})}
+            **(tau2.environment(base, folder) if own is tau2 else {}),
+            **(gpqa.environment(home, folder, panel) if panel["benchmark"] == gpqa.BENCHMARK else {})}
 
 
 def _log_of(panel: Mapping[str, Any]) -> Any:
@@ -1311,7 +1315,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     if "binary" in request["server"]:
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
     model = {key: value for key, value in request["model"].items() if key not in ("path", "folder")}
-    adapter = documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else _OWN.get(panel["benchmark"])
+    adapter = documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else gpqa if panel["benchmark"] == gpqa.BENCHMARK else _OWN.get(panel["benchmark"])
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else [])]
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), "generation": generation_config(request),

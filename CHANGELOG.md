@@ -18,6 +18,11 @@ incremental changes only — see the git history.
   conversations in which a fixed small model on the processor plays the customer. Its quick tier asks 23 BBEH
   questions in place of 46, MMLU-Pro's floor is named for each panel, and reports carry the format name
   `infergrade.capability_index_run.candidate_2`.
+- Experimental: the public benchmark lane can ask GPQA Diamond, with the pinned inspect-evals task: all 198
+  questions, or the first 50 or 100 of one fixed order (`gpqa-diamond-198-v1`, `-100-v1`, `-50-v1`). The questions
+  are fetched from their authors' own password-protected archive with `prepare --panel gpqa-diamond-198-v1`, without
+  an account, and the repository holds ids and digests only. Not part of the capability index run yet. See
+  `docs/public_harness_lane.md`.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
   works from Home. The app removes or replaces a saved connection only after you say yes,
