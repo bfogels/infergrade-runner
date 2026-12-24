@@ -228,7 +228,7 @@ asks for work and names `capability-index`, its request also carries `capability
  "setups": ["big-q8", "other-q4", "small-q4"],
  "ready": ["big-q8", "other-q4", "small-q4"],
  "capability_index": {
-   "report_format": "infergrade.capability_index_run.candidate_5",
+   "report_format": "infergrade.capability_index_run.candidate_6",
    "indexes": {"capability-index-v1.0-candidate.5": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
    "setups": {"big-q8": {},
               "small-q4": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},

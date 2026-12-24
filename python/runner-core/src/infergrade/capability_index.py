@@ -76,7 +76,13 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # (a pair's `shared_questions`), so a pair's `index_difference` can be over fewer questions than either run's own index. Its `tier` is
 # null for runs of several tiers, beside `tiers`. A row of a report carries `reply_budget`: how many replies reached an answer and how
 # many ran out of tokens. The comparison's file carries this name too.
-VERSION = "infergrade.capability_index_run.candidate_5"
+# candidate_6: three changes to what a number means. (a) A regrade that differs takes no score out of the index where the grading ran
+# programs that the model wrote (LiveCodeBench, SciCode); that began while reports were still named candidate_5, so under
+# that name `counted` can mean either. (b) A tau2 score holds the conversations that outgrew a context or came to nothing, as not passed, where one of
+# them used to leave no score. (c) A score can stand with a few questions that have no grade, counted as not right. A row says so in
+# `caveats`, with `score_if_all_right` as the most that the score could then have been, outside its interval; a row without a score can say
+# why in `no_score`. `regrade` can be "contradicted", with `regrade_problem`: the report is not what its own saved files say, and its score is not counted.
+VERSION = "infergrade.capability_index_run.candidate_6"
 HF = "https://huggingface.co/"
 
 # What is asked ---------------------------------------------------------------------------------------
@@ -91,6 +97,7 @@ COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definiti
 CUSTOMER = DEFINITION.get("customer") or {}  # the fixed small model that plays the customer in tau2 conversations
 TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's setup, before sample_12, sample_30, all or one task's name
 THINKING_MUCH = 0.10  # above this share of answers with thinking text inside, the report says so beside the index itself. The score stays counted at any share
+CONTRADICTED = "contradicted"  # what a row's `regrade` says when the regrade found that the report is not what its own saved files say
 ANOTHER_RUN = "of another run"  # what a row's `regrade` says when the regrade in its folder does not name this report
 CUT_OFF_MUCH = 0.10  # above this share of cut-off replies, the reply limit may decide the score
 CUT_OFF_MOST = 0.25  # above this share in a counted component, the report says so beside the index itself, not only among the remarks
@@ -630,7 +637,7 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
     record_path, note = folder / "run.json", {"outcome": None, "regrade": None, "problem": None}
     ended = ended_for_good(folder)
     if ended:  # the harness holds the conversation as finished: a continued run would load both models and end the same way
-        say("   not asked again: %s" % ENDINGS[ended])
+        say("   not asked again: %s" % ending_in_words(json.loads((folder / "report.json").read_text(encoding="utf-8"))))
         note["outcome"] = ended
         return note
     for _ in range(MOST_BREAKDOWNS):
@@ -668,7 +675,8 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
     if report["state"] == "complete":
         try:
             # A regrade runs saved programs again where a benchmark has any. Never outside a sandbox: the index asked for none to run there.
-            regrade = regraded_before(folder, report)
+            doubt = contradiction(folder, report)
+            regrade = None if doubt else regraded_before(folder, report)
             if regrade and differs(regrade) and runs_programs(report) and not earlier_regrade(folder, report):
                 # Programs run again under their time limits, and one near a limit can come out either way. So a regrade of programs
                 # that differs is made once more, and the first one is kept beside it. Two that differ are not made a third time.
@@ -678,7 +686,10 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
             regrade = regrade or lane.rescore(folder, cache, model_code_on_this_machine=False)
             note["regrade"] = "differs" if differs(regrade) else "matches"
         except lane.HarnessError as error:
-            note["regrade"] = "failed: %s" % error
+            # Two kinds. A report that is not what its own saved files say has a number in doubt, and that stands until a regrade ends
+            # with grades. A regrade that could not be done says nothing about the score. An error that names no kind is of the second.
+            doubt = str(error) if getattr(error, "kind", lane.REGRADE_NOT_RUN) == lane.REGRADE_CONTRADICTED else doubt
+            note.update({"regrade": "failed: %s" % error}, **({"regrade_problem": doubt} if doubt else {}))  # a row then says CONTRADICTED
         except RuntimeError as error:  # another regrade of this run, or another run of the lane, has the lock
             if not locked(error):
                 raise
@@ -713,14 +724,44 @@ def differing(regrade: Mapping[str, Any], key: str) -> List[str]:
     return sorted({str(item) for metric in (regrade.get("metrics") or {}).values() for item in metric.get(key + "_mismatches") or []})
 
 
+def contradiction(folder: Path, report: Mapping[str, Any]) -> Optional[str]:
+    """Why the lane's last regrade of exactly this report found that it is not what its own saved files say, or None.
+
+    The lane removes that note when a regrade ends with grades, so where it lies beside a regrade, the regrade is the older one.
+    """
+    failed = lane.failed_regrade(folder, report)
+    return failed["reason"] if failed and failed["kind"] == lane.REGRADE_CONTRADICTED else None
+
+
 def ended_for_good(folder: Path) -> Optional[str]:
     """The ending of the run in this folder, if it is one after which the lane cannot continue it. See ENDINGS."""
     path = folder / "report.json"
     if not path.is_file():
         return None
     report = json.loads(path.read_text(encoding="utf-8"))
-    outcome = (report.get("attempts") or [{}])[-1].get("outcome")
-    return outcome if report.get("state") != "complete" and outcome in (*tau2.NO_OUTCOME, *automation.NO_OUTCOME) else None
+    return last_outcome(report) if cannot_continue(report) else None
+
+
+def last_outcome(report: Mapping[str, Any]) -> Optional[str]:
+    return (report.get("attempts") or [{}])[-1].get("outcome")
+
+
+def cannot_continue(report: Mapping[str, Any]) -> bool:
+    """Whether a continued run would load the model and end the same way, because the harness holds as finished what cost the run its score.
+
+    One name can mean both, so the benchmark decides. Questions without a grade are asked or graded again by a continued run, but
+    not AutomationBench's tasks: those that its reader gave a reason (`no_outcome`) stay as they are.
+    """
+    outcome, items = last_outcome(report), report.get("items") or []
+    if report.get("state") == "complete":
+        return False
+    if outcome == lane.TOO_MANY_WITHOUT_A_GRADE and automation.owns(items):
+        held = sum(bool(item.get("no_outcome")) for item in items)
+        most = max(1, int(lane.MOST_WITHOUT_A_GRADE * len(items)))
+        if not any(item["status"] == "missing" for item in items):  # nothing is left to ask, so the limit that applied is the last word
+            most = min(most, ((report["summary"].get("without_a_grade") or {}).get("limit") or {}).get("items", most))
+        return held > most
+    return outcome in (*tau2.FINAL, *ONCE_FINAL)
 
 
 def regraded_before(folder: Path, report: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -834,6 +875,14 @@ def replies_of(report: Mapping[str, Any], spec: Mapping[str, Any]) -> List[Dict[
         row.update(tokens=source.get("output_tokens") or 0, cut_off=cut_off, thinking_inside=bool(source.get("inline_think_tag")),
                    note=source.get("grading_note"), graded=source.get("status") == "graded", **reached(source, spec, cut_off))
     return rows
+
+
+def without_a_reply(report: Mapping[str, Any], spec: Mapping[str, Any]) -> List[str]:
+    """The scheduled questions of which the run saved no reply, or no reply that has a length. Beside a score they earned nothing.
+
+    `replies_of` has no row for them, because nothing about a reply can be said of them. Whoever adds up a score or pairs questions needs them.
+    """
+    return [] if spec.get("clustered") else [str(item["item_id"]) for item in report["items"] if "output_tokens" not in item]
 
 
 # What "reached an answer" means for each kind of benchmark, by what the lane records of a reply. Where it records nothing that says
@@ -990,8 +1039,13 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     # What the lane left in the folder decides, if it is the regrade of this very report: `run` takes a saved regrade for its own
     # by the same check. A regrade of another run, or of answers that changed since, says nothing about this score, and neither does
     # an earlier call's note that a regrade matched. A note that it failed or gave other grades stands until such a regrade is there.
-    second = regraded_before(folder, report)
-    if second:
+    # The lane also leaves a note of a regrade that ended without grades, and of which kind that was, for exactly one report.
+    second, failed = regraded_before(folder, report), lane.failed_regrade(folder, report)
+    doubt = contradiction(folder, report) or (None if second else result.get("regrade_problem"))
+    if doubt:
+        result.update(regrade=CONTRADICTED, regrade_problem=doubt)
+    elif second:
+        result.pop("regrade_problem", None)
         result["regrade"] = "differs" if differs(second) else "matches"
         result["regraded_by"] = "the harness and the authors' scorer" if second.get("authors_scorer_identical") is not None else "the harness"
         if result["regrade"] == "differs" and second.get("metrics"):  # on how many questions, by each of the two that graded again, and on which
@@ -1010,9 +1064,11 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                          stopped_by_the_time_limit_in_the_run=sum(ended.get(name) == "out_of_time" for name in found["items"]) if spec.get("model_code") and found.get("items") else None)
         elif first and differs(first):  # the second regrade gave the run's own grades
             result["earlier_regrade_differed_on"] = len({*differing(first, "harness_regrade"), *differing(first, "authors_scorer")})
+    elif failed and result.get("regrade") != "differs":
+        result["regrade"] = "failed: %s" % failed["reason"]
     elif result.get("regrade") != "differs" and not str(result.get("regrade") or "").startswith("failed"):
         result["regrade"] = ANOTHER_RUN if (folder / "rescore.json").is_file() else None
-    summary, rows = report["summary"], replies_of(report, spec)
+    summary, rows, silent = report["summary"], replies_of(report, spec), without_a_reply(report, spec)
     limit = report["identity"]["limits"]["output_tokens_per_item"]
     tokens = sorted(row["tokens"] for row in rows)
     wall = sum(attempt.get("wall_seconds") or 0 for attempt in report["attempts"])
@@ -1042,7 +1098,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                               "output_tokens": (talks.get("customer") or {}).get("output_tokens")}
         result["conversations"] = {key: talks.get(key) for key in (
             "ended", "replies_dropped", "passed_without_a_tool_call", "passed_on_a_limit", "refused_tool_calls", "tool_calls_not_json",
-            "replies_the_server_could_not_read", "replies_cut_by_the_context", "without_an_outcome", "rounds", "replies", "tool_calls")}
+            "replies_the_server_could_not_read", "replies_cut_by_the_context", "without_an_outcome", "rounds", "replies", "tool_calls",
+            "counted_as_not_passed")}
         # How near the conversations came to the context: after the longest request, would a reply of full length still have fitted?
         longest = [item.get("largest_request_tokens") for item in report["items"] if type(item.get("largest_request_tokens")) is int]
         # The context is the one this run had, which an older definition may have named smaller than today's.
@@ -1053,14 +1110,25 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result["sandbox"] = ((identity.get("harness") or {}).get("sandbox") or {}).get("kind")
         result["programs"] = {key: summary.get(key) for key in ("no_code_found", "programs_out_of_time", "programs_without_result")}
     scores = summary.get("scores")
+    # Questions without a grade: how many, of which kind, and whether the lane counted them as not right beside a score. Not of a run
+    # that was only stopped, where they are the questions it has not asked yet.
+    lost, held = summary.get("without_a_grade"), (result.get("conversations") or {}).get("counted_as_not_passed")
+    if lost and (scores or report.get("no_score")):
+        result["without_a_grade"] = lost
+    if report["state"] != "complete":
+        result.update({"no_score": report["no_score"]} if report.get("no_score") else {})
+        if result.get("outcome") == last_outcome(report) and ending_in_words(report):
+            result["outcome_in_words"] = ending_in_words(report)
+        if held:  # the lane's sentence and bound are about a score, and this run has none
+            result["conversations"]["counted_as_not_passed"] = {**held, "passed_if_they_had_passed": None, "rate_if_they_had_passed": None, "in_words": None}
     if report["state"] == "complete" and scores:
-        score, groups = scores[spec["metric"]], {}
+        score, groups = scores[spec["metric"]], {name: (0.0, 1) for name in silent}
         for row in rows:
             points, count = groups.get(row["group"], (0.0, 0))
             groups[row["group"]] = (points + row["points"], count + 1)
         mean, error = mean_and_error(groups)
         told = score["mean"] if spec.get("continuous") else score["rate"]
-        if len(rows) != result["questions"] or abs(mean - told) > 1e-9:  # this command must read a report as the lane wrote it
+        if len(rows) + len(silent) != result["questions"] or abs(mean - told) > 1e-9:  # this command must read a report as the lane wrote it
             result["problem"] = "the report's replies do not add up to its score"
             return result
         # `error` is the standard error where the groups' spread gives one: for a reader, the index takes the interval below.
@@ -1081,13 +1149,23 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         else:
             result["interval"] = list(score.get("wilson_95") or wilson(score["passed"], len(rows)))
         result["counted"] = error is not None
+        # What the score counts as not right without a grade that says so. The score and its interval stay the harness's. The most that
+        # the score could have been stands beside them and is not folded into the interval, which is about the choice of questions.
+        result["caveats"] = [dict(one) for one in report.get("caveats") or []]
+        if held and held.get("conversations"):
+            result["caveats"].append({"caveat": "conversations_counted_as_not_passed", "items": held["conversations"], "of": result["questions"], "words": (
+                held.get("in_words") or "%d of %d conversations outgrew a context or came to nothing that can be trusted, and count as not passed" % (
+                    held["conversations"], result["questions"])).rstrip(".")})
+        if lost or (held and held.get("conversations")):
+            bound = ((lost or {}).get("scores_if_all_were_right") or {}).get(spec["metric"]) or {}
+            result["score_if_all_right"] = min(1.0, bound.get("rate", bound.get("mean", told)) + (held or {}).get("conversations", 0) / result["questions"])
         result.update(measured=True, not_verified=unverified(result))
         result["verified"] = not result["not_verified"]
         result["remarks"] = remarks(result)
-        # Not counted: a regrade that gave other grades for the same answers, because then the number itself is in doubt, and a
-        # diagnostic. Everything else is said beside a score that stays counted: a regrade that failed, is missing or is of another
+        # Not counted: a regrade that gave other grades for the same answers or found that the report is not what its own saved files
+        # say, because then the number itself is in doubt, and a diagnostic. Everything else is said beside a score that stays counted: a regrade that failed, is missing or is of another
         # run, thinking text in answers, and a regrade of programs that differs, which says nothing against the run's own grade.
-        if result["diagnostic"] or (result.get("regrade") == "differs" and not runs_programs(report)):
+        if result["diagnostic"] or result.get("regrade") == CONTRADICTED or (result.get("regrade") == "differs" and not runs_programs(report)):
             result["counted"] = False
     return result
 
@@ -1117,6 +1195,10 @@ def differs_words(one: Mapping[str, Any]) -> str:
         "" if found.get("regrades") == 2 else ". The next `run` grades them once more")
 
 
+def contradicted_words(one: Mapping[str, Any]) -> str:
+    return "the offline regrade found that the report is not what its own saved files say: %s" % (one.get("regrade_problem") or "no reason was saved")
+
+
 def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
     """Why a measured score is not verified: each reason as a word for a program and a sentence for a reader. Empty: it is verified.
 
@@ -1130,6 +1212,8 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
         found.append(("regrade_not_supported", "this benchmark has no offline regrade: it was graded once, by each task's own tests in its container"))
     elif regrade == "differs":
         found.append(("regrade_differs", differs_words(one)))
+    elif regrade == CONTRADICTED:
+        found.append(("regrade_contradicted", contradicted_words(one)))
     elif regrade == ANOTHER_RUN:
         found.append(("regrade_of_another_run", "the regrade in its folder is of another run, or of other answers than this report's"))
     elif str(regrade or "").startswith("failed"):
@@ -1158,6 +1242,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("%s, %s. The score can be off by that many %ss" % (
             thinking_words(one), "so the server did not keep thinking apart from the reply" if COMPONENTS[one["component"]]["category"] == "tool_use"
             else "which the harness then grades as answer", unit_of(one["component"])))
+    said += [caveat["words"] for caveat in one.get("caveats") or []]
     if one.get("regrade") == "graded once":
         said.append("graded once, by each task's own tests in its container. There is no offline regrade for agent tasks")
         if one.get("without_tests"):
@@ -1166,6 +1251,8 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
             said.append("%d tasks ran out of their time, which depends on this machine's speed" % one["out_of_time"])
     elif one.get("regrade") == "differs":
         said.append("%s%s" % ("" if (one.get("regrade_differs_on") or {}).get("programs") else "NOT COUNTED: ", differs_words(one)))
+    elif one.get("regrade") == CONTRADICTED:
+        said.append("NOT COUNTED: %s" % contradicted_words(one))
     elif one.get("regrade") != "matches":
         said.append("%s, so the score rests on the run's own grading alone" % next(why["words"] for why in unverified(one) if why["reason"].startswith("regrade")))
     if one.get("earlier_regrade_differed_on"):
@@ -1286,31 +1373,52 @@ def unit_of(component: str) -> str:
 
 
 # How a run ended, in the lane's word and in words for a reader. Only endings that need explaining are here.
-# After every ending of tau2.NO_OUTCOME and automation.NO_OUTCOME the harness holds a conversation or a task as finished and
-# without a grade, so a continued run would not ask it again: these say so, and the run does not start such a component again.
-# A test fails when an adapter gains a name that has no sentence here.
+# Where the harness holds what cost the run its score as finished, a continued run would end the same way: such a sentence says so, and the
+# run does not start that component again (`cannot_continue`). A test fails when an adapter gains a name that has no sentence here.
 CANNOT_CONTINUE = "The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/"
 ENDINGS = {
+    # tau2's conversations and AutomationBench's tasks. The first name is both benchmarks' and BFCL's, for the same thing.
+    automation.SERVER_FAILED: "the model's server failed on one reply every time it was asked: no connection, a time-out or another error of the server. The same command continues and asks that one again",
+    "the_customers_server_kept_failing_on_one_reply": "the customer model's server failed on one reply every time it was asked. The same command continues and asks that conversation again",
+    tau2.TOO_MANY: "more conversations came to nothing that can be trusted than a score can stand beside, so nothing was scored: this is not a score of 0%. " + CANNOT_CONTINUE,
+    "customer_server_exited": "the customer model's server went away. The same command continues",
+    # Any benchmark's. The lane says how many, and of which kind, in the report's `no_score`: see `ending_in_words`.
+    lane.TOO_MANY_WITHOUT_A_GRADE: "more questions have no grade than a score can stand beside, so nothing was scored: this is not a score of 0%",
+    lane.RECORDED_TWICE: "a question was recorded twice, and a question that is graded twice is a wrong count",
+    # Endings of folders from before a single such conversation or task stopped costing a run its score. Of this version's runs only
+    # BFCL's end so, by the first name, and would again in the same context. The older folders are still read, and cannot be continued.
     "a_conversation_did_not_fit_the_context": "a conversation grew longer than the model's context: a request was refused as too long, or a reply ended where the context did. " + CANNOT_CONTINUE,
     "a_conversation_did_not_fit_the_customers_context": "a conversation grew longer than the customer model's context. " + CANNOT_CONTINUE,
-    "the_server_kept_failing_on_one_reply": "the model's server failed on one reply every time it was asked: no connection, a time-out or another error of the server. " + CANNOT_CONTINUE,
-    "the_customers_server_kept_failing_on_one_reply": "the customer model's server failed on one reply every time it was asked. " + CANNOT_CONTINUE,
     "the_customer_ended_a_conversation_before_the_agent_replied": "the customer model ended a conversation before the model was asked anything. " + CANNOT_CONTINUE,
     "a_conversation_ended_without_a_closing_word_or_a_known_limit": "a conversation ended neither by the customer's closing word nor by a limit that the lane set, so its grade says nothing. " + CANNOT_CONTINUE,
     "a_reply_of_the_agent_has_no_known_ending_or_length": "a reply of the model ended in a way the lane does not know, or has no known length. " + CANNOT_CONTINUE,
     "a_reply_of_the_customer_has_no_known_ending_or_length": "a reply of the customer model ended in a way the lane does not know, or has no known length. " + CANNOT_CONTINUE,
     "the_harness_gave_a_conversation_no_single_grade": "the harness gave a conversation no single grade of passed or failed. " + CANNOT_CONTINUE,
-    "customer_server_exited": "the customer model's server went away. The same command continues",
-    # AutomationBench's tasks. One of its names is tau2's too, for the same thing.
     "a_task_did_not_fit_the_context": "a task grew longer than the model's context: a request was refused as too long, or a reply ended where the context did. " + CANNOT_CONTINUE,
     "server_log_does_not_account_for_every_reply": "the server's log does not show every reply of a task, so their lengths are not known. " + CANNOT_CONTINUE,
     "a_task_ended_in_no_known_way": "a task ended in a way the lane does not know, or a reply of it is longer than its limit. " + CANNOT_CONTINUE,
     "the_harness_gave_a_task_no_single_grade": "the harness gave a task no single grade of passed or failed. " + CANNOT_CONTINUE,
 }
+ONCE_FINAL = (*tau2.OUTGREW, *tau2.OTHER, automation.OUTGREW_THE_CONTEXT, *automation.NO_OUTCOME[2:])  # the last group above
 
 
-def in_words(outcome: Optional[str]) -> Optional[str]:
-    return ENDINGS.get(str(outcome), outcome)
+def ending_in_words(report: Mapping[str, Any]) -> Optional[str]:
+    """How this run without a score ended, as a sentence, or None where the lane's own word needs no explaining.
+
+    Where the lane itself says why there is no score, with its counts, that is the sentence, and what can be done about it follows.
+    """
+    outcome = last_outcome(report)
+    words = (report.get("no_score") or {}).get("words") or ENDINGS.get(str(outcome))
+    if outcome == lane.TOO_MANY_WITHOUT_A_GRADE:
+        return "%s. %s" % (words, CANNOT_CONTINUE if cannot_continue(report) else "The same command asks what has no reply and has the saved replies graded again")
+    if outcome == lane.RECORDED_TWICE:
+        return "%s. If the same command ends so again, remove this benchmark's folder under runs/ to ask it from the start" % words
+    return words
+
+
+def in_words(one: Mapping[str, Any]) -> Optional[str]:
+    """How a row's run ended, for a reader."""
+    return one.get("outcome_in_words") or ENDINGS.get(str(one.get("outcome")), one.get("outcome"))
 
 
 def why_not_counted(one: Mapping[str, Any]) -> str:
@@ -1318,11 +1426,13 @@ def why_not_counted(one: Mapping[str, Any]) -> str:
     if one.get("problem"):
         return str(one["problem"])
     if one["score"] is None:
-        return "not run" if one["state"] == "not_run" else "no score: %s" % in_words(one.get("outcome"))
+        return "not run" if one["state"] == "not_run" else "no score: %s" % in_words(one)
     if one["diagnostic"]:
         return "a diagnostic"
     if one.get("regrade") == "differs":
         return "the offline regrade gave other grades"
+    if one.get("regrade") == CONTRADICTED:
+        return "its report is not what its own saved files say"
     if one.get("error") is None:
         return "one %s alone" % unit_of(one["component"])
     return "not counted"
@@ -1455,7 +1565,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         if one.get("problem"):
             state = "refused: %s" % one["problem"]
         elif one["state"] == "incomplete":
-            state = "no score: %s (%s of %d answered)" % (in_words(one.get("outcome")), one.get("answered", 0), one["questions"])
+            state = "no score: %s (%s of %d answered)" % (in_words(one), one.get("answered", 0), one["questions"])
         budget = one.get("reply_budget") or {}
         lines.append("%-16s %-26s %7s %15s %9d %8s %7s %9s %8s %8s  %s" % (
             one["name"], one["panel"], percent(one["score"]), interval, one["questions"],
@@ -1525,7 +1635,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
             len(here), len(counted_in_tier), ", ".join(summary["index"]["tier_also_has"])))
         + (". Also counted, on request: %s" % ", ".join(asked_for) if asked_for else "")
         + (". Also counted, though this tier no longer asks it: %s" % ", ".join(older) if older else ""))
-    summary["index"]["diagnostics_unfinished"] = ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one.get("outcome"))))
+    summary["index"]["diagnostics_unfinished"] = ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one)))
                                                   for one in results if one["diagnostic"] and (one["state"] != "complete" or one["score"] is None)]
     shown = ["%s %s" % (one["name"], percent(one["score"]).strip()) for one in results if one["diagnostic"] and one["score"] is not None]
     absent = [COMPONENTS[name]["name"] for name in tier if COMPONENTS[name].get("diagnostic") and name not in setup["panels"]]
@@ -1547,7 +1657,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         if not one["counted"]:
             one["why_not_counted"] = why_not_counted(one)
         if one.get("outcome") in ENDINGS:  # the page prints these words; `outcome` keeps the lane's own
-            one["outcome_in_words"] = ENDINGS[one["outcome"]]
+            one["outcome_in_words"] = in_words(one)
     summary["other_versions"] = other_versions(summary)
     return summary
 
@@ -1907,7 +2017,7 @@ def run(args: argparse.Namespace) -> int:
         summary = write_report(output, setup, notes)
         one = next(item for item in summary["components"] if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
-                           else "no score (%s)" % (one.get("problem") or in_words(one.get("outcome")))))
+                           else "no score (%s)" % (one.get("problem") or in_words(one))))
         if notes[component].get("outcome") in ("interrupted", "killed"):
             say("stopped. The same command continues.")
             return 3
@@ -1946,7 +2056,7 @@ def _points(folder: Path, component: str) -> Dict[str, List[float]]:
     groups: Dict[str, List[float]] = {}
     for row in replies_of(report, COMPONENTS[component]):
         groups.setdefault(row["group"], []).append(row["points"])
-    return groups
+    return {**groups, **{name: [0.0] for name in without_a_reply(report, COMPONENTS[component])}}  # nothing earned, as in the run's own score
 
 
 def paired_interval(component: str, a: Mapping[str, List[float]], b: Mapping[str, List[float]], alpha: float) -> Tuple[float, float, float, str]:
@@ -2184,6 +2294,11 @@ def compare(args: argparse.Namespace) -> int:
         said.append(SHARED_ONLY)
     if said:
         print("\n" + "\n".join("%s." % line for line in said))
+    # What a run's scores count as not right without a grade that says so is counted so in the differences too.
+    beside = [[{"component": name, "name": COMPONENTS[name]["name"], **caveat} for name in usable for caveat in part(summary, name).get("caveats") or []] for summary in summaries]
+    told = ["%s, %s: %s" % (summary["setup"]["model"]["label"], caveat["name"], caveat["words"]) for summary, found in zip(summaries, beside) for caveat in found]
+    if told:
+        print("\n" + "\n".join("%s." % line for line in told))
     # Each pair is a test of its own, and among many tests some come out "higher" by luck alone: with six equally good
     # models about one comparison in three showed at least one. So each interval is widened for the number of pairs.
     pairs = len(folders) * (len(folders) - 1) // 2 if usable else 0
@@ -2210,6 +2325,7 @@ def compare(args: argparse.Namespace) -> int:
             # For a program: whether both sides are verified, and what is not. The difference is the same either way.
             pair["verified"] = {"first": not unsure[a], "second": not unsure[b], "both": not unsure[a] and not unsure[b]}
             pair["not_verified"] = {"first": ["%s: %s" % (why["name"], why["words"]) for why in unsure[a]], "second": ["%s: %s" % (why["name"], why["words"]) for why in unsure[b]]}
+            pair["caveats"] = {"first": beside[a], "second": beside[b]}
             result.append(pair)
             print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)%s  ->  %s%s" % (
                 pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1],
@@ -2230,7 +2346,7 @@ def compare(args: argparse.Namespace) -> int:
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,
                                       "all_verified": not any(unsure) if usable else None, "pairs": result})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, usable, widened, NO_SHARED, verified_note, said), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, usable, widened, NO_SHARED, verified_note, said, told), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
     return 0 if usable else 2
 

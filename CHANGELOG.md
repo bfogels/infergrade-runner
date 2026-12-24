@@ -38,6 +38,14 @@ incremental changes only — see the git history.
     cannot be continued or compared with runs made after. Finish and compare earlier runs with the Runner
     version that made them.
   See `docs/public_harness_lane.md`, `docs/setup_effects.md` and `docs/automation_bench.md`.
+- tau2-bench retail holds a score back only when the number would be wrong. A conversation that grew longer
+  than the model's context, or the customer model's, now counts as not passed and the run keeps its score,
+  where it used to end the run without one. So does a conversation that came to nothing that can be trusted,
+  while such conversations are at most one in twenty, or one on a smaller panel. The report counts them beside the score, by side and by
+  name, and gives the score if all of them had passed (`summary.conversations.counted_as_not_passed`). A run
+  that ended because a server kept failing on one reply can now be continued with `--resume`: Inspect runs
+  that conversation again. The lane's code changed, and a run's identity covers it, so finish and compare
+  earlier `public-benchmark` runs with the Runner version that made them. See `docs/tau2.md`.
 - Experimental: LiveCodeBench in the `public-benchmark` lane, as three nested panels of 30, 90 and 168 of the
   175 contest problems that release 6 added, asked and graded by the pinned EvalScope with its port of the
   benchmark's own test runner. That runner executes the programs a model writes, so a request has to say
@@ -98,6 +106,15 @@ incremental changes only — see the git history.
   sandbox named. Only another mode is still refused. Each row of a report says what share of its replies reached
   an answer and what share ran out of tokens, and the batch's line for each model says whether its index is
   verified. Reports and comparisons carry the format name `infergrade.capability_index_run.candidate_5`.
+- Experimental: the capability index run follows the lane's caveats. A few questions without a grade, and tau2
+  conversations that outgrew a context or came to nothing, count as not right and the score stays in the index.
+  Each row says so in `caveats` and in words, with the score it would have if all of them had been right
+  (`score_if_all_right`), which is not folded into the interval. A regrade that found a report to contradict its
+  own saved files takes the score out of the index (`regrade` is `contradicted`); one that could not be done does
+  not. After a server that kept failing on one reply the same command now continues tau2 retail,
+  AutomationBench and BFCL. Reports and comparisons carry the format name
+  `infergrade.capability_index_run.candidate_6`, which also covers a change made under the earlier name: a regrade
+  of a model's programs that differs takes no score out of the index.
 - Experimental, from a source checkout only: `scripts/benchmark_citations.py` counts which benchmarks the model
   cards of new open-weight text models cite, so that the capability index can follow what makers report.
   `collect` reads the public cards of a window from Hugging Face without a token; `tally` counts each benchmark
