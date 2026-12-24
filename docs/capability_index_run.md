@@ -133,6 +133,14 @@ or none. It needs Linux on x86_64 with Docker, and about 30 GB of free disk for 
 - **This path has not run on real hardware from this command yet.** The lane under it ran one task on a Mac
   under emulation. Treat the first run as a test of the path.
 
+## Tool use, as a diagnostic on request
+
+`--tool-use-diagnostic` adds [BFCL multi-turn](bfcl_multi_turn.md): 40 whole conversations in which the model
+has to call tools. The report shows its score beside the index and never counts it, and the tool-use category
+stays "not measured". The reason is the benchmark's checker, which can fail a good conversation; the lane gives
+this panel weight 0 everywhere, and this command follows the lane's own list, not only its own. It takes about
+an hour on a fast card, because each of some 400 replies reads the whole conversation again.
+
 ## Models
 
 Four files are listed with their digest and the sampler from their card: `lfm3-1.7b`, `spark-x2.6-4b`,
@@ -239,7 +247,7 @@ To change the setup (slots, limits, seed, cards or model file), choose another `
 
 ## Not here yet
 
-- A tool-use component.
+- A tool-use component that can be counted. BFCL multi-turn runs as a diagnostic only.
 - Terminal-Bench inside a tier, and more than one trial per task.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
   component then has no score and the index is marked `PARTIAL`.

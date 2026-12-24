@@ -64,7 +64,7 @@ def _state(one: Mapping[str, Any]) -> str:
     if one.get("problem"):
         return "No score: %s" % one["problem"]
     if one["state"] == "complete" and not one["counted"]:
-        return "Not counted"
+        return "Diagnostic, not counted" if one.get("diagnostic") else "Not counted"
     if one["state"] == "complete":
         return "OK" if one.get("regrade") in ("matches", "graded once") else "OK, regrade %s" % (one.get("regrade") or "missing")
     if one["state"] == "not_run":
@@ -142,13 +142,15 @@ def page(summary: Mapping[str, Any]) -> str:
     for name, label in CATEGORIES.items():
         found = index["categories"].get(name)
         parts = [one["name"] for one in components if one["category"] == name and one["counted"]]
+        beside = ["%s %s" % (one["name"], _percent(one["score"])) for one in components if one["category"] == name and one.get("diagnostic") and one["score"] is not None]
         out.append('<div class="tile"><div class="label">%s</div><div class="value">%s</div><div class="label">%s</div></div>' % (
-            escape(label), "%.1f" % found["value"] if found else "-", escape(", ".join(parts)) if found else "not measured"))
+            escape(label), "%.1f" % found["value"] if found else "-",
+            escape(", ".join(parts)) if found else escape("not measured. Diagnostic, not counted: " + ", ".join(beside)) if beside else "not measured"))
     out.append("</div></div>")
     out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components. Compare it only with an index '
                "from the same tier and the same components.%s</p></section>" % (
                    "" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
-                       ", ".join(one["name"] for one in components if not one["counted"]))))
+                       ", ".join(one["name"] for one in components if not one["counted"] and not one.get("diagnostic")))))
     # Scores.
     out.append('<section class="card"><h2>Component scores</h2><div class="rows">')
     for one in components:

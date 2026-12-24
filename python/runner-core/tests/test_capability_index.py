@@ -40,7 +40,8 @@ class PlanTests(unittest.TestCase):
     def test_every_tier_names_pinned_panels_of_the_right_benchmark_and_grows(self):
         sizes = {}
         for tier, panels in index.TIERS.items():
-            self.assertEqual(set(panels), {name for name, spec in index.COMPONENTS.items() if not spec.get("agent")})  # Terminal-Bench is in no tier
+            # Terminal-Bench and the tool-use diagnostic are in no tier: they run only on request.
+            self.assertEqual(set(panels), {name for name, spec in index.COMPONENTS.items() if not spec.get("agent") and name not in index.ON_REQUEST})
             for component, name in panels.items():
                 panel = lane.load_panel(name)
                 self.assertEqual(panel["benchmark"], {"mrcr": "openai_mrcr"}.get(component, component))
@@ -342,6 +343,39 @@ class ReportTests(unittest.TestCase):
                 other = index.component_result("terminal_bench", panel, folder / "x" / "runs" / "terminal_bench", {})
                 self.assertEqual((other["state"], other["score"], other["counted"]), ("incomplete", None, False))
                 __import__("shutil").rmtree(folder / "x")
+
+    def test_a_diagnostic_is_shown_and_can_never_be_counted(self):
+        self.assertIn(lane.load_panel(index.ON_REQUEST["bfcl"])["benchmark"], lane.DIAGNOSTIC)
+        request = index.request_for("bfcl", index.ON_REQUEST["bfcl"], index.MODELS["spark-x2.6-4b"], FOUND, "cuda", 4, 1, 8192, 12)
+        checked = lane.validate_request(request)
+        self.assertEqual((checked["server"]["context_tokens"], "concurrency" in checked, checked["limits"]["total_output_tokens"]), (49152, False, (40 * 40 + 8) * 8192))
+        self.assertGreaterEqual(checked["server"]["context_tokens"], lane.load_panel(index.ON_REQUEST["bfcl"])["min_context_tokens"] + 8192)
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder, "bfcl", lane_report(index.ON_REQUEST["bfcl"], "correct", 30, [9000] * 40, 8192))
+            setup = self.setup(components=("ifbench",))
+            setup["panels"]["bfcl"] = index.ON_REQUEST["bfcl"]
+            summary = index.write_report(folder, setup, {})
+            tools = next(one for one in summary["components"] if one["component"] == "bfcl")
+            self.assertEqual((tools["score"], tools["counted"], tools["diagnostic"], tools["passed_within"]), (0.75, False, True, {}))
+            # The index is IFBench alone, complete, with no tool-use category in it.
+            self.assertEqual((summary["index"]["value"], summary["index"]["complete"], summary["index"]["components_missing"], summary["index"]["diagnostics"]),
+                             (50.0, True, [], ["bfcl"]))
+            self.assertNotIn("tool_use", summary["index"]["categories"])
+            text = (folder / "index-report.txt").read_text()
+            self.assertIn("Tool use                       -   not measured. Diagnostic only, not counted: BFCL multi-turn 75.0%", text)
+            self.assertIn("diagnostic, not counted", text)
+            self.assertIn("a diagnostic, shown and never counted in the index", text)
+            self.assertIn("Diagnostic, not counted: BFCL multi-turn 75.0%", (folder / "index-report.html").read_text())
+            # Even a component that forgot to say so is held back by the lane's own list.
+            with mock.patch.dict(index.COMPONENTS["bfcl"], {"diagnostic": False}):
+                self.assertFalse(index.component_result("bfcl", index.ON_REQUEST["bfcl"], folder / "runs" / "bfcl", {})["counted"])
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=False):
+            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tool-use-diagnostic"]), 0)
+        self.assertIn("bfcl-multi-turn-40-v1", out.getvalue())
+        self.assertIn("never counted", out.getvalue())
 
     def test_what_makes_a_score_doubtful_is_said_and_thinking_inside_answers_takes_it_out_of_the_index(self):
         with tempfile.TemporaryDirectory() as temporary:

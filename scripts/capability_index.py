@@ -75,7 +75,13 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
     # minutes to hours, so it belongs to no tier. Linux on x86_64 with Docker only.
     "terminal_bench": {"name": "Terminal-Bench", "category": "coding", "agent": True, "one_at_a_time": True, "needs_docker": True,
                        "harness": "harbor", "reply": 8192, "context": 65536, "turns": 100, "tokens_guess": 60000, "floor": 0.0},
+    # BFCL multi-turn: whole conversations with tools. A diagnostic: its checker can fail good conversations, so the lane
+    # gives it weight 0 everywhere (docs/bfcl_multi_turn.md). Only on request (--tool-use-diagnostic), shown beside the
+    # index and never counted in it. About 400 replies that each read the whole conversation again.
+    "bfcl": {"name": "BFCL multi-turn", "category": "tool_use", "metric": "correct", "diagnostic": True, "one_at_a_time": True, "no_limit_curve": True,
+             "harness": "inspect", "reply": 8192, "context": 49152, "replies_per_item": 40, "tokens_guess": 15000, "floor": 0.0},
 }
+ON_REQUEST = {"bfcl": "bfcl-multi-turn-40-v1"}  # in no tier
 TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's setup, before sample_12, sample_30, all or one task's name
 # The draft's four categories weigh the same, and so do the benchmarks within one.
 CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
@@ -327,6 +333,7 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
                 "sampler": model["sampler"]}
     pinned = lane.load_panel(panel)
     count = scheduled(pinned)
+    count *= COMPONENTS[component].get("replies_per_item", 1)  # for the limit on all tokens: a conversation is many replies
     request: Dict[str, Any] = {
         "request_version": lane.REQUEST_VERSION, "panel": panel, "protocol": PROTOCOL,
         "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
@@ -520,6 +527,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     spec = COMPONENTS[component]
     result: Dict[str, Any] = {"component": component, "name": spec["name"], "panel": panel, "category": spec["category"], "floor": spec["floor"],
                               "questions": size_of(component, panel), "state": "not_run", "score": None, "counted": False,
+                              # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic.
+                              "diagnostic": bool(spec.get("diagnostic")) or (not spec.get("agent") and lane.load_panel(panel)["benchmark"] in lane.DIAGNOSTIC),
                               "remarks": [], **note}
     path = folder / "report.json"
     if not path.is_file():
@@ -548,8 +557,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         slots=report["identity"].get("concurrency", 1),
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
         # What the score would have been under a smaller reply limit: a reply counts only if it ended within the limit.
-        passed_within={str(step): round(sum(row["points"] for row in rows if row["tokens"] <= step and not row["cut_off"]), 1)
-                       for step in LIMIT_STEPS if step <= limit},
+        passed_within={} if spec.get("no_limit_curve") else {
+            str(step): round(sum(row["points"] for row in rows if row["tokens"] <= step and not row["cut_off"]), 1) for step in LIMIT_STEPS if step <= limit},
         thinking_in_answers=sum(row["thinking_inside"] for row in rows), empty_answers=summary.get("empty_answers"),
         replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes)
     scores = summary.get("scores")
@@ -573,7 +582,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             result["interval"] = score.get("wilson_95") or wilson(score["passed"], len(rows))
         result["counted"] = not math.isnan(error)
         result["remarks"] = remarks(result)
-        if result["thinking_in_answers"] > THINKING_LEFT * result["questions"]:
+        if result["thinking_in_answers"] > THINKING_LEFT * result["questions"] or result["diagnostic"]:
             result["counted"] = False
     return result
 
@@ -581,6 +590,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
 def remarks(one: Mapping[str, Any]) -> List[str]:
     """What a reader has to know before trusting or comparing this score. Each line is a fact of this run."""
     said, questions = [], one["questions"]
+    if one.get("diagnostic"):
+        said.append("a diagnostic, shown and never counted in the index: its checker can fail good conversations")
     if one["thinking_in_answers"] > THINKING_LEFT * questions:
         said.append("NOT COUNTED: %d replies hold thinking text inside the answer, which the harness then grades as answer" % one["thinking_in_answers"])
     elif one["thinking_in_answers"]:
@@ -594,7 +605,8 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     elif one.get("regrade") != "matches":
         said.append("the offline regrade %s" % (one.get("regrade") or "has not run"))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
-        said.append("%d of %d replies were cut off at %s tokens, so the reply limit may decide this score" % (one["cut_off"], questions, format(one["reply_limit"], ",")))
+        said.append("%d of %d %s were cut off at %s tokens, so the reply limit may decide this score" % (
+            one["cut_off"], questions, "conversations had a reply that" if one["component"] == "bfcl" else "replies", format(one["reply_limit"], ",")))
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
         said.append("not clearly above %s, which scores %.1f%%" % ("repeating any one of the eight answers" if one["component"] == "mrcr" else "guessing", 100 * one["floor"]))
     unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))
@@ -623,14 +635,15 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
             categories[name] = {"value": round(100 * value, 1), "error": error, "components": [one["component"] for one in ones]}
     index: Dict[str, Any] = {"index": INDEX, "value": None, "interval": None,
                              "components_counted": [one["component"] for one in counted],
-                             "components_missing": [one["component"] for one in results if not one["counted"]],
+                             "components_missing": [one["component"] for one in results if not one["counted"] and not one["diagnostic"]],
+                             "diagnostics": [one["component"] for one in results if one["diagnostic"]],
                              "categories_measured": len(categories), "categories": {}, "not_in_this_run": NOT_IN_THIS_RUN}
     if not categories:
         return index
     value = sum(one["value"] for one in categories.values()) / len(categories)
     error = 100 * math.sqrt(sum(one["error"] ** 2 for one in categories.values())) / len(categories)
     index.update(value=round(value, 1), interval=[round(max(0.0, value - 1.96 * error), 1), round(min(100.0, value + 1.96 * error), 1)],
-                 complete=len(counted) == len(results),
+                 complete=all(one["counted"] for one in results if not one["diagnostic"]),
                  categories={name: {"value": one["value"], "components": one["components"]} for name, one in categories.items()})
     return index
 
@@ -680,12 +693,19 @@ def text_report(summary: Mapping[str, Any]) -> str:
         for name, label in CATEGORIES.items():
             if name in index["categories"]:
                 one = index["categories"][name]
-                missing = [COMPONENTS[part]["name"] for part in COMPONENTS if COMPONENTS[part]["category"] == name and part not in setup["panels"]] \
+                missing = [COMPONENTS[part]["name"] for part in COMPONENTS
+                           if COMPONENTS[part]["category"] == name and part not in setup["panels"] and not COMPONENTS[part].get("diagnostic")] \
                     + NOT_IN_THIS_RUN.get(name, [])
                 lines.append("            %-26s %5.1f   from %s%s" % (label, one["value"], ", ".join(COMPONENTS[part]["name"] for part in one["components"]),
                                                                "   (not in this run: %s)" % ", ".join(missing) if missing else ""))
             else:
-                missing = [COMPONENTS[part]["name"] for part in COMPONENTS if COMPONENTS[part]["category"] == name] + NOT_IN_THIS_RUN.get(name, [])
+                shown = ["%s %s" % (one["name"], percent(one["score"]).strip()) for one in summary["components"]
+                         if one["category"] == name and one["diagnostic"] and one["score"] is not None]
+                if shown:
+                    lines.append("            %-26s     -   not measured. Diagnostic only, not counted: %s" % (label, ", ".join(shown)))
+                    continue
+                missing = [COMPONENTS[part]["name"] for part in COMPONENTS if COMPONENTS[part]["category"] == name and not COMPONENTS[part].get("diagnostic")] \
+                    + NOT_IN_THIS_RUN.get(name, [])
                 lines.append("            %-26s     -   not measured (%s)" % (label, ", ".join(missing)))
         lines.append("          Compare it only with an index from the same tier and the same components.")
     lines += ["", "%-10s %-26s %7s %15s %9s %8s %9s %8s %8s  %s" % ("component", "panel", "score", "95% interval", "questions", "cut off", "med.tok", "time", "tok/s", "state")]
@@ -695,7 +715,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         if one.get("regrade") == "graded once" and one["state"] == "complete":
             state = "ok, graded once"
         if one["state"] == "complete" and not one["counted"]:
-            state = "NOT COUNTED, see below"
+            state = "diagnostic, not counted" if one["diagnostic"] else "NOT COUNTED, see below"
         if one.get("problem"):
             state = "refused: %s" % one["problem"]
         elif one["state"] == "incomplete":
@@ -753,6 +773,8 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
         if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
             raise IndexError_("Terminal-Bench needs Linux on x86_64: its task containers are built for it")
         panels["terminal_bench"] = TERMINAL_BENCH + asked_for_agent
+    if getattr(args, "tool_use_diagnostic", False):
+        panels["bfcl"] = ON_REQUEST["bfcl"]
     names = [name.strip() for name in args.components.split(",")] if args.components else list(panels)
     unknown = [name for name in names if name not in panels]
     if unknown:
@@ -798,6 +820,8 @@ def plan(args: argparse.Namespace) -> int:
         print("%-10s %-26s %9d %11s %s" % (COMPONENTS[component]["name"], panel, count, format(limits[component], ","), format(guess, ",")))
     print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
     print("that is %.1f hours. The quick tier measures the real figure and its report projects the other tiers." % (total / 500 / 3600))
+    if "bfcl" in chosen(args):
+        print("BFCL multi-turn is a diagnostic: shown beside the index, never counted. Each of its replies reads the whole conversation again.")
     if "terminal_bench" in chosen(args):
         print("Terminal-Bench is not in that estimate: each task runs until it is done or its own time is up, from 15 minutes to hours.")
     if not model.get("path"):
@@ -1002,6 +1026,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
         sub.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default on NVIDIA cards: 4, or 2 for a file of 16 GB or more. Otherwise 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="Another reply limit for one component.")
+        sub.add_argument("--tool-use-diagnostic", action="store_true", help="Also run BFCL multi-turn, 40 tool conversations. Shown beside the index, never counted. About an hour.")
         sub.add_argument("--terminal-bench", metavar="TASKS", help="Also run Terminal-Bench 2.1: sample_12, sample_30, all, or one task's name. "
                                                                    "Takes hours. Needs Linux on x86_64 with Docker.")
         if name == "run":
