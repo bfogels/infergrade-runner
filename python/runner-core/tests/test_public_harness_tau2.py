@@ -410,13 +410,27 @@ class ConversationTests(unittest.TestCase):
         def graded_on_another_message_of_the_customer(sample):
             sample["messages"][2]["content"] = "Cancel everything."
 
+        def begins_with_other_words(sample):
+            sample["messages"][1] = {**sample["messages"][1], "content": "Begin, and be rude."}
+
+        def agent_missed_two_messages(sample):
+            store = sample["store"]["StoredAgentState:RetailAgent:messages"]
+            store[:] = [message for message in store if message["role"] != "user" or message["content"] == "I want to cancel my order."]
+
         def agent_given_another_message(sample):
             next(message for message in sample["store"]["StoredAgentState:RetailAgent:messages"] if message["role"] == "user")["content"] = "Cancel everything."
 
         def agent_kept_another_call(sample):
             next(message for message in sample["store"]["StoredAgentState:RetailAgent:messages"] if message.get("tool_calls"))["tool_calls"][0]["arguments"] = {"name": "Bo"}
 
+        # The customer speaks three times and the agent's two later turns are dropped, so the agent's side holds all three messages.
+        ignored = talk("7", rounds=(("I want to cancel my order.", [], "Which one?"), ("The last one.", [], None), ("Hello?", [], None)), last="###STOP###")
+        self.assertEqual(self.ingest(copy.deepcopy(ignored))[0]["status"], "graded")
+        agent_missed_two_messages(ignored)
+        with self.assertRaisesRegex(lane.HarnessError, "other messages than the customer's"):
+            self.ingest(ignored)
         for change, wanted in ((other_task, "not the pinned one"), (other_scenario, "not the pinned one"), (other_policy, "not asked as the benchmark asks it"),
+                               (begins_with_other_words, "does not begin with the task's own messages"),
                                (other_tools, "not asked as the benchmark asks it"), (customer_given_a_tool, "not asked as the benchmark asks it"),
                                (customer_given_other_words, "not asked as the benchmark asks it"), (graded_on_another_answer, "graded on other replies of the agent"),
                                (graded_on_another_message_of_the_customer, "graded on other replies of the customer"),
@@ -487,8 +501,12 @@ class ConversationTests(unittest.TestCase):
         other = header(generation)
         other["eval"]["model_roles"]["user"]["model"] = "openai-api/customer/another"
         self.assertEqual(problems(head=other)[1], "harness_used_other_settings")
+        for name, value in (("config", {"temperature": 1.0}), ("args", {"api_key": "x"})):
+            other = header(generation)
+            other["eval"]["model_roles"]["user"][name] = value
+            self.assertEqual(problems(head=other)[1], "harness_used_other_settings", name)
         other = header(generation)
-        other["eval"]["model_roles"]["user"]["config"] = {"temperature": 1.0}
+        del other["eval"]["model_roles"]["user"]
         self.assertEqual(problems(head=other)[1], "harness_used_other_settings")
         for change in ({"reasoning_history": "all"}, {"temperature": 0.7}, {"max_tokens": 9}):
             other = header(generation)
@@ -834,7 +852,14 @@ class RealHarnessTests(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"TMPDIR": str(elsewhere)})
         patcher.start()
         self.addCleanup(patcher.stop)
-        report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        # The lane asks this adapter about the log, and no other: about its status, the settings Inspect says it used, and the run as a whole.
+        with mock.patch.object(tau2, "newest_status", wraps=tau2.newest_status) as status, mock.patch.object(tau2, "settings_problem", wraps=tau2.settings_problem) as settings, \
+                mock.patch.object(tau2, "log_problem", wraps=tau2.log_problem) as whole:
+            report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        logs = self.work / "out/private/harness"
+        self.assertEqual((status.call_args.args, settings.call_args.args[1:], whole.call_args.args[0], whole.call_args.args[2]),
+                         ((logs,), ("stand-in", lane.generation_config(request), tau2.GENERATE), logs, True))
+        self.assertEqual(settings.call_args.args[0].parent, logs)
         self.assertEqual((list(elsewhere.iterdir()), (self.work / "out/private/tmp").exists()), ([], False), "the harness leaves two files of 2.8 MB for every conversation")
         self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("complete", "finished"))
         self.assertEqual(report["summary"]["scores"]["correct"]["passed"], 12, [item for item in report["items"] if item["scores"] != {"correct": 1.0}])
@@ -891,7 +916,7 @@ class RealHarnessTests(unittest.TestCase):
         self.assertIn("hidden", {message.get("reasoning_content") for body in default for message in body["messages"]}, "the harness's default sends earlier thinking again")
 
     def test_wrong_and_stopped_conversations_keep_the_harness_grade_and_the_regrade_agrees(self):
-        wrong, silent, idle, loop, clumsy = (self.panel["item_ids"][n] for n in (1, 4, 6, 9, 2))
+        wrong, silent, idle, loop, clumsy = (self.panel["item_ids"][n] for n in (1, 4, 6, 9, 3))
         talks = next(item for item in self.panel["item_ids"] if self.tasks[item]["evaluation_criteria"]["communicate_info"] and item not in (wrong, silent, idle, loop, clumsy))
         first = solution(self.tasks[clumsy])[0]
         calls = solution(self.tasks[wrong])
@@ -954,8 +979,12 @@ class RealHarnessTests(unittest.TestCase):
         asked_before = len(self.sent(request))
         with self.assertRaisesRegex(lane.HarnessError, "different customer"):  # the customer is part of what a run is
             lane.run({**request, "customer": {**request["customer"], "threads": 3}}, out, self.cache, resume=True)
-        second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        with mock.patch.object(tau2, "conversation", wraps=tau2.conversation) as read:
+            second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
         self.assertEqual((second["state"], second["attempts"][1]["outcome"], second["attempts"][1]["items_already_answered"]), ("complete", "finished", len(kept)))
+        # While it was asked again, the log held the stopped conversation as Inspect had saved it: with an error, and with two sides that do not agree.
+        cancelled = [call.args[0] for call in read.call_args_list if call.args[0]["error"]]
+        self.assertTrue(cancelled and all(found["state_problem"] and found["id"] not in [item["item_id"] for item in kept] for found in cancelled), len(cancelled))
         items = {item["item_id"]: item for item in second["items"]}
         for before in kept:
             self.assertEqual(before, items[before["item_id"]], "a finished conversation must not be asked again")
@@ -967,12 +996,11 @@ class RealHarnessTests(unittest.TestCase):
         port = second["identity"]["customer"]["port"]
         self.assertEqual((first["identity"]["customer"]["port"], second["attempts"][1]["customer"]["server"]["slots"]), (port, 1))
         with mock.patch.object(tau2, "_python", [self.home / "venv/bin/python"]):
-            logs = tau2._logs(out / "private/harness")
             used = tau2._used(tau2.latest_log(out / "private/harness"))
         self.assertEqual(used["model_roles"]["user"]["base_url"], "http://127.0.0.1:%d/v1" % port)
-        cancelled = [found for log in logs.values() for found in log["facts"].values() if found["error"]]
-        self.assertTrue(cancelled and all(found["state_problem"] for found in cancelled), "the stopped conversation was saved with an error, and its two sides do not agree")
-        self.assertEqual(sum(attempt["customer"]["server_logged"]["generations"] for attempt in second["attempts"]), len(self.sent(request, "customer")))
+        # Each attempt says what the customer's server logged in it. The request that was under way at the stop got no reply.
+        self.assertEqual(len(self.sent(request, "customer")) - sum(attempt["customer"]["server_logged"]["generations"] for attempt in second["attempts"]), 1)
+        self.assertEqual(sum(attempt["customer"]["server_logged"]["generations"] for attempt in second["attempts"]), second["summary"]["conversations"]["customer"]["replies"] + 1)
         self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
 
     def test_a_request_that_a_server_refuses_ends_the_run_without_a_score_and_says_whose_it_was(self):
@@ -1023,6 +1051,23 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((out / "private/harness.log").read_text().count("Error in user_simulator_agent loop"), 1, "the harness printed a line and went on")
         regraded = lane.rescore(out, self.cache)
         self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == 12, regraded)
+
+    def test_what_this_adapter_finds_before_and_after_a_run_decides_it(self):
+        # Before: the agent's server reports less context than the panel asks for. Nothing is asked.
+        small = self.request()
+        small["server"]["context_tokens"] = 16384
+        with self.assertRaisesRegex(lane.HarnessError, "this panel needs a context of at least 32768 tokens"):
+            lane.run(small, self.work / "small", self.cache, poll_seconds=0.1)
+        self.assertEqual(self.sent(small), [])
+        # After a run that finished: the customer's server log does not show a generation for each of its replies. No score.
+        report = lane.run(self.request(customer_behavior={"silent": True}), self.work / "silent", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"], report["summary"]["graded"]),
+                         ("incomplete", None, "customers_server_log_does_not_account_for_every_reply", 12))
+        # What Inspect says it used, and how its evaluation ended, are asked of this adapter's reader.
+        for name, answer, wanted in (("settings_problem", "harness_used_other_settings", "harness_used_other_settings"), ("newest_status", "error", "harness_failed")):
+            with mock.patch.object(tau2, name, return_value=answer):
+                report = lane.run(self.request(), self.work / name, self.cache, poll_seconds=0.1)
+            self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, wanted), name)
 
     def test_a_customer_that_is_no_customer_or_goes_away_gives_no_score(self):
         hasty = self.panel["item_ids"][3]
