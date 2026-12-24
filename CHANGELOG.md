@@ -15,6 +15,13 @@ incremental changes only — see the git history.
     what the scores would be if all had been right, and the report's `caveats` says it in a sentence. More than
     that leaves no score, by name (`too_many_items_without_a_grade`, with `no_score` in words): a grader that
     graded nothing is no 0%. An item recorded twice still leaves none. SciCode still needs every problem graded.
+  - **LiveCodeBench in a sandbox follows the same rule.** A problem that its own sandbox could not grade, for one
+    because its program left a process running, counts as not right and is named with the reason. If no program at
+    all could be tested, there is no score. A regrade that cannot grade a problem this time says so
+    (`could_not_run`) and does not call it another grade.
+  - **The capability index says beside every LiveCodeBench score what its grades are not protected against,** once,
+    in the text report, the page and the JSON (`grade_integrity` and the caveat `grades_not_protected`, in
+    `candidate_6`). It changes neither whether the score is counted nor whether it is verified.
   - **`rescore` says which kind of failure it was.** It raises `RescoreError` with `kind`
     `report_contradicts_its_saved_files`, where the number is in doubt, or `could_not_run`, where nothing is known
     against it: no prepared harness, out of time, a run of another Runner version. It leaves both in the run's
@@ -57,7 +64,8 @@ incremental changes only — see the git history.
   `grade_integrity` what its grades are not protected against, and that they are no trusted public score.
   `"model_code": "runs_on_this_machine"` tests them as your user, behind the benchmark's own guard only, which
   is no sandbox, and a regrade of such a run needs `rescore --model-code-on-this-machine`. Without the field
-  the panels are refused. See `docs/livecodebench.md`. Finish and compare
+  the panels are refused. See `docs/livecodebench.md`. A LiveCodeBench run made before each problem had a sandbox
+  of its own cannot be continued or regraded. Finish and compare
   earlier runs of any panel with the Runner version that made them, because a run's identity covers the
   lane's code.
 - Experimental: `scripts/capability_index.py run --model … --tier quick|standard|full`

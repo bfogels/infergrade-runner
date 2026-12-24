@@ -82,6 +82,9 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # them used to leave no score. (c) A score can stand with a few questions that have no grade, counted as not right. A row says so in
 # `caveats`, with `score_if_all_right` as the most that the score could then have been, outside its interval; a row without a score can say
 # why in `no_score`. `regrade` can be "contradicted", with `regrade_problem`: the report is not what its own saved files say, and its score is not counted.
+# Added to candidate_6 before anything released read it, so without a new name: a row of LiveCodeBench has `grade_integrity`, what its
+# grades are protected against (null for a run from before the lane said so), and a caveat `grades_not_protected` beside every score, whose
+# count is all of its questions. And `without_a_grade.kinds` can name why a problem's own sandbox gave no grade.
 VERSION = "infergrade.capability_index_run.candidate_6"
 HF = "https://huggingface.co/"
 
@@ -704,6 +707,19 @@ def differs(regrade: Mapping[str, Any]) -> bool:
     return not (regrade.get("harness_regrade_identical") and regrade.get("authors_scorer_identical") is not False)
 
 
+# Beside every LiveCodeBench score, and no reason against counting or verifying it: a standing limit of the benchmark and no finding about a run.
+NOT_PROTECTED = "grades_not_protected"
+SHARED_SANDBOX = ("This run is from before each problem's program had a sandbox of its own, or does not say whether it had: where all programs shared one, "
+                  "a program could read the other problems' tests and change their grades.")
+
+
+def protection_caveat(result: Mapping[str, Any]) -> Dict[str, Any]:
+    """What a LiveCodeBench run's grades are not protected against, in the lane's own sentences from the run's report."""
+    integrity = result.get("grade_integrity") or {}
+    points = integrity.get("open_points") or [lcb.OWN_GRADE, SHARED_SANDBOX, lcb.UNCHECKED]
+    return {"caveat": NOT_PROTECTED, "items": result["questions"], "of": result["questions"], "words": " ".join(points).rstrip(".")}
+
+
 def runs_programs(report: Mapping[str, Any]) -> bool:
     """Whether this benchmark is graded by running programs that the model wrote: LiveCodeBench, and SciCode's steps."""
     return lcb.FIELD in (report.get("identity") or {}) or any("steps" in item for item in report.get("items") or [])
@@ -1108,6 +1124,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     if spec.get("model_code"):  # programs that the model wrote: which sandbox tested them, and what the harness noted of them
         result["model_code"] = identity[lcb.FIELD]
         result["sandbox"] = ((identity.get("harness") or {}).get("sandbox") or {}).get("kind")
+        result["grade_integrity"] = report.get("grade_integrity")
         result["programs"] = {key: summary.get(key) for key in ("no_code_found", "programs_out_of_time", "programs_without_result")}
     scores = summary.get("scores")
     # Questions without a grade: how many, of which kind, and whether the lane counted them as not right beside a score. Not of a run
@@ -1156,6 +1173,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             result["caveats"].append({"caveat": "conversations_counted_as_not_passed", "items": held["conversations"], "of": result["questions"], "words": (
                 held.get("in_words") or "%d of %d conversations outgrew a context or came to nothing that can be trusted, and count as not passed" % (
                     held["conversations"], result["questions"])).rstrip(".")})
+        if spec.get("model_code"):
+            result["caveats"].append(protection_caveat(result))
         if lost or (held and held.get("conversations")):
             bound = ((lost or {}).get("scores_if_all_were_right") or {}).get(spec["metric"]) or {}
             result["score_if_all_right"] = min(1.0, bound.get("rate", bound.get("mean", told)) + (held or {}).get("conversations", 0) / result["questions"])
@@ -1384,6 +1403,7 @@ ENDINGS = {
     "customer_server_exited": "the customer model's server went away. The same command continues",
     # Any benchmark's. The lane says how many, and of which kind, in the report's `no_score`: see `ending_in_words`.
     lane.TOO_MANY_WITHOUT_A_GRADE: "more questions have no grade than a score can stand beside, so nothing was scored: this is not a score of 0%",
+    "the_grader_could_not_test_a_program": "the grader could not test the model's programs: none of them gave a result, which says something about where they ran and nothing about the model. The same command has the saved replies tested again",
     lane.RECORDED_TWICE: "a question was recorded twice, and a question that is graded twice is a wrong count",
     # Endings of folders from before a single such conversation or task stopped costing a run its score. Of this version's runs only
     # BFCL's end so, by the first name, and would again in the same context. The older folders are still read, and cannot be continued.
@@ -2296,7 +2316,9 @@ def compare(args: argparse.Namespace) -> int:
         print("\n" + "\n".join("%s." % line for line in said))
     # What a run's scores count as not right without a grade that says so is counted so in the differences too.
     beside = [[{"component": name, "name": COMPONENTS[name]["name"], **caveat} for name in usable for caveat in part(summary, name).get("caveats") or []] for summary in summaries]
-    told = ["%s, %s: %s" % (summary["setup"]["model"]["label"], caveat["name"], caveat["words"]) for summary, found in zip(summaries, beside) for caveat in found]
+    # A standing limit of a benchmark is the same for every run, so it is said once and not once for each model.
+    told = list(dict.fromkeys(("%s: %s" % (caveat["name"], caveat["words"])) if caveat["caveat"] == NOT_PROTECTED else
+                              "%s, %s: %s" % (summary["setup"]["model"]["label"], caveat["name"], caveat["words"]) for summary, found in zip(summaries, beside) for caveat in found))
     if told:
         print("\n" + "\n".join("%s." % line for line in told))
     # Each pair is a test of its own, and among many tests some come out "higher" by luck alone: with six equally good

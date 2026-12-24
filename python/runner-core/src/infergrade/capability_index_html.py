@@ -361,7 +361,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so.
     `verified_note` is the one sentence about which runs are verified; runs that are not are drawn and compared as any others.
     `said` are the sentences about what the runs differ in beyond their model, and what the comparison did about each.
-    `told` are the caveats beside the scores that are compared: what counts as not right without a grade that says so."""
+    `told` are the caveats beside the scores that are compared: what counts as not right without a grade that says so, and what grades are not protected against."""
     ranked = sorted(summaries, key=lambda one: -(one["index"]["value"] or -1))
     names = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
     axis = '<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(

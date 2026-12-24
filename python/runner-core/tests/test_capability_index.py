@@ -1164,7 +1164,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
 
     def test_every_ending_that_the_adapters_can_name_has_a_sentence_and_only_a_final_one_is_not_asked_again(self):
         # The adapters' own lists. A name added there without a sentence here fails this test.
-        self.assertEqual(set(index.ENDINGS), {*tau2.NO_OUTCOME, *tau2.FINAL, *automation.NO_OUTCOME, lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE, "customer_server_exited"})
+        self.assertEqual(set(index.ENDINGS), {*tau2.NO_OUTCOME, *tau2.FINAL, *automation.NO_OUTCOME, lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE, "customer_server_exited",
+                                              "the_grader_could_not_test_a_program"})
         self.assertFalse([name for name, words in index.ENDINGS.items() if "_" in words])
         # One name is both benchmarks', and after it both can be continued. The names of folders from before are final, as they were then.
         self.assertEqual(automation.SERVER_FAILED, tau2.SERVER[0])
@@ -2751,6 +2752,7 @@ def report_of(component, panel, share=0.5, limit=None, state="complete", outcome
         report["summary"]["scores"][name] = {"mean": sum(item["scores"][name] for item in report["items"]) / count}
     if spec.get("model_code"):  # LiveCodeBench: where the programs ran is in the run's identity, and how they ended in its summary
         report["identity"].update({"model_code": where, "harness": {"sandbox": {"kind": kind}}} if where else {})
+        report.update(index.lcb.integrity(report["identity"]))
         report["summary"].update(programs or {"no_code_found": 0, "programs_out_of_time": 0, "programs_without_result": 0})
     return report
 
@@ -2979,6 +2981,8 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(one["programs"], {"no_code_found": 2, "programs_out_of_time": 3, "programs_without_result": 1})
         self.assertEqual(one["interval"], index.wilson(12, 30))
         self.assertEqual(one["remarks"], [
+            "A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the "
+            "result. Nobody independent has checked this arrangement. Do not use these grades as a trusted public score",
             "the model's programs were tested in Linux's own sandbox. Compare this score only with runs whose programs were tested in the same kind of sandbox",
             "the harness found no program in 2 replies, which fail",
             "3 programs were stopped by the time limit of their tests, which depends on this machine's speed and on what else it was doing",
@@ -3023,11 +3027,11 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(problem(*machine(sandbox.MACOS, False)), (None, 1))
         self.assertEqual(problem(*machine(sandbox.LINUX, False)), (None, 1))
         self.assertEqual(problem(*machine(sandbox.DOCKER, True, AssertionError("nothing to look for"))), (None, 0))
-        # Linux refused its own and Docker is not running: the lane's own sentence, which names both ways, and what this command does by itself.
+        # Linux refused its own and Docker is not running: the lane's own sentence, which names the container, and what this command does by itself.
         said, _ = problem(*machine(sandbox.DOCKER, False, lane.HarnessError(not_built)))
         self.assertEqual(said, not_built + ". With Docker running, this command builds that container itself")
-        self.assertIn("sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0", said)
-        self.assertIn("which is for the machine's owner to decide", said)
+        self.assertIn("The container is the way on such a machine, or not to measure coding there.", said)
+        self.assertNotIn("sysctl", said)  # no command tells anyone to weaken a machine
         # A Mac without its sandbox program, and a choice of sandbox that the lane does not know, are said in the lane's words too.
         gone = "LiveCodeBench's sandbox needs /usr/bin/sandbox-exec, which this Mac does not have"
         self.assertEqual(problem(*machine(sandbox.MACOS, True, lane.HarnessError(gone)))[0], gone)
@@ -3585,6 +3589,38 @@ class CaveatTests(WithCandidateFive, MadeUpRuns):
         one, _, _ = self.row(folder, "livecodebench")
         self.assertEqual((one["regrade"], one["counted"]), ("contradicted", False))
 
+    def test_what_livecodebench_grades_are_not_protected_against_stands_beside_every_score_and_costs_it_nothing(self):
+        folder, _ = self.made("m", "standard")
+        one, found, said = self.row(folder, "livecodebench")
+        self.assertEqual((one["score"], one["counted"], one["verified"], one["not_verified"], found["verified"], "score_if_all_right" in one), (0.4, True, True, [], True, False))
+        self.assertEqual(one["grade_integrity"], index.lcb.integrity({"model_code": "runs_in_a_sandbox"})["grade_integrity"])
+        words = " ".join(one["grade_integrity"]["open_points"]).rstrip(".")
+        self.assertEqual(one["caveats"], [{"caveat": "grades_not_protected", "items": 90, "of": 90, "words": words}])
+        self.assertEqual((said.count(words), __import__("html").unescape((folder / "index-report.html").read_text()).count(words)), (1, 1))
+        self.assertNotIn("grade_integrity", self.row(folder, "ifbench")[0])
+        # A run from before the lane said so gets the graver sentence: its programs shared one sandbox.
+        path = folder / "runs/livecodebench/report.json"
+        path.write_text(json.dumps({key: value for key, value in json.loads(path.read_text()).items() if key != "grade_integrity"}))
+        one, _, _ = self.row(folder, "livecodebench")
+        self.assertEqual((one["score"], one["counted"], one["grade_integrity"], index.SHARED_SANDBOX in one["caveats"][0]["words"]), (0.4, True, None, True))
+
+    def test_problems_that_their_own_sandbox_could_not_grade_count_as_not_right_and_too_many_leave_no_score(self):
+        def coded(*places):
+            report = without_grades("livecodebench", "livecodebench-v6-90-v1", ungraded=places)
+            for place in places:
+                report["items"][place]["sandbox_problem"] = "program_left_a_process_running"
+            summary = lane.summarize(report["items"], ("acc",))
+            return {**report, "summary": summary, **({"caveats": lane.caveats(summary)} if summary["scores"] else {"no_score": lane.no_score(summary, lane.TOO_MANY_WITHOUT_A_GRADE)})}
+        one, found, said = self.row(self.made("few", "standard", reports={"livecodebench": coded(0, 1, 88, 89)})[0], "livecodebench")
+        self.assertEqual((one["score"], one["score_if_all_right"], one["counted"], one["verified"], found["complete"]), (43 / 90, 47 / 90, True, True, True))
+        self.assertEqual(one["without_a_grade"]["kinds"], {"program_left_a_process_running": 4})
+        self.assertEqual([(caveat["caveat"], caveat["items"]) for caveat in one["caveats"]], [("items_without_a_grade", 4), ("grades_not_protected", 90)])
+        self.assertIn("LiveCodeBench v6 4 of 90 items have no grade and count as not right (4 whose program left a process running, so nothing was read from its sandbox)", said)
+        one, found, said = self.row(self.made("many", "standard", reports={"livecodebench": coded(0, 1, 2, 88, 89)},
+                                              notes={"livecodebench": {"outcome": lane.TOO_MANY_WITHOUT_A_GRADE, "regrade": None, "problem": None}})[0], "livecodebench")
+        self.assertEqual((one["score"], one["counted"], one["no_score"]["reason"], found["components_missing"], "caveats" in one), (None, False, lane.TOO_MANY_WITHOUT_A_GRADE, ["livecodebench"], False))
+        self.assertIn("5 of 90 items have no grade (5 whose program left a process running, so nothing was read from its sandbox), and a score can stand beside at most 4 here", said)
+
     def test_a_comparison_pairs_a_question_without_a_grade_as_not_right_and_says_so(self):
         first, _ = self.made("a", "standard", reports={"ifbench": without_grades("ifbench", "ifbench-100-v1", silent=(0, 1))})
         second, _ = self.made("b", "standard")
@@ -3592,7 +3628,11 @@ class CaveatTests(WithCandidateFive, MadeUpRuns):
         found = json.loads((self.root / "pairs.json").read_text())
         pair = found["pairs"][0]
         self.assertEqual((code, pair["components"]["ifbench"]["difference"], pair["components"]["ifbench"]["better_for_second"], pair["components"]["ifbench"]["questions"]), (0, -2.0, 2, 100))
-        self.assertEqual(([(one["component"], one["caveat"], one["items"]) for one in pair["caveats"]["first"]], pair["caveats"]["second"]), ([("ifbench", "items_without_a_grade", 2)], []))
+        self.assertEqual(([(one["component"], one["caveat"], one["items"]) for side in ("first", "second") for one in pair["caveats"][side]]),
+                         ([("ifbench", "items_without_a_grade", 2), ("livecodebench", "grades_not_protected", 90), ("livecodebench", "grades_not_protected", 90)]))
+        # What holds for the benchmark in every run is said once, and not once for each model.
+        for text in (said, __import__("html").unescape((self.root / "pairs.html").read_text())):
+            self.assertEqual(text.count("LiveCodeBench v6: A program can pass its own problem without solving it"), 1)
         self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", said)
         self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", (self.root / "pairs.html").read_text())
         # Without any, nothing is said.
@@ -3707,7 +3747,8 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(summary["index"]["holds"], "3 of the tier's 4 counted components. Not in this run: LiveCodeBench v6")
         text = (self.root / "run/index-report.txt").read_text()
         self.assertIn("            Coding                         -   not measured (LiveCodeBench v6, Terminal-Bench)\n", text)
-        self.assertIn("sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0", text)
+        self.assertIn("The container is the way on such a machine, or not to measure coding there.", text)
+        self.assertNotIn("sysctl", text)
         self.assertIn("With Docker running, this command builds that container itself", __import__("html").unescape((self.root / "run/index-report.html").read_text()))
         # With a sandbox, the same folder goes on with the programs, and the reason is gone from its report.
         self.no_sandbox = None

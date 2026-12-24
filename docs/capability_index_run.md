@@ -249,9 +249,8 @@ machine. Which sandbox is the [lane's choice](livecodebench.md#in-a-sandbox):
 - Linux has its own where the kernel allows it, as on Ubuntu 22.04 as shipped.
 - Any other machine needs a container. Where Docker is running, the run's preparation builds it once (about
   1.5 GB, nothing is uploaded) and says so. It builds none where the machine's own sandbox works.
-- **Without any of these, coding is not measured.** The command says so in the lane's own words, which name both
-  ways out (Docker, or on Ubuntu 23.10 and later a setting that is the machine owner's to decide), leaves
-  LiveCodeBench out, and the report's index is an estimate that repeats the reason. Asked for by name with
+- **Without any of these, coding is not measured.** The command says so in the lane's own words, which name the
+  container as the way on such a machine and no setting that would weaken it, leaves LiveCodeBench out, and the report's index is an estimate that repeats the reason. Asked for by name with
   `--components`, LiveCodeBench is refused in a sentence. `plan` makes the same check.
 
 The report names the sandbox that tested the programs. Another sandbox is another Python and another clock, so
@@ -545,6 +544,7 @@ ran out: the share that the reply limit cut off, or for conversations the share 
 No share that reached an answer for tau2 retail: a conversation is many replies and has no single answer.
 
 Read before using a score:
+  LiveCodeBench v6 A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the result. Nobody independent has checked this arrangement. Do not use these grades as a trusted public score
   LiveCodeBench v6 the model's programs were tested in Linux's own sandbox. Compare this score only with runs whose programs were tested in the same kind of sandbox
   LiveCodeBench v6 3 programs were stopped by the time limit of their tests, which depends on this machine's speed and on what else it was doing
   LiveCodeBench v6 12 of 90 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 78 that ended on their own, 36 passed
@@ -674,6 +674,12 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   problem. A reply without a whole fenced block has no program and fails. The row says which sandbox tested the
   programs, and the remarks say how many replies held no program, how many programs the tests' time limit
   stopped, and how many left no result. Its time and tokens per second include the testing.
+- **LiveCodeBench's grades are not protected against the programs themselves,** and every row with a score says so
+  once, in the lane's own sentences ([why](livecodebench.md#what-a-program-can-reach)): the caveat
+  `grades_not_protected`, whose count is all of the row's questions. It is a standing limit of the benchmark and no
+  finding about a run, so the score is counted, and can be verified, as any other. `grade_integrity` holds the
+  lane's whole statement. It is null for a run from before the lane made one; the caveat then says that its
+  programs may have shared one sandbox, where a program could change other problems' grades. `compare` says it once for all models.
 - **SciCode's score is the share of steps passed,** with the scientists' background text on, as in the lane. Whole
   problems are the sample, so its interval is wide. Compare two index numbers
   only when both come from the same tier and the same components.
@@ -707,8 +713,11 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   count as not right and the score stands. In tau2 retail the conversations that outgrew a context or came to
   nothing count as not passed ([above](#tool-use)).
   - The row has `caveats`, a list of what the lane says beside the score, each with a name (`caveat`), a count
-    (`items` of `of`) and a sentence (`words`): `items_without_a_grade`, `conversations_counted_as_not_passed` and
-    `tasks_graded_where_the_context_ended`. The sentences are also among the row's remarks.
+    (`items` of `of`) and a sentence (`words`): `items_without_a_grade`, `conversations_counted_as_not_passed`,
+    `tasks_graded_where_the_context_ended` and `grades_not_protected`. The sentences are also among the row's remarks.
+  - A LiveCodeBench problem that its own sandbox could not grade falls under the same rule, and
+    `without_a_grade.kinds` and the sentence name the reason
+    ([where the line is](livecodebench.md#problems-without-a-grade)).
   - `score_if_all_right` is the upper bound: the score had every question counted that way been right.
   - **The bound is shown and not folded into the interval.** The score, its interval and the index are the
     harness's, with those questions as not right. The interval is about the choice of questions, and what is missing
@@ -771,7 +780,8 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   one of them used to leave no score. And a score can stand with a few questions without a grade. A row with a score
   has `caveats`, and where they apply `score_if_all_right`, `without_a_grade`, `no_score` and
   `conversations.counted_as_not_passed`; `regrade` can be `contradicted`, with `regrade_problem`; and a pair of a
-  comparison has `caveats` for each side. `report` and `compare` read the run folders again, so a
+  comparison has `caveats` for each side. Added under the same name, before anything released read it: a
+  LiveCodeBench row's `grade_integrity` and its caveat `grades_not_protected`. `report` and `compare` read the run folders again, so a
   folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
   (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. The one
