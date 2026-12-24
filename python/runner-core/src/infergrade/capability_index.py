@@ -6,6 +6,9 @@
   python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-q4_k_m-standard
   python3 scripts/capability_index.py compare index-runs/model-a-standard index-runs/model-b-standard
 
+The script only calls this module, which is part of the package. From an installed Runner the same commands are
+`infergrade capability-index plan` and so on.
+
 One command asks one model the index's components and writes `index-report.txt`. Questions, prompts,
 answer reading and grading are the pinned public harnesses' own (EvalScope and Inspect). This command
 only starts the pinned llama-server, hands each panel to the public benchmark lane and adds up what the
@@ -43,7 +46,7 @@ ROOT = runner_root()  # the checkout, or what an installed Runner carries in its
 from infergrade import capability_index_definition as definition  # noqa: E402
 from infergrade import capability_index_html  # noqa: E402
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
-from infergrade import agent_tasks  # noqa: E402
+from infergrade import __version__, agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
@@ -316,6 +319,8 @@ def machine(kind: str) -> Dict[str, Any]:
 
 
 def commit() -> Optional[str]:
+    if not (ROOT / ".git").exists() or (ROOT / "python/runner-core/src/infergrade").resolve() != Path(__file__).resolve().parent:
+        return "v" + __version__  # an installed Runner: it has no checkout of its own to ask, and the package records no commit of its build
     done = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=60)
     head = done.stdout.strip() if done.returncode == 0 else None
     if head and subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=60).stdout.strip():
@@ -1848,9 +1853,9 @@ def orderly_stop() -> Iterator[None]:
             signal.signal(signal.SIGTERM, before if before is not None else signal.SIG_DFL)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    commands = parser.add_subparsers(dest="command", required=True)
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """The commands and their options: for this module's own command line, and for `infergrade capability-index`."""
+    commands = parser.add_subparsers(dest="index_command", required=True)
     for name in ("plan", "run"):
         sub = commands.add_parser(name)
         sub.add_argument("--model", required=True, help="One of: %s. Or a GGUF file with --sampler and --sampler-source, or a model JSON file." % ", ".join(sorted(MODELS)))
@@ -1891,19 +1896,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     both.add_argument("--json", help="Also write the differences to this file.")
     both.add_argument("--html", help="Also write one page with the models side by side to this file.")
     commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
-    args = parser.parse_args(argv)
-    if args.command == "describe":
+
+
+def command(args: argparse.Namespace) -> int:
+    if args.index_command == "describe":
         print(definition.described(DEFINITION))
         return 0
     try:
         with orderly_stop():
-            return {"plan": plan, "run": run, "report": report, "compare": compare}[args.command](args)
+            return {"plan": plan, "run": run, "report": report, "compare": compare}[args.index_command](args)
     except (IndexError_, lane.HarnessError, packet.PacketError) as error:
         print("capability index: %s" % error, file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         print("stopped. The same command continues.", file=sys.stderr)
         return 3
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    add_arguments(parser)
+    return command(parser.parse_args(argv))
 
 
 if __name__ == "__main__":

@@ -16,9 +16,12 @@ from .paths import runner_root
 SERVERS = "runtime/llama_cpp_native_releases.json"  # where the run reads which llama-server to fetch
 LANE = "runtime/public_harness/"
 PINS = LANE + "harnesses.json"
-# What a benchmark reads beside its panel and the lock file of its tools: a folder, and one file that it always holds.
-FOLDERS = {"live_code_bench": ("livecodebench/", "pins.json"), "scicode": ("scicode/", "pins.json")}
-AGENT_TASKS = ("agent_tasks/", "terminal-bench-2.1.json")  # for a component that an agent works on
+# What a benchmark reads beside its panel and the lock file of its tools: the files of one folder. They are named one by
+# one, because the lane takes a sandbox's identity from every file that lies in its folder: a copy of Runner carries
+# these, and nothing that happens to lie beside them in somebody's checkout.
+FOLDERS = {"live_code_bench": ("livecodebench", ("Dockerfile", "macos.sb", "pins.json", "replay_and_grade.py")),
+           "scicode": ("scicode", ("Dockerfile", "compose.yaml", "pins.json", "requirements.in", "requirements.lock.txt", "sitecustomize.py"))}
+AGENT_TASKS = ("agent_tasks", ("model-relay.yaml", "network-guard.yaml", "terminal-bench-2.1.json"))  # for a component that an agent works on
 
 
 def current() -> str:
@@ -34,6 +37,10 @@ def _read(root: Path, name: str) -> Optional[Dict[str, Any]]:
     return found if isinstance(found, dict) else None
 
 
+def _folder(folder: str, names: Any) -> List[str]:
+    return [LANE + "%s/%s" % (folder, name) for name in names]
+
+
 def asked(found: Mapping[str, Any], on_request: bool) -> Dict[str, List[str]]:
     """The panels each component can be asked with: in any tier, and with `on_request` also what runs only when it is named."""
     panels: Dict[str, List[str]] = {}
@@ -46,7 +53,7 @@ def asked(found: Mapping[str, Any], on_request: bool) -> Dict[str, List[str]]:
 
 
 def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
-    """Every file the current index's run reads, as a path below Runner's root. A folder ends with a slash.
+    """Every file the current index's run reads, as a path below Runner's root.
 
     With `on_request` False, only what the tiers ask, which is all a job of the experimental worker can ask. A file that
     cannot be read ends its part of the list: a definition that is not there names no panels, and it is in the list itself.
@@ -61,23 +68,20 @@ def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
             spec = found["components"][component]
             files.append(LANE + pins["harnesses"][spec["harness"]]["lock_file"])
             if spec.get("agent"):
-                files.append(LANE + AGENT_TASKS[0])
+                files += _folder(*AGENT_TASKS)
             for panel in panels:
-                while panel:  # the first questions of a larger panel need that panel's file too
-                    name = LANE + "panels/%s.json" % panel
-                    files.append(name)
-                    whole = _read(root, name) or {}
+                while panel and LANE + "panels/%s.json" % panel not in files:  # the first questions of a larger panel need that panel's file too
+                    files.append(LANE + "panels/%s.json" % panel)
+                    whole = _read(root, files[-1]) or {}
                     if whole.get("benchmark") in FOLDERS:
-                        files.append(LANE + FOLDERS[whole["benchmark"]][0])
-                        files.append(LANE + pins["harnesses"]["evalscope"]["lock_file"])  # a container for the model's programs is built with it
+                        files += _folder(*FOLDERS[whole["benchmark"]])
                     panel = whole.get("first_of")
     except (KeyError, TypeError, AttributeError):
         pass  # a definition or a pin file of another shape: the run says what is wrong with it
-    return sorted(set(files), key=files.index)
+    return list(dict.fromkeys(files))
 
 
 def missing(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
-    """What of `needed` this copy of Runner does not have. A folder counts when the file it always holds is there."""
+    """What of `needed` this copy of Runner does not have."""
     root = root or runner_root()
-    always = {LANE + folder: name for folder, name in (*FOLDERS.values(), AGENT_TASKS)}
-    return [name for name in needed(on_request, root) if not (root / name / always[name] if name in always else root / name).is_file()]
+    return [name for name in needed(on_request, root) if not (root / name).is_file()]
