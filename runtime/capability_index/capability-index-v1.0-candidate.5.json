@@ -6,7 +6,7 @@
  "protocol": "reference_v1",
  "aggregation": "The mean of the measured categories, each the mean of its counted components. A missing component is never a zero. An index that lacks a counted component is an estimate, whatever the reason: the machine could not run it, it has no score, or the tier does not ask it.",
  "changes": {
-  "candidate.5": "The counted benchmarks are ones that current model cards cite, by the count in citation_count. GPQA Diamond is the counted benchmark for reasoning and knowledge, in place of MMLU-Pro and BBEH mini. LiveCodeBench v6 is the counted benchmark for coding, in place of SciCode, and the model's programs are only ever run in a sandbox. MMLU-Pro, BBEH mini and SciCode are shown in the full tier and no longer counted, on 200 questions, 115 questions and 20 problems. BFCL single-turn runs only on request. The quick tier asks the anchors only, one counted benchmark for each category, so it leaves out MRCR and its index is an estimate. The agent of tau2 retail gets a context of 49,152 tokens in place of 32,768, because one conversation that outgrows the context costs the whole component its score.",
+  "candidate.5": "The counted benchmarks are ones that current model cards cite, by the count in citation_count. GPQA Diamond is the counted benchmark for reasoning and knowledge, in place of MMLU-Pro and BBEH mini. LiveCodeBench v6 is the counted benchmark for coding, in place of SciCode, and the model's programs are only ever run in a sandbox. MMLU-Pro, BBEH mini and SciCode are shown in the full tier and no longer counted, on 200 questions, 115 questions and 20 problems. BFCL single-turn runs only on request. The quick tier asks the anchors only, one counted benchmark for each category, so it leaves out MRCR and its index is an estimate. The agent of tau2 retail gets a context of 49,152 tokens in place of 32,768, because one conversation that outgrows the context costs the whole component its score. IFBench keeps its reply limit of 16,384 tokens, and its entry now records why: at 8,192, a 4B model had 11 and 20 of 30 replies cut off while it was still thinking. AutomationBench, which came into the lane on the day of this definition, runs on request and is shown, not counted.",
   "candidate.4": "Tool use is counted: tau2-bench retail, with a small customer model on the processor. The quick tier asks one BBEH question a task (23) in place of two. MMLU-Pro's floor is read per panel.",
   "candidate.3": "BFCL single-turn is shown and no longer counted: it does not tell models apart.",
   "candidate.2": "Counted tool use with BFCL single-turn.",
@@ -17,6 +17,7 @@
   "releases": 31,
   "of": "open-weight releases since 14 Oct 2026",
   "cited_by": {
+   "automation_bench": 17,
    "gpqa_diamond": 11,
    "ifbench": 10,
    "livecodebench": 7,
@@ -26,10 +27,7 @@
    "tau2_retail": 2,
    "bbeh_mini": 0
   },
-  "not_in_this_index": {
-   "AutomationBench": 17
-  },
-  "note": "How many of those releases' model cards cite each benchmark. tau2_retail's figure is for tau2-bench. No count was made for Terminal-Bench or for BFCL; single-turn BFCL is saturated. The retirement rule reads this count."
+  "note": "How many of those releases' model cards cite each benchmark. tau2_retail's figure is for tau2-bench. No count was made for Terminal-Bench or for BFCL; single-turn BFCL is saturated. AutomationBench is the most cited and is not counted yet: see its entry. The retirement rule reads this count."
  },
  "categories": [
   {
@@ -66,11 +64,11 @@
    "harness": "inspect",
    "reply_limit_tokens": 16384,
    "tokens_guess": 6000,
-   "tokens_guess_is_measured": false,
+   "tokens_guess_is_a_guess": "no model has been asked these panels through this command",
    "floor": 0.25,
    "floor_share_from_panel": "floor",
    "published_differs": "GPQA Diamond is asked once for each question, where a published score can be the average of several askings",
-   "note": "All 198 questions in one fixed order; the smaller tiers take the first 50 and 100. The floor is in each panel file: every question offers four answers. The reply limit is IFBench's and BBEH mini's under thinking: the harness asks for step-by-step work before a last line with the answer, and a reply cut off before that line is wrong. tokens_guess is a guess and not a measurement: no model has been asked these panels through this command. It lies between what small models wrote for an MMLU-Pro question (3,000), which has the same harness and answer format, and for a BBEH mini question (14,000)."
+   "note": "All 198 questions in one fixed order; the smaller tiers take the first 50 and 100. The floor is in each panel file: every question offers four answers. The reply limit is IFBench's and BBEH mini's under thinking: the harness asks for step-by-step work before a last line with the answer, and a reply cut off before that line is wrong. The guess of tokens lies between what small models wrote for an MMLU-Pro question (3,000), which has the same harness and answer format, and for a BBEH mini question (14,000)."
   },
   "ifbench": {
    "name": "IFBench",
@@ -83,9 +81,10 @@
    "metric": "prompt_level_loose",
    "harness": "evalscope",
    "reply_limit_tokens": 16384,
-   "tokens_guess": 8000,
+   "tokens_guess": 11000,
+   "tokens_guess_is_a_guess": "it is the median reply of one 4B model in one run, 10,852 tokens, at a limit that cut off 11 of its 30 replies, so a floor for that model and no measurement of others",
    "floor": 0.0,
-   "note": "Graded by the benchmark's own checks, loose reading.",
+   "note": "Graded by the benchmark's own checks, loose reading. The reply limit is 16,384 tokens. At 8,192, three runs of ifbench-30-v1 with Spark-X2.6-4B at Q4_K_M, under thinking and with its makers' sampler, had 11, a number that was not recorded, and 20 of the 30 replies cut off while the model was still thinking; they scored 40.0%, 50.0% and 26.7%, and the median reply of the first was 10,852 tokens, above that limit. A score that mostly counts how often a model stops thinking in time is not what the benchmark measures.",
    "published_differs": "IFBench's authors run at temperature 0"
   },
   "mrcr": {
@@ -120,11 +119,11 @@
    "harness": "evalscope",
    "reply_limit_tokens": 16384,
    "tokens_guess": 8000,
-   "tokens_guess_is_measured": false,
+   "tokens_guess_is_a_guess": "no model has been asked these panels through this command",
    "test_seconds_guess": 8,
    "floor": 0.0,
    "published_differs": "model cards do not say which LiveCodeBench problems they asked, and seven problems are left out here",
-   "note": "The 168 problems that release 6 added and that have one accepted answer, in one fixed order; the smaller tiers take the first 30 and 90. Grading runs programs that the model wrote, so the index asks for a sandbox and for nothing else: macOS's own, Linux's own where the machine allows it, or a container. A machine without one does not measure coding. One problem at a time, because the tests have time limits. The lane's guide names no reply limit. 16,384 is SciCode's, where a small model was cut off in 12 of 23 steps at 8,192; a reply cut off before its closing fence fails. tokens_guess and test_seconds_guess are guesses and not measurements: no model has been asked these panels. test_seconds_guess is the time for testing one problem's program and regrading it, from the guide's 922 and 455 seconds for 168 stand-in answers on a busy Mac."
+   "note": "The 168 problems that release 6 added and that have one accepted answer, in one fixed order; the smaller tiers take the first 30 and 90. Grading runs programs that the model wrote, so the index asks for a sandbox and for nothing else: macOS's own, Linux's own where the machine allows it, or a container. A machine without one does not measure coding. One problem at a time, because the tests have time limits. The lane's guide names no reply limit. 16,384 is SciCode's, where a small model was cut off in 12 of 23 steps at 8,192; a reply cut off before its closing fence fails. test_seconds_guess is a guess too: the time for testing one problem's program and regrading it, from the guide's 922 and 455 seconds for 168 stand-in answers on a busy Mac."
   },
   "tau2_retail": {
    "name": "tau2 retail",
@@ -149,6 +148,35 @@
    "note": "One conversation is one question; it passes when the shop's database ends as it should and the agent said what it had to. A score depends on the customer model, so it compares only between runs with the same customer, and not with published numbers, whose customer is a strong API model. Seven of the 114 tasks pass when nothing is done; their share of a panel is its floor. An independent audit (arXiv 2607.02577) found this benchmark's grader disagreeing with experts on 11 of 112 conversations. Google reports 86% for a 31B model on retail alone, so the largest open models are near its top. The agent's context is 49,152 tokens since candidate.5: the panels need 32,768, and a conversation that outgrows the context ends the run without a score.",
    "without_the_skill": "doing nothing at all",
    "published_differs": "published tau2 numbers have a strong API model as the customer and grade several tries of each task"
+  },
+  "automation_bench": {
+   "name": "AutomationBench",
+   "category": "tool_use",
+   "role": "diagnostic",
+   "measures": "Doing a business task in simulated apps by calling their APIs with three tools, within 50 replies; code then checks the state the apps are left in.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 17 of 31 open-weight releases since 14 Oct 2026"
+   ],
+   "why_diagnostic": "it came into the lane on the day of this definition and no model has run it. It is to take tau2 retail's place as the counted benchmark for tool use in a later definition, and is shown until then",
+   "metric": "pass_rate",
+   "also_reported": [
+    "partial_credit"
+   ],
+   "harness": "automation",
+   "conversations": true,
+   "unit": "task",
+   "one_at_a_time": true,
+   "no_limit_curve": true,
+   "reply_limit_tokens": 8192,
+   "context_tokens": 65536,
+   "replies_per_item": 50,
+   "tokens_guess": 7000,
+   "tokens_guess_is_a_guess": "no model has been asked these panels. Others report 6,000 to 8,000 output tokens a task for a model of 30 billion parameters, which the lane's guide repeats and has not measured",
+   "floor": 0.0,
+   "floor_from_panel": "passes_when_nothing_is_done",
+   "without_the_skill": "doing nothing at all",
+   "published_differs": "published AutomationBench scores are made on held-out private tasks, and these are the public ones",
+   "note": "Zapier's public tasks through EvalScope's adapter: the first 2, 5 or 17 of each of six domains. A task passes only if every one of its checks holds, which is rare; partial_credit, the share of the checks that hold, is reported beside the pass rate and is the number with room in it. One task at a time, on a managed llama-server only, with a context of 65,536 tokens where the panels need 32,768: a task that outgrows the context ends the run without a score. Its harness is an environment of its own that needs Python 3.13, and on the day of this definition it did not install on Linux yet. No second model, no Docker, and no code of the model's is run."
   },
   "mmlu_pro": {
    "name": "MMLU-Pro",
@@ -310,6 +338,15 @@
    "flag": "--tool-use-diagnostic",
    "help": "Also run BFCL multi-turn, 40 tool conversations. Shown beside the index, never counted. About an hour."
   },
+  "automation_bench": {
+   "panels": {
+    "12": "automation-bench-12-v1",
+    "30": "automation-bench-30-v1",
+    "102": "automation-bench-102-v1"
+   },
+   "flag": "--automation-bench TASKS",
+   "help": "Also run AutomationBench on 12, 30 or 102 of its public tasks. Shown beside the index, never counted. Its tools need Python 3.13."
+  },
   "terminal_bench": {
    "flag": "--terminal-bench TASKS"
   }
@@ -325,6 +362,7 @@
   "scicode",
   "bbeh_mini",
   "bfcl",
+  "automation_bench",
   "terminal_bench"
  ],
  "admission": [

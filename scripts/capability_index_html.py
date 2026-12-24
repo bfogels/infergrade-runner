@@ -252,6 +252,9 @@ def page(summary: Mapping[str, Any]) -> str:
     if index.get("estimated"):
         out.append('<p class="note" style="color:var(--ink)">* Estimated. The mean of what was measured stands in for the whole. Not measured: %s.</p>' % escape(
             ", ".join(index.get("not_measured") or [])))
+    if index.get("cut_off_much") and index["value"] is not None:
+        out.append('<p class="note" style="color:var(--ink)"><strong>Reply limit.</strong> %s. Such a score may say how often the model stops in time and not what its '
+                   "benchmark measures, and it is part of this index.</p>" % escape("; ".join(index["cut_off_much"])))
     out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components. Compare it only with an index '
                "from the same tier and the same components.%s</p></section>" % (
                    ("" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(

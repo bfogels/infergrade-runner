@@ -21,6 +21,7 @@ import capability_index_batch as batch  # noqa: E402
 import capability_index_definition as definition  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
+from infergrade import public_harness_automation as automation  # noqa: E402
 from infergrade import public_harness_documents as documents  # noqa: E402
 from infergrade import public_harness_tau2 as tau2  # noqa: E402
 import test_public_harness_tau2 as conversations  # noqa: E402 - the lane's own way to make a conversation without a model
@@ -113,7 +114,20 @@ class DefinitionTests(unittest.TestCase):
         # What runs only on request has one fixed panel and an option of its own. Terminal-Bench names its tasks on the command line.
         self.assertEqual(index.ON_REQUEST, {"bfcl_single": "bfcl-single-turn-40-v1", "bfcl": "bfcl-multi-turn-40-v1"})
         self.assertEqual([lane.load_panel(panel)["benchmark"] for panel in index.ON_REQUEST.values()], ["bfcl_single_turn", "bfcl_multi_turn"])
-        self.assertEqual([index.flag_of(name) for name in found["on_request"]], ["bfcl_single_turn", "tool_use_diagnostic", "terminal_bench"])
+        self.assertEqual([index.flag_of(name) for name in found["on_request"]], ["bfcl_single_turn", "tool_use_diagnostic", "automation_bench", "terminal_bench"])
+        # AutomationBench has a choice of three panels, which its option names. It is shown and not counted, with its second number beside the first.
+        tasks = index.COMPONENTS["automation_bench"]
+        self.assertEqual(found["on_request"]["automation_bench"]["panels"], {"12": "automation-bench-12-v1", "30": "automation-bench-30-v1", "102": "automation-bench-102-v1"})
+        for size, panel in found["on_request"]["automation_bench"]["panels"].items():
+            pinned = lane.load_panel(panel)
+            self.assertEqual((pinned["benchmark"], pinned["harness"], len(pinned["item_ids"]), index.floor_of("automation_bench", panel)), (automation.BENCHMARK, tasks["harness"], int(size), 0.0))
+            self.assertLessEqual(pinned["min_context_tokens"], tasks["context"])
+        self.assertEqual((tasks["category"], tasks["diagnostic"], tasks["metric"], tasks["also_reported"], tasks["harness"], tasks["one_at_a_time"], tasks["context"], tasks["reply"],
+                          tasks["replies_per_item"], index.unit_of("automation_bench")),
+                         ("tool_use", True, automation.PASS, [automation.PARTIAL], automation.HARNESS, True, 65536, 8192, automation.TURNS, "task"))
+        self.assertEqual(lane.METRICS[automation.BENCHMARK], (tasks["metric"], *tasks["also_reported"]))
+        self.assertEqual(lane.harness_pins(lane.load_pins(), "automation")["python_min"], [3, 13])  # the note says so
+        self.assertNotIn("automation_bench", index.expected())
         self.assertEqual(set(index.RUN_ORDER), set(index.COMPONENTS))
         self.assertLess(max(index.RUN_ORDER.index(name) for name in self.COUNTED), min(index.RUN_ORDER.index(name) for name in self.SHOWN))  # what counts is asked first
         # Written out in the file, short in the code; a diagnostic carries its reason.
@@ -121,6 +135,11 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(index.COMPONENTS["bfcl_single"]["floor_strata"], ("irrelevance", "live_irrelevance"))
         self.assertTrue(all(bool(one.get("diagnostic")) == bool(one.get("why_diagnostic")) for one in index.COMPONENTS.values()))
         # GPQA Diamond: its floor is in each panel file, and it may be asked several at once.
+        # IFBench keeps 16,384 tokens for a reply, with the runs that showed why in its note, and its token figure says that it is a guess.
+        following = index.COMPONENTS["ifbench"]
+        self.assertEqual((following["reply"], following["tokens_guess"], definition.load(EARLIER)["components"]["ifbench"]["reply_limit_tokens"]), (16384, 11000, 16384))
+        self.assertIn("had 11, a number that was not recorded, and 20 of the 30 replies cut off while the model was still thinking", following["note"])
+        self.assertEqual(sorted(name for name, spec in index.COMPONENTS.items() if spec.get("tokens_guess_is_a_guess")), ["automation_bench", "gpqa_diamond", "ifbench", "livecodebench"])
         knowledge = index.COMPONENTS["gpqa_diamond"]
         self.assertEqual((knowledge["category"], knowledge["metric"], knowledge["reply"], bool(knowledge.get("one_at_a_time"))), ("reasoning_and_knowledge", "correct", 16384, False))
         self.assertEqual({index.floor_of("gpqa_diamond", index.TIERS[tier]["gpqa_diamond"]) for tier in index.TIERS}, {0.25})
@@ -149,8 +168,7 @@ class DefinitionTests(unittest.TestCase):
         found = definition.load()
         count = found["citation_count"]
         self.assertEqual((count["counted_on"], count["releases"], count["of"]), ("24 Dec 2026", 31, "open-weight releases since 14 Oct 2026"))
-        self.assertEqual(count["cited_by"], {"gpqa_diamond": 11, "ifbench": 10, "livecodebench": 7, "mmlu_pro": 5, "scicode": 5, "mrcr": 2, "tau2_retail": 2, "bbeh_mini": 0})
-        self.assertEqual(count["not_in_this_index"], {"AutomationBench": 17})
+        self.assertEqual(count["cited_by"], {"automation_bench": 17, "gpqa_diamond": 11, "ifbench": 10, "livecodebench": 7, "mmlu_pro": 5, "scicode": 5, "mrcr": 2, "tau2_retail": 2, "bbeh_mini": 0})
         # Each benchmark carries its own line of the count and nothing else: no model is named that nobody checked.
         self.assertEqual(found["components"]["gpqa_diamond"]["cited_in_2026_cards"], ["24 Dec 2026: 11 of 31 open-weight releases since 14 Oct 2026"])
         self.assertEqual(found["components"]["bbeh_mini"]["cited_in_2026_cards"], ["24 Dec 2026: 0 of 31 open-weight releases since 14 Oct 2026"])
@@ -215,6 +233,9 @@ class DefinitionTests(unittest.TestCase):
         # What runs on request with a fixed panel is brought by an option of its own.
         for flag in ("--tool-use-diagnostic", "tools", "--Tools", None):
             self.assertIn("bfcl_single runs on request, and needs a flag of its own", broken(lambda d: d["on_request"]["bfcl_single"].update(flag=flag)), flag)
+        # With a choice of panels the option takes the choice, and an entry has one panel or a choice, not both.
+        self.assertIn("automation_bench runs on request, and needs a flag of its own", broken(lambda d: d["on_request"]["automation_bench"].update(flag="--automation-bench")))
+        self.assertEqual(broken(lambda d: d["on_request"]["automation_bench"].update(panel="automation-bench-12-v1")), "automation_bench runs on request with one panel or with a choice of several, not both")
         # The count of model cards and each benchmark's own line of it say the same.
         self.assertEqual(broken(lambda d: d["citation_count"]["cited_by"].update(automationbench=17)), "citation_count names automationbench, which is not a component")
         self.assertEqual(broken(lambda d: d["citation_count"]["cited_by"].update(gpqa_diamond=12)),
@@ -236,6 +257,7 @@ class DefinitionTests(unittest.TestCase):
                       "  SciCode            diagnostic: it needs Docker", "quick gpqa-diamond-50-v1, standard gpqa-diamond-100-v1, full gpqa-diamond-198-v1",
                       "standard mrcr-8needle-32k-48-v1, full mrcr-8needle-32k-v1\n", "                     full mmlu-pro-compare-200-v1\n",
                       "cited in model cards, 24 Dec 2026: 11 of 31 open-weight releases since 14 Oct 2026", "on request, --bfcl-single-turn", "on request, --terminal-bench TASKS",
+                      "  AutomationBench    diagnostic: it came into the lane on the day of this definition", "on request, --automation-bench TASKS (12, 30, 102)\n",
                       "Tier quick: The anchors only", "  counted and not asked in this tier: MRCR\nTier standard: A usable first number: every counted benchmark.\n",
                       "The customer of tau2 retail: spark-x2.6-4b, on the processor with 4 threads, a context of 16,384 tokens, about 5 GB of memory.",
                       "A benchmark is taken in when:"):
@@ -1064,7 +1086,9 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
 
     def test_every_ending_that_the_adapter_can_name_has_a_sentence_and_is_not_asked_again(self):
         # The adapter's own list of why a conversation has no outcome. A name added there without a sentence here fails this test.
-        self.assertEqual(set(index.ENDINGS), set(tau2.NO_OUTCOME) | {"customer_server_exited"})
+        self.assertEqual(set(index.ENDINGS), set(tau2.NO_OUTCOME) | set(automation.NO_OUTCOME) | {"customer_server_exited"})
+        for name in automation.NO_OUTCOME:  # AutomationBench's tasks, in the same words
+            self.assertTrue(index.ENDINGS[name].endswith(index.CANNOT_CONTINUE) and "_" not in index.ENDINGS[name], name)
         with tempfile.TemporaryDirectory() as temporary:
             for name in tau2.NO_OUTCOME:
                 words = index.ENDINGS[name]
@@ -2415,6 +2439,10 @@ def report_of(component, panel, share=0.5, limit=None, state="complete", outcome
         for item, value in zip(report["items"], values):
             item["scores"] = {spec["metric"]: value}
         report["summary"]["scores"] = {spec["metric"]: {"mean": sum(values) / count}}
+    for name in spec.get("also_reported", ()) if state == "complete" else ():  # AutomationBench: every task's share of checks, whole where it passed and half where not
+        for item in report["items"]:
+            item["scores"][name] = 1.0 if item["scores"][spec["metric"]] else 0.5
+        report["summary"]["scores"][name] = {"mean": sum(item["scores"][name] for item in report["items"]) / count}
     if spec.get("model_code"):  # LiveCodeBench: where the programs ran is in the run's identity, and how they ended in its summary
         report["identity"].update({"model_code": where, "harness": {"sandbox": {"kind": kind}}} if where else {})
         report["summary"].update(programs or {"no_code_found": 0, "programs_out_of_time": 0, "programs_without_result": 0})
@@ -2497,10 +2525,11 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
     def test_plan_says_what_each_tier_asks_what_it_leaves_out_and_what_is_a_guess(self):
         code, quick = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "quick")
         self.assertEqual(code, 0)
-        for words in ("GPQA Diamond     gpqa-diamond-50-v1                50      16,384 300,000  (no model measured yet)\n",
-                      "LiveCodeBench v6 livecodebench-v6-30-v1            30      16,384 240,000  (no model measured yet)\n",
-                      "IFBench          ifbench-30-v1                     30      16,384 240,000\n", "tau2 retail      tau2-retail-12-v1                 12       8,192 120,000\n",
-                      "No model has been measured on GPQA Diamond or LiveCodeBench v6 through this command: their figures are guesses.",
+        for words in ("GPQA Diamond     gpqa-diamond-50-v1                50      16,384 300,000  (a guess)\n",
+                      "LiveCodeBench v6 livecodebench-v6-30-v1            30      16,384 240,000  (a guess)\n",
+                      "IFBench          ifbench-30-v1                     30      16,384 330,000  (a guess)\n", "tau2 retail      tau2-retail-12-v1                 12       8,192 120,000\n",
+                      "GPQA Diamond's figure is a guess: no model has been asked these panels through this command.\n",
+                      "IFBench's figure is a guess: it is the median reply of one 4B model in one run, 10,852 tokens, at a limit that cut off 11 of its 30 replies, so a floor for that model and no measurement of others.\n",
                       "The quick tier does not ask MRCR, which the index counts: its index is an estimate and says so.",
                       "LiveCodeBench v6 is graded by running the programs that the model writes, one problem at a time, in a sandbox and nowhere else: here macOS's own sandbox.",
                       "Testing them is in no figure above: about 4 minutes more, by a guess from stand-in answers on another machine.",
@@ -2825,34 +2854,84 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertIn("Not in those figures, because this run did not ask them: standard MRCR; full MRCR, MMLU-Pro, BBEH mini, SciCode.", (folder / "index-report.html").read_text())
         self.assertEqual(self.made("full", "full")[1]["projection_lacks"], {})
 
-    def test_another_tool_use_benchmark_in_tau2_retails_place_is_a_change_to_the_definition_alone(self):
-        # A stand-in for the swap that is planned: tau2 retail goes, and a benchmark that needs no customer is counted for tool use.
-        # BFCL single-turn plays that part here, because the lane has its panels. Nothing but the definition changes.
+    def test_automation_bench_in_tau2_retails_place_is_a_change_to_the_definition_alone(self):
+        # The swap that is planned, made here in a copy of the definition: tau2 retail and its customer go, and AutomationBench is
+        # counted for tool use in every tier. The index run is not changed for it.
         swapped = json.loads((definition.FOLDER / (CANDIDATE_5 + ".json")).read_text())
         swapped["index"] = "capability-index-v1.0-candidate.6"
-        del swapped["components"]["tau2_retail"], swapped["customer"], swapped["on_request"]["bfcl_single"], swapped["citation_count"]["cited_by"]["tau2_retail"]
-        swapped["components"]["bfcl_single"].update(role="counted")
-        del swapped["components"]["bfcl_single"]["why_diagnostic"]
+        del swapped["components"]["tau2_retail"], swapped["customer"], swapped["citation_count"]["cited_by"]["tau2_retail"], swapped["components"]["automation_bench"]["why_diagnostic"]
+        swapped["components"]["automation_bench"]["role"] = "counted"
         swapped["run_order"].remove("tau2_retail")
-        for tier, panel in (("quick", "bfcl-single-turn-40-v1"), ("standard", "bfcl-single-turn-120-v1"), ("full", "bfcl-single-turn-360-v1")):
+        panels = swapped["on_request"].pop("automation_bench")["panels"]
+        for tier, size in (("quick", "12"), ("standard", "30"), ("full", "102")):
             del swapped["tiers"][tier]["panels"]["tau2_retail"]
-            swapped["tiers"][tier]["panels"]["bfcl_single"] = panel
+            swapped["tiers"][tier]["panels"]["automation_bench"] = panels[size]
         self.assertEqual(definition.problem_in(swapped, swapped["index"]), "")
         self.addCleanup(index.use, definition.load(CANDIDATE_5))
         index.use({**swapped, "sha256": "0" * 64})
-        self.assertEqual((index.INDEX, index.CUSTOMER, index.expected()), ("capability-index-v1.0-candidate.6", {}, ["gpqa_diamond", "ifbench", "mrcr", "livecodebench", "bfcl_single"]))
+        self.assertEqual((index.INDEX, index.CUSTOMER, index.expected()), ("capability-index-v1.0-candidate.6", {}, ["gpqa_diamond", "ifbench", "mrcr", "livecodebench", "automation_bench"]))
+        self.assertNotIn("automation_bench", index.DEFINITION["on_request"])  # and its option is gone with its entry
         code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "quick")
         self.assertEqual(code, 0)
-        self.assertIn("BFCL single-turn bfcl-single-turn-40-v1            40       8,192 32,000\n", text)
-        for words in ("tau2", "customer"):
+        self.assertIn("AutomationBench  automation-bench-12-v1            12       8,192 84,000  (a guess)\n", text)
+        for words in ("tau2", "customer", "is a diagnostic"):
             self.assertNotIn(words, text)
-        folder, summary = self.made("swapped", "quick", shares={"bfcl_single": 0.75})
+        for tier, panel in ((tier, index.TIERS[tier]["automation_bench"]) for tier in index.TIERS):
+            checked = lane.validate_request(index.request_for("automation_bench", panel, index.MODELS["spark-x2.6-4b"], FOUND, "cuda", 4, 1, 8192, 12))
+            self.assertEqual((checked["server"]["context_tokens"], "concurrency" in checked, "customer" in checked, automation.request_problem(checked, lane.load_panel(panel))), (65536, False, False, None))
+        folder, summary = self.made("swapped", "quick", shares={"automation_bench": 0.75})
+        row = summary["components"][-1]
+        self.assertEqual((row["component"], row["counted"], row["diagnostic"], row["score"], row["passed"], row["also_reported"]), ("automation_bench", True, False, 0.75, 9, {"partial_credit": 0.875}))
         self.assertEqual((summary["index"]["index"], summary["index"]["categories"]["tool_use"], summary["index"]["value"], "customer" in summary["setup"]),
-                         ("capability-index-v1.0-candidate.6", {"value": 75.0, "components": ["bfcl_single"]}, 56.2, False))
+                         ("capability-index-v1.0-candidate.6", {"value": 75.0, "components": ["automation_bench"]}, 56.2, False))
         text = (folder / "index-report.txt").read_text()
-        self.assertIn("            Tool use                    75.0   from BFCL single-turn\n", text)
+        self.assertIn("            Tool use                    75.0   from AutomationBench\n", text)
+        self.assertIn("AutomationBench  the benchmark's partial_credit is 87.5%. It is shown here, and pass_rate is the number of this row", text)
         self.assertNotIn("customer", text + (folder / "index-report.html").read_text())
-        self.assertEqual(index.ON_REQUEST, {"bfcl": "bfcl-multi-turn-40-v1"})  # and the option that brought BFCL single-turn on request is gone with its entry
+        # Two such runs are compared on the tasks, one by one, by the number that counts.
+        other = self.made("other", "quick", shares={"automation_bench": 0.25})[0]
+        code, said = self.said("compare", folder, other)
+        self.assertEqual(code, 0)
+        self.assertIn("      AutomationBench  +50.0", said)
+        self.assertIn("of 12 tasks", said)
+
+    def test_a_counted_score_with_more_than_a_quarter_of_its_replies_cut_off_is_said_beside_the_index(self):
+        # As in the three real runs behind IFBench's limit: 20 of 30 replies at the limit, the model still thinking.
+        panel = index.TIERS["quick"]["ifbench"]
+        cut = lane_report(panel, "prompt_level_loose", 15, [500] * 10 + [16384] * 20, 16384)
+        plain = self.made("plain", "quick")[1]
+        folder, summary = self.made("cut", "quick", reports={"ifbench": cut})
+        # No number changes: the index, its interval and every score are what they are without the warning.
+        self.assertEqual((summary["index"]["value"], summary["index"]["interval"], [(one["score"], one["interval"], one["counted"]) for one in summary["components"]]),
+                         (plain["index"]["value"], plain["index"]["interval"], [(one["score"], one["interval"], one["counted"]) for one in plain["components"]]))
+        self.assertEqual((plain["index"]["cut_off_much"], summary["index"]["cut_off_much"]), ([], ["20 of 30 IFBench replies were cut off at 16,384 tokens"]))
+        text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
+        said = ("REPLY LIMIT: 20 of 30 IFBench replies were cut off at 16,384 tokens. Such a score may say how often the model stops in time and not what its benchmark "
+                "measures, and it is part of this index. A larger --reply-limit is another measurement.")
+        lines = text.splitlines()
+        first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
+        self.assertEqual([line.strip()[:11] for line in lines[first:first + 3]], ["INDEX     5", "* Estimated", "REPLY LIMIT"])  # with the index, above everything else
+        self.assertIn("          " + said, lines)
+        self.assertIn("<strong>Reply limit.</strong> 20 of 30 IFBench replies were cut off at 16,384 tokens. Such a score may say how often the model stops in time", page)
+        self.assertLess(page.index("<strong>Reply limit.</strong>"), page.index("Across the benchmarks"))
+        # The row's own remark is still among what to read before using a score, with what the replies that ended scored.
+        self.assertIn("  IFBench          20 of 30 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 10 that ended on their own, 10 passed", text)
+        self.assertNotIn("REPLY LIMIT", (self.root / "plain/index-report.txt").read_text())
+        self.assertNotIn("Reply limit.", (self.root / "plain/index-report.html").read_text())
+        # A quarter is the line: 12 of 50 are below it, 13 above. Between a tenth and a quarter, the remark alone says it.
+        for number, there in ((12, False), (13, True)):
+            report = lane_report(index.TIERS["quick"]["gpqa_diamond"], "correct", 30, [500] * (50 - number) + [16384] * number, 16384)
+            found = self.made("gpqa-%d" % number, "quick", reports={"gpqa_diamond": report})[1]
+            self.assertEqual(found["index"]["cut_off_much"], ["13 of 50 GPQA Diamond replies were cut off at 16,384 tokens"] if there else [], number)
+            self.assertIn("%d of 50 replies were cut off at 16,384 tokens" % number, " ".join(found["components"][0]["remarks"]))
+        # Conversations are said as conversations, several components in one line, and what is only shown is not said there at all.
+        talks = lane_report(index.TIERS["full"]["tau2_retail"], "correct", 57, [500] * 74 + [8192] * 40, 8192)
+        shown = lane_report(index.TIERS["full"]["mmlu_pro"], "correct", 150, [500] * 100 + [8192] * 100, 8192)
+        both = self.made("full", "full", reports={"ifbench": lane_report(index.TIERS["full"]["ifbench"], "prompt_level_loose", 150, [500] * 200 + [16384] * 100, 16384),
+                                                  "tau2_retail": talks, "mmlu_pro": shown})
+        self.assertEqual(both[1]["index"]["cut_off_much"], ["100 of 300 IFBench replies were cut off at 16,384 tokens", "40 of 114 tau2 retail conversations had a reply cut off at 8,192 tokens"])
+        self.assertIn("REPLY LIMIT: 100 of 300 IFBench replies were cut off at 16,384 tokens; 40 of 114 tau2 retail conversations had a reply cut off at 8,192 tokens. Such a score",
+                      (both[0] / "index-report.txt").read_text())
 
 
 class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
@@ -2867,7 +2946,8 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.asked, self.requests, self.breaks, self.unprepared, self.regraded = [], [], {}, {}, []
 
         def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
-            component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in (*index.TIERS.values(), index.ON_REQUEST)))
+            chosen = {name: panel for name, one in index.DEFINITION["on_request"].items() for panel in one.get("panels", {}).values() if panel == request["panel"]}
+            component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in (*index.TIERS.values(), index.ON_REQUEST, chosen)))
             self.asked.append(component)
             self.requests.append(request)
             folder.mkdir(parents=True, exist_ok=True)
@@ -2978,6 +3058,59 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(code, 2)
         self.assertIn("refused: the sandbox does not let the harness run programs, so nothing can be graded in it: Operation not permitted", said)
 
+    def test_automation_bench_runs_on_request_and_is_shown_with_both_of_its_numbers(self):
+        self.SHARES = {**self.SHARES, "automation_bench": 0.25}
+        # Named without its option, or its option without its name: refused, as for Terminal-Bench.
+        code, said = self.run_tier("quick", "--components", "ifbench,automation_bench")
+        self.assertEqual((code, said.strip(), self.asked), (2, "capability index: automation_bench runs only with --automation-bench TASKS", []))
+        code, said = self.run_tier("quick", "--automation-bench", "12", "--components", "ifbench")
+        self.assertEqual((code, said.strip()), (2, "capability index: --automation-bench was given, but --components leaves out automation_bench. Name it there too, or drop the flag"))
+        code, said = self.run_tier("quick", "--automation-bench", "12")
+        self.assertEqual((code, self.asked), (0, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail", "automation_bench"]))
+        # One task at a time on the pinned server, with the context the guide names, room for 50 replies a task, and no second model.
+        request = lane.validate_request(self.requests[-1])
+        self.assertEqual((request["panel"], request["server"]["mode"], request["server"]["context_tokens"], request["limits"]["output_tokens_per_item"],
+                          request["limits"]["total_output_tokens"], "concurrency" in request, "customer" in request, "model_code" in request),
+                         ("automation-bench-12-v1", "managed", 65536, 8192, (12 * 50 + 8) * 8192, False, False, False))
+        self.assertIsNone(automation.request_problem(request, lane.load_panel("automation-bench-12-v1")))
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        row = summary["components"][-1]
+        # Its row is the pass rate, 3 of 12, and the share of checks that held rides beside it. Neither is in the index.
+        self.assertEqual((row["component"], row["score"], row["passed"], row["questions"], row["diagnostic"], row["counted"], row["also_reported"], row["floor"], row["floor_is"], row["passed_within"]),
+                         ("automation_bench", 0.25, 3, 12, True, False, {"partial_credit": 0.625}, 0.0, "doing nothing at all", {}))
+        self.assertEqual((summary["index"]["value"], summary["index"]["diagnostics"], summary["index"]["categories"]["tool_use"], summary["index"]["complete"]),
+                         (50.0, ["automation_bench"], {"value": 50.0, "components": ["tau2_retail"]}, True))
+        self.assertEqual(summary["index"]["beside"], ["Shown beside the index and never counted: AutomationBench 25.0%"])
+        self.assertEqual(row["remarks"][:2], ["a diagnostic, shown and never counted in the index: " + index.COMPONENTS["automation_bench"]["why_diagnostic"],
+                                              "the benchmark's partial_credit is 62.5%. It is shown here, and pass_rate is the number of this row"])
+        self.assertIn("AutomationBench  automation-bench-12-v1       25.0%", said)
+        self.assertNotIn("AutomationBench  1024:", said)  # nothing is said per reply of a task
+        self.assertIn("  published AutomationBench scores are made on held-out private tasks, and these are the public ones.\n", said)
+        # A task is called a task: where many had a reply cut off, and where one ended in a way the lane cannot continue.
+        report = report_of("automation_bench", "automation-bench-12-v1", 0.25)
+        for item in report["items"][8:]:
+            item.update(output_tokens=8192, hit_token_cap=True)
+        (self.root / "run/runs/automation_bench/report.json").write_text(json.dumps(report))
+        again = index.component_result("automation_bench", "automation-bench-12-v1", self.root / "run/runs/automation_bench", {})
+        self.assertIn("4 of 12 tasks had a reply cut off at 8,192 tokens, so the reply limit may decide this score", again["remarks"])
+        self.assertEqual(index.write_report(self.root / "run", summary["setup"], {})["index"]["cut_off_much"], [])  # it is not counted, so the index does not warn of it
+        for ending in automation.NO_OUTCOME:
+            broken = report_of("automation_bench", "automation-bench-12-v1", 0.25, state="incomplete", outcome=ending)
+            (self.root / "run/runs/automation_bench/report.json").write_text(json.dumps(broken))
+            self.assertEqual(index.ended_for_good(self.root / "run/runs/automation_bench"), ending)
+        code, said = self.run_tier("quick", "--automation-bench", "12")
+        self.assertEqual((code, len(self.asked)), (0, 5))  # the index is whole, and the task that cannot be continued is not asked again
+        self.assertIn("   not asked again: the harness gave a task no single grade of passed or failed. The lane cannot continue such a run", said)
+        self.assertEqual(said.strip().splitlines()[-1], "complete; a diagnostic did not finish: AutomationBench (%s)" % index.ENDINGS[automation.NO_OUTCOME[-1]])
+        # Its tools are an environment of their own that needs Python 3.13, and the run prepares it as the lane's own command does.
+        mock.patch.stopall()
+        with mock.patch.object(lane, "_python_for", side_effect=lane.HarnessError("no Python 3.13")), mock.patch.object(index.sys, "version_info", (3, 12, 4, "final", 0)):
+            need = index.harness_python_problem({"automation"}, None, self.root / "cache")
+        self.assertTrue(need.startswith("the benchmark tools (AutomationBench) need Python 3.13 to be installed, and the Python that runs this command is 3.12 and there is no python3.13 on the PATH."), need)
+        with mock.patch.object(lane, "prepare", return_value=Path("/home")) as harness, mock.patch.object(automation, "prepare") as built:
+            self.assertEqual(index.prepare({"automation_bench": "automation-bench-12-v1"}, lambda line: None, self.root / "cache"), {})
+        self.assertEqual(([call.kwargs for call in harness.call_args_list], [call.args for call in built.call_args_list]), ([{"name": "automation"}], [(Path("/home"),)]))
+
     def test_a_machine_with_little_memory_and_no_sandbox_still_has_an_index_of_what_it_can_ask(self):
         self.no_sandbox, self.memory = "LiveCodeBench's sandbox needs /usr/bin/sandbox-exec, which this Mac does not have", 4.0
         code, said = self.run_tier("quick")
@@ -3005,8 +3138,11 @@ class TodaysIndexTests(MadeUpRuns):
                 checked = lane.validate_request(index.request_for(component, panel, model, FOUND, "cuda", 4, 1, index.COMPONENTS[component]["reply"], 12))
                 self.assertIsNone(index.lcb.request_problem(checked, lane.load_panel(panel)), component)
                 self.assertNotEqual(checked.get("model_code"), "runs_on_this_machine")  # whatever a definition asks, never that
-        for component, panel in index.ON_REQUEST.items():
-            lane.validate_request(index.request_for(component, panel, model, FOUND, "cuda", 4, 1, index.COMPONENTS[component]["reply"], 12))
+        chosen = [(component, panel) for component, one in index.DEFINITION["on_request"].items() for panel in one.get("panels", {}).values()]
+        for component, panel in [*index.ON_REQUEST.items(), *chosen]:  # and what runs only on request, with one panel or a choice
+            checked = lane.validate_request(index.request_for(component, panel, model, FOUND, "cuda", 4, 1, index.COMPONENTS[component]["reply"], 12))
+            self.assertIsNone(automation.request_problem(checked, lane.load_panel(panel)), component)
+            self.assertEqual("concurrency" in checked, not index.COMPONENTS[component].get("one_at_a_time"), component)
 
     def test_a_finished_run_of_every_tier_has_an_index_that_is_an_estimate_exactly_when_the_tier_leaves_something_out(self):
         for tier in index.TIERS:

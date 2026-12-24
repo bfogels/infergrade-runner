@@ -46,12 +46,12 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(batch.needs(LARGE, ["0"]), 1)  # one card: it gets what there is, and the run itself says if that is too little
 
     def test_each_run_is_the_ordinary_command(self):
-        args = argparse.Namespace(tier="standard", folder="/runs", components="ifbench,mmlu_pro", slots=None, terminal_bench=None, tool_use_diagnostic=True,
+        args = argparse.Namespace(tier="standard", folder="/runs", components="ifbench,gpqa_diamond", slots=None, terminal_bench=None, tool_use_diagnostic=True,
                                   reply_limit=["ifbench=32768"])
         words = batch.command(SMALL, args, "1", True, Path("/runs/spark-standard"))
         self.assertEqual(words[:2], batch.RUN)
         self.assertEqual(words[2:], ["run", "--model", "spark-x2.6-4b", "--tier", "standard", "--output", "/runs/spark-standard", "--files", "/runs/files",
-                                     "--cards", "1", "--share-machine", "--components", "ifbench,mmlu_pro", "--tool-use-diagnostic", "--reply-limit", "ifbench=32768"])
+                                     "--cards", "1", "--share-machine", "--components", "ifbench,gpqa_diamond", "--tool-use-diagnostic", "--reply-limit", "ifbench=32768"])
         parsed = index.main  # the ordinary command accepts exactly these words
         self.assertTrue(callable(parsed))
         alone = batch.command(LARGE, argparse.Namespace(tier="quick", folder="/runs", components=None, slots=2, terminal_bench="sample_12", tool_use_diagnostic=False,
@@ -64,6 +64,10 @@ class OrderTests(unittest.TestCase):
                                                         reply_limit=None, python="/opt/python3.12"), None, False, Path("/runs/s"))
         self.assertEqual(named[-2:], ["--python", "/opt/python3.12"])
         self.assertNotIn("--python", alone)
+        # What the index's definition lets run on request goes on by its own option: a switch, or an option that takes a choice.
+        asked = batch.command(SMALL, argparse.Namespace(tier="quick", folder="/runs", components=None, slots=None, terminal_bench=None, tool_use_diagnostic=False,
+                                                        bfcl_single_turn=True, automation_bench="30", reply_limit=None), None, False, Path("/runs/s"))
+        self.assertEqual(asked[-3:], ["--bfcl-single-turn", "--automation-bench", "30"])
 
 
 STAND_IN = """

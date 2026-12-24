@@ -7,8 +7,9 @@ it in the shape the index run works with. Nothing here runs a benchmark.
 What a file can say beyond the list of benchmarks, so that replacing a benchmark is a new file and not new code:
 a tier may leave a counted benchmark out; a benchmark may be graded by running the model's programs (`model_code`,
 which is always a sandbox); it may take its floor from its panel; it may say in words what scores its floor
-(`without_the_skill`) and how published numbers of it were made (`published_differs`); and `citation_count` holds
-how many current model cards cite each one, with the date of the count.
+(`without_the_skill`) and how published numbers of it were made (`published_differs`); it may report a second
+number beside the one that counts (`also_reported`); what runs only on request has one panel or a choice of
+several; and `citation_count` holds how many current model cards cite each one, with the date of the count.
 """
 
 from __future__ import annotations
@@ -64,6 +65,9 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
         if not one.get("measures"):
             return "%s does not say what it measures" % name
     asked = {name for tier in definition["tiers"].values() for name in tier["panels"]} | set(definition["on_request"])
+    for name, one in definition["on_request"].items():
+        if "panel" in one and "panels" in one:
+            return "%s runs on request with one panel or with a choice of several, not both" % name
     for name in sorted(asked | set(definition["run_order"])):
         if name not in components:
             return "%s is asked and is not a component" % name
@@ -89,7 +93,8 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
             return "the tier %s asks no counted component, so it has no index" % tier
     flags = [one.get("flag") for one in definition["on_request"].values()]
     for name, one in definition["on_request"].items():
-        if "panel" in one and not re.fullmatch(r"--[a-z]+(-[a-z]+)*", str(one.get("flag"))) or flags.count(one.get("flag")) != 1:
+        shape = r"--[a-z]+(-[a-z]+)*" if "panel" in one else r"--[a-z]+(-[a-z]+)* [A-Z]+" if "panels" in one else None  # a switch, or an option that takes the choice
+        if shape and not re.fullmatch(shape, str(one.get("flag"))) or flags.count(one.get("flag")) != 1:
             return "%s runs on request, and needs a flag of its own such as --tool-use-diagnostic" % name
     count = definition.get("citation_count")
     if count is not None:
@@ -141,7 +146,7 @@ def described(definition: Mapping[str, Any]) -> str:
             if one["category"] != category["id"]:
                 continue
             where = ", ".join("%s %s" % (tier, spec["panels"][name]) for tier, spec in definition["tiers"].items() if name in spec["panels"]) \
-                or "on request, %s" % definition["on_request"][name]["flag"]
+                or "on request, %s%s" % (definition["on_request"][name]["flag"], " (%s)" % ", ".join(definition["on_request"][name]["panels"]) if "panels" in definition["on_request"][name] else "")
             lines.append("  %-18s %s%s" % (one["name"], one["role"], ": " + one["why_diagnostic"] if one["role"] == "diagnostic" else ""))
             lines.append("  %-18s %s" % ("", one["measures"]))
             lines.append("  %-18s %s" % ("", where))
