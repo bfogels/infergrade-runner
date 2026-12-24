@@ -593,6 +593,12 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     if not path.is_file():
         return result
     report = json.loads(path.read_text(encoding="utf-8"))
+    # The saved run says what it asked. Under another panel's name it would be another measurement with this one's label.
+    identity = report.get("identity") or {}
+    asked = TERMINAL_BENCH + str(identity["request"]["tasks"]) if spec.get("agent") and "tasks" in (identity.get("request") or {}) else identity.get("panel_id")
+    if asked and asked != panel:
+        result["problem"] = "its saved run asked %s, and this run asks %s. Ask it again in a new folder" % (asked, panel)
+        return result
     if spec.get("agent"):
         return agent_result(result, report)
     regraded = folder / "rescore.json"
@@ -1075,6 +1081,7 @@ def run(args: argparse.Namespace) -> int:
         changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
         changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
+        changed += ["panel of %s" % name for name, panel in panels.items() if before["panels"].get(name) not in (None, panel)]
         if changed:
             raise IndexError_("%s holds a run with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
         setup["panels"] = {**before["panels"], **panels}

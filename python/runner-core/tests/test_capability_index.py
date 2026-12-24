@@ -1056,6 +1056,32 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("refused", (folder / "index-report.txt").read_text())
             self.assertNotIn("No score", (folder / "index-report.html").read_text())
 
+    def test_a_saved_run_of_another_panel_is_refused_under_this_panels_name(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            # Two panels of 24 questions each. The saved run asked one of them; the setup now names the other.
+            self.assertEqual(len(lane.load_panel("longbench-v2-docs-24-v1")["item_ids"]), len(lane.load_panel("mrcr-8needle-32k-24-v1")["item_ids"]))
+            report = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+            for number, item in enumerate(report["items"]):
+                item["scores"] = {"mrcr_score": 0.2 + 0.02 * number}
+            report["summary"]["scores"] = {"mrcr_score": {"mean": sum(0.2 + 0.02 * number for number in range(24)) / 24}}
+            self.write(folder, "mrcr", report)
+            self.assertTrue(index.component_result("mrcr", "mrcr-8needle-32k-24-v1", folder / "runs" / "mrcr", {})["counted"])
+            other = index.component_result("mrcr", "longbench-v2-docs-24-v1", folder / "runs" / "mrcr", {})
+            self.assertEqual((other["score"], other["counted"], other["problem"]),
+                             (None, False, "its saved run asked mrcr-8needle-32k-24-v1, and this run asks longbench-v2-docs-24-v1. Ask it again in a new folder"))
+            setup = self.setup(components=())
+            setup["panels"] = {"mrcr": "longbench-v2-docs-24-v1"}
+            index.write_report(folder, setup, {})
+            self.assertIn("refused: its saved run asked mrcr-8needle-32k-24-v1, and this run asks longbench-v2-docs-24-v1", (folder / "index-report.txt").read_text())
+            # The same for Terminal-Bench, whose saved run names its tasks.
+            agent = {"state": "complete", "stopped_by": None, "wall_seconds": 60.0, "identity": {"request": {"tasks": "path-tracing", "limits": {"output_tokens_per_reply": 8192}}},
+                     "trials": [{"task": "path-tracing", "trial": 0, "status": "graded", "passed": True, "output_tokens": 10}], "summary": {"output_tokens": 10, "out_of_time": 0, "turns": 1}}
+            self.write(folder, "terminal_bench", agent, regrade=None)
+            self.assertIsNone(index.component_result("terminal_bench", index.TERMINAL_BENCH + "path-tracing", folder / "runs" / "terminal_bench", {}).get("problem"))
+            self.assertIn("its saved run asked terminal-bench-2.1:path-tracing, and this run asks terminal-bench-2.1:sample_12",
+                          index.component_result("terminal_bench", index.TERMINAL_BENCH + "sample_12", folder / "runs" / "terminal_bench", {})["problem"])
+
     def test_no_report_at_all_gives_no_index(self):
         with tempfile.TemporaryDirectory() as temporary:
             summary = index.write_report(Path(temporary), self.setup(), {})
@@ -1165,6 +1191,10 @@ class RunTests(unittest.TestCase):
         code, said = self.call(sampler="temperature=0.2")
         self.assertEqual(code, 2)
         self.assertIn("another setup (sampler)", said)
+        # A tier that names another panel for a component, as a later version of the index may, is another setup too.
+        with mock.patch.dict(index.TIERS["quick"], {"ifbench": "ifbench-100-v1"}):
+            code, said = self.call()
+        self.assertEqual((code, "another setup (panel of ifbench)" in said), (2, True))
         self.assertEqual(len(self.asked), 3)  # nothing was asked under another setup
         # A folder from before the time limit was saved may still be continued.
         saved = self.root / "run/index-run.json"
