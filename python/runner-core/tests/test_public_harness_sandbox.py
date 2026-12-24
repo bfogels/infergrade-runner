@@ -374,6 +374,60 @@ class PlaceTests(unittest.TestCase):
         for where in lcb.WHERE:
             self.assertIn("does not run LiveCodeBench yet", public_harness_vllm.request_problem(dict(asked, model_code=where), lane.load_panel("livecodebench-v6-30-v1")))
 
+    def test_only_the_two_logs_come_out_of_a_passs_folder_and_never_through_a_link(self):
+        """The copy runs outside the sandbox, on a folder the programs could write in. A review made it follow links to a private file and to /dev/zero."""
+        source, private = self.work / "work/harness", self.work / "private-file"
+        private.write_text("PRIVATE")
+        names = ["predictions/m/live_code_bench_v6.jsonl", "reviews/m/live_code_bench_v6.jsonl"]
+
+        def fresh(**other):
+            shutil.rmtree(str(self.work / "work"), ignore_errors=True)
+            shutil.rmtree(str(self.work / "taken"), ignore_errors=True)
+            for name in names:
+                (source / name).parent.mkdir(parents=True)
+                (source / name).write_text(other.get(name, '{"index": 0}\n'))
+            return sandbox.take(source, self.work / "taken", "m", 1000)
+
+        with mock.patch("builtins.print"):
+            self.assertIsNone(fresh())
+            self.assertEqual(sorted(path.relative_to(self.work / "taken").as_posix() for path in (self.work / "taken").rglob("*.jsonl")), names)
+            # Whatever else the pass left is not taken: other files, other folders, links.
+            (source / "configs").mkdir()
+            (source / "configs/task_config.yaml").write_text("x")
+            (source / "reviews/m/other.jsonl").symlink_to(private)
+            self.assertIsNone(sandbox.take(source, self.work / "taken2", "m", 1000))
+            self.assertEqual(len(list((self.work / "taken2").rglob("*.*"))), 2)
+
+            def swapped(path, make):
+                fresh()
+                victim = source / path
+                shutil.rmtree(str(victim)) if victim.is_dir() and not victim.is_symlink() else victim.unlink()
+                make(victim)
+                found = sandbox.take(source, self.work / "taken", "m", 1000)
+                return found, "PRIVATE" in "".join(path.read_text() for path in (self.work / "taken").rglob("*") if path.is_file())
+
+            elsewhere = self.work / "elsewhere"
+            (elsewhere / "m").mkdir(parents=True)
+            (elsewhere / "m/live_code_bench_v6.jsonl").write_text("PRIVATE")
+            for label, path, make in (
+                    ("the file is a link to a private file", names[1], lambda victim: victim.symlink_to(private)),
+                    ("the file is a link to an endless device", names[0], lambda victim: victim.symlink_to("/dev/zero")),
+                    ("the file is a second name of a private file", names[1], lambda victim: os.link(str(private), str(victim))),
+                    ("its folder is a link", "reviews/m", lambda victim: victim.symlink_to(elsewhere / "m")),
+                    ("the kind's folder is a link", "reviews", lambda victim: victim.symlink_to(elsewhere)),
+                    ("the file is a folder", names[0], lambda victim: victim.mkdir()),
+                    ("the file is a pipe that blocks a reader", names[0], lambda victim: os.mkfifo(str(victim))),
+                    ("the file is too large", names[0], lambda victim: victim.write_text("x" * 1001)),
+                    ("the file is not there", names[1], lambda victim: None)):
+                with self.subTest(label):
+                    self.assertEqual(swapped(path, make), ("grading_left_no_plain_logs", False))
+            # The pass's folder itself can be swapped for a link as well.
+            fresh()
+            shutil.rmtree(str(source))
+            (self.work / "real").mkdir()
+            source.symlink_to(self.work / "real")
+            self.assertEqual(sandbox.take(source, self.work / "taken", "m", 1000), "grading_left_no_plain_logs")
+
     def test_only_what_a_grading_pass_left_behind_is_removed(self):
         private = self.work / "private"
         private.mkdir()

@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -422,7 +423,63 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path)
             "launcher": Path("/opt/infergrade/replay_and_grade.py"), "port": _PORT}
 
 
-def grade(home: Path, private: Path, panel: Mapping[str, Any], request: Mapping[str, Any], target: Path,
+class _NotPlain(Exception):
+    """Something in a pass's folder is not the plain file or folder that the harness writes there."""
+
+
+def _plain(top: Path, parts: List[str], most: int) -> bytes:
+    """One file below `top`, read without following a link anywhere on the way. `top` itself is checked too.
+
+    The folder was writable for the programs. So every step is opened relative to the step before and refused if it
+    is a link, and the file must be a regular one with one name and no more than `most` bytes: a link to a private
+    file would otherwise be copied into the run, and a link to an endless device would be read without end.
+    """
+    opened = []
+    try:
+        try:
+            opened.append(os.open(str(top), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+            for part in parts[:-1]:
+                opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
+            opened.append(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1]))
+        except OSError as error:
+            raise _NotPlain("%s: %s" % ("/".join(parts), type(error).__name__)) from None
+        found = os.fstat(opened[-1])
+        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or found.st_size > most:
+            raise _NotPlain("%s is no plain file of a sensible size" % "/".join(parts))
+        with os.fdopen(opened.pop(), "rb") as handle:
+            data = handle.read(most + 1)
+        if len(data) > most:
+            raise _NotPlain("%s grew while it was read" % "/".join(parts))
+        return data
+    finally:
+        for descriptor in opened:
+            os.close(descriptor)
+
+
+def take(source: Path, target: Path, label: str, most: int) -> Optional[str]:
+    """Bring the two logs that the lane reads out of a finished pass's folder, and nothing else. A reason if they are not there as plain files.
+
+    This runs outside the sandbox on a folder that the programs could write in. Nothing in it is followed, listed or trusted.
+    """
+    wanted = [[kind, label, lcb.log_name()] for kind in ("predictions", "reviews")]
+    try:
+        logs = [_plain(source, parts, most) for parts in wanted]
+    except _NotPlain as error:
+        print("the grading pass's logs cannot be taken: %s" % error, file=sys.stderr, flush=True)
+        return "grading_left_no_plain_logs"
+    for parts, data in zip(wanted, logs):
+        place = target.joinpath(*parts)
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes(data)
+    return None
+
+
+def _most(private: Path) -> int:
+    """The largest log a pass can honestly leave: each reply is in a log a few times, beside the questions."""
+    return 64 * 2**20 + 8 * (private / REPLIES).stat().st_size
+
+
+def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, request: Mapping[str, Any], target: Path,
           watch: Callable[[Any], Optional[str]]) -> Optional[str]:
     """The second pass: the harness and a repeating server in the sandbox. None if it finished and `target` holds its logs.
 
@@ -454,11 +511,9 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], request: Mapping[
         with lane.leashed([*place["before"], python, "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command],
                           place["env"], private / LOG, place["cwd"]) as process:
             reason = watch(process)
-        if reason is None and (process.returncode or not (work / "harness").is_dir()):
+        if reason is None and process.returncode:
             reason = "grading_failed"
-        if reason is None:
-            shutil.copytree(str(work / "harness"), str(target))
-        return reason
+        return reason or take(work / "harness", target, label, _most(private))
     finally:
         clean(private, chosen)
 
@@ -476,7 +531,7 @@ def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], 
 
     # One at a time: a second regrade of this run would take the first one's sandbox for a forgotten one.
     with file_lock(private / "grading.lock", blocking=False, busy_message="This run is being regraded already."):
-        reason = grade(home, private, panel, lane._asked(identity), scratch / "harness", watch)
+        reason = grade(home, private, panel, label, lane._asked(identity), scratch / "harness", watch)
     if reason:
         raise lane.HarnessError("the harness could not regrade the kept replies (%s); see private/%s" % (reason, LOG))
     return [item["scores"] or {} for item in items(private, label, panel, rows, cap, scratch / "harness")]
