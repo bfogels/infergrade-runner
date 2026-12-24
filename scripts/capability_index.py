@@ -761,8 +761,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
     noted = [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])]
     if noted:
         lines += ["", "Read before using a score:"] + ["  %-15s %s" % pair for pair in noted]
-    lines += ["", "Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens",
-              "(right answers, or for MRCR the sum of its scores):"]
+    if any(one.get("passed_within") for one in summary["components"]):
+        lines += ["", "Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens",
+                  "(right answers, or for MRCR the sum of its scores):"]
     for one in summary["components"]:
         if one.get("passed_within"):
             lines.append("  %-15s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
