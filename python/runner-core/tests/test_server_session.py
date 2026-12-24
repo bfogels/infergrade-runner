@@ -532,6 +532,10 @@ class RunTests(Session):
         self.assertIn("not running", said.splitlines()[0])
         self.assertIn("stopped  speed", said)
         self.assertIn("To go on: python3 scripts/server_session.py", said)
+        # A session that was killed leaves its step at work. Status says so, with the process to wait for.
+        with mock.patch.object(session, "command_of", lambda pid: "python3 %s run" % session.SCRIPTS["speed-grid"] if pid == 2 ** 22 + 7 else ""):
+            said = self.call("status")[1]
+        self.assertRegex(said, r"running  speed +speed-grid +\d+ s +without a session, as process 4194311. Wait for it, or stop it in order with `kill -INT 4194311`")
         code, said = self.call()
         self.assertEqual((code, self.started()), (0, ["quick", "speed", "speed"]))
 

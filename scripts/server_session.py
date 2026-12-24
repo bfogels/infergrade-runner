@@ -490,6 +490,11 @@ def session_running(state: Mapping[str, Any]) -> Optional[int]:
     return pid if pid and pid != os.getpid() and Path(__file__).name in command_of(pid) else None
 
 
+def outlived(record: Mapping[str, Any]) -> Optional[int]:
+    """The process of a step that is still at work although no session is: a kill of the session alone leaves its step running."""
+    return record["pid"] if record.get("state") == "running" and any(path.name in command_of(record.get("pid")) for path in SCRIPTS.values()) else None
+
+
 def standing(queue: Mapping[str, Any], state: Mapping[str, Any], retry_failed: bool = False, live: bool = True) -> List[Dict[str, Any]]:
     """Every step of the queue with where it stands: done, running, stopped, failed, left, blocked or waiting, and why.
 
@@ -1011,9 +1016,7 @@ def look(queue: Mapping[str, Any], where: Where, state: Mapping[str, Any], pytho
                 problem = index.customer_problem(kind, index.MODELS[step["args"]["model"]], bool(step["args"].get("share_machine")))
                 if problem:
                     facts["customer"].append("%s: %s" % (step["id"], problem))
-    for key, record in state["steps"].items():  # a step that outlived its session, which a kill of the session alone can leave
-        if record.get("state") == "running" and not facts["session"] and any(path.name in command_of(record.get("pid")) for path in SCRIPTS.values()):
-            facts["left_running"].append((record.get("id") or key, record["pid"]))
+    facts["left_running"] = [(record.get("id") or key, record["pid"]) for key, record in state["steps"].items() if not facts["session"] and outlived(record)]
     facts["needed"] = needed(queue, where, kind, cards_here, facts["docker"])
     facts["free"], facts["free_tools"] = free_bytes(where.folder), free_bytes(facts["needed"]["tools_folder"])
     facts["wants"] = {step["id"]: asks(step, index) for step in queue["steps"]}
@@ -1189,6 +1192,9 @@ def status(args: argparse.Namespace) -> int:
     for one in steps:
         record, running = one["record"], one["state"] == "running"
         took = so_far(record, running)
+        alone = None if pid else outlived(record)
+        if alone:  # its session was killed and it was not
+            one = {**one, "state": "running", "why": "without a session, as process %d. Wait for it, or stop it in order with `kill -INT %d`" % (alone, alone)}
         say("  %-8s %-24s %-14s %-12s %s" % ({"left": "FAILED", "failed": "FAILED", "blocked": "waits", "waiting": "waits"}.get(one["state"], one["state"]), one["id"], one["kind"],
                                           lasted(took) + (" so far" if running else "") if took is not None and one["state"] not in ("blocked", "waiting") else "", one["why"]))
         if running:
