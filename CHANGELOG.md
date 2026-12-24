@@ -63,8 +63,9 @@ incremental changes only — see the git history.
   exactly those files. It changes no pin and offers nothing.
 - Adds pinned OpenAI MRCR panels for 2, 4 and 8 needles in every length bin up to 128K
   tokens. `public-benchmark prepare --panel` fetches the one file that a panel needs. A setup
-  that cannot hold a conversation is refused and never scored 0, and `public-benchmark
-  component` plans and reads one bin at a time. Which bins count is not decided.
+  that cannot hold a conversation, or whose chat template refuses it, is named before the first
+  question and never scored 0. `public-benchmark component` plans and reads one bin at a time and
+  says what an unfinished or refused run is. Which bins count is not decided.
 - Adds the experimental `index-components` command and a draft of the rules that decide
   whether a public benchmark is fit to be shown as a component of a capability index. It
   finds every benchmark run in a folder, holds each component against three gates and usually
