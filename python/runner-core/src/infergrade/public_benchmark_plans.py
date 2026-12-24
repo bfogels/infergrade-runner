@@ -196,12 +196,13 @@ def component_plan(panel_id):
 
 
 def _coverage():
-    from . import index_components as index
+    from . import index_components as index, mrcr_component as mrcr
     draft = index.load_spec()
     panels = {"ifbench": IFBENCH, **{lane.load_panel(k)["benchmark"]: k for k in INSPECT_PANELS}}
     return dict(spec=draft["spec_sha256"], state=draft["state"], runnable=False,
                 components=[dict(id=c["id"], status=c["status"], target=c["planned_panel"]["items"],
-                                 available=panels.get(c["id"]), score=c["score"]) for c in draft["components"]],
+                                 available=panels.get(c["id"]), score=c["score"],
+                                 **({"options": mrcr.panels()} if c["id"] == "mrcr" else {})) for c in draft["components"]],
                 uncovered=index.uncovered(draft),
                 decisions=[q["question"] for q in draft["open_questions"] if q["decision"] is None])
 
@@ -231,6 +232,11 @@ def _inspect_result(folder, definition):
 
 def component(args, cache):
     """One local interchange for the owner. No queue, publication or index admission."""
+    from . import mrcr_component as mrcr
+    if mrcr.handles(args.panel):
+        return mrcr.bundle(args)
+    if getattr(args, "request_file", None) and args.panel in (None, IFBENCH, *INSPECT_PANELS):
+        raise lane.HarnessError("this panel is not started from a request file")
     if not args.panel and not any((args.output, args.advance, args.setups, args.packet_a)):
         return _coverage()
     definition = component_plan(args.panel)

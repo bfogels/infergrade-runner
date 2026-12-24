@@ -2,6 +2,7 @@
 
 test_public_harness_real.py repeats the important paths with the real EvalScope.
 """
+import argparse
 import ast
 import contextlib
 import copy
@@ -214,7 +215,8 @@ class PinTests(unittest.TestCase):
 
     def test_every_panel_is_complete_and_balanced(self):
         panels = lane.list_panels()
-        self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
+        # The bins of MRCR are checked in test_mrcr.py.
+        self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items() if "needles" not in panel},
                          {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
                           "bfcl-multi-turn-40-v1": 40, "scicode-6-v1": 6, "scicode-59-v1": 59,
                           "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
@@ -266,7 +268,7 @@ class PinTests(unittest.TestCase):
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
                           for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
-                                                "public_harness_kv_cache", "managed_vllm", "public_harness_vllm"})
+                                                "public_harness_kv_cache", "public_harness_mrcr", "managed_vllm", "public_harness_vllm"})
         # These two start and read a server. Their imports are relative, so those are counted here too.
         for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
                               ("public_harness_vllm", {"managed_vllm", "public_harness"})):
@@ -275,7 +277,7 @@ class PinTests(unittest.TestCase):
                               for a in node.names} | {a.name for node in ast.walk(code) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}, allowed)
         for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"}),
                                 (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
-                                (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set())):
+                                (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set()), (lane.mrcr, set())):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
         adapter = ast.parse(Path(lane.scicode.__file__).read_text(encoding="utf-8"))
@@ -1146,6 +1148,34 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual((fetch.call_count, target.read_bytes()), (2, b"data"))
             with self.assertRaisesRegex(lane.HarnessError, "no separate dataset"):
                 lane.prepare(self.work, name="evalscope", data=("ifbench",))
+
+    def test_a_panel_that_pins_its_own_file_fetches_only_that_file_and_renames_no_prepared_harness(self):
+        pin = {"sha256": hashlib.sha256(b"data").hexdigest(), "size_bytes": 4}
+        spec = {"packages": [], "files": [], "lock_sha256": "x", "name": "evalscope", "scorers": {
+            "big": {"base_url": "https://example.invalid/", "on_request": True, "files": {"a.parquet": pin}}, "small": {"files": {}}}}
+        panel = {"panel_id": "own-v1", "benchmark": "big", "dataset": {"file": "b/c.parquet", **pin}, "item_ids": ["1"]}
+        target, before = self.work / "scorers/big/b/c.parquet", lane._digest(spec)
+        with mock.patch.object(lane, "harness_pins", return_value=spec), mock.patch.object(lane, "_install", return_value=self.work), \
+                mock.patch.object(lane, "load_panel", return_value=panel), mock.patch.object(lane, "_download", return_value=b"data") as fetch:
+            with self.assertRaisesRegex(lane.HarnessError, "not here yet; run `infergrade public-benchmark prepare --panel own-v1`"):
+                lane.read_rows(self.work, panel)
+            for _ in range(2):
+                lane.prepare(self.work, name="evalscope", panels=("own-v1",))
+            fetch.assert_called_once_with("https://example.invalid/b/c.parquet", pin["sha256"], 4)
+            self.assertEqual((target.read_bytes(), (self.work / "scorers/big/a.parquet").exists(), lane._digest(spec)), (b"data", False, before))
+            target.write_bytes(b"other")
+            with self.assertRaisesRegex(lane.HarnessError, "damaged; run `infergrade public-benchmark prepare --panel own-v1`"):
+                lane.read_rows(self.work, panel)
+            panel["benchmark"] = "small"
+            with self.assertRaisesRegex(lane.HarnessError, "no separate dataset is called own-v1"):
+                lane.prepare(self.work, name="evalscope", panels=("own-v1",))
+        parser = argparse.ArgumentParser()
+        lane.add_arguments(parser)
+        for harness, wanted in (("inspect", {}), ("evalscope", {"evalscope": ("mrcr-2needle-12-v1",)}),
+                                ("all", {"aiperf": (), "evalscope": ("mrcr-2needle-12-v1",), "inspect": ()})):
+            with self.subTest(harness), mock.patch.object(lane, "prepare") as prepare, mock.patch("builtins.print"):
+                code = lane.command(parser.parse_args(["prepare", "--harness", harness, "--panel", "mrcr-2needle-12-v1"]))
+                self.assertEqual((code, {call.args[2]: call.args[4] for call in prepare.call_args_list}), (0 if wanted else 2, wanted))
 
     def test_a_benchmark_logged_in_one_file_per_subject_keeps_panel_order(self):
         rows = [{"uuid": u, "field": f, "question": "q" + u, "options": ["x", "y"]} for u, f in (("a", "Law"), ("b", "Art, Music"), ("c", "Law"))]

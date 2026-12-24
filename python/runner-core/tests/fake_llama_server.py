@@ -211,10 +211,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({}, 404)
         if self.path == "/apply-template" and BEHAVIOR.get("needs_switch") and "chat_template_kwargs" not in body:
             return self.answer({"error": {"code": 400, "message": "no thinking switch"}}, 400)
+        roles = [message["role"] for message in body.get("messages", ())]
+        if BEHAVIOR.get("insists_on_turns") and any(before == after for before, after in zip(roles, roles[1:])):
+            return self.answer({"error": {"code": 500, "message": "Conversation roles must alternate user/assistant/user/assistant/..."}}, 500)
         if self.path == "/apply-template" and BEHAVIOR.get("renders"):
             return self.answer({"prompt": rendered(body)})
         if self.path == "/apply-template":
             return self.answer({"prompt": opening(body)})
+        if self.path == "/tokenize":
+            return self.answer({"tokens": [0] * (len(body["content"]) // BEHAVIOR.get("characters_per_token", 4))})
         BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
         if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
             return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
@@ -251,6 +256,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def reply(self, body, slot):
         prompt = body["messages"][-1]["content"]
         read = len(prompt) // BEHAVIOR["characters_per_token"] if BEHAVIOR.get("characters_per_token") else 5
+        if BEHAVIOR.get("reads") == "all":  # every message counts, not only the last. "reads_up_to" drops the rest without a word
+            read = min(len(rendered(body)) // BEHAVIOR["characters_per_token"], BEHAVIOR.get("reads_up_to", CONTEXT))
         if BEHAVIOR.get("dies_on_answer"):
             os._exit(1)
         if read >= CONTEXT:  # the words of llama-server b13368
