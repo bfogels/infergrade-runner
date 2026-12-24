@@ -589,9 +589,18 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
     (`regrade_of_another_run`), the benchmark has no offline regrade (`regrade_not_supported`), answers hold
     thinking text (`thinking_in_answers`, with the count and the share), or the regrade gave other grades
     (`regrade_differs`).
-  - **Only a regrade that gave other grades takes a score out of the index.** Then the number itself is in
-    doubt. The row says `NOT COUNTED` and on how many questions the grades differed, for the harness's own regrade
-    and for the authors' scorer, and the score is still shown. Every other reason leaves the score counted.
+  - **Only a regrade that gave other grades for the same answers takes a score out of the index.** Then the
+    number itself is in doubt. The row says `NOT COUNTED` and on how many questions the grades differed, for the
+    harness's own regrade and for the authors' scorer, and the score is still shown. Every other reason leaves the
+    score counted.
+  - **A regrade of programs is another matter.** For LiveCodeBench, and for SciCode's steps, a regrade runs the
+    model's programs again under their time limits, and a program near a limit can come out either way. So a
+    regrade of programs that differs does not take the score out: the run's own grade stays counted and is not
+    verified. The next `run` in the folder grades once more, and only once: the first regrade is kept beside the
+    second as `rescore-earlier.json`. If the second gives the run's own grades, the score is verified and the row
+    says that a first regrade differed. If both differ, the row says on how many programs, which ones
+    (`regrade_differs_on.items`), and how many of those the tests' time limit had stopped in the run, which is all
+    that the saved reports hold of why.
   - **A regrade belongs to a report, and `run`, `report` and `compare` check that in one way.** A regrade names
     the run's settings and the digest of the whole report, which holds every reply's digest and grade. A
     `rescore.json` that names other settings or another report says nothing about this score, whatever it says
@@ -808,7 +817,25 @@ run-to-run luck of both.
 Ctrl-C once stops in order within seconds, and so does `kill` (SIGTERM), also while the command fetches, prepares
 or waits. The same command continues: finished replies are kept. A component whose server or harness broke down
 is continued from its saved replies twice more within the same call. If another benchmark or model server is
-running, the command waits up to 30 minutes for it to end, and then ends itself.
+running, the command waits up to 30 minutes for it to end, and then ends itself. The same holds where another
+run of the public benchmark lane has the machine without a model server to show for it, as the normal listener
+does while it downloads or uploads: the command waits for the lane's lock, and ends as on a busy machine, with 2
+and the sentence that it stayed busy, never with a fault.
+
+**A folder continued on another machine, or on this one after something changed.** What an earlier call
+finished keeps its score, also where this machine could not ask it today: no sandbox, no Docker, no memory for
+the customer. The command says that it is finished and not asked again, and it is not listed as left out. What
+an earlier call only began, and this machine cannot ask, is left out with the reason and has no row in the
+report; its saved replies stay in the folder for a call that can ask it.
+
+**A download that brings nothing ends.** A pass that leaves no more of a file than there was counts as a failed
+try, whatever the server answered, with a longer pause before each next one, and after eight the command ends
+and says how many bytes came. A link to a page about a model, in place of the file, ends this way.
+
+**Tools that only a shown benchmark needs.** If the tools of a benchmark that is only shown, or that runs on
+request, cannot be installed, that benchmark is left without a score and says why, and the others run, as when
+its own preparation fails. Asked for alone and by name, it ends the run with the reason. Tools that a counted
+benchmark of the tier needs still end the run.
 
 To change the setup (model file, label, sampler, seed, slots, cards, tier, server, reply limits, `--hours` or the
 most turns of a Terminal-Bench task), choose another `--output`: one folder holds one setup, and the command
@@ -820,7 +847,9 @@ The command ends with 0 when the index is complete, with 2 when it is not or whe
 when it was stopped. Complete means that every counted benchmark this run asked has a counted score. An estimate
 can be complete: a quick run, and a run that left a benchmark out because the machine cannot ask it, end with 0.
 A diagnostic beside a complete index does not change that: if it did not finish, the last line says "complete; a
-diagnostic did not finish" and names it. Whether the index is verified changes no exit code. A folder continued by a later version of the command names, for each
+diagnostic did not finish" and names it. Whether the index is verified changes no exit code. The report's text
+and page are put in place whole, as its JSON is, so a run that is stopped while it writes leaves the earlier
+ones. Without `git` on the PATH the report names its Runner version as unknown. A folder continued by a later version of the command names, for each
 component, the version that asked it, in the text report and on the page.
 
 ## Several models in one go
