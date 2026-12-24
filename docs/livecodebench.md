@@ -262,8 +262,9 @@ No model ran in any of this, and no program here was written by one.
 
 - **Every kept item can pass where it is tested.** The dataset has no reference solutions.
   So a stand-in "answer" that hands each stored input its stored output was played through
-  a whole run with `runs_in_a_sandbox` for all 168 items. In macOS's sandbox all 168 passed,
-  which is 6,741 of 6,741 tests, and the regrade gave the same grades. This shows that every
+  a whole run with `runs_in_a_sandbox` for all 168 items, once in each kind of sandbox. Each
+  time all 168 passed, which is 6,741 of 6,741 tests, and the regrade gave the same grades.
+  This shows that every
   input reaches a program whole and that every stored output is accepted. It says nothing
   about time limits for real solutions.
 - **The whole path, with the real harness and programs that a test wrote**
@@ -280,9 +281,10 @@ No model ran in any of this, and no program here was written by one.
 - **The container** was built and run on an Apple Silicon Mac under Docker Desktop. For
   x86-64 it was built there once, emulated, and its files have a pinned digest, but no
   program was tested in it.
-- **Linux's own sandbox** ran the same test inside a Linux container on that Mac (kernel
-  7.0, arm64), started without Docker's system call filter, because an ordinary container
-  refuses namespaces. No Linux machine itself has run it with this harness.
+- **Linux's own sandbox** ran the same test and the 168 stand-in answers inside a Linux
+  container on that Mac (kernel 7.0, arm64), started without Docker's system call filter,
+  because an ordinary container refuses namespaces. No Linux machine itself has run it with
+  this harness.
 - **Not verified:** any model. Any of this on a Linux machine or on x86-64. The guard on Linux.
 
 ## Not here yet
