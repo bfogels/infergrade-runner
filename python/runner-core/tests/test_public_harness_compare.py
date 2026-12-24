@@ -734,6 +734,16 @@ class CompareTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "multiple replies"):
             pair.check_curve(one, short)
 
+    def test_bfcl_single_turn_is_compared_as_single_replies_and_is_no_diagnostic(self):
+        panel = "bfcl-single-turn-40-v1"
+        one, two, short = self.made("one", panel=panel), self.made("two", panel=panel, model="b", wrong=range(3)), self.made("short", panel=panel, limit=2048)
+        result = pair.run(one, two, 0.03, 0.05)
+        self.assertEqual(("diagnostic" in result, "reply_counts" in result, result["replies_per_side"], result["metrics"]["correct"]["losses"]), (False, False, 40, 3))
+        seen = result["observed"]["comparator"]
+        self.assertEqual((seen["output_tokens_per_item_limit"], seen["metrics"]["correct"]["correct_and_finished_within_tokens"][-1]), (4096, {"tokens": 4096, "items": 40, "share": 1.0}))
+        self.assertNotIn("conversation", seen["timing"])
+        self.assertTrue(pair.check_curve(one, short)["metrics"]["correct"]["holds_at_the_shorter_limit"])
+
     def test_diagnostics_are_marked_from_the_panel_even_in_older_reports(self):
         for panel, count in (("super-gpqa-26-v1", 26), ("mmlu-pro-28-v1", 28)):
             one, two, short = self.made(panel, panel=panel, limit=4096), self.made(panel + "-b", panel=panel, model="b", limit=4096), self.made(panel + "-s", panel=panel, limit=2048)

@@ -1,4 +1,4 @@
-"""BFCL multi-turn in the public benchmark lane: whole conversations, from a hand-made log and from the real harness.
+"""BFCL in the public benchmark lane: whole conversations and single requests, from a hand-made log and from the real harness.
 
 The second half needs the prepared harness, as in test_public_harness_real.py. No model
 runs: a stand-in server plays scripted tool calls, so no score here says anything about a model.
@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -25,9 +26,13 @@ from infergrade import bfcl_audit
 from infergrade import public_harness as lane
 from infergrade import public_harness_bfcl as bfcl
 from infergrade import public_harness_compare
+from infergrade import public_harness_documents
+from infergrade import public_harness_evidence
 from test_public_harness import make_request
 
 PANEL = "bfcl-multi-turn-40-v1"
+SINGLE = ("bfcl-single-turn-40-v1", "bfcl-single-turn-120-v1", "bfcl-single-turn-360-v1")  # each is the start of the next
+SALT = "bfcl-single-turn-v1"
 CAP = 100
 
 
@@ -274,6 +279,168 @@ class ConversationTests(unittest.TestCase):
             pass
 
 
+def ask(item="s1", question="What is the weather in Paris?", calls=(("get_weather", {"city": "Paris"}),), text="", tools=("get_weather",), score=1, why="Correct",
+        stop=None, tokens=7, before=(), **change):
+    """One finished single-turn item in Inspect's log format: one request with the tools on offer, and one reply. No tool is run."""
+    asked = [*before, {"role": "user", "content": question}]
+    reply = {"role": "assistant", "content": text, **({"tool_calls": [{"id": "x%d" % n, "function": name, "arguments": given} for n, (name, given) in enumerate(calls)]} if calls else {})}
+    output = {"choices": [{"message": reply, "stop_reason": stop or ("tool_calls" if calls else "stop")}], "usage": {"input_tokens": 30, "output_tokens": tokens}, "time": 0.5}
+    event = {"event": "model", "call": {"request": {"messages": asked, "tools": [tool(name) for name in tools] or None}, "response": {"choices": [{"message": reply}]}}, "error": None, "output": output}
+    sample = {"id": item, "input": [dict(message, id="id-%s-%d" % (time.monotonic_ns(), n)) for n, message in enumerate(asked)], "target": "[{'get_weather': {'city': ['Paris']}}]",
+              "metadata": {"tools": list(tools), "scorer": "simple"}, "messages": [*asked, reply], "events": [event], "total_time": 2.0, "output": output,
+              "model_usage": {"m": {"output_tokens": tokens}}, "scores": {"bfcl_scorer": {"value": score, "answer": "", "explanation": why}}}
+    return {**sample, **change}
+
+
+class SingleTurnTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.logs = Path(temporary.name)
+        self.good = [ask("s1"), ask("s2", calls=(("get_weather", {"city": "Rome"}),), score=0, why="Invalid value for city: 'Rome'. Expected one of ['Paris']"),
+                     ask("s3", question="Tell me a joke.", calls=(), text="Here is one.", why="No function call - Correctly identified irrelevant query"),
+                     ask("s4", calls=(), text="I will call", stop="max_tokens", tokens=CAP, score=0, why="Expected 1 function call, got 0")]
+        self.panel = {"benchmark": bfcl.SINGLE_TURN, "harness": "inspect", "item_ids": ["s1", "s2", "s3", "s4"], "strata": ["simple_python", "live_simple", "irrelevance", "parallel"],
+                      "min_context_tokens": 16384, "item_sha256": [bfcl.item_digest(sample) for sample in self.good],
+                      "sent_sha256": [bfcl.sent_digests(bfcl.exchanges(sample), True) for sample in self.good]}
+
+    def ingest(self, *samples, **config):
+        (self.logs / "2026-01-01_a.json").write_text(json.dumps({"samples": samples, "eval": {"config": config}}))
+        return lane.ingest(self.logs, "m", self.panel, [], CAP)
+
+    def test_a_right_call_a_wrong_call_an_abstention_and_a_cut_off_reply(self):
+        right, wrong, abstained, cut = items = self.ingest(*self.good)
+        self.assertEqual([(item["status"], item["scores"], item["finish_reason"], item["hit_token_cap"], item["tool_calls"], item["grading_note"]) for item in items],
+                         [("graded", {"correct": 1.0}, "stop", False, 1, None), ("graded", {"correct": 0.0}, "stop", False, 1, "value"),
+                          ("graded", {"correct": 1.0}, "stop", False, 0, None), ("graded", {"correct": 0.0}, "max_tokens", True, 0, "number_of_calls")])
+        self.assertEqual((right["replies"], right["reply_tokens"], right["output_tokens"], right["input_tokens"], right["largest_request_tokens"]), (1, [7], 7, 30, 30))
+        self.assertEqual((right["seconds"], right["response_seconds"], right["stratum"], right["empty_answer"], cut["replies_cut_off"]), (0.5, 0.5, "simple_python", False, 1),
+                         "no tool is run, so an item's time is the time of its reply")
+        self.assertFalse({"user_turns", "user_turns_scheduled", "refused_tool_calls"} & set(right), "these say nothing about one request")
+        for item in items:  # as for every benchmark of single replies: the ending and the cut-off mark say the same, and the comparison takes them
+            self.assertEqual(item["hit_token_cap"], lane.cut_off(item["finish_reason"], item["output_tokens"], CAP))
+            self.assertTrue(public_harness_compare._valid_reply(item, CAP) and public_harness_compare._ITEM_FIELDS <= item.keys())
+        self.assertNotRegex(json.dumps(items), "Paris|Rome|joke|I will call")
+        self.assertEqual(lane.progress(self.logs, "m", self.panel), (4, 21 + CAP))
+
+        summary = lane.summarize(items, lane.METRICS[bfcl.SINGLE_TURN])
+        self.assertEqual((summary["scores"]["correct"]["passed"], summary["hit_token_cap"], summary["output_tokens"], summary["generation_seconds"]), (2, 1, 21 + CAP, 2.0))
+        told = summary["conversations"]
+        self.assertEqual((told["ended"], told["tool_calls"], told["replies"], told["failed_because_of"]), ({"max_tokens": 1, "stop": 3}, 2, 4, {"number_of_calls": 1, "value": 1}))
+        self.assertEqual(told["by_category"]["irrelevance"], {"scheduled": 1, "graded": 1, "passed": 1})
+        self.assertFalse({"elapsed_seconds_with_tool_calls", "refused_tool_calls"} & set(told))
+        # One reply per item, so the limit bounds an item and the completion curve can be drawn.
+        seen = public_harness_evidence.observed(items, ("correct",), lane._NON_BINARY, CAP, multi_timing=lane.MULTI_TIMING.get(bfcl.SINGLE_TURN))
+        self.assertEqual((seen["output_tokens_per_item_limit"], seen["finished"], seen["cut_off"], seen["metrics"]["correct"]["correct_and_finished_within_tokens"][-1]),
+                         (CAP, 3, 1, {"tokens": CAP, "items": 2, "share": 0.5}))
+        self.assertNotIn("output_tokens_per_reply_limit", seen)
+
+    def test_a_reply_without_a_word_or_a_call_passes_an_abstention_but_is_never_called_finished(self):
+        silent = ask("s3", question="Tell me a joke.", calls=(), text="", why="No function call - Correctly identified irrelevant query")
+        item = self.ingest(self.good[0], self.good[1], silent, self.good[3])[2]
+        self.assertEqual((item["status"], item["scores"], item["empty_answer"], public_harness_evidence.finished(item)), ("graded", {"correct": 1.0}, True, False))
+
+    def test_the_whole_request_is_bound_and_a_question_can_bring_its_own_messages(self):
+        own = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hello."}, {"role": "assistant", "content": "Hello, how can I help?"}]
+        brought = ask("s1", before=own)
+        self.panel.update(item_sha256=[bfcl.item_digest(brought)], sent_sha256=[bfcl.sent_digests(bfcl.exchanges(brought), True)], item_ids=["s1"], strata=["live_multiple"])
+        item = self.ingest(ask("s1", before=own))[0]  # asked again, so every message has another id
+        self.assertEqual((item["status"], item["scores"], item["replies"], item["tool_calls"]), ("graded", {"correct": 1.0}, 1, 1), "the reply in the question is not the model's")
+        twice = ask("s1", before=own)
+        twice["events"] = twice["events"] * 2
+        other_reply = ask("s1", before=own)
+        other_reply["messages"][-1] = {"role": "assistant", "content": "Something else."}
+        for label, sample, message in (
+                ("other id", ask("s9", before=own), "never scheduled"), ("other answer key", ask("s1", before=own, target="[]"), "not the pinned one"),
+                ("other tools in the item", ask("s1", before=own, metadata={"tools": []}), "not the pinned one"),
+                ("no system message", ask("s1", before=own[1:]), "not the pinned one"), ("other question", ask("s1", question="And in Rome?", before=own), "not the pinned one"),
+                ("other tools on offer", ask("s1", before=own, tools=("get_weather", "rm"), metadata=brought["metadata"]), "as the benchmark asks"),
+                ("a second request", twice, "more than one reply"), ("grade for another reply", other_reply, "other replies")):
+            with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, message):
+                self.ingest(sample)
+        added = ask("s1", before=own)
+        added["events"][0]["call"]["request"]["messages"].insert(0, {"role": "system", "content": "Use tools."})
+        with self.assertRaisesRegex(lane.HarnessError, "as the benchmark asks"):
+            self.ingest(added)
+
+    def test_anything_but_one_graded_reply_never_scores(self):
+        failed = ask("s1", error={"message": "InternalServerError"}, scores={})
+        failed["events"][0].update(error="Error code: 500 - Failed to parse input at pos 12")
+        failed["messages"].pop()
+        for label, sample, status in (("missing", None, "missing"), ("no grade", ask("s1", scores={}), "ungraded"), ("half a point", ask("s1", score=0.5), "ungraded"),
+                                      ("longer than the limit", ask("s1", tokens=CAP + 1), "ungraded"), ("no length", ask("s1", tokens=None), "ungraded"),
+                                      ("the server kept failing", failed, "ungraded"), ("stopped by a limit", ask("s1", limit={"type": "time"}), "ungraded")):
+            with self.subTest(label):
+                items = self.ingest(*([sample] if sample else []), *self.good[1:])
+                self.assertEqual([item["status"] for item in items], [status, "graded", "graded", "graded"])
+                self.assertIsNone(lane.summarize(items, ("correct",))["scores"])
+        self.assertEqual(bfcl.log_problem(self.logs, self.ingest(failed, *self.good[1:]), False), "the_server_kept_failing_on_one_reply")
+
+    def test_it_is_asked_once_one_at_a_time_and_with_no_limit_of_ours(self):
+        generation = {"temperature": 0.0, "seed": 1, "max_tokens": 9, "timeout": 5, "extra_body": {}}
+        for panel in map(lane.load_panel, SINGLE):
+            asked = bfcl.command(Path("/h/python"), panel, "m", generation, self.logs / "none")
+            self.assertEqual((asked[-1], "--turn-limit" in asked, asked[asked.index("--max-samples") + 1], asked[asked.index("--sample-id") + 1]),
+                             ("--log-model-api", False, "1", ",".join(panel["item_ids"])))
+            self.assertEqual(asked[asked.index("-T") + 1], "categories=" + json.dumps(sorted(bfcl.SINGLE_TURN_CATEGORIES)))
+            request = {"request_version": lane.REQUEST_VERSION, "panel": panel["panel_id"], "concurrency": 2}
+            self.assertIn("one question at a time", public_harness_documents.with_load(request, panel)[1])
+        self.assertIn("--turn-limit", bfcl.command(Path("/h/python"), lane.load_panel(PANEL), "m", generation, self.logs / "none"))
+        items = self.ingest(*self.good)
+        self.assertIsNone(bfcl.log_problem(self.logs, items, True))
+        for config in ({"turn_limit": bfcl.TURN_LIMIT}, {"message_limit": 4}, {"token_limit": 9}):
+            self.ingest(*self.good, **config)
+            self.assertEqual(bfcl.log_problem(self.logs, items, True), "harness_used_other_settings")
+        self.assertIn("16384", bfcl.server_problem(self.panel, {"context_tokens_per_slot": 8192}))
+        self.assertIsNone(bfcl.server_problem(self.panel, {"context_tokens_per_slot": 16384}))
+
+    def test_it_is_counted_and_not_a_diagnostic(self):
+        reports = [{"identity": {"panel_id": name}} for name in ("mmlu-pro-28-v1", *SINGLE)]
+        self.assertEqual(lane.headline_reports(reports), reports)
+        self.assertEqual((bfcl.SINGLE_TURN in lane.DIAGNOSTIC, lane.diagnostic_mark(bfcl.SINGLE_TURN), lane.METRICS[bfcl.SINGLE_TURN]), (False, {}, ("correct",)))
+        with self.assertRaisesRegex(lane.HarnessError, "weight 0"):
+            lane.headline_reports([*reports, {"identity": {"panel_id": PANEL}}])
+        self.assertEqual((bfcl.owns(self.ingest(*self.good)), bfcl.owns([{"stratum": "multi_turn_base"}]), bfcl.owns([{"stratum": "Physics"}]), bfcl.owns([])),
+                         (bfcl.SINGLE_TURN, bfcl.BENCHMARK, None, None))
+        self.assertEqual(bfcl.owns([{"stratum": "simple_python"}, {"stratum": "multi_turn_base"}]), None, "never a mix of the two")
+
+    def test_the_panels_follow_their_written_rule(self):
+        panels = [lane.load_panel(name) for name in SINGLE]
+        whole, pin = panels[-1], lane.load_pins()["scorers"][bfcl.SINGLE_TURN]
+
+        def rank(item):
+            return hashlib.sha256((SALT + ":" + item).encode()).hexdigest()
+
+        left_out = {item for items in whole["left_out"].values() for item in items}
+        for panel, each in zip(panels, (4, 12, 40)):
+            self.assertEqual((panel["benchmark"], panel["task_args"]["categories"], panel["min_context_tokens"]), (bfcl.SINGLE_TURN, sorted(bfcl.SINGLE_TURN_CATEGORIES), 16384))
+            self.assertEqual((panel["left_out"], panel["dataset"]), (whole["left_out"], {"repository": "ShishirPatil/gorilla", "revision": pin["commit"], "license": pin["license"], "rows": 3475}))
+            self.assertIn("'%s:<id>'" % SALT, panel["selection_rule"])
+            self.assertIn("the first %d of each category" % each, panel["selection_rule"])
+            self.assertEqual(panel["strata"], sorted(panel["strata"]), "categories in alphabetical order")
+            self.assertFalse(left_out & set(panel["item_ids"]))
+            for category in bfcl.SINGLE_TURN_CATEGORIES:
+                mine, most = ([item for item, stratum in zip(one["item_ids"], one["strata"]) if stratum == category] for one in (panel, whole))
+                self.assertTrue(all(item.startswith(category + "_") and item[len(category) + 1].isdigit() for item in mine))
+                self.assertEqual(mine, sorted(mine, key=rank), "ranked by the digest")
+                self.assertEqual(mine, most[:each], "each smaller panel is the start of the next")
+                self.assertEqual(len(mine), min(each, len(most)))
+            self.assertEqual([len(panel[key]) for key in ("strata", "item_sha256", "sent_sha256")], [len(panel["item_ids"])] * 3)
+            self.assertEqual({len(sent) for sent in panel["sent_sha256"]}, {1}, "one request each")
+            self.assertEqual(len({sent[0] for sent in panel["sent_sha256"]}), len(panel["item_ids"]), "no request is sent in two items")
+        self.assertEqual([len(panel["item_ids"]) for panel in panels], [40, 120, 359])
+        # Where the ids are plain numbers, or the panel takes every usable item, the whole rule can be checked without the data.
+        sizes = {"irrelevance": 240, "multiple": 200, "parallel": 200, "parallel_multiple": 200, "simple_python": 400}
+        for category, size in sizes.items():
+            ranked = [item for item in sorted(("%s_%d" % (category, number) for number in range(size)), key=rank) if item not in left_out]
+            self.assertEqual([item for item, stratum in zip(whole["item_ids"], whole["strata"]) if stratum == category], ranked[:40])
+        self.assertEqual({category: whole["strata"].count(category) + sum(item.startswith(category + "_") and item[len(category) + 1].isdigit() for item in left_out)
+                          for category in ("live_parallel", "live_parallel_multiple")}, {"live_parallel": 16, "live_parallel_multiple": 24}, "all of the two small categories")
+        self.assertEqual({reason: len(items) for reason, items in whole["left_out"].items()},
+                         {"the harness marks the benchmark's own reference answer wrong": 46,
+                          "another item sends exactly the same request, so a saved reply cannot be told from that item's": 12})
+
+
 class DiagnosticTests(unittest.TestCase):
     def test_aggregation_refuses_a_diagnostic_whatever_the_report_says_about_itself(self):
         plain, tools = ({"identity": {"panel_id": name}} for name in ("mmlu-pro-28-v1", PANEL))
@@ -310,8 +477,10 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(before[1], after[1])
 
     def test_the_panel_is_marked_as_many_replies_in_one_item(self):
-        self.assertEqual(lane.MANY_REPLIES, {panel["benchmark"] for panel in lane.list_panels().values() if panel["benchmark"] in lane._OWN})
+        # A single-turn item is one reply, although the same adapter reads it.
+        self.assertEqual(lane.MANY_REPLIES, {panel["benchmark"] for panel in lane.list_panels().values() if panel["benchmark"] in lane._OWN} - {bfcl.SINGLE_TURN})
         self.assertIn(bfcl.BENCHMARK, lane.MANY_REPLIES)
+        self.assertEqual((lane._OWN[bfcl.SINGLE_TURN], bfcl.SINGLE_TURN in lane.MULTI_TIMING), (bfcl, False))
 
     def test_the_panel_follows_its_written_rule(self):
         panel = lane.load_panel(PANEL)
@@ -356,23 +525,74 @@ def reference_plays(home, ids):
     return plays
 
 
-@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
-class RealHarnessTests(unittest.TestCase):
+def _written(value, schema, inside=False):
+    """One listed value as a model would write it. For an object, the answer key lists the possible values of each field."""
+    kind = (schema or {}).get("type")
+    if isinstance(value, dict) and value and (kind == "dict" or inside) and all(isinstance(options, list) for options in value.values()):
+        fields = (schema or {}).get("properties") or {}
+        return {key: _written(options[0], fields.get(key), True) for key, options in value.items() if options and options[0] != ""}
+    if isinstance(value, list) and ((schema or {}).get("items") or {}).get("type") == "dict":
+        return [_written(one, schema["items"], True) for one in value]
+    return value
+
+
+def single_turn_plays(home, ids):
+    """The benchmark's own answer to each of these items, as scripts for the stand-in server, which then makes every call in one reply.
+
+    The answer is the first value that the answer key lists for each parameter. An empty text there means that the parameter may be
+    left out, and then it is. Tools and parameters are named as the harness offers them to the model: a dot in a tool's name is an
+    underscore, and a parameter's name has no accents. The two categories that expect no call get a reply in words.
+    The stand-in knows an item by its first message only, so items that share one and expect other calls go into separate scripts.
+    """
+    data, scripts = home / "scorers" / bfcl.SINGLE_TURN / "data", []
+    for category in bfcl.SINGLE_TURN_CATEGORIES:
+        answers = data / "possible_answer" / ("BFCL_v4_%s.json" % category)
+        key = {row["id"]: row["ground_truth"] for row in _lines(answers)} if answers.is_file() else {}
+        for row in _lines(data / ("BFCL_v4_%s.json" % category)):
+            if row["id"] not in ids:
+                continue
+            question = row["question"][0] if isinstance(row["question"][0], list) else row["question"]
+            docs, calls = {doc["name"]: doc["parameters"] for doc in row["function"]}, []
+            for call in key.get(row["id"], []):
+                (name, listed), = call.items()
+                fields, required, given = docs.get(name, {}).get("properties") or {}, docs.get(name, {}).get("required") or [], {}
+                for parameter, options in listed.items():
+                    wanted = [option for option in options if option != ""] if parameter in required else options[:1]
+                    if not options or wanted == [""]:  # nothing is listed, or the parameter may be left out
+                        continue
+                    offered = unicodedata.normalize("NFKD", parameter).encode("ascii", "ignore").decode()
+                    given[offered] = _written(wanted[0] if wanted else "", fields.get(parameter))
+                calls.append([name.replace(".", "_"), given])
+            roles = [message["role"] for message in question]
+            earlier = sum(role == "user" and before != "user" for before, role in zip(["", *roles], roles)) - 1  # as the stand-in counts user turns
+            play = (question[0]["content"], [[]] * earlier + [calls])
+            script = next((script for script in scripts if all(other[0] != play[0] or other == play for other in script.values())), None)
+            if script is None:
+                scripts.append({})
+                script = scripts[-1]
+            script[row["id"]] = play
+    return scripts
+
+
+class _RealHarness(unittest.TestCase):
+    """What the tests of both benchmarks need. It holds no test itself."""
+    panel_id = PANEL
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name).resolve()
         self.cache = lane.default_cache()
         self.home = lane.harness_home(lane.harness_pins(lane.load_pins(), "inspect"), self.cache)
-        self.panel = lane.load_panel(PANEL)
+        self.panel = lane.load_panel(self.panel_id)
         for name, value in (("readiness_problem", None), ("competing_benchmark", False)):
             patcher = mock.patch.object(lane, name, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def request(self, plays, **behavior):
-        request = dict(make_request(self.work, plays={question: turns for question, turns in plays.values()}, **behavior), panel=PANEL)
-        request["server"] = dict(request["server"], context_tokens=32768)
+        request = dict(make_request(self.work, plays={question: turns for question, turns in plays.values()}, **behavior), panel=self.panel_id)
+        request["server"] = dict(request["server"], context_tokens=self.panel["min_context_tokens"])
         return request
 
     def sent(self, request):
@@ -386,7 +606,7 @@ class RealHarnessTests(unittest.TestCase):
         folder = self.work / ("direct-%d" % time.monotonic_ns())
         folder.mkdir()
         environment = dict(os.environ, LOCAL_API_KEY="none", LOCAL_BASE_URL="http://127.0.0.1:%d/v1" % port,
-                           **(cache or bfcl.environment(self.home, folder)))
+                           **(cache or bfcl.environment(self.home, folder, self.panel["benchmark"])))
         with lane.leashed(lane.server_command(request, port), lane._base_env({}), self.work / "direct.log", self.work):
             time.sleep(1)
             done = subprocess.run(
@@ -398,6 +618,9 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-1500:])
         return lane._load(next((folder / "logs").glob("*.json"))), self.sent(request)
 
+
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
+class RealHarnessTests(_RealHarness):
     def test_the_benchmarks_own_answers_pass_and_every_request_is_the_upstream_one(self):
         plays = reference_plays(self.home, self.panel["item_ids"])
         request = self.request(plays, thinks=True)
@@ -551,11 +774,17 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual(len(files), 32)
         for name in files:
             self.assertEqual((ours / name).read_bytes(), (theirs / name).read_bytes(), name)
+        single = Path(bfcl.environment(self.home, self.work / "single", bfcl.SINGLE_TURN)["INSPECT_EVALS_CACHE_DIR"])
+        files = [path.relative_to(single) for path in single.rglob("*") if path.is_file()]
+        self.assertEqual((len(files), len([name for name in files if name.parent.name == "possible_answer"])), (18, 8), "ten categories, and an answer key for the eight that expect a call")
+        for name in files:
+            self.assertEqual((single / name).read_bytes(), (theirs / name).read_bytes(), name)
 
     def test_neither_the_simulated_tools_nor_the_harness_can_run_text_as_code(self):
         site = lane._site_packages(self.home)
         tools = [path for path in (self.home / "scorers" / bfcl.BENCHMARK / "eval_checker").rglob("*.py") if not path.name.startswith(("memory_", "web_search"))]
-        harness = [site / "inspect_evals/bfcl" / name for name in ("solve/multi_turn_solver.py", "score/multi_turn_scorer.py", "utils/tool_parsing.py")] + [site / "inspect_ai/model/_call_tools.py"]
+        harness = [site / "inspect_evals/bfcl" / name for name in ("solve/multi_turn_solver.py", "score/multi_turn_scorer.py", "utils/tool_parsing.py",
+                                                                    "solve/single_turn_solver.py", "score/scorer.py", "utils/function_parsing.py")] + [site / "inspect_ai/model/_call_tools.py"]
         self.assertEqual(len(tools), 10)
         for path in tools + harness:
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -564,6 +793,140 @@ class RealHarnessTests(unittest.TestCase):
                     self.assertFalse(name in ("eval", "exec", "compile", "open", "__import__", "yaml.load") or name.startswith(("os.", "subprocess.", "importlib.", "pickle.")), "%s calls %s" % (path.name, name))
         # Web search and memory tools cannot even be loaded: what they import is not installed.
         self.assertFalse([name for name in ("html2text", "overrides", "rank_bm25", "faiss") if (site / name).exists()])
+
+
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
+class SingleTurnRealHarnessTests(_RealHarness):
+    panel_id = SINGLE[0]
+
+    def test_the_benchmarks_own_answers_pass_and_every_request_is_the_upstream_one(self):
+        (plays,) = single_turn_plays(self.home, self.panel["item_ids"])
+        request = self.request(plays, at_once=True)
+        report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], "diagnostic" in report), ("complete", "finished", False))
+        self.assertEqual(report["summary"]["scores"]["correct"]["passed"], 40, [item for item in report["items"] if item["scores"] != {"correct": 1.0}])
+        told = report["summary"]["conversations"]
+        self.assertEqual((told["ended"], told["replies"], told["without_known_time"], told["failed_because_of"]), ({"stop": 40}, 40, 0, {}))
+        self.assertEqual(told["by_category"], dict.fromkeys(sorted(bfcl.SINGLE_TURN_CATEGORIES), {"scheduled": 4, "graded": 4, "passed": 4}))
+        for item in report["items"]:
+            self.assertEqual((item["tool_calls"], item["replies"], item["reply_tokens"], item["finish_reason"]), (len(plays[item["item_id"]][1][-1]), 1, [60], "stop"))
+            self.assertTrue(0 < item["seconds"] == item["response_seconds"], item)
+        self.assertEqual(told["tool_calls"], sum(len(turns[-1]) for _question, turns in plays.values()))
+        self.assertEqual(lane.headline_reports([report]), [report])
+
+        # Nothing of ours is in a request: the question as the benchmark has it, its tools in the tools field, and the settings.
+        ours, data = self.sent(request), self.home / "scorers" / bfcl.SINGLE_TURN / "data"
+        asked = {row["id"]: row["question"][0] for category in bfcl.SINGLE_TURN_CATEGORIES for row in _lines(data / ("BFCL_v4_%s.json" % category)) if row["id"] in plays}
+        self.assertEqual(sorted(json.dumps(body["messages"], sort_keys=True) for body in ours), sorted(json.dumps(question, sort_keys=True) for question in asked.values()))
+        self.assertEqual(sum(question[0]["role"] == "system" for question in asked.values()), 2, "a system message is sent only where the item itself has one")
+        allowed = {"model", "messages", "tools", "tool_choice", "temperature", "seed", "max_tokens", "chat_template_kwargs", *lane.NEUTRAL, "repetition_penalty", "samplers"}
+        self.assertLessEqual(set().union(*ours), allowed, "an unexpected request field")
+        self.assertEqual({body.get("tool_choice") for body in ours}, {"auto", None})
+        self.assertEqual(sum("tools" not in body for body in ours), 1, "one item of this panel offers no tool at all")
+
+        regraded = lane.rescore(self.work / "out", self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == 40 and "diagnostic" not in regraded, regraded)
+        seen = report["observed"]
+        self.assertEqual((seen["output_tokens_per_item_limit"], seen["metrics"]["correct"]["correct_and_finished"], seen["metrics"]["correct"]["correct_and_finished_within_tokens"]),
+                         (256, 40, [{"tokens": 256, "items": 40, "share": 1.0}]))
+        self.assertTrue(seen["curves"] and "output_tokens_per_reply_limit" not in seen)
+        self.assertEqual(public_harness_compare.load(self.work / "out"), report, "the comparison must accept a regraded run")
+
+        _log, direct = self.direct(self.panel["item_ids"], plays, at_once=True)
+        self.assertEqual([json.dumps(body, sort_keys=True) for body in direct], [json.dumps(body, sort_keys=True) for body in ours])
+
+    def test_wrong_replies_are_marked_by_the_harness_and_the_regrade_agrees(self):
+        (plays,) = single_turn_plays(self.home, self.panel["item_ids"])
+        # In panel order: 4 items from each category, the categories in alphabetical order.
+        called, silent, unreadable, extra, many, other = ids = [self.panel["item_ids"][place] for place in (0, 8, 20, 24, 28, 36)]
+
+        def replace(item, change):
+            question, turns = plays[item]
+            plays[item] = (question, [*turns[:-1], change([[name, dict(given)] for name, given in turns[-1]])])
+
+        replace(called, lambda calls: [["nothing_like_it", {"x": 1}]])
+        replace(silent, lambda calls: [[None, "I cannot do that."]])
+        replace(unreadable, lambda calls: [[calls[0][0], '{"a": tru']])
+        replace(extra, lambda calls: [[calls[0][0], dict(calls[0][1], nothing_like_it=1)]])
+        replace(many, lambda calls: calls + calls[:1])
+        replace(other, lambda calls: [[calls[0][0], dict(calls[0][1], **{next(iter(calls[0][1])): "something else"})]])
+        report = lane.run(self.request(plays, at_once=True), self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual(report["state"], "complete")
+        failed = {item["item_id"]: item["grading_note"] for item in report["items"] if item["scores"] == {"correct": 0.0}}
+        self.assertEqual(set(failed), set(ids))  # the harness reads arguments that are no JSON as none at all, so what it then misses depends on the tool
+        self.assertEqual({item: note for item, note in failed.items() if item != unreadable},
+                         {called: "called_without_need", silent: "number_of_calls", extra: "unexpected_parameter", many: "number_of_calls", other: "value"})
+        self.assertEqual((report["summary"]["scores"]["correct"]["passed"], report["summary"]["conversations"]["by_category"]["irrelevance"]["passed"]), (34, 3))
+        regraded = lane.rescore(self.work / "out", self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == 34, regraded)
+
+    def test_an_interrupted_run_goes_on_without_asking_a_finished_item_again(self):
+        (plays,) = single_turn_plays(self.home, self.panel["item_ids"])
+        request, out = self.request(plays, at_once=True, delay=0.05), self.work / "out"
+        requests, stopped = Path(request["model"]["path"] + ".requests"), threading.Event()
+
+        def interrupt():
+            while not stopped.wait(0.02):
+                if requests.exists() and requests.read_bytes().count(b"\n") >= 15:
+                    return os.kill(os.getpid(), signal.SIGINT)
+
+        watcher = threading.Thread(target=interrupt, daemon=True)
+        watcher.start()
+        try:
+            first = lane.run(request, out, self.cache, poll_seconds=0.1)
+        finally:
+            stopped.set()
+            watcher.join()
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"], first["summary"]["scores"]), ("incomplete", "interrupted", None))
+        kept = [item for item in first["items"] if item["status"] == "graded"]
+        self.assertTrue(0 < len(kept) < 40, len(kept))
+        second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((second["state"], second["attempts"][1]["items_already_answered"], second["summary"]["scores"]["correct"]["passed"]), ("complete", len(kept), 40))
+        self.assertEqual([item for item in second["items"] if item in kept], kept, "a finished item must not be asked again")
+        self.assertLessEqual(len(self.sent(request)) - 40, 1, "only the item in flight was asked again")
+        self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
+
+    def test_a_cut_off_reply_keeps_the_harness_grade_and_is_never_called_finished(self):
+        (plays,) = single_turn_plays(self.home, self.panel["item_ids"])
+        report = lane.run(self.request(plays, at_once=True, finish="length", tokens=256), self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["hit_token_cap"], report["summary"]["conversations"]["ended"]), ("complete", 40, {"max_tokens": 40}))
+        seen = report["observed"]
+        self.assertEqual((seen["finished"], seen["cut_off"], seen["metrics"]["correct"]["correct_and_finished"]), (0, 40, 0))
+        self.assertEqual(seen["metrics"]["correct"]["correct_but_cut_off"], report["summary"]["scores"]["correct"]["passed"])
+        # A reply without a call passes the two categories that expect none, also when it was cut off before it got to one.
+        self.assertEqual({name: one["passed"] for name, one in report["summary"]["conversations"]["by_category"].items() if "irrelevance" in name}, {"irrelevance": 4, "live_irrelevance": 4})
+        self.assertTrue(lane.rescore(self.work / "out", self.cache)["harness_regrade_identical"])
+        self.assertEqual(public_harness_compare.load(self.work / "out"), report)
+
+    def test_every_panel_item_passes_with_the_benchmarks_own_answer_and_the_left_out_ones_are_as_recorded(self):
+        whole, data = lane.load_panel(SINGLE[-1]), self.home / "scorers" / bfcl.SINGLE_TURN / "data"
+        wrong, twice = whole["left_out"].values()
+        left_out, rows = {*wrong, *twice}, 0
+        for category in bfcl.SINGLE_TURN_CATEGORIES:  # the whole rule, now with every id of the pinned data
+            ids = [row["id"] for row in _lines(data / ("BFCL_v4_%s.json" % category))]
+            ranked = [item for item in sorted(ids, key=lambda item: hashlib.sha256((SALT + ":" + item).encode()).hexdigest()) if item not in left_out]
+            self.assertEqual([item for item, stratum in zip(whole["item_ids"], whole["strata"]) if stratum == category], ranked[:40])
+            self.assertLessEqual({item for item in left_out if item.startswith(category + "_") and item[len(category) + 1].isdigit()}, set(ids))
+            rows += len(ids)
+        self.assertEqual(rows, whole["dataset"]["rows"])
+
+        def played(ids):
+            samples = {}
+            for plays in single_turn_plays(self.home, ids):
+                log, _sent = self.direct(list(plays), plays, "--log-model-api", at_once=True)
+                samples.update({sample["id"]: sample for sample in log["samples"]})
+            self.assertEqual(set(samples), set(ids))
+            return samples
+
+        samples = played(whole["item_ids"])
+        self.assertEqual({item: sample["scores"]["bfcl_scorer"]["value"] for item, sample in samples.items()}, dict.fromkeys(whole["item_ids"], 1))
+        for item, pinned, sent in zip(whole["item_ids"], whole["item_sha256"], whole["sent_sha256"]):
+            self.assertEqual((bfcl.item_digest(samples[item]), bfcl.sent_digests(bfcl.exchanges(samples[item]), True)), (pinned, sent), item)
+        self.assertEqual({item: sample["scores"]["bfcl_scorer"]["value"] for item, sample in played(wrong).items()}, dict.fromkeys(wrong, 0))
+        same = {}
+        for item, sample in played(twice).items():
+            same.setdefault(bfcl.sent_digests(bfcl.exchanges(sample), True)[0], []).append(item)
+        self.assertEqual(sorted(map(len, same.values())), [2] * 6, same)
 
 
 if __name__ == "__main__":

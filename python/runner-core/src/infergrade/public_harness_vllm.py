@@ -27,6 +27,8 @@ def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Opt
         return "managed vLLM supports the %s protocol only" % PROTOCOL
     if panel["benchmark"] in lane.MANY_REPLIES:
         return "managed vLLM supports panels with one reply per item only"
+    if panel["benchmark"] == lane.bfcl.SINGLE_TURN:
+        return "managed vLLM is started without a parser for tool calls, which this panel needs"
     if panel["harness"] not in REPLY_ID:
         return "managed vLLM needs a harness that saves the server's ID of each reply, and %s is not known to" % panel["harness"]
     if server["max_sessions"] < request.get("concurrency", 1):

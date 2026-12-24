@@ -88,7 +88,7 @@ class LoadTests(unittest.TestCase):
             asked = request(name, concurrency=4)
             self.assertEqual(documents.with_load(asked, lane.load_panel(name)), (asked, None))
             self.assertEqual(documents.load_of(asked), {"concurrency": 4})
-        for name in ("scicode-6-v1", "bfcl-multi-turn-40-v1", "mrcr-2needle-12-v1"):
+        for name in ("scicode-6-v1", "bfcl-multi-turn-40-v1", "bfcl-single-turn-40-v1", "mrcr-2needle-12-v1"):
             self.assertIn("one question at a time", documents.with_load(request(name, concurrency=2), lane.load_panel(name))[1])
             self.assertIsNone(documents.with_load(request(name, concurrency=1), lane.load_panel(name))[1])
 

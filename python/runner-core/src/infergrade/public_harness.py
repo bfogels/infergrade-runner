@@ -83,10 +83,12 @@ SEED = 1  # for paired_v1, and for the other protocols when the request names no
 MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random"
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
            documents.BENCHMARK: ("accuracy",),
-           "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), "scicode": ("subproblems", "main_problem")}
-_OWN = {bfcl.BENCHMARK: bfcl, "scicode": scicode}  # Inspect tasks that are more than one question and one reply
+           "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), bfcl.SINGLE_TURN: ("correct",),
+           "scicode": ("subproblems", "main_problem")}
+# Inspect tasks that are more than one plain question and one reply in words. Each has its own reader.
+_OWN = {bfcl.BENCHMARK: bfcl, bfcl.SINGLE_TURN: bfcl, "scicode": scicode}
 # An item here is many replies. Time and tokens are totals over all of them, so nothing may be
-# said per reply, such as "correct and finished within N tokens".
+# said per reply, such as "correct and finished within N tokens". A BFCL single-turn item is one reply, so it is not here.
 MULTI_TIMING = {
     bfcl.BENCHMARK: "elapsed conversation time including tool calls",
     "scicode": "cumulative model response time per problem excluding tests and harness overhead",
@@ -966,7 +968,7 @@ def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dic
 def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path, silent_seconds: int = LIMITS["request_timeout_seconds"][1]) -> Dict[str, str]:
     """`silent_seconds` is for a run: how long the server may send nothing. A regrade asks no model, so nothing is waited for."""
     own = _OWN.get(panel["benchmark"])
-    return {**inspect_log.environment(base, home, silent_seconds), **(own.environment(home, folder) if own is bfcl else {})}
+    return {**inspect_log.environment(base, home, silent_seconds), **(own.environment(home, folder, panel["benchmark"]) if own is bfcl else {})}
 
 
 def _jsonl(path: Path) -> List[Dict[str, Any]]:

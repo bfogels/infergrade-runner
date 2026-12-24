@@ -127,6 +127,8 @@ class RequestTests(Lane):
         self.assertFalse((self.state / "calls.jsonl").exists(), "Docker was asked")
         many = {"benchmark": "scicode"}
         self.assertIn("one reply per item", on_vllm.request_problem(good, many))
+        self.assertIn("without a parser for tool calls", on_vllm.request_problem(good, {"benchmark": lane.bfcl.SINGLE_TURN, "harness": "inspect"}))
+        self.assertFalse([word for word in vllm.serve_options(good) if "tool" in word], "or the refusal above would be out of date")
         self.assertIn("max_sessions", on_vllm.request_problem({**good, "concurrency": 3}, {"benchmark": documents.BENCHMARK, "harness": "evalscope"}))
         self.assertIsNone(on_vllm.request_problem({**good, "concurrency": 2, "prompt_cache": True, "server": {**good["server"], "prefix_caching": True}}, {"benchmark": documents.BENCHMARK, "harness": "evalscope"}))
 

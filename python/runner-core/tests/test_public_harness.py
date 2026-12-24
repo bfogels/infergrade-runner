@@ -219,6 +219,7 @@ class PinTests(unittest.TestCase):
         self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items() if "needles" not in panel},
                          {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
                           "bfcl-multi-turn-40-v1": 40, "scicode-6-v1": 6, "scicode-59-v1": 59,
+                          "bfcl-single-turn-40-v1": 40, "bfcl-single-turn-120-v1": 120, "bfcl-single-turn-360-v1": 359,
                           "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
                           "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88, "ifbench-300-v1": 300, "bbeh-mini-460-v1": 460,
                           "ifbench-100-v1": 100, "bbeh-mini-115-v1": 115, "mmlu-pro-compare-200-v1": 200, "scicode-20-v1": 20})
