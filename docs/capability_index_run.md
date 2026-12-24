@@ -46,7 +46,7 @@ list, and the list of pinned servers. Which copy of Runner has them:
 |---|---|
 | A checkout | Yes, all of the repository. |
 | Installed on Linux with `scripts/install.sh` | Yes. That install is a copy of the repository's files at its release. |
-| The desktop app | Yes, from the first release that is built after this change: the app's bundle list names each file, and a test keeps the list complete. No release with them has been built and tried yet, and the app's window has no button for the run. |
+| The desktop app | Yes, from the first release that is built after this change: the app's bundle list names each file, and a test keeps the list complete. No release with them has been built and tried yet. The app's window has no button for the run, and the app could not stop one in order if it had: it stops only its listener, the experimental worker and a few other commands that way, and this command is not among them yet. A job of the experimental worker is stopped in order. |
 
 A copy that lacks one of the files a tier needs says "this copy of Runner does not carry the capability index run"
 and runs nothing.
@@ -57,6 +57,22 @@ as `v0.3.75`.
 
 The other commands of this guide and of its neighbours are scripts of a checkout and are not installed as
 commands: `capability_index_batch.py`, `server_session.py`, `setup_effects.py` and `speed_grid.py`.
+
+**Trying an install before there is a release.** `scripts/install.sh` installs a published release. To install
+what a checkout holds, build the Linux package there and hand its folder to `install_built_headless.sh`, which runs
+the package's own `install.sh` on it. The package can only be built on Linux x86-64, with Rust for Runner's
+native program and a C compiler for one of its parts:
+
+```bash
+cargo build --locked --release -p infergrade-runner-cli
+python3 scripts/package_headless_runner.py --cli target/release/infergrade-runner --output output/headless
+INFERGRADE_INSTALL_DIR=/somewhere/share INFERGRADE_BIN_DIR=/somewhere/bin bash scripts/install_built_headless.sh output/headless
+cd /tmp && /somewhere/bin/infergrade capability-index run --model lfm3-1.7b --tier quick --output /somewhere/run --python /usr/bin/python3.12
+```
+
+The installed command reads nothing of the checkout: its launcher names the installed folder as Runner's root, and
+the report says `v0.3.75` where a run from the checkout says its commit. Installing also sets up the listener's
+default llama.cpp, as every install does; the index run fetches its own pinned server beside the run.
 
 ## On the two-GPU Linux server
 
