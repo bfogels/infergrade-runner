@@ -1,6 +1,6 @@
-"""tau2-bench in the public benchmark lane: conversations from a hand-made log, and from the real harness.
+"""tau2-bench in the public benchmark lane: conversations from a hand-made log, the lane's steps around a run, and the real harness.
 
-The second half needs the prepared harness, as in test_public_harness_real.py. No model runs: one stand-in server
+The last part needs the prepared harness, as in test_public_harness_real.py. No model runs: one stand-in server
 plays scripted tool calls as the agent and another plays the customer, so no score here says anything about a model.
 """
 import contextlib
@@ -767,6 +767,199 @@ class RequestTests(unittest.TestCase):
         self.assertEqual([tau2.report_fields(panel) for panel in (small, middle, whole)], [{"passes_when_nothing_is_done": floor} for floor in (0, 3, 7)], "a report says it beside the score")
         self.assertEqual([(panel["strata"].count("database_stays"), panel["passes_when_nothing_is_done"]) for panel in (small, middle, whole)], [(1, 0), (5, 3), (11, 7)])
         self.assertEqual(whole["dataset"]["rows"], 114)
+
+
+# Stands in for Inspect where no harness is prepared. It makes as many requests to the two servers as the test's plan says, so
+# that their logs hold a generation for every reply, and leaves the log that the test made by hand. The lane's reader of that log
+# runs through the same file, as it does through the harness's own Python.
+FAKE_INSPECT = r'''#!%s
+import json, os, shutil, sys, time, urllib.request
+from pathlib import Path
+if sys.argv[1:3] == ["-I", "-c"]:
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+assert sys.argv[1:5] == ["-I", "-u", "-m", "inspect_ai"] and sys.argv[5] in ("eval", "eval-retry"), sys.argv
+here, arg = Path(sys.argv[0]).parent, lambda name: sys.argv[sys.argv.index(name) + 1]
+started = [line for line in (here / "starts.jsonl").read_text().split("\n") if line] if (here / "starts.jsonl").exists() else []
+plan = json.loads((here / "plan.json").read_text())[len(started)]
+if sys.argv[5] == "eval":  # a retry takes its settings from the earlier log, and so from the first start
+    (here / "generation.json").write_text(json.dumps(dict(temperature=float(arg("--temperature")), seed=int(arg("--seed")), max_tokens=int(arg("--max-tokens")), **json.loads(arg("--extra-body")))))
+with (here / "starts.jsonl").open("a") as record:
+    record.write(json.dumps({"argv": sys.argv[1:], "customer": os.environ.get("CUSTOMER_BASE_URL"), "tmp": os.environ.get("TMPDIR"), "tmp_is_there": os.path.isdir(os.environ.get("TMPDIR", ""))}) + "\n")
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def ask(base, body):
+    try:
+        opener.open(urllib.request.Request(base + "/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})).read()
+    except OSError:
+        pass
+for _ in range(plan.get("agent", 0)):
+    ask(os.environ["LOCAL_BASE_URL"], dict(model="m", messages=[{"role": "user", "content": "Hello."}], **json.loads((here / "generation.json").read_text())))
+for _ in range(plan.get("customer", 0)):
+    ask(os.environ["CUSTOMER_BASE_URL"], {"model": "customer", "messages": [{"role": "user", "content": "Hello."}], "temperature": 0.0})
+logs = Path(arg("--log-dir"))
+logs.mkdir(parents=True, exist_ok=True)
+if plan.get("log"):
+    shutil.copyfile(here / plan["log"], logs / plan["log"])
+print("Error in user_simulator_agent loop: nothing", flush=True)
+time.sleep(plan.get("sleep", 0))
+sys.exit(plan.get("exit", 0))
+'''
+
+
+@unittest.skipIf(os.name == "nt", "the lane supports macOS and Linux")
+class LaneTests(unittest.TestCase):
+    """The lane's own steps around a tau2 run, with stand-ins for both servers and for Inspect. No harness is needed."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        self.home, self.out, self.cache = self.work / "home", self.work / "out", self.work / "cache"
+        self.bin = self.home / "venv/bin"
+        self.bin.mkdir(parents=True)
+        (self.bin / "python").write_text(FAKE_INSPECT % sys.executable)
+        (self.bin / "python").chmod(0o755)
+        self.request = dict(make_request(self.work, tokens=7), panel="tau2-retail-12-v1")
+        self.request["server"] = dict(self.request["server"], context_tokens=32768, gpu_layers=0)
+        self.request["limits"] = dict(self.request["limits"], output_tokens_per_item=CAP)
+        file = self.work / "customer.gguf"
+        file.write_text(json.dumps({"tokens": 7}))
+        self.request["customer"] = {"label": "stand-in-customer", "path": str(file), "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "context_tokens": 16384, "threads": 2}
+        self.good = [talk("7"), talk("9", rounds=(("Where is my parcel?", [["find_user", {"name": "Bo"}]], "On its way."),))]
+        found = [tau2.facts(sample) for sample in self.good]
+        self.panel = {"panel_id": "tau2-retail-12-v1", "benchmark": tau2.BENCHMARK, "harness": "inspect", "task": "inspect_evals/tau2_retail", "task_args": {"shuffle": False},
+                      "min_context_tokens": 32768, "passes_when_nothing_is_done": 1, "item_ids": ["7", "9"], "strata": ["database_changes", "database_stays"],
+                      "item_sha256": [one["item_sha256"] for one in found], "agent_sha256": found[0]["agent_sha256"][0]}
+        for name, value in (("harness_home", self.home), ("load_panel", self.panel), ("readiness_problem", None), ("competing_benchmark", False), ("verify_prepared", {"name": "inspect"})):
+            patcher = mock.patch.object(lane, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name in ("_python", "_contexts"):  # a run tells the reader where the harness is and how large the contexts are. No other test may inherit that
+            patcher = mock.patch.object(tau2, name, type(getattr(tau2, name))())
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def plan(self, *starts, samples=None, head=True, **change):
+        """What each start of the stand-in harness does. By default: one request for every reply of the two good conversations, and their log."""
+        samples = self.good if samples is None else samples
+        made = header(lane.generation_config(self.request))
+        made["eval"].update(change.pop("eval", {}))
+        made["eval"]["config"].update(change.pop("config", {}))
+        made.update(change)
+        log = write_log(self.bin, samples, name="2026-01-0%dT00-00-00_tau2-retail_a.eval" % (1 + len(list(self.bin.glob("*.eval")))), head=made if head else None)
+        replies = [tau2.facts(sample) for sample in samples]
+        start = {"agent": sum(len(one["agent"]["replies"]) for one in replies), "customer": sum(len(one["customer"]["replies"]) for one in replies), "log": log.name}
+        (self.bin / "plan.json").write_text(json.dumps(list(starts) + [start]))
+        return start
+
+    def starts(self):
+        return [json.loads(line) for line in (self.bin / "starts.jsonl").read_text().split("\n") if line]
+
+    def run_lane(self, request=None, **options):
+        return lane.run(request or self.request, self.out, self.cache, poll_seconds=0.05, **options)
+
+    def test_a_run_starts_the_customer_for_the_harness_and_holds_what_it_did(self):
+        self.plan()
+        report = self.run_lane()
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]["correct"]["passed"]), ("complete", "finished", 2))
+        self.assertEqual((report["passes_when_nothing_is_done"], report["summary"]["conversations"]["customer"]["replies"]), (1, 5))
+        first, = self.starts()
+        port, private = report["identity"]["customer"]["port"], self.out / "private"
+        # The harness was told where the customer is and where its temporary files go, and that folder is gone again.
+        self.assertEqual((first["customer"], first["tmp"], first["tmp_is_there"], (private / "tmp").exists()), ("http://127.0.0.1:%d/v1" % port, str(private / "tmp"), True, False))
+        self.assertNotEqual(port, report["identity"]["port"])
+        self.assertEqual(report["identity"]["harness"], {"name": "inspect", "generate": tau2.GENERATE, "turn_limit": tau2.TURN_LIMIT, "customer_reply_limit": tau2.REPLY_LIMIT})
+        seen = report["attempts"][0]["customer"]
+        self.assertEqual((seen["server"]["context_tokens_per_slot"], seen["server"]["slots"], seen["server_logged"]["generations"], seen["server_logged"]["sampler_chains"]),
+                         (16384, 1, 5, ["logits -> temp-ext -> greedy"]))
+        self.assertEqual((report["attempts"][0]["server_logged"]["generations"], list(report["native_logs"])), (6, ["harness/2026-01-01T00-00-00_tau2-retail_a.eval"]))
+        self.assertIn("Error in user_simulator_agent loop", (private / "harness.log").read_text())
+        # The reader was told the two context sizes of this run.
+        self.assertEqual(tau2._contexts, {"agent": 32768, "customer": 16384})
+        # A regrade plays the same harness against the endpoint that repeats saved replies, within a limit that grows with them.
+        start = self.plan({})
+        with mock.patch.object(lane, "_offline", wraps=lane._offline) as offline:
+            regraded = lane.rescore(self.out, self.cache)
+        self.assertEqual((regraded["harness_regrade_identical"], regraded["metrics"]["correct"]["run"], offline.call_args.args[-1]), (True, 2, 900 + 2 * 60 + 2 * 11))
+        again = self.starts()[-1]
+        self.assertTrue(again["customer"].startswith("http://127.0.0.1:") and again["customer"] != first["customer"] and "/rescore-" in again["tmp"], again)
+        self.assertEqual(list(private.glob("rescore-*")), [])
+        (self.bin / "plan.json").write_text(json.dumps([{}, {}, {**start, "sleep": 30}]))
+        with mock.patch.object(tau2, "regrade_seconds", return_value=0.3), self.assertRaisesRegex(lane.HarnessError, "could not regrade the saved replies: it was not done within 0 seconds, and was stopped"):
+            lane.rescore(self.out, self.cache)
+
+    def test_a_server_with_less_context_than_the_panel_needs_is_refused_before_the_harness_starts(self):
+        self.plan()
+        small = {**self.request, "server": {**self.request["server"], "context_tokens": 16384}}
+        with self.assertRaisesRegex(lane.HarnessError, "this panel needs a context of at least 32768 tokens"):
+            self.run_lane(small)
+        self.assertFalse((self.bin / "starts.jsonl").exists())
+        self.assertEqual(lane._load(self.out / "run.json")["attempts"][0]["outcome"], "refused: this panel needs a context of at least 32768 tokens")
+
+    def test_what_the_log_says_of_a_finished_run_decides_whether_it_has_a_score(self):
+        unknown = "a_reply_of_the_agent_has_no_known_ending_or_length"
+        odd = talk("9", rounds=(("Where is my parcel?", [["find_user", {"name": "Bo"}]], "On its way."),))
+        next(event for event in odd["events"] if event["event"] == "model" and event.get("role") != "user")["output"]["choices"][0]["stop_reason"] = "content_filter"
+        for name, change, wanted in (("status", {"status": "error"}, "harness_failed"), ("settings", {"eval": {"model": "openai-api/local/another"}}, "harness_used_other_settings"),
+                                     ("thinking", {"eval": {"model_generate_config": {"temperature": 0.0}}}, "harness_used_other_settings"),
+                                     ("limit", {"config": {"turn_limit": 50}}, "harness_used_other_settings"), ("reply", {"samples": [self.good[0], odd]}, unknown)):
+            for path in (*self.bin.glob("*.eval"), self.bin / "starts.jsonl"):
+                path.unlink(missing_ok=True)
+            self.out = self.work / name
+            self.plan(**change)
+            report = self.run_lane()
+            self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, wanted), name)
+        # The customer's own server log has to show its replies too: here its server is asked once too few.
+        for path in (*self.bin.glob("*.eval"), self.bin / "starts.jsonl"):
+            path.unlink(missing_ok=True)
+        self.out = self.work / "quiet"
+        start = self.plan()
+        (self.bin / "plan.json").write_text(json.dumps([{**start, "customer": start["customer"] - 1}]))
+        report = self.run_lane()
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "customers_server_log_does_not_account_for_every_reply"))
+
+    def test_a_saved_conversation_without_an_outcome_ends_the_run_while_the_harness_goes_on(self):
+        hasty = talk("7", rounds=(), last="###STOP###")
+        self.plan(samples=[hasty], head=False)
+        (self.bin / "plan.json").write_text(json.dumps([{"customer": 1, "log": "2026-01-01T00-00-00_tau2-retail_a.eval", "sleep": 60}]))
+        started = time.monotonic()
+        report = self.run_lane()
+        self.assertLess(time.monotonic() - started, 30, "the run did not wait for the harness")
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["missing"]), ("incomplete", "the_customer_ended_a_conversation_before_the_agent_replied", 1))
+        self.assertNotIn(str(self.work), subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout, "the harness and both servers are stopped")
+        # The same when the customer's server goes away under the harness.
+        Path(self.request["customer"]["path"]).write_text(json.dumps({"tokens": 7, "dies_on_answer": True}))
+        gone = {**self.request, "customer": {**self.request["customer"], "sha256": hashlib.sha256(Path(self.request["customer"]["path"]).read_bytes()).hexdigest()}}
+        (self.bin / "starts.jsonl").unlink()
+        self.out = self.work / "gone"
+        report = self.run_lane(gone)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "customer_server_exited"))
+
+    def test_a_continued_run_starts_the_customer_on_the_port_of_its_first_start(self):
+        # The first start leaves one conversation and ends badly. The second is Inspect's retry, which leaves both.
+        first = self.plan(samples=self.good[:1], head=False)
+        whole = self.plan({**first, "exit": 1})
+        begun = self.run_lane()
+        self.assertEqual((begun["state"], begun["attempts"][0]["outcome"], [item["status"] for item in begun["items"]]), ("incomplete", "harness_failed", ["graded", "missing"]))
+        with self.assertRaisesRegex(lane.HarnessError, "different customer"):
+            self.run_lane({**self.request, "customer": {**self.request["customer"], "context_tokens": 8192}}, resume=True)
+        done = self.run_lane(resume=True)
+        self.assertEqual((done["state"], done["attempts"][1]["outcome"], done["attempts"][1]["items_already_answered"]), ("complete", "finished", 1))
+        one, two = self.starts()
+        port = begun["identity"]["customer"]["port"]
+        self.assertEqual((one["customer"], two["customer"], done["identity"]["customer"]["port"]), ("http://127.0.0.1:%d/v1" % port,) * 2 + (port,))
+        self.assertEqual((one["argv"][4], two["argv"][4:6], "--log-model-api" in two["argv"]), ("eval", ["eval-retry", str(self.out / "private/harness" / first["log"])], True))
+        self.assertEqual([attempt["customer"]["server_logged"]["generations"] for attempt in done["attempts"]], [first["customer"], whole["customer"]])
+        # Another program on that port: the run says what it needs, and starts no harness.
+        self.out = self.work / "taken"
+        (self.bin / "starts.jsonl").unlink()
+        self.plan()
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen(1)
+            taken = other.getsockname()[1]
+            with mock.patch.object(lane, "_free_port", side_effect=[lane._free_port(), taken]), self.assertRaisesRegex(lane.HarnessError, "another program is using port %d" % taken):
+                self.run_lane()
+        self.assertFalse((self.bin / "starts.jsonl").exists())
 
 
 # With the real harness -----------------------------------------------------------------
