@@ -1,7 +1,7 @@
 """The capability index as a job of the experimental worker.
 
 No model, GPU, server or real Hub. In the first classes the index run is a stand-in that only records how it was called. In
-the last one it is the real `scripts/capability_index.py`, with the lane, the downloads and the machine replaced.
+the last one it is the real run, `infergrade.capability_index`, with the lane, the downloads and the machine replaced.
 """
 import contextlib
 import copy
@@ -27,7 +27,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[3] / "scripts")]
 import capability_index as index  # noqa: E402 - the real run, for the last classes
 from test_capability_index import report_of  # noqa: E402 - a report as the lane writes it, for any component of the index
 
-REAL_SCRIPT = index_job.script
+REAL_RUN = index_job.index_run
 JOB = next(job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE)
 CURRENT = index.definition.CURRENT  # the index this Runner runs: whatever its current definition is
 CARD = SimpleNamespace
@@ -87,7 +87,7 @@ class StandInRun(Worker):
         super().setUp()
         self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
         self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS={"quick": {}, "standard": {}, "full": {}}, main=self.main)
-        patch = mock.patch.object(index_job, "script", side_effect=lambda: self.run)
+        patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -195,7 +195,7 @@ class StandInRun(Worker):
         self.assertEqual(self.model_named["sampler"], JOB["sampler"])  # the report repeats the job's own, which the Hub compares
 
     def test_a_copy_of_runner_without_the_run_refuses_and_does_not_offer(self):
-        for patch in (mock.patch.object(index_job, "script", REAL_SCRIPT), mock.patch.object(index_job, "runner_root", return_value=self.work)):
+        for patch in (mock.patch.object(index_job, "index_run", REAL_RUN), mock.patch.object(index_job, "runner_root", return_value=self.work)):
             patch.start()
             self.addCleanup(patch.stop)
         self.assertEqual((index_job.not_carried(), index_job.known_tiers(CURRENT)), (index_job.NOT_CARRIED, ()))
@@ -506,7 +506,7 @@ class RealRun(Worker):
 
     def test_this_checkout_carries_the_run_that_the_job_names(self):
         self.assertIsNone(index_job.not_carried())
-        self.assertIs(index_job.script(), index)
+        self.assertIs(index_job.index_run(), index)
         self.assertEqual((index.INDEX, index.PROTOCOL, sorted(index.TIERS)), (CURRENT, index_job.PROTOCOL, sorted(index_job.known_tiers(CURRENT))))
 
     def test_a_job_runs_its_tier_and_nothing_else_and_its_report_is_the_runs_own(self):

@@ -1,9 +1,9 @@
 """Experimental: one run of the capability index as a job of the experimental worker.
 
-The index run is `scripts/capability_index.py`, which a source checkout has and an installed Runner does not.
-This module finds it, calls it through its command line (`main`) and hands back the report it wrote. It asks no
-question, reads no answer and adds nothing up. A job runs the benchmarks of its tier and nothing else: none that
-runs only on request, and no other reply limit.
+The index run is `capability_index`, in this package, and what it reads beside the package is listed by
+`capability_index_files`. This module loads the run when a job needs it, calls it through its command line (`main`)
+and hands back the report it wrote. It asks no question, reads no answer and adds nothing up. A job runs the
+benchmarks of its tier and nothing else: none that runs only on request, and no other reply limit.
 
 Every refusal is a `HarnessError`. As with the lane's own, the words before the first ": " go to the Hub and the
 rest stays in this worker's output, because a sentence of another program can name a folder of this machine.
@@ -20,7 +20,7 @@ import re
 import sys
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from . import cuda_device_policy, public_harness as lane
+from . import capability_index_files as files, cuda_device_policy, public_harness as lane
 from .atomic_json import write_json_atomic
 from .paths import runner_root
 
@@ -30,9 +30,6 @@ SETUP_KEY = "capability_index"  # a setup with this entry may run the index
 FILES = "capability_index_files"  # beside the job folders, for all of them. No job id has an underscore
 NOT_CARRIED = "this copy of Runner does not carry the capability index run"
 NOT_ALLOWED = "no setup allows the capability index"
-# What the index run is made of outside the package. See docs/experimental_worker.md for what else it reads.
-NEEDED = ("scripts/capability_index.py", "scripts/capability_index_definition.py", "scripts/capability_index_html.py",
-          "scripts/server_packet_a.py", "runtime/capability_index", "runtime/llama_cpp_native_releases.json")
 _REFUSAL = "capability index: "  # how the run's command line begins the sentence it ends with
 _SOURCE = re.compile(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+", re.ASCII)
 # The run's own sentences for what is known here, by a part of them, and the fixed words the Hub gets instead.
@@ -98,13 +95,12 @@ def setup_problem(setup: Mapping[str, Any]) -> Optional[str]:
 
 
 def not_carried() -> Optional[str]:
-    """Why this copy of Runner cannot run the index, or None. Only a source checkout has the run, and only for its own package."""
-    root = runner_root()
-    try:
-        ours = Path(__file__).resolve().parent == (root / "python/runner-core/src/infergrade").resolve()
-    except OSError:
-        ours = False
-    return None if ours and all((root / name).exists() for name in NEEDED) else NOT_CARRIED
+    """Why this copy of Runner cannot run the index as a job, or None.
+
+    The run is part of the package. The definition, the panels of the tiers and the pins it reads are files beside the
+    package, and a copy of Runner that was put together without them cannot run a job.
+    """
+    return NOT_CARRIED if files.missing(on_request=False, root=runner_root()) else None
 
 
 def offer_problem(setups: Mapping[str, Mapping[str, Any]]) -> Optional[str]:
@@ -114,20 +110,14 @@ def offer_problem(setups: Mapping[str, Mapping[str, Any]]) -> Optional[str]:
 
 # One job ------------------------------------------------------------------------------------------
 
-def script() -> Any:
-    """The index run's module, from this checkout."""
+def index_run() -> Any:
+    """The index run's module. Loaded here and not with this package's command line: it reads its definition when it is imported."""
     if not_carried():
         raise lane.HarnessError(NOT_CARRIED)
-    folder = runner_root() / "scripts"
-    if str(folder) not in sys.path:
-        sys.path.insert(0, str(folder))  # it imports its neighbours by name, as it does when run as a command
     try:
-        found = importlib.import_module("capability_index")
-        if Path(found.__file__).resolve() != (folder / "capability_index.py").resolve():
-            raise ImportError("another module has its name")
-    except Exception as error:  # also a definition file that does not hang together, or a file that is being edited
+        return importlib.import_module(__package__ + ".capability_index")
+    except Exception as error:  # a definition file that does not hang together, or a file that is being edited
         raise lane.HarnessError("the capability index run could not be loaded: %s" % error) from None
-    return found
 
 
 def hours_of(seconds: int) -> float:
@@ -242,7 +232,7 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
         raise lane.HarnessError("this setup does not allow the capability index")
     if setup[SETUP_KEY].get("sampler", job["sampler"]) != job["sampler"]:
         raise lane.HarnessError("the job's sampler is not the one this setup names")
-    index = script()
+    index = index_run()
     if (job["index"], job["protocol"]) != (index.INDEX, index.PROTOCOL):
         raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (index.INDEX, index.PROTOCOL))
     if job["tier"] not in index.TIERS:
