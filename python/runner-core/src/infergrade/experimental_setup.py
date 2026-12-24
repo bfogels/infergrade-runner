@@ -14,13 +14,14 @@ from pathlib import Path
 import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from . import experimental_jobs as jobs, public_harness as lane
+from . import capability_index_job as index_job, experimental_jobs as jobs, public_harness as lane
 from .atomic_json import write_json_atomic
 from .process_locks import file_lock
 
 _UNREAD = "0" * 64
 # What a job of each type needs with the questions that every copy of Runner carries. A panel of questions that
-# needs another benchmark is checked when its job starts.
+# needs another benchmark is checked when its job starts. The capability index is not here: its run prepares what it asks,
+# and what it needs instead is a setup that allows it and a copy of Runner that carries the run.
 NEEDS = {"endpoint-performance": ("aiperf", "evalscope"), "public-benchmark": ("evalscope",)}
 
 
@@ -55,9 +56,23 @@ def _digest_of(path: Path, what: str) -> str:
 
 
 def _checked(setups: Dict[str, Any]) -> None:
-    for setup in setups.values():
-        lane.validate_request({"request_version": lane.REQUEST_VERSION, "panel": "ifbench-30-v1", "protocol": "paired_v1", **setup,
-                               "limits": {"output_tokens_per_item": 1, "total_output_tokens": 1, "wall_seconds": 10, "request_timeout_seconds": 5}})
+    for name, setup in setups.items():
+        jobs.check_setup(name, setup)
+
+
+def sampler_from(words: str, source: Optional[str]) -> Dict[str, Any]:
+    """`temperature=0.6,top_p=0.95,top_k=20` and the link to the model card that names it, as the index run's own command takes them."""
+    settings: Dict[str, Any] = {}
+    for word in words.split(","):
+        name, _, value = word.strip().partition("=")
+        try:
+            settings[name] = int(value) if value.lstrip("-").isdigit() else float(value)
+        except ValueError:
+            raise jobs.JobError("--sampler takes settings such as temperature=0.6,top_p=0.95") from None
+    problem = index_job.sampler_problem({"settings": settings, "source": source or ""})
+    if problem:
+        raise jobs.JobError(problem)
+    return {"settings": settings, "source": source}
 
 
 def _saved(file: Path) -> Dict[str, Any]:
@@ -67,8 +82,11 @@ def _saved(file: Path) -> Dict[str, Any]:
 
 
 def write(file: Path, name: str, *, model: Path, server: Path, context_tokens: int, gpu_layers: int, label: Optional[str], replace: bool,
-          say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
-    """Add one setup to the file, or change it if `replace`. The other setups stay as they are."""
+          say: Callable[[str], None] = lambda line: None, capability_index: bool = False, sampler: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Add one setup to the file, or change it if `replace`. The other setups stay as they are.
+
+    `capability_index` allows the setup to run the capability index, and `sampler` then is the only one a job may quote.
+    """
     if not jobs._NAME.fullmatch(name):
         raise jobs.JobError("a setup name uses up to 64 lowercase letters, digits, dots, dashes and underscores, and starts with a letter or digit")
     # Absolute, because the worker may start in another folder. Links keep their names, which can say more than their targets'.
@@ -80,6 +98,8 @@ def write(file: Path, name: str, *, model: Path, server: Path, context_tokens: i
         raise jobs.JobError(problem)
     setup = {"model": {"label": name if label is None else label, "path": str(model), "sha256": _UNREAD},
              "server": {"mode": "managed", "binary": str(server), "binary_sha256": _UNREAD, "context_tokens": context_tokens, "gpu_layers": gpu_layers}}
+    if capability_index or sampler:
+        setup[index_job.SETUP_KEY] = {"sampler": dict(sampler)} if sampler else {}
     _checked({name: setup})  # before a large file is read
     file.parent.mkdir(parents=True, exist_ok=True)
     with file_lock(file.with_name(file.name + ".lock"), blocking=False, busy_message="another command is changing this setup file"):
@@ -122,12 +142,15 @@ def check(file: Path, cache: Path) -> Dict[str, Dict[str, Optional[str]]]:
     It uses no network and names no path. It does not compare the digests of the model and the server. Each job does that.
     """
     found = {name: _benchmark_problem(name, cache) for name in ("aiperf", "evalscope", "inspect")}
-    pins, setups = lane.load_pins(), {name: _setup_problem(setup) for name, setup in sorted(_saved(file).items())}
+    saved = _saved(file)
+    pins, setups = lane.load_pins(), {name: _setup_problem(setup) for name, setup in sorted(saved.items())}
     if sum(problem is None for problem in setups.values()) > jobs.MOST_SETUPS:  # then a worker offers none of them
         setups = {name: problem or jobs.TOO_MANY for name, problem in setups.items()}
     return {"setups": setups,
             "benchmarks": {name: problem for name, problem in found.items() if (lane._resources() / lane.harness_pins(pins, name)["lock_file"]).is_file()},
-            "jobs": {job: _first(found[name] for name in names) for job, names in NEEDS.items()}}
+            "jobs": {**{job: _first(found[name] for name in names) for job, names in NEEDS.items()},
+                     # Named only where a setup asks for it, so a file without such a setup is judged as before.
+                     **({index_job.JOB_TYPE: index_job.offer_problem(saved)} if any(index_job.SETUP_KEY in setup for setup in saved.values()) else {})}}
 
 
 class Usable:
@@ -156,8 +179,10 @@ class Usable:
         benchmarks = {name: self._benchmark(name) for name in sorted({name for names in NEEDS.values() for name in names})}
         jobs_now = {job: _first(benchmarks[name] for name in names) for job, names in NEEDS.items()}
         setups_now = {name: _setup_problem(setup) for name, setup in sorted(self.setups.items())}
-        types = [job for job in jobs.TYPES if jobs_now[job] is None]
+        types = [job for job in jobs.TYPES if job in jobs_now and jobs_now[job] is None]
         setups = {name: self.setups[name] for name, problem in setups_now.items() if problem is None}
+        if not index_job.offer_problem(setups):  # its run prepares what it asks, so no prepared benchmark decides
+            types.append(index_job.JOB_TYPE)
         return types, setups, (None if types else _first(jobs_now.values())) or (None if setups else _first(setups_now.values()))
 
 
@@ -171,23 +196,31 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--gpu-layers", type=int, help="Layers on the graphics card. Default: 99, which means all. 0 uses the processor only.")
     parser.add_argument("--label", help="Model label in reports, which the Hub receives. Default: the setup name.")
     parser.add_argument("--replace", action="store_true", help="Change a setup that is already in the file.")
+    parser.add_argument("--capability-index", action="store_true", help="Allow this setup to run the capability index. Its run fetches and installs what it asks.")
+    parser.add_argument("--sampler", metavar="SETTINGS", help="With --capability-index: the only sampler a job may quote, such as temperature=0.6,top_p=0.95,top_k=20. "
+                                                              "Without it, a job quotes the one from the model's card.")
+    parser.add_argument("--sampler-source", metavar="URL", help="The model card that names those settings: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
 
 
 def command(args: argparse.Namespace) -> int:
     needed = (args.name, args.model_file, args.llama_server_path, args.context_tokens)
+    for_index = (getattr(args, "sampler", None), getattr(args, "sampler_source", None))
+    allowed = bool(getattr(args, "capability_index", False))
     try:
         file = Path(args.setups).expanduser().resolve()
         if args.check:
-            if args.replace or any(value is not None for value in (*needed, args.gpu_layers, args.label)):
+            if args.replace or allowed or any(value is not None for value in (*needed, args.gpu_layers, args.label, *for_index)):
                 raise jobs.JobError("--check goes with --setups only")
             found = check(file, lane.default_cache())
             print(json.dumps(found, indent=2))
             return 0 if found["setups"] and not _first([*found["setups"].values(), *found["jobs"].values()]) else 3
         if any(value is None for value in needed):
             raise jobs.JobError("a setup needs a name, --model-file, --llama-server-path and --context-tokens")
+        if any(for_index) and not (allowed and all(for_index)):
+            raise jobs.JobError("--sampler and --sampler-source go together, and with --capability-index")
         setup = write(file, args.name, model=Path(args.model_file).expanduser(), server=Path(args.llama_server_path).expanduser(),
                       context_tokens=args.context_tokens, gpu_layers=99 if args.gpu_layers is None else args.gpu_layers, label=args.label, replace=args.replace,
-                      say=lambda line: print(line, file=sys.stderr, flush=True))
+                      say=lambda line: print(line, file=sys.stderr, flush=True), capability_index=allowed, sampler=sampler_from(*for_index) if all(for_index) else None)
     except (RuntimeError, OSError) as error:
         print("error: %s" % error, file=sys.stderr)
         return 2

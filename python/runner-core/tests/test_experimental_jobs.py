@@ -94,6 +94,7 @@ class ExperimentalJobTests(unittest.TestCase):
         return jobs.work_once(queue, self.setups, self.work / "state", self.work / "cache", lambda line: None)
 
     def test_shared_examples(self):
+        self.assertEqual({job["type"] for job in EXAMPLES["valid"]}, set(jobs.TYPES))  # a copy of the file from before a job type existed proves nothing about it
         for job in EXAMPLES["valid"]:
             jobs.validate_job(job)
         for example in EXAMPLES["invalid"]:
