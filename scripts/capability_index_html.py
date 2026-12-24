@@ -130,7 +130,9 @@ def _curve(one: Mapping[str, Any]) -> str:
 
 
 # The first three categorical slots of the palette: the ones that stay apart pair by pair, also for colour-blind readers.
-STAYS_HERE = "This report is experimental and stays on this machine: nothing uploads it."  # the same words as the text report
+STAYS_HERE = ("This report is experimental. The run uploads nothing: only a worker that took the run as a job from a Hub sends "
+              "the report there.")  # the same words as the text report
+COMPARISON_STAYS_HERE = "This comparison is experimental and stays on this machine: nothing uploads it."
 SERIES = ("var(--series)", "var(--series-2)", "var(--series-3)")
 RADAR_NOTE = ("Each spoke is one benchmark, from 0 at the centre to 100% at the rim. A short dashed tick across a spoke is that benchmark's "
               "floor, the score without the skill. A gap means not measured. Intervals are not drawn here: the rows below have them.")
@@ -371,5 +373,5 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
         out.append("</section>")
     out.append('<p class="note">Each interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together. '
                "Scores belong to each model file, its sampler and the reply limits used, and are not comparable with published numbers.</p>"
-               '<p class="note">%s</p></div></body></html>' % STAYS_HERE.replace("This report", "This comparison"))
+               '<p class="note">%s</p></div></body></html>' % COMPARISON_STAYS_HERE)
     return "\n".join(out)

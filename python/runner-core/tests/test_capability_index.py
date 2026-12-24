@@ -1776,7 +1776,7 @@ class ReportTests(unittest.TestCase):
             self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
             # Whether an estimated number may travel is not decided here: the field stays, and stays true.
             self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
-            words = "This report is experimental and stays on this machine: nothing uploads it."
+            words = "This report is experimental. The run uploads nothing: only a worker that took the run as a job from a Hub sends the report there."
             self.assertEqual((folder / "index-report.txt").read_text().rstrip().splitlines()[-1], words)
             self.assertIn('<p class="note">%s</p></div></body></html>' % words, (folder / "index-report.html").read_text())
             self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)

@@ -9,7 +9,7 @@
 One command asks one model the index's components and writes `index-report.txt`. Questions, prompts,
 answer reading and grading are the pinned public harnesses' own (EvalScope and Inspect). This command
 only starts the pinned llama-server, hands each panel to the public benchmark lane and adds up what the
-lane reports. The same command again continues a stopped run. Nothing is uploaded.
+lane reports. The same command again continues a stopped run. The run itself uploads nothing.
 See docs/capability_index_run.md.
 """
 
@@ -78,7 +78,8 @@ LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768)
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
-STAYS_HERE = "This report is experimental and stays on this machine: nothing uploads it."
+STAYS_HERE = ("This report is experimental. The run uploads nothing: only a worker that took the run as a job from a Hub sends "
+              "the report there.")
 NO_SHARED = "These runs share no counted component, so their indexes cannot be set side by side. No index is shown for any of them, and there is nothing to compare by question."
 FEW_SHARED = 100  # below this many shared questions a pair's verdict rests on a handful of answers, and the comparison says so
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look

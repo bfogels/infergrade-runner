@@ -1,7 +1,8 @@
 # Run the capability index (experimental candidate)
 
 `scripts/capability_index.py` asks one model file the components of the capability index on this machine and
-writes one report with an index number. It works from a plain checkout: no install, pairing, account or upload.
+writes one report with an index number. It works from a plain checkout: no install, pairing, account or upload. (The experimental worker can also
+run it as a job from a Hub and send the report there: `docs/experimental_worker.md`.)
 
 ```bash
 python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier standard
@@ -372,7 +373,7 @@ Would a smaller reply limit have changed the score? Points earned by replies tha
 (right answers, or for MRCR the sum of its scores):
   IFBench          1024: 3  2048: 9  4096: 21  8192: 44  16384: 50   (limit used: 16,384, cut off there: 11, points they earned: 0)
 ...
-This report is experimental and stays on this machine: nothing uploads it.
+This report is experimental. The run uploads nothing: only a worker that took the run as a job from a Hub sends the report there.
 ```
 
 A run without a counted benchmark of its tier, here on a machine without Docker, reads:
@@ -449,9 +450,10 @@ INDEX     55.7*  (95% interval 49.7 to 61.3)   5 of the tier's 6 counted compone
   index's interval being put together from the rows' intervals, Student's t for MRCR and SciCode, the new shape
   of a pair's difference, the customer in the setup and what a row of conversations carries. `report` and
   `compare` read the run folders again, so a folder reported under an older name is still read.
-- **A report is experimental and stays on this machine.** `index-report.json` says so at its top
-  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. Nothing
-  uploads a report.
+- **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
+  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. The one
+  way a report leaves the machine is the experimental worker, when the run was a job from a Hub
+  (`docs/experimental_worker.md`); it sends `index-report.json` with this machine's folder names removed.
 
 ## Comparing models
 
