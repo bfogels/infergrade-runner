@@ -17,6 +17,7 @@ too small to compare models.
 | `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
 | `bbeh-mini-460-v1` | BBEH mini | same | All 460, 20 in each task, among them the 46 above. The published set asks one question in two items with two answer keys. Both are kept |
 | `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
+| `gpqa-diamond-50-v1`, `-100-v1`, `-198-v1` | GPQA Diamond | Inspect, as above | The first 50 or 100 of one fixed order, or all 198. Each smaller panel is the start of the next. See [GPQA Diamond](#gpqa-diamond) |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
 | `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
 | `mrcr-{2,4,8}needle-{8k,16k,32k,64k,128k}-v1`, `mrcr-8needle-32k-24-v1` | OpenAI MRCR | EvalScope 1.16.0 | Every item of one upstream length bin, 94 to 106, or the first 24. See [MRCR](mrcr.md) |
@@ -28,7 +29,8 @@ too small to compare models.
 
 **Do not put these scores beside published ones without checking how those were made.** A panel is a part of a benchmark, and
 the settings differ. MMLU-Pro is asked without worked examples, the default of inspect-evals, which also has an option
-for up to five. IFBench has a strict and a loose score. Runner puts the loose one first, EvalScope the strict one. Reports show both.
+for up to five. GPQA Diamond is asked once for each question, where inspect-evals asks four times unless told otherwise.
+IFBench has a strict and a loose score. Runner puts the loose one first, EvalScope the strict one. Reports show both.
 
 Two benchmarks are diagnostics with weight 0: BFCL multi-turn and SuperGPQA. Every report, regrade and
 comparison says so. `index-components` shows them beside the components of a capability index but never judges
@@ -60,6 +62,10 @@ conversation does not fit, llama-server refuses it and the run gets no score. **
 that is cut off still earns part of the score,** so check that `hit_token_cap` is 0.
 That is the 12-item panel. The larger ones each fetch one file with `prepare --panel`, and Runner
 refuses a context that is too small for them before it asks anything. See [MRCR](mrcr.md).
+
+GPQA Diamond's questions are fetched only on request too, 2.3 MB:
+`infergrade public-benchmark prepare --panel gpqa-diamond-198-v1`. One fetch serves all three panels.
+See [GPQA Diamond](#gpqa-diamond).
 
 ```json
 {
@@ -246,6 +252,53 @@ This proves the grading of the saved text, not where the text came from.
 
 An item the model left unanswered counts as wrong, as in both harnesses.
 
+## GPQA Diamond
+
+198 questions in biology, chemistry and physics, each with four answers to choose from. They were written and
+checked by people who have a doctorate in the field or are working towards one. There are three panels: all 198 in
+one fixed order, and the first 50 and the first 100 of that order. So a longer run asks everything a shorter one
+asked, and a result on 50 can be firmed up later without starting again from other questions. 19 of the 198 are
+biology, 93 chemistry and 86 physics; the 50 hold 4, 24 and 22, the 100 hold 10, 45 and 45.
+
+```bash
+infergrade public-benchmark prepare --panel gpqa-diamond-198-v1
+```
+
+**Where the questions come from.** The authors ask that the questions are not shown in plain text online, so that
+they do not end up in the text that models are trained on. Their dataset on Hugging Face can only be had with an
+account, after agreeing to that. They publish the same files in their own repository as well, in an archive with a
+password, and their README gives the password. Runner fetches that archive from the authors' repository at a fixed
+commit and checks its digest. It needs no account, login or key. The licence is CC BY 4.0.
+
+Left to itself, the pinned inspect-evals task downloads the questions from a plain copy that OpenAI hosts for its
+own evaluation code. It accepts only a file with the digest that it carries. The file in the authors' archive has
+exactly that digest. For each run Runner takes the file out of the archive and puts it where the task looks. The
+unchanged task accepts it and downloads nothing, and the run has no network to download with. EvalScope has a GPQA
+Diamond benchmark as well. It reads a plain copy on ModelScope, which others than the authors made in another file
+format, so this lane does not use it.
+
+The panels in this repository hold each question's id and two digests, and no question or answer. A run's `private/`
+folder holds the questions and the replies, as it does for every panel, and here also the file of questions as the
+harness read it (`private/inspect_evals/gpqa/gpqa_diamond.csv`). Keep them off the web.
+
+**How it is asked and graded.**
+
+- **Once each.** inspect-evals asks every question four times and averages, unless it is told otherwise. Runner
+  tells it to ask once, with the harness's own setting for that (`INSPECT_EVAL_EPOCHS`, the same as `--epochs 1`),
+  because this lane counts one reply for each question. A published score can be the average of several askings.
+- **With the harness's own prompt:** think step by step, then end with a line `ANSWER:` and a letter. No worked examples.
+- **Answers in a fixed order.** The published file lists the right answer first, so the harness shuffles the four
+  answers of each question. It does so with a fixed seed of its own, 42, and the order is the same in every run.
+  The panel pins every question together with its answers in that order and with the text that is sent, so a run in
+  any other order is refused. In this order the right answer is A 45 times, B 49, C 49 and D 55.
+- **Guessing scores 25%** on each panel, as every question offers four answers. A model that always gives the same
+  letter scores between 16% and 30% on the first 50, depending on the letter, between 23% and 27% on the first 100,
+  and between 22.7% and 27.8% on all 198. Two questions list one wrong answer twice, as published.
+- **Graded by the harness's reader,** the one that also reads MMLU-Pro's replies: the last line that says `ANSWER:`
+  and a letter counts. A reply that is cut off before that line has no answer and is wrong, so check `hit_token_cap`.
+  Regrading works as for the other Inspect panels, and no separate authors' scorer is pinned.
+- Several questions can be asked at once, as on the other panels of single questions.
+
 ## vLLM
 
 **State:** built and tested with stand-ins for Docker, the cards and the server. No NVIDIA card and no
@@ -266,7 +319,7 @@ machine needs, options and names of failures are described there. Take `model` a
 ```
 
 `concurrency` is the number of questions asked at once, 1 to 8. [Document panels](document_questions.md) measure and
-check that load. IFBench, MMLU-Pro, BBEH mini and SuperGPQA also take it, on llama.cpp too, only to save time: it is
+check that load. IFBench, MMLU-Pro, BBEH mini, GPQA Diamond and SuperGPQA also take it, on llama.cpp too, only to save time: it is
 handed to the harness's own option (`--eval-batch-size`, `--max-connections`), the server gets as many slots with the
 full context each, and nothing about the load is checked. Replies are then not reproducible from the seed. A request
 that names no `concurrency` is unchanged. Every other panel asks one question at a time.
@@ -669,7 +722,7 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
   the real harnesses. `index-components` and the experimental worker refuse it by name.
   Agent tasks share this lane's request check, so they accept it; that path is untested.
 - Inspect panels are regraded by Inspect only. No separate authors' scorer is pinned
-  for MMLU-Pro or BBEH, and the report says so. BBEH's scorer in inspect-evals is a
+  for MMLU-Pro, BBEH or GPQA Diamond, and the report says so. BBEH's scorer in inspect-evals is a
   copy of its authors' code.
 - EvalScope makes up to five attempts per question and its client library retries
   inside each, so one question can send up to 15 requests. Managed runs record how
