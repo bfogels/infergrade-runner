@@ -48,6 +48,14 @@ incremental changes only — see the git history.
   Two LongBench v2 panels ask about whole documents, up to eight at once, to check that
   a setup still answers well at the load it was chosen for. `check-load` judges the change
   on questions that took no part in choosing the settings.
+- Adds BFCL single-turn to `public-benchmark` as a counted benchmark: three nested panels of 40, 120 and
+  359 single requests with tools from ten categories, asked and graded by the same unmodified harness as
+  BFCL multi-turn. Items for which the harness marks the benchmark's own answer wrong are left out. Run
+  `public-benchmark prepare --harness inspect` again, as the Inspect folder holds new pinned files. A run's
+  identity covers the lane's code, and for `bfcl-multi-turn-40-v1` also the adapter that both BFCL benchmarks
+  now share. Both changed, so finish and compare earlier `public-benchmark` runs with the Runner version that
+  made them: this one refuses to resume them and to compare them with new runs.
+  See `docs/bfcl_single_turn.md`.
 - Adds BFCL multi-turn to `public-benchmark` as a diagnostic with weight 0: 40 whole
   tool conversations, graded by the unmodified harness, with a tool for auditing how often its
   checker is wrong. Run `public-benchmark prepare` again, as the Inspect environment changed.

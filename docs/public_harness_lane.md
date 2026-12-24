@@ -23,6 +23,7 @@ too small to compare models.
 | `longbench-v2-docs-24-v1`, `-88-v1` | LongBench v2 | EvalScope 1.16.0 | 24 or 88 questions about whole documents, several at once if asked. See [document questions](document_questions.md) |
 | `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
+| `bfcl-single-turn-40-v1`, `-120-v1`, `-360-v1` | BFCL single-turn | Inspect, as above | 4, 12 or up to 40 single requests with tools in each of 10 categories, 359 in the largest. Each smaller panel is the start of the next. See [BFCL single-turn](bfcl_single_turn.md) |
 
 **Do not put these scores beside published ones without checking how those were made.** A panel is a part of a benchmark, and
 the settings differ. MMLU-Pro is asked without worked examples, the default of inspect-evals, which also has an option
@@ -452,7 +453,7 @@ These times are **indicative**. They come from quality runs, on a machine that o
 programs may have used. Use `endpoint-performance` to measure speed. Tokens carry over to
 other machines, but only compare them between files of one model.
 
-BFCL conversations and SciCode problems span multiple replies. Their time and token
+BFCL multi-turn conversations and SciCode problems span multiple replies. Their time and token
 totals cover the whole item. The token cap applies to each reply, so these reports
 leave the per-item limit and token curve null and record the per-reply limit.
 `check-curve` refuses these panels. SciCode step counts have no binary success label.
@@ -460,7 +461,7 @@ Step changes stay grouped by problem across all seeds. In these comparisons, `it
 counts distinct problems or conversations and `items_per_side` includes each seed.
 `reply_counts` counts individual replies on each side. `replies_per_side` is null if
 the counts differ or are unknown. A changed hash identifies a changed item. The number of
-changed replies within it is unknown. BFCL timing uses elapsed conversation time
+changed replies within it is unknown. BFCL multi-turn timing uses elapsed conversation time
 including tool calls. SciCode uses cumulative model response time and reports
 elapsed problem time separately.
 
