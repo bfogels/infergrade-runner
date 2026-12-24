@@ -563,7 +563,8 @@ def floor_of(component: str, panel: str) -> float:
     """What a model scores on this panel without the skill it measures. See COMPONENTS."""
     spec = COMPONENTS[component]
     if "floor_strata" not in spec:
-        return spec["floor"]
+        # Panels of one benchmark can have other floors: MMLU-Pro's questions have 3 to 10 choices, and each panel its own mix.
+        return (spec.get("floor_by_panel") or {}).get(panel, spec["floor"])
     strata = lane.load_panel(panel)["strata"]
     return sum(stratum in spec["floor_strata"] for stratum in strata) / len(strata)
 

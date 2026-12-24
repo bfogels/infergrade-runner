@@ -569,6 +569,30 @@ class ReportTests(unittest.TestCase):
             self.assertTrue(one["counted"])
             self.assertIn("can be off by that many questions", one["remarks"][0])
 
+    def test_thinking_text_in_more_than_one_answer_in_a_hundred_takes_a_score_out(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            # 300 questions: three such answers are one in a hundred and stay in with a remark, four are more and take the score out.
+            for leaked, counted in ((0, True), (3, True), (4, False)):
+                self.write(folder / str(leaked), "ifbench", lane_report("ifbench-300-v1", "prompt_level_loose", 150, [500] * 300, 16384, thinking_left=leaked))
+                one = index.component_result("ifbench", "ifbench-300-v1", folder / str(leaked) / "runs" / "ifbench", {})
+                self.assertEqual((one["counted"], any("NOT COUNTED" in line for line in one["remarks"])), (counted, not counted), leaked)
+            # On the 30 questions of the quick tier a single one is already more than one in a hundred.
+            self.write(folder / "quick", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=1))
+            one = index.component_result("ifbench", "ifbench-30-v1", folder / "quick" / "runs" / "ifbench", {})
+            self.assertEqual((one["counted"], one["remarks"][0][:59]), (False, "NOT COUNTED: 1 replies hold thinking text inside the answer"))
+
+    def test_a_floor_can_differ_by_panel(self):
+        # MMLU-Pro's questions have 3 to 10 choices, and each panel its own mix. A definition can name a panel's own floor.
+        self.assertEqual(index.floor_of("mmlu_pro", "mmlu-pro-28-v1"), index.COMPONENTS["mmlu_pro"]["floor"])
+        with mock.patch.dict(index.COMPONENTS["mmlu_pro"], {"floor_by_panel": {"mmlu-pro-28-v1": 0.1289}}):
+            self.assertEqual((index.floor_of("mmlu_pro", "mmlu-pro-28-v1"), index.floor_of("mmlu_pro", "mmlu-pro-compare-1000-v1")), (0.1289, 0.1125))
+            with tempfile.TemporaryDirectory() as temporary:
+                # 7 of 28 right: Wilson's low end is 12.7%, above 11.25% and not above the 12.89% that guessing scores on these 28.
+                self.write(Path(temporary), "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 7, [300] * 28, 8192))
+                one = index.component_result("mmlu_pro", "mmlu-pro-28-v1", Path(temporary) / "runs" / "mmlu_pro", {})
+                self.assertEqual((one["floor"], one["remarks"]), (0.1289, ["not clearly above guessing, which scores 12.9%"]))
+
     def test_the_report_shows_what_a_smaller_reply_limit_would_have_kept(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
@@ -650,6 +674,15 @@ class ReportTests(unittest.TestCase):
                 if one["score"] is not None:
                     self.assertIn("%.1f%%" % (100 * one["score"]), page)
             self.assertIn("No score: the model &lt;does not&gt; fit", page)  # text from a run is never markup
+            self.assertNotIn("<does not>", page)  # nowhere: not in the table, not among the remarks
+            # A label with markup in it stays text in the title, the heading and its tooltip.
+            setup = self.setup()
+            setup["model"] = {"label": '<b onmouseover="x">bold</b> & "quoted"', "sha256": "2" * 64}
+            index.write_report(folder, setup, {"bbeh_mini": {"problem": "the model <does not> fit"}})
+            page = (folder / "index-report.html").read_text()
+            for raw in ("<b onmouseover", "<b ", '"quoted"', "<does not>"):
+                self.assertNotIn(raw, page.replace('<body class="viz-root">', ""))
+            self.assertGreaterEqual(page.count("&lt;b onmouseover=&quot;x&quot;&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot;"), 3)
             self.assertIn("10 of 30 replies were cut off", page)
             self.assertIn("Within 8,192 tokens", page)
             self.assertIn("not measured", page)
@@ -988,6 +1021,12 @@ class ReportTests(unittest.TestCase):
             self.assertAlmostEqual(part["interval"][0], 100 * (mean - 2.5706 * error), delta=0.06)
             self.assertAlmostEqual(part["interval"][1], 100 * (mean + 2.5706 * error), delta=0.06)
             self.assertEqual(found["verdict"], "no clear difference")
+            # Every step passed against none: all six problems differ alike, so there is no spread to measure. The interval is
+            # Wilson's for "none of six", and it ends at 100 points, which no difference can pass.
+            whole = index.difference(coding("g", list(panel["steps"])), coding("h", [0] * 6), ["scicode"])
+            part = whole["components"]["scicode"]
+            self.assertEqual((part["difference"], part["interval"], part["interval_from"]), (100.0, [61.0, 100.0], "Wilson, no spread among the 6"))
+            self.assertEqual((whole["interval"], whole["verdict"]), ([61.0, 100.0], "first is higher"))
             # MRCR: 24 scores from 0 to 1, paired by conversation, with the lane's resampling of whole conversations.
             scores = {"c": [0.2 + 0.03 * number for number in range(24)], "d": [0.9 - 0.02 * number - (0.1 if number % 3 else 0.0) for number in range(24)]}
             for name, values in scores.items():
@@ -1506,6 +1545,16 @@ class RunTests(unittest.TestCase):
         code, said = self.call(sampler="temperature=0.2")
         self.assertEqual(code, 2)
         self.assertIn("another setup (sampler)", said)
+        # So are the number asked at once, the tier, the server and, where there are NVIDIA cards, the cards.
+        for extra, word in ((("--slots", "2"), "slots"), (("--tier", "standard"), "tier")):
+            code, said = self.call(*extra)
+            self.assertEqual((code, "another setup (%s" % word in said), (2, True), extra)
+        with mock.patch.object(index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "3" * 64, "runtime": "llama"}):
+            code, said = self.call()
+        self.assertEqual((code, "another setup (server_sha256)" in said), (2, True))
+        with mock.patch.object(index, "accelerator", lambda: "cuda"):
+            code, said = self.call("--cards", "1", "--slots", "1")
+        self.assertEqual((code, "another setup (cards)" in said), (2, True))
         # A tier that names another panel for a component, as a later version of the index may, is another setup too.
         with mock.patch.dict(index.TIERS["quick"], {"ifbench": "ifbench-100-v1"}):
             code, said = self.call()
