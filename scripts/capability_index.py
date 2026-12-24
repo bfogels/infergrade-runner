@@ -200,6 +200,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
         have = partial.stat().st_size if partial.is_file() else 0
         if have >= size:
             break
+        error: Any = None
         try:
             request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
             with urllib.request.urlopen(request, timeout=60) as response, partial.open("ab" if have and response.status == 206 else "wb") as handle:
@@ -212,12 +213,19 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                     if time.monotonic() - shown > 30:
                         shown = time.monotonic()
                         say("  %s: %.1f of %.1f GB" % (target.name, handle.tell() / 1e9, size / 1e9))
+        except (OSError, urllib.error.URLError) as failed:
+            error = failed
+        # A pass that left no more of the file than there was is a failed try, whatever the server answered: one that ignores the
+        # range and sends a short page again and again would otherwise be asked without end and without a pause.
+        now = partial.stat().st_size if partial.is_file() else 0
+        if error is None and now > have:
             tries = 0
-        except (OSError, urllib.error.URLError) as error:
-            tries += 1
-            if tries > 8:
-                raise IndexError_("could not fetch %s: %s" % (target.name, error)) from error
-            time.sleep(min(60, 5 * tries))
+            continue
+        tries += 1
+        if tries > 8:
+            raise IndexError_("could not fetch %s: %s" % (target.name, error or "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
+                format(now, ","), format(size, ",")))) from error
+        time.sleep(min(60, 5 * tries))
     if partial.stat().st_size != size or sha256_of(partial) != sha256:
         partial.unlink()
         raise IndexError_("%s is not the pinned file; it was removed, run the command again" % target.name)
@@ -330,10 +338,14 @@ def machine(kind: str) -> Dict[str, Any]:
 
 
 def commit() -> Optional[str]:
-    done = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=60)
-    head = done.stdout.strip() if done.returncode == 0 else None
-    if head and subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=60).stdout.strip():
-        head += "+changes"
+    """The version of this checkout, or None where it cannot be told: no git on the PATH, no checkout, or a git that does not answer."""
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=60)
+        head = done.stdout.strip() if done.returncode == 0 else None
+        if head and subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=60).stdout.strip():
+            head += "+changes"
+    except (OSError, subprocess.SubprocessError):
+        return None
     return head
 
 
@@ -419,6 +431,26 @@ def left_out_words(gone: Sequence[str], kept: Iterable[str]) -> str:
     return "%s is left out and %s" % (listed, "%s is not measured" % " and ".join(lost) if lost else "the index is an estimate without it")
 
 
+def finished_here(output: Path) -> List[str]:
+    """The components that an earlier call finished in this run folder: each has its score, whatever this machine can ask today."""
+    def finished(name: str) -> bool:
+        folder = output / "runs" / name
+        try:
+            if COMPONENTS[name].get("agent"):
+                return bool(json.loads((folder / "run.json").read_text(encoding="utf-8")).get("complete")) and (folder / "report.json").is_file()
+            return json.loads((folder / "report.json").read_text(encoding="utf-8")).get("state") == "complete"
+        except (OSError, ValueError, AttributeError):
+            return False
+    return [name for name in COMPONENTS if finished(name)]
+
+
+def stays(done: Sequence[str], why: str, say: Callable[[str], None]) -> None:
+    """Say of components that this machine cannot ask and that are finished in the folder: nothing is left out, and nothing is asked."""
+    if done:
+        say("%s %s finished in this folder and %s score stays. Not asked again here: %s" % (
+            ", ".join(COMPONENTS[name]["name"] for name in done), "is" if len(done) == 1 else "are", "its" if len(done) == 1 else "their", why))
+
+
 def sandbox_problem(cache: Path) -> Optional[str]:
     """Why this machine has no sandbox that the lane accepts for programs a model wrote, in the lane's own words, or None.
 
@@ -436,7 +468,8 @@ def sandbox_problem(cache: Path) -> Optional[str]:
     return None
 
 
-def with_a_sandbox(panels: Mapping[str, str], cache: Path, named: bool, say: Callable[[str], None], left: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def with_a_sandbox(panels: Mapping[str, str], cache: Path, named: bool, say: Callable[[str], None], left: Optional[Dict[str, str]] = None,
+                   done: Sequence[str] = ()) -> Dict[str, str]:
     """The panels this machine can ask: all of them, or all but those graded by running the model's programs where there is no sandbox for them.
 
     The index never has such programs run on the open machine. As with Docker and the customer: a component that was named
@@ -446,16 +479,19 @@ def with_a_sandbox(panels: Mapping[str, str], cache: Path, named: bool, say: Cal
     none = sandbox_problem(cache) if needs else None
     if not none:
         return dict(panels)
-    if named:
-        raise IndexError_("%s is graded by running programs that the model wrote, and this machine has no sandbox for them: %s" % (COMPONENTS[needs[0]]["name"], none))
-    say("%s: no sandbox for the programs that the model writes. %s" % (left_out_words(needs, panels), none))
+    new = [name for name in needs if name not in done]  # `done`: finished in this folder by an earlier call, so nothing of it is left out
+    stays([name for name in needs if name in done], "no sandbox for the programs that the model writes", say)
+    if named and new:
+        raise IndexError_("%s is graded by running programs that the model wrote, and this machine has no sandbox for them: %s" % (COMPONENTS[new[0]]["name"], none))
+    if new:
+        say("%s: no sandbox for the programs that the model writes. %s" % (left_out_words(new, panels), none))
     if left is not None:
-        left.update({name: "no sandbox for the model's programs: %s" % none for name in needs})
+        left.update({name: "no sandbox for the model's programs: %s" % none for name in new})
     return {name: panel for name, panel in panels.items() if name not in needs}
 
 
 def with_room_for_the_customer(panels: Mapping[str, str], kind: str, model: Mapping[str, Any], named: bool, say: Callable[[str], None],
-                               left: Optional[Dict[str, str]] = None, shared: bool = False) -> Dict[str, str]:
+                               left: Optional[Dict[str, str]] = None, shared: bool = False, done: Sequence[str] = ()) -> Dict[str, str]:
     """The panels this machine can ask: all of them, or all but those that need a customer model where memory is too little for one.
 
     As with Docker: a component that was named with --components is refused in a sentence, and one that only the tier brings
@@ -467,15 +503,46 @@ def with_room_for_the_customer(panels: Mapping[str, str], kind: str, model: Mapp
         raise IndexError_("the index's definition names %s as the customer, which is not a listed model with a pinned file" % CUSTOMER.get("model"))
     if not no_room:
         return dict(panels)
-    if named:
-        raise IndexError_("%s needs a second model as the customer, and %s" % (COMPONENTS[needs[0]]["name"], no_room))
-    say("%s: %s" % (left_out_words(needs, panels), no_room))
+    new = [name for name in needs if name not in done]  # as for a sandbox: what is finished in the folder is not left out
+    stays([name for name in needs if name in done], "no room for the customer model", say)
+    if named and new:
+        raise IndexError_("%s needs a second model as the customer, and %s" % (COMPONENTS[new[0]]["name"], no_room))
+    if new:
+        say("%s: %s" % (left_out_words(new, panels), no_room))
     if left is not None:
-        left.update({name: "no room for the customer model: %s" % no_room for name in needs})
+        left.update({name: "no room for the customer model: %s" % no_room for name in new})
     return {name: panel for name, panel in panels.items() if name not in needs}
 
 
 NO_ROOM = "the server exited while loading the model"
+# What the lane says when another run of it has the machine: the normal listener holds these locks from download to upload,
+# with no model server in the process list for `wait_until_free` to see. A plain RuntimeError, not the lane's own HarnessError.
+LOCKED = ("Another public benchmark run is active.", "Another harness preparation is running.", "Cannot replace a harness during a benchmark.",
+          "This run is being regraded already.")
+STAYED_BUSY = "this machine stayed busy with another benchmark or its preparation"  # how a run ends that could not even prepare: the worker gives such a job back
+
+
+def locked(error: BaseException) -> bool:
+    return type(error) is RuntimeError and str(error) in LOCKED
+
+
+def when_the_lane_is_free(call: Callable[[], Any], say: Callable[[str], None]) -> Tuple[Any, Optional[str]]:
+    """Call the lane, and where another run holds its lock wait as for a busy machine. Returns what the call gave and None,
+    or None and what was still in the way after the wait. Every other error is the caller's."""
+    waited, told = 0.0, False
+    while True:
+        try:
+            return call(), None
+        except RuntimeError as error:
+            if not locked(error):
+                raise
+            if waited >= BUSY_MINUTES * 60:
+                return None, str(error)
+            if not told:
+                told = True
+                say("   waiting, at most %d minutes: %s" % (BUSY_MINUTES, error))
+            time.sleep(BUSY_POLL)
+            waited += BUSY_POLL
 
 
 def asked_before(folder: Path) -> bool:
@@ -532,7 +599,11 @@ def run_agent(folder: Path, request: Dict[str, Any], cards: Optional[str], say: 
             note.update(problem="gave up after %d minutes: %s" % (BUSY_MINUTES, busy), gave_up=True)
             return note
         try:
-            report = packet.on_gpus(cards, lambda: agent_tasks.run(request, folder, cache, resume=record is not None, say=lambda line: say("   " + line)))
+            report, held = when_the_lane_is_free(lambda: packet.on_gpus(cards, lambda: agent_tasks.run(
+                request, folder, cache, resume=record is not None, say=lambda line: say("   " + line))), say)
+            if held:
+                note.update(problem="gave up after %d minutes: %s" % (BUSY_MINUTES, held), gave_up=True)
+                return note
         except (lane.HarnessError, RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
             if str(error).startswith("interrupted"):
                 note["outcome"] = "interrupted"
@@ -565,8 +636,11 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
             note.update(problem="gave up after %d minutes: %s" % (BUSY_MINUTES, busy), gave_up=True)
             return note
         try:
-            report = packet.on_gpus(cards, lambda: lane.run(request, folder, cache, resume=record is not None, say=lambda line: say("   " + line),
-                                                            beside_others=shared))
+            report, held = when_the_lane_is_free(lambda: packet.on_gpus(cards, lambda: lane.run(
+                request, folder, cache, resume=record is not None, say=lambda line: say("   " + line), beside_others=shared)), say)
+            if held:  # another run of the lane has the machine: as when the machine stays busy, the run ends here and continues later
+                note.update(problem="gave up after %d minutes: %s" % (BUSY_MINUTES, held), gave_up=True)
+                return note
         except lane.HarnessError as error:
             if str(error).startswith("interrupted"):  # stopped while the model was loading
                 note["outcome"] = "interrupted"
@@ -588,11 +662,49 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
     if report["state"] == "complete":
         try:
             # A regrade runs saved programs again where a benchmark has any. Never outside a sandbox: the index asked for none to run there.
-            regrade = regraded_before(folder, report) or lane.rescore(folder, cache, model_code_on_this_machine=False)
-            note["regrade"] = "matches" if regrade["harness_regrade_identical"] and regrade.get("authors_scorer_identical") is not False else "differs"
+            regrade = regraded_before(folder, report)
+            if regrade and differs(regrade) and runs_programs(report) and not earlier_regrade(folder, report):
+                # Programs run again under their time limits, and one near a limit can come out either way. So a regrade of programs
+                # that differs is made once more, and the first one is kept beside it. Two that differ are not made a third time.
+                say("   the regrade gave other grades. Programs near a time limit can come out either way, so they are graded once more")
+                first, regrade = regrade, lane.rescore(folder, cache, model_code_on_this_machine=False)
+                write_json_atomic(str(folder / EARLIER_REGRADE), first)
+            regrade = regrade or lane.rescore(folder, cache, model_code_on_this_machine=False)
+            note["regrade"] = "differs" if differs(regrade) else "matches"
         except lane.HarnessError as error:
             note["regrade"] = "failed: %s" % error
+        except RuntimeError as error:  # another regrade of this run, or another run of the lane, has the lock
+            if not locked(error):
+                raise
+            note["regrade"] = "failed: %s" % error
     return note
+
+
+EARLIER_REGRADE = "rescore-earlier.json"  # the first regrade of a benchmark's programs, kept when it differed and a second one was made
+
+
+def differs(regrade: Mapping[str, Any]) -> bool:
+    return not (regrade.get("harness_regrade_identical") and regrade.get("authors_scorer_identical") is not False)
+
+
+def runs_programs(report: Mapping[str, Any]) -> bool:
+    """Whether this benchmark is graded by running programs that the model wrote: LiveCodeBench, and SciCode's steps."""
+    return lcb.FIELD in (report.get("identity") or {}) or any("steps" in item for item in report.get("items") or [])
+
+
+def earlier_regrade(folder: Path, report: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The first regrade of this very report, if a second one was made because it differed. See `run_component`."""
+    try:
+        earlier = json.loads((folder / EARLIER_REGRADE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    same = report.get("identity_sha256") and earlier.get("identity_sha256") == report["identity_sha256"] and earlier.get("report_sha256") == lane._digest(report)
+    return earlier if same else None
+
+
+def differing(regrade: Mapping[str, Any], key: str) -> List[str]:
+    """The questions on which a regrade gave another grade than the run, by `harness_regrade` or by `authors_scorer`."""
+    return sorted({str(item) for metric in (regrade.get("metrics") or {}).values() for item in metric.get(key + "_mismatches") or []})
 
 
 def ended_for_good(folder: Path) -> Optional[str]:
@@ -874,12 +986,24 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     # an earlier call's note that a regrade matched. A note that it failed or gave other grades stands until such a regrade is there.
     second = regraded_before(folder, report)
     if second:
-        result["regrade"] = "matches" if second.get("harness_regrade_identical") and second.get("authors_scorer_identical") is not False else "differs"
+        result["regrade"] = "differs" if differs(second) else "matches"
         result["regraded_by"] = "the harness and the authors' scorer" if second.get("authors_scorer_identical") is not None else "the harness"
-        if result["regrade"] == "differs" and second.get("metrics"):  # on how many questions, by each of the two that graded again
-            other = {key: sorted({str(item) for metric in second["metrics"].values() for item in metric.get(key + "_mismatches") or []}) for key in ("harness_regrade", "authors_scorer")}
+        if result["regrade"] == "differs" and second.get("metrics"):  # on how many questions, by each of the two that graded again, and on which
+            other = {key: differing(second, key) for key in ("harness_regrade", "authors_scorer")}
             result["regrade_differs_on"] = {"harness": len(other["harness_regrade"]), "of": second.get("items"),
-                                            "authors_scorer": len(other["authors_scorer"]) if second.get("authors_scorer_identical") is not None else None}
+                                            "authors_scorer": len(other["authors_scorer"]) if second.get("authors_scorer_identical") is not None else None,
+                                            "items": sorted({*other["harness_regrade"], *other["authors_scorer"]})}
+        # Programs that the model wrote are run again for a regrade, under time limits, and one near a limit can come out either
+        # way. So for them a regrade that differs is made once more by `run`, and does not take the score out: what is said is on which
+        # programs the two differed, and how many of those the run's own time limit had stopped, which is all that the reports hold of why.
+        first = earlier_regrade(folder, report) if runs_programs(report) else None
+        if result["regrade"] == "differs" and runs_programs(report):
+            found = result.setdefault("regrade_differs_on", {})
+            ended = {str(item.get("item_id")): item.get("program_ended") for item in report["items"]}
+            found.update(programs=True, regrades=2 if first else 1,
+                         stopped_by_the_time_limit_in_the_run=sum(ended.get(name) == "out_of_time" for name in found["items"]) if spec.get("model_code") and found.get("items") else None)
+        elif first and differs(first):  # the second regrade gave the run's own grades
+            result["earlier_regrade_differed_on"] = len({*differing(first, "harness_regrade"), *differing(first, "authors_scorer")})
     elif result.get("regrade") != "differs" and not str(result.get("regrade") or "").startswith("failed"):
         result["regrade"] = ANOTHER_RUN if (folder / "rescore.json").is_file() else None
     summary, rows = report["summary"], replies_of(report, spec)
@@ -954,9 +1078,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result.update(measured=True, not_verified=unverified(result))
         result["verified"] = not result["not_verified"]
         result["remarks"] = remarks(result)
-        # Not counted: a regrade that gave other grades, because then the number itself is in doubt, and a diagnostic. Everything else
-        # is said beside a score that stays counted: a regrade that failed, is missing or is of another run, thinking text in answers.
-        if result["diagnostic"] or result.get("regrade") == "differs":
+        # Not counted: a regrade that gave other grades for the same answers, because then the number itself is in doubt, and a
+        # diagnostic. Everything else is said beside a score that stays counted: a regrade that failed, is missing or is of another
+        # run, thinking text in answers, and a regrade of programs that differs, which says nothing against the run's own grade.
+        if result["diagnostic"] or (result.get("regrade") == "differs" and not runs_programs(report)):
             result["counted"] = False
     return result
 
@@ -973,9 +1098,17 @@ def differs_words(one: Mapping[str, Any]) -> str:
     """A regrade that gave other grades, and on how many questions where the regrade says so."""
     found, unit = one.get("regrade_differs_on") or {}, unit_of(one["component"])
     if not found.get("of"):
-        return "the offline regrade gave other grades than the run"
+        return "the offline regrade gave other grades than the run" + (
+            ". The model's programs are run again for a regrade, under time limits, so the run's own grade stays counted" if found.get("programs") else "")
     by = (["the harness's own regrade on %d" % found["harness"]] if found.get("harness") else []) + (["the authors' scorer on %d" % found["authors_scorer"]] if found.get("authors_scorer") else [])
-    return "the offline regrade gave other grades than the run: %s of %d %ss" % (" and ".join(by) or "on some", found["of"], unit)
+    words = "the offline regrade gave other grades than the run: %s of %d %ss" % (" and ".join(by) or "on some", found["of"], unit)
+    if not found.get("programs"):
+        return words
+    stopped = found.get("stopped_by_the_time_limit_in_the_run")
+    return "%s%s. The model's programs are run again for a regrade, under time limits, and one near a limit can come out either way: the run's own grade stays counted%s" % (
+        words, ", in two regrades" if found.get("regrades") == 2 else "",
+        ". The time limit of their tests had stopped %d of those programs in the run" % stopped if stopped else
+        "" if found.get("regrades") == 2 else ". The next `run` grades them once more")
 
 
 def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
@@ -1026,9 +1159,12 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         if one.get("out_of_time"):
             said.append("%d tasks ran out of their time, which depends on this machine's speed" % one["out_of_time"])
     elif one.get("regrade") == "differs":
-        said.append("NOT COUNTED: %s" % differs_words(one))
+        said.append("%s%s" % ("" if (one.get("regrade_differs_on") or {}).get("programs") else "NOT COUNTED: ", differs_words(one)))
     elif one.get("regrade") != "matches":
         said.append("%s, so the score rests on the run's own grading alone" % next(why["words"] for why in unverified(one) if why["reason"].startswith("regrade")))
+    if one.get("earlier_regrade_differed_on"):
+        said.append("a first offline regrade gave other grades on %d %ss and a second one the run's own: programs near a time limit can come out either way" % (
+            one["earlier_regrade_differed_on"], unit_of(one["component"])))
     if one.get("error") is None:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
@@ -1377,7 +1513,8 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     here = [name for name in summary["index"]["components_counted"] if name in counted_in_tier]
     asked_for = [COMPONENTS[name]["name"] for name in summary["index"]["components_counted"] if name not in counted_in_tier and name in DEFINITION["on_request"]]
     older = [COMPONENTS[name]["name"] for name in summary["index"]["components_counted"] if name not in counted_in_tier and name not in DEFINITION["on_request"]]
-    summary["index"]["holds"] = "PARTIAL: missing " + ", ".join(summary["index"]["components_missing"]) if not summary["index"].get("complete") else (
+    summary["index"]["holds"] = "no counted component in this run" if not summary["index"]["components_counted"] and not summary["index"]["components_missing"] else \
+        "PARTIAL: missing " + ", ".join(summary["index"]["components_missing"]) if not summary["index"].get("complete") else (
         ("all counted components of this tier" if len(here) == len(counted_in_tier) else "%d of the tier's %d counted components. Not in this run: %s" % (
             len(here), len(counted_in_tier), ", ".join(summary["index"]["tier_also_has"])))
         + (". Also counted, on request: %s" % ", ".join(asked_for) if asked_for else "")
@@ -1412,9 +1549,21 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
 def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     summary = build_report(output, setup, notes)
     write_json_atomic(str(output / "index-report.json"), summary)
-    (output / "index-report.txt").write_text(text_report(summary), encoding="utf-8")
-    (output / "index-report.html").write_text(capability_index_html.page(summary), encoding="utf-8")
+    write_text_whole(output / "index-report.txt", text_report(summary))
+    write_text_whole(output / "index-report.html", capability_index_html.page(summary))
     return summary
+
+
+def write_text_whole(path: Path, text: str) -> None:
+    """Put a file in its place whole or not at all, as the JSON beside it is written: a run that is stopped while it writes a report
+    leaves the earlier one, never half of the new one."""
+    partial = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
+    try:
+        partial.write_text(text, encoding="utf-8")
+        os.replace(partial, path)
+    finally:
+        with contextlib.suppress(OSError):
+            partial.unlink()
 
 
 # Commands ----------------------------------------------------------------------------------------------
@@ -1423,7 +1572,7 @@ def docker_ready() -> bool:
     return bool(packet.command_output("docker", "info", "--format", "{{.ServerVersion}}").strip())
 
 
-def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: None, left: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: None, left: Optional[Dict[str, str]] = None, done: Sequence[str] = ()) -> Dict[str, str]:
     """The components of this run. Without --components: all that this machine can run, and a line about any that it cannot."""
     panels = dict(TIERS[args.tier])
     asked_for_agent = getattr(args, "terminal_bench", None)
@@ -1453,12 +1602,15 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
         raise IndexError_("unknown component: %s. There are: %s" % (", ".join(unknown), ", ".join(panels)))
     needy = [name for name in names if COMPONENTS[name].get("needs_docker")]
     if needy and not docker_ready():
-        if args.components or asked_for_agent:
-            raise IndexError_("%s need%s Docker, which is not running here" % (" and ".join(COMPONENTS[name]["name"] for name in needy), "s" if len(needy) == 1 else ""))
-        say("Docker is not running here, so %s" % left_out_words(needy, names))
+        new = [name for name in needy if name not in done]  # `done`: finished in this folder by an earlier call, so nothing of it is left out
+        stays([name for name in needy if name in done], "Docker is not running here", say)
+        if new and (args.components or asked_for_agent):
+            raise IndexError_("%s need%s Docker, which is not running here" % (" and ".join(COMPONENTS[name]["name"] for name in new), "s" if len(new) == 1 else ""))
+        if new:
+            say("Docker is not running here, so %s" % left_out_words(new, names))
         names = [name for name in names if name not in needy]
         if left is not None:  # the report says why its index is an estimate
-            left.update({name: "Docker is not running here" for name in needy})
+            left.update({name: "Docker is not running here" for name in new})
     return {name: panels[name] for name in names}
 
 
@@ -1600,10 +1752,25 @@ def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Option
     cache, homes, problems = cache or lane.default_cache(), {}, {}
     for harness in sorted({COMPONENTS[name]["harness"] for name in panels}):
         say("preparing %s" % harness)
-        homes[harness] = lane.prepare(cache, python, name=harness)
-        if harness == automation.HARNESS:  # as the lane's own `prepare --harness automation`: the benchmark's search index, written once
-            automation.prepare(homes[harness])
+        mine = [name for name in panels if COMPONENTS[name]["harness"] == harness]
+        try:
+            homes[harness], held = when_the_lane_is_free(lambda: lane.prepare(cache, python, name=harness), say)  # noqa: B023 - called here and now
+            if held:  # another run is preparing or asking: this one ends as on a busy machine, and the same command continues it
+                raise IndexError_("%s: %s" % (STAYED_BUSY, held))
+            if harness == automation.HARNESS:  # as the lane's own `prepare --harness automation`: the benchmark's search index, written once
+                automation.prepare(homes[harness])
+        except (lane.HarnessError, OSError, subprocess.SubprocessError, urllib.error.URLError) as error:
+            # Tools that only benchmarks beside the index need, shown ones and ones on request, are no reason to ask nothing: each of
+            # those is left without a score and says why, as when its own preparation fails. Asked for alone, it still ends the run.
+            beside = all(COMPONENTS[name].get("diagnostic") or name in DEFINITION["on_request"] for name in mine)
+            if not beside or len(mine) == len(panels):
+                raise
+            for name in mine:
+                problems[name] = "could not be prepared: %s" % error
+                say("   %s %s" % (COMPONENTS[name]["name"], problems[name]))
     for name, panel in panels.items():
+        if name in problems:
+            continue
         try:
             if not COMPONENTS[name].get("agent") and "sha256" in lane.load_panel(panel).get("dataset", {}):  # a panel that pins its own data file: MRCR's is about 200 MB
                 say("preparing the data of %s" % panel)
@@ -1625,6 +1792,10 @@ def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Option
         except (lane.HarnessError, OSError, subprocess.SubprocessError, urllib.error.URLError) as error:
             problems[name] = "could not be prepared: %s" % error
             say("   %s %s" % (COMPONENTS[name]["name"], problems[name]))
+        except RuntimeError as error:
+            if not locked(error):
+                raise
+            raise IndexError_("%s: %s" % (STAYED_BUSY, error)) from None
     return problems
 
 
@@ -1633,18 +1804,20 @@ def run(args: argparse.Namespace) -> int:
         print(text, flush=True)
 
     left: Dict[str, str] = {}
-    model, limits, kind, panels = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator(), chosen(args, say, left)
+    model = load_model(args.model, args.sampler, args.sampler_source, args.label)
+    output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
+    done = finished_here(output)  # what an earlier call finished here keeps its score, also where this machine could not ask it today
+    limits, kind, panels = reply_limits(args), accelerator(), chosen(args, say, left, done)
     lane._check_sampler(model["sampler"])  # before anything is fetched
-    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine))
+    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine), done)
     slots = args.slots or default_slots(kind, model)
     cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
-    output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
     files = Path(args.files).resolve() if args.files else output.parent / "files"
     shared = bool(args.share_machine)
     if shared and kind != "cuda":
         raise IndexError_("--share-machine is for a machine with several NVIDIA cards, one run on each")
     cache = cache_for(cards, shared)
-    panels = with_a_sandbox(panels, cache, bool(args.components), say, left)
+    panels = with_a_sandbox(panels, cache, bool(args.components), say, left, done)
     with_customer = [name for name in panels if COMPONENTS[name].get("needs_customer")]
     # Before a folder is made or anything is fetched: can the benchmark tools be installed here at all?
     no_python = harness_python_problem({COMPONENTS[name]["harness"] for name in panels}, args.python, cache)
@@ -1684,10 +1857,15 @@ def run(args: argparse.Namespace) -> int:
         if changed:
             raise IndexError_("%s holds a run with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
         setup["panels"] = {**before["panels"], **panels}
-        # Why a component was left out stays known when a later call names only some components: until that component is asked.
-        setup["left_out"] = {name: why for name, why in {**(before.get("left_out") or {}), **left}.items() if name not in panels}
+        # What this call leaves out and an earlier call began without finishing has no row any more: it would stand there without a
+        # score, with that call's note, and keep the run from ever ending as done. Its saved replies stay, for a machine that can ask it.
+        setup["panels"] = {name: panel for name, panel in setup["panels"].items() if name not in left}
+        # Why a component was left out stays known when a later call names only some components: until that component is asked
+        # or is finished. One that has its score is never left out.
+        setup["left_out"] = {name: why for name, why in {**(before.get("left_out") or {}), **left}.items() if name not in panels and name not in done}
         setup["reply_limits"] = {**before["reply_limits"], **setup["reply_limits"]}
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
+    notes = {name: note for name, note in notes.items() if name in setup["panels"]}  # a note of what is left out now, such as that the machine was busy, is no row's
     # A folder can be continued after an update. Then each component names the version that asked it last. A component that
     # was asked before versions were noted for each one gets the version of the folder's last call: it was asked by that one or an earlier one.
     for name in setup["panels"]:

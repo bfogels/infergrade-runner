@@ -339,6 +339,8 @@ def page(summary: Mapping[str, Any]) -> str:
         out.append('<p class="note">At the speed and reply lengths seen here, the components of this run would need about: %s.%s</p>' % (escape(
             ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items())), escape(
             " Not in those figures, because this run did not ask them: %s." % "; ".join("%s %s" % (name, ", ".join(names)) for name, names in lacks.items())) if lacks else ""))
+    if setup.get("shared_machine"):  # the same words as the text report
+        out.append('<p class="note" style="color:var(--ink)">This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence.</p>')
     out.append('<p class="note">Model file sha256 %s · %s · %d at once · Runner %s%s</p></section>' % (
         escape(setup["model"]["sha256"]), escape(setup["runtime"]), setup["slots"], escape(setup["commit"] or "unknown"),
         escape("".join(" · " + line for line in summary.get("other_versions") or []))))
