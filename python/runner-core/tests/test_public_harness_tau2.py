@@ -632,7 +632,13 @@ class RequestTests(unittest.TestCase):
             earlier = write_log(logs, [talk("7")])
             again = lane.harness_command(self.work, self.request, lane.load_panel(PANELS[0]), "http://127.0.0.1:1/v1", self.work, logs)
         self.assertEqual(again[1:7], ["-I", "-u", "-m", "inspect_ai", "eval-retry", str(earlier)])
-        self.assertEqual(tau2.environment("http://127.0.0.1:9/v1"), {"CUSTOMER_BASE_URL": "http://127.0.0.1:9/v1", "CUSTOMER_API_KEY": "none"})
+        # The harness never deletes what it unpacks, so its temporary files go into a folder of the run's own.
+        self.assertEqual(tau2.environment("http://127.0.0.1:9/v1", self.work), {"CUSTOMER_BASE_URL": "http://127.0.0.1:9/v1", "CUSTOMER_API_KEY": "none", "TMPDIR": str(self.work / "tmp")})
+        self.assertTrue((self.work / "tmp").is_dir())
+        with mock.patch.dict(os.environ, {"TMPDIR": "/somewhere/else"}):
+            started = lane.harness_env(self.work, self.work, lane._inspect_env(self.work, lane.load_panel(PANELS[0]), "http://127.0.0.1:9/v1", self.work))
+            other = lane.harness_env(self.work, self.work, lane._inspect_env(self.work, lane.load_panel("mmlu-pro-28-v1"), "http://127.0.0.1:9/v1", self.work))
+        self.assertEqual((started["TMPDIR"], started["CUSTOMER_BASE_URL"], other["TMPDIR"], "CUSTOMER_BASE_URL" in other), (str(self.work / "tmp"), "http://127.0.0.1:9/v1", "/somewhere/else", False))
         self.assertRegex(tau2.server_problem(lane.load_panel(PANELS[0]), {"context_tokens_per_slot": 16384}), "at least 32768")
         self.assertIsNone(tau2.server_problem(lane.load_panel(PANELS[0]), {"context_tokens_per_slot": 32768}))
 
@@ -728,7 +734,7 @@ class RealHarnessTests(unittest.TestCase):
         folder.mkdir()
         for who in ("model", "customer"):
             Path(request[who]["path"] + ".requests").unlink(missing_ok=True)
-        environment = dict(os.environ, LOCAL_API_KEY="none", LOCAL_BASE_URL="http://127.0.0.1:%d/v1" % ports[0], **tau2.environment("http://127.0.0.1:%d/v1" % ports[1]))
+        environment = dict(os.environ, LOCAL_API_KEY="none", LOCAL_BASE_URL="http://127.0.0.1:%d/v1" % ports[0], **tau2.environment("http://127.0.0.1:%d/v1" % ports[1], folder))
         with lane.leashed(lane.server_command(request, ports[0]), lane._base_env({}), self.work / "direct.log", self.work), \
                 lane.leashed(tau2.server_command(request, ports[1]), lane._base_env({}), self.work / "direct-customer.log", self.work):
             time.sleep(1)
@@ -744,7 +750,13 @@ class RealHarnessTests(unittest.TestCase):
 
     def test_the_tasks_own_solutions_pass_and_every_request_is_the_upstream_one(self):
         request = self.request(behavior={"thinks": True})
+        elsewhere = self.work / "elsewhere"  # where the harness's temporary files would go if the lane did not give it a folder
+        elsewhere.mkdir()
+        patcher = mock.patch.dict(os.environ, {"TMPDIR": str(elsewhere)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((list(elsewhere.iterdir()), (self.work / "out/private/tmp").exists()), ([], False), "the harness leaves two files of 2.8 MB for every conversation")
         self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("complete", "finished"))
         self.assertEqual(report["summary"]["scores"]["correct"]["passed"], 12, [item for item in report["items"] if item["scores"] != {"correct": 1.0}])
         self.assertNotIn("diagnostic", report)
@@ -778,6 +790,7 @@ class RealHarnessTests(unittest.TestCase):
 
         regraded = lane.rescore(self.work / "out", self.cache)
         self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == 12 and not regraded["model_server_used"], regraded)
+        self.assertEqual(([path.name for path in elsewhere.iterdir()], [path.name for path in (self.work / "out/private").glob("rescore-*")]), ([], []), "nor does a regrade")
         observed = report["observed"]
         self.assertEqual((observed["metrics"]["correct"]["correct_and_finished"], observed["metrics"]["correct"]["correct_and_finished_within_tokens"], observed["curves"]), (12, None, None))
         self.assertEqual((observed["output_tokens_per_item_limit"], observed["output_tokens_per_reply_limit"]), (None, 256))

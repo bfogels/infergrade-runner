@@ -16,6 +16,7 @@ import json
 import math
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -161,9 +162,15 @@ def verified(home: Path, asked: Mapping[str, Any] = {}) -> Dict[str, Any]:
     return {"generate": GENERATE, "turn_limit": TURN_LIMIT, "customer_reply_limit": REPLY_LIMIT}
 
 
-def environment(base: str) -> Dict[str, str]:
-    """Where the harness finds the customer. A regrade gives the endpoint that repeats saved replies; a run puts its customer's server in its place."""
-    return {"%s_BASE_URL" % PROVIDER.upper(): base, "%s_API_KEY" % PROVIDER.upper(): "none"}
+def environment(base: str, folder: Path) -> Dict[str, str]:
+    """Where the harness finds the customer, and where it may leave its temporary files.
+
+    A regrade gives the endpoint that repeats saved replies; a run puts its customer's server in its place. The harness unpacks the
+    shop's database into two temporary files for every conversation and never deletes them, 5.6 MB each time. In a folder of the
+    run's own they go when the run's harness has ended, or with the regrade's folder.
+    """
+    (folder / "tmp").mkdir(exist_ok=True, mode=0o700)
+    return {"%s_BASE_URL" % PROVIDER.upper(): base, "%s_API_KEY" % PROVIDER.upper(): "none", "TMPDIR": str(folder / "tmp")}
 
 
 def server_problem(panel: Mapping[str, Any], seen: Mapping[str, Any]) -> Optional[str]:
@@ -178,8 +185,8 @@ def server_problem(panel: Mapping[str, Any], seen: Mapping[str, Any]) -> Optiona
 class Customer:
     """The second server of one start of the harness, and what the run asks of it while it waits."""
 
-    def __init__(self, process: Any, base: str, logs: Path, panel: Mapping[str, Any], token_cap: int) -> None:
-        self.process, self.environment, self._logs, self._panel, self._cap = process, environment(base), logs, panel, token_cap
+    def __init__(self, process: Any, base: str, private: Path, panel: Mapping[str, Any], token_cap: int) -> None:
+        self.process, self.environment, self._logs, self._panel, self._cap = process, environment(base, private), private / "harness", panel, token_cap
 
     def problem(self) -> Optional[str]:
         """Why the run has to end now: the customer's server is gone, or a saved conversation has no outcome and never will."""
@@ -216,9 +223,10 @@ def customer(request: Mapping[str, Any], panel: Mapping[str, Any], port: int, pr
         if seen["gpu_layers_offloaded"]:
             raise lane.HarnessError("the customer's server put layers on the GPU")
         try:
-            yield Customer(process, base, private / "harness", panel, request["limits"]["output_tokens_per_item"])
+            yield Customer(process, base, private, panel, request["limits"]["output_tokens_per_item"])
         finally:
             attempt["customer"]["server_logged"] = lane._without_lengths(lane._server_evidence(log, start))
+            shutil.rmtree(str(private / "tmp"), ignore_errors=True)  # the harness has ended by now, and what it unpacked is of no use to anyone
 
 
 # The harness's command and log ---------------------------------------------------------------

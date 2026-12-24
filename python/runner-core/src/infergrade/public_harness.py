@@ -982,7 +982,7 @@ def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path, 
     """`silent_seconds` is for a run: how long the server may send nothing. A regrade asks no model, so nothing is waited for."""
     own = _OWN.get(panel["benchmark"])
     return {**inspect_log.environment(base, home, silent_seconds), **(own.environment(home, folder, panel["benchmark"]) if own is bfcl else {}),
-            **(tau2.environment(base) if own is tau2 else {})}
+            **(tau2.environment(base, folder) if own is tau2 else {})}
 
 
 def _log_of(panel: Mapping[str, Any]) -> Any:
