@@ -434,10 +434,12 @@ def estimate_check(cell: Mapping[str, Any]) -> Optional[str]:
     cache = (cell.get("server_said") or {}).get("kv_cache_mib")
     if cache is not None:
         parts.append("context cache %s MiB by the server, %s MiB estimated" % (format(round(cache), ","), format(round(said["kv_cache_bytes"] / MIB), ",")))
-    ours = (cell.get("memory") or {}).get("ours_peak_mib")
+    ours, buffers = (cell.get("memory") or {}).get("ours_peak_mib"), (cell.get("server_said") or {}).get("buffers_total_mib")
+    low, high = said["low_bytes"] / MIB, said["high_bytes"] / MIB
     if ours is not None:
-        low, high = said["low_bytes"] / MIB, said["high_bytes"] / MIB
         parts.append("%.1f GiB on the cards at the peak, %s the estimated range" % (ours / 1024, "below" if ours < low else "above" if ours > high else "inside"))
+    elif buffers is not None:  # no card to read: the server's own account of its buffers, which leaves out what the process needs besides
+        parts.append("%.1f GiB in the server's own buffers, %s the estimated range" % (buffers / 1024, "below" if buffers < low else "above" if buffers > high else "inside"))
     return "; ".join(parts)
 
 

@@ -345,6 +345,13 @@ class RunTests(unittest.TestCase):
         self.assertIn("8,192 x 2  6,000 tokens in 0.40 s, 15,000 tokens a second. At that rate the whole context takes 0.55 s.", text)
         self.assertIn("They say nothing about how\ncapable the model is.", text)
 
+    def test_without_cards_to_read_the_servers_own_buffers_stand_beside_the_estimate(self):
+        self.kind = "metal"
+        self.call(contexts="8192", parallel="2")
+        one = self.cells()["8192x2"]
+        self.assertEqual((one["memory"], one["server_said"]["buffers_total_mib"]), ({"cards": None, "why_not": "nvidia_smi_missing"}, 2948.0))
+        self.assertEqual(one["estimate_check"], "as estimated; context cache 2,048 MiB by the server, 2,048 MiB estimated; 2.9 GiB in the server's own buffers, inside the estimated range")
+
     def test_a_cell_that_does_not_fit_is_named_and_larger_ones_are_not_loaded(self):
         self.room = 8192
         code, said = self.call(contexts="4096,8192,16384")
