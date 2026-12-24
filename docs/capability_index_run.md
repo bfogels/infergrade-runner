@@ -35,8 +35,8 @@ the pinned server work there.
 ```
 
 The first call fetches about 1.2 GB of benchmark tools, 0.2 GB of MRCR conversations, the pinned server (0.8 GB)
-and the model. Then it works
-through the components and prints the report. Results are in `~/infergrade-4090/index-runs/<model>-<tier>/`:
+and the model. Then it works through the components, the quickest first and BBEH mini last, writes the report
+anew after each, and prints it at the end. Results are in `~/infergrade-4090/index-runs/<model>-<tier>/`:
 `index-report.txt` to read in the terminal, `index-report.html` as one page with charts that opens anywhere without a
 network, and `index-report.json` for programs. Questions, replies and logs stay in
 `runs/<component>/private/`.

@@ -82,6 +82,9 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
              "harness": "inspect", "reply": 8192, "context": 49152, "replies_per_item": 40, "tokens_guess": 15000, "floor": 0.0},
 }
 ON_REQUEST = {"bfcl": "bfcl-multi-turn-40-v1"}  # in no tier
+# The order in which a run asks, unless --components names another: the quickest first, so that most of a report is there
+# early. BBEH mini comes last of the tier's own: with thinking on, small models write to the reply limit on most of it.
+RUN_ORDER = ("mmlu_pro", "ifbench", "mrcr", "scicode", "bbeh_mini", "bfcl", "terminal_bench")
 TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's setup, before sample_12, sample_30, all or one task's name
 # The draft's four categories weigh the same, and so do the benchmarks within one.
 CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
@@ -810,7 +813,7 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
         panels["terminal_bench"] = TERMINAL_BENCH + asked_for_agent
     if getattr(args, "tool_use_diagnostic", False):
         panels["bfcl"] = ON_REQUEST["bfcl"]
-    names = [name.strip() for name in args.components.split(",")] if args.components else list(panels)
+    names = [name.strip() for name in args.components.split(",")] if args.components else sorted(panels, key=RUN_ORDER.index)
     flags = {"terminal_bench": "--terminal-bench TASKS", "bfcl": "--tool-use-diagnostic"}
     for name, flag in flags.items():
         if name in names and name not in panels:

@@ -200,6 +200,14 @@ class PlanTests(unittest.TestCase):
                 mock.patch.object(index.platform, "system", return_value="Linux"), mock.patch.object(index.platform, "machine", return_value="x86_64"):
             self.assertEqual(index.main(arguments), 2)  # asked for by name, so not quietly left out
 
+    def test_the_quickest_components_are_asked_first_and_the_report_keeps_the_index_order(self):
+        self.assertEqual(set(index.RUN_ORDER), set(index.COMPONENTS))
+        args = index.argparse.Namespace(tier="standard", components=None, terminal_bench=None, tool_use_diagnostic=True)
+        with mock.patch.object(index, "docker_ready", return_value=True):
+            self.assertEqual(list(index.chosen(args)), ["mmlu_pro", "ifbench", "mrcr", "scicode", "bbeh_mini", "bfcl"])
+            args.components = "bbeh_mini,ifbench,bfcl"  # an order that is named is kept
+            self.assertEqual(list(index.chosen(args)), ["bbeh_mini", "ifbench", "bfcl"])
+
     def test_a_flag_and_the_list_of_components_must_agree(self):
         linux = (mock.patch.object(index.platform, "system", return_value="Linux"), mock.patch.object(index.platform, "machine", return_value="x86_64"))
         base = ["plan", "--model", "spark-x2.6-4b"]
