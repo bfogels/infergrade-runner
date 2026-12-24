@@ -41,6 +41,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [BFCL single-turn (experimental)](bfcl_single_turn.md)
 - [LiveCodeBench (experimental)](livecodebench.md)
 - [tau2-bench retail, with a second model as the customer (experimental)](tau2.md)
+- [AutomationBench, business tasks in simulated apps (experimental)](automation_bench.md)
 - [Document questions at a chosen load (experimental)](document_questions.md)
 - [KV cache precision (experimental)](kv_cache_precision.md)
 - [Endpoint performance (experimental)](endpoint_performance.md)
