@@ -477,7 +477,10 @@ def facts(sample: Mapping[str, Any]) -> Dict[str, Any]:
         "customer_asked_as_pinned": all([[message.get("role"), _text(message.get("content"))] for message in exchange["messages"][:len(given)]] == given and not exchange["tools"]
                                         for exchange in asked if exchange["messages"]),
         "state_problem": _state_problem(sample, agent, asked, kept),
-        "refused_tool_calls": sum(bool(event.get("error")) for event in sample.get("events") or [] if event.get("event") == "tool")}
+        "refused_tool_calls": sum(bool(event.get("error")) for event in sample.get("events") or [] if event.get("event") == "tool"),
+        # Among them, calls that Inspect itself refused because their arguments are not JSON. That is how llama-server b13368 hands on a
+        # call that was cut off or broken: with status 200 and the arguments as far as they got.
+        "tool_calls_not_json": sum((event.get("error") or {}).get("type") == "parsing" for event in sample.get("events") or [] if event.get("event") == "tool")}
 
 
 def _cut_by_the_context(replies: Sequence[Mapping[str, Any]], cap: int, context: Any) -> int:
@@ -556,7 +559,8 @@ def conversation(found: Mapping[str, Any], panel: Mapping[str, Any], index: int,
         "response_seconds": response_seconds and round(response_seconds, 3),  # only the agent's replies, summed
         "rounds": len(words), "replies": len(replies), "reply_tokens": tokens,
         "largest_request_tokens": max(read) if _total(read) is not None else None,
-        "tool_calls": sum(reply["calls"] for reply in replies), "refused_tool_calls": found["refused_tool_calls"], "replies_cut_off": cut,
+        "tool_calls": sum(reply["calls"] for reply in replies), "refused_tool_calls": found["refused_tool_calls"],
+        "tool_calls_not_json": found["tool_calls_not_json"], "replies_cut_off": cut,
         "replies_cut_by_the_context": full,  # ended where the context did. The conversation then has no outcome
         # Replies that the harness threw away with their turn, because an error ended it. What their calls changed in the shop stays changed.
         "replies_dropped": sum(not reply["kept"] for reply in replies),
@@ -665,7 +669,7 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             "generation_seconds": total([item["response_seconds"] for item in done]), "conversations": {
             "elapsed_seconds_with_customer_and_tools": total([item["seconds"] for item in done]), "model_response_seconds": total([item["response_seconds"] for item in done]),
             "without_known_time": sum(item["seconds"] is None for item in done), "ended": dict(sorted(Counter(item["finish_reason"] for item in done).items())),
-            **{name: sum(item[name] for item in done) for name in ("rounds", "replies", "tool_calls", "refused_tool_calls", "replies_cut_off", "replies_cut_by_the_context",
+            **{name: sum(item[name] for item in done) for name in ("rounds", "replies", "tool_calls", "refused_tool_calls", "tool_calls_not_json", "replies_cut_off", "replies_cut_by_the_context",
                                                                     "replies_dropped", "replies_the_server_could_not_read", "failed_attempts")},
             # A server's failure, not the model's. Any of these leaves the run without a score.
             "with_a_request_that_failed_for_good": {"agent": sum(item["gave_up"] for item in done), "customer": sum(item["customer"]["gave_up"] for item in done)},

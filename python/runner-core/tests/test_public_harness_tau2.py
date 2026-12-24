@@ -220,6 +220,13 @@ class ConversationTests(unittest.TestCase):
         shown = lane.summarize(items, ("correct",))
         self.assertEqual((tau2.no_outcome(items), shown["scores"]["correct"]["passed"], shown["conversations"]["replies_the_server_could_not_read"],
                           shown["conversations"]["with_a_request_that_failed_for_good"]), (None, 1, 1, {"agent": 0, "customer": 0}))
+        # What b13368 does with a broken call instead: status 200 and the arguments as far as they got. Inspect refuses the call and tells the model.
+        sample = talk("7")
+        next(event for event in sample["events"] if event["event"] == "tool")["error"] = {"type": "parsing", "message": "Error parsing the following tool call arguments"}
+        [event for event in sample["events"] if event["event"] == "tool"][1]["error"] = {"type": "unknown", "message": "Order not found"}
+        item = self.ingest(sample, self.good[1])[0]
+        self.assertEqual((item["status"], item["refused_tool_calls"], item["tool_calls_not_json"], item["replies_the_server_could_not_read"]), ("graded", 2, 1, 0))
+        self.assertEqual(lane.summarize([item], ("correct",))["conversations"]["tool_calls_not_json"], 1)
         # Exactly that failure and nothing wider: the status, and the first words of the server's message.
         for error in ("Error code: 500 - busy", "Error code: 400 - Failed to parse input at pos 12", "Error code: 500 - Failed to parse tools: x",
                       "Connection error.", "Error code: 500 - failed to parse input at pos 12", "x Error code: 500 - Failed to parse input at pos 12"):
@@ -775,14 +782,16 @@ class RealHarnessTests(unittest.TestCase):
         self.assertIn("hidden", {message.get("reasoning_content") for body in default for message in body["messages"]}, "the harness's default sends earlier thinking again")
 
     def test_wrong_and_stopped_conversations_keep_the_harness_grade_and_the_regrade_agrees(self):
-        wrong, silent, idle, loop = (self.panel["item_ids"][n] for n in (1, 4, 6, 9))
-        talks = next(item for item in self.panel["item_ids"] if self.tasks[item]["evaluation_criteria"]["communicate_info"] and item not in (wrong, silent, idle, loop))
+        wrong, silent, idle, loop, clumsy = (self.panel["item_ids"][n] for n in (1, 4, 6, 9, 2))
+        talks = next(item for item in self.panel["item_ids"] if self.tasks[item]["evaluation_criteria"]["communicate_info"] and item not in (wrong, silent, idle, loop, clumsy))
+        first = solution(self.tasks[clumsy])[0]
         calls = solution(self.tasks[wrong])
         change = next(call for call in calls if call[0] and not call[0].startswith(("get_", "find_", "calculate")))
         agent = {wrong: [[call for call in calls if call is not change] + [[None, "Done."]]],  # leaves out the call that changes the order
                  silent: [solution(self.tasks[silent])[:-1] + [[None, ""]]],  # does everything and says nothing
                  talks: [solution(self.tasks[talks])[:-1] + [[None, "All done."]]],  # does everything but does not say what it had to
                  idle: [[[None, "I cannot help with that."]]],
+                 clumsy: [[[first[0], json.dumps(first[1])[:-3]]] + solution(self.tasks[clumsy])],  # a call that breaks off, as llama-server hands it on, then the task
                  loop: [[["get_order_details", {"order_id": "#W0000000"}]] * 400]}  # never stops calling, and the shop refuses each call
         # Both servers also fail now and then, and answer when they are asked again.
         request, out = self.request(agent=agent, behavior={"fails_every": 7}, customer_behavior={"fails_every": 4}), self.work / "out"
@@ -796,6 +805,9 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual({name: items[item]["scores"]["correct"] for name, item in (("wrong", wrong), ("idle", idle), ("loop", loop), ("talks", talks))}, dict.fromkeys(("wrong", "idle", "loop", "talks"), 0.0))
         self.assertEqual((items[wrong]["grading_note"], items[talks]["grading_note"], items[idle]["tool_calls"]), ("database", "information", 0))
         self.assertTrue(items[silent]["empty_answer"])
+        # Inspect refuses a call whose arguments are not JSON and tells the model, which then did the task.
+        self.assertEqual((items[clumsy]["scores"], items[clumsy]["tool_calls_not_json"], items[clumsy]["refused_tool_calls"] >= 1, items[clumsy]["replies_the_server_could_not_read"]),
+                         ({"correct": 1.0}, 1, True, 0))
         # 200 replies of both sides: the customer's first message and 199 calls. The harness then drops the turn, and grades what the shop holds.
         self.assertEqual((items[loop]["finish_reason"], items[loop]["replies"], items[loop]["replies_dropped"], items[loop]["refused_tool_calls"], items[loop]["hit_token_cap"], items[loop]["rounds"]),
                          ("turn_limit", tau2.TURN_LIMIT - 1, tau2.TURN_LIMIT - 1, tau2.TURN_LIMIT - 1, True, 1))
