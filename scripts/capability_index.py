@@ -64,7 +64,7 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
     # that repeats a wrong one of the eight answers still scores about 0.19 (docs/mrcr.md). Long conversations are asked
     # one at a time: reading them is most of the work, and several at once would need several times the memory.
     "mrcr": {"name": "MRCR", "category": "context_and_instructions", "metric": "mrcr_score", "continuous": True, "one_at_a_time": True,
-             "harness": "evalscope", "reply": 8192, "tokens_guess": 2500, "floor": 0.19},
+             "harness": "evalscope", "reply": 8192, "tokens_guess": 6000, "floor": 0.19},
     # SciCode: research problems of 1 to 15 steps, one Python function per step, tested in a container. The score is the
     # share of steps passed, with scientific background on (docs/public_harness_lane.md). Whole problems are the sample,
     # because steps build on each other. One conversation holds a whole problem, so the context is fixed and large: every
@@ -82,7 +82,7 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
     # In two of them the right reply calls no tool, so a model that never calls one scores their share of the panel. That
     # share is the floor here, read from the panel (docs/bfcl_single_turn.md). Asked one at a time, as the lane requires.
     "bfcl_single": {"name": "BFCL single-turn", "category": "tool_use", "metric": "correct", "one_at_a_time": True,
-                    "harness": "inspect", "reply": 8192, "tokens_guess": 1500, "floor": 0.2, "floor_strata": ("irrelevance", "live_irrelevance")},
+                    "harness": "inspect", "reply": 8192, "tokens_guess": 800, "floor": 0.2, "floor_strata": ("irrelevance", "live_irrelevance")},
     # BFCL multi-turn: whole conversations with tools. A diagnostic: its checker can fail good conversations, so the lane
     # gives it weight 0 everywhere (docs/bfcl_multi_turn.md). Only on request (--tool-use-diagnostic), shown beside the
     # index and never counted in it. About 400 replies that each read the whole conversation again.
