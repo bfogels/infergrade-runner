@@ -755,7 +755,12 @@ def text_report(summary: Mapping[str, Any]) -> str:
              "Machine   %s" % (", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]),
              "Setup     tier %s · thinking on, the makers' sampler · seed %s · %d at once · cards %s · %s" % (
                  setup["tier"], setup["seed"], setup["slots"], setup["cards"] or "-", setup["runtime"]),
-             "Runner    %s" % (setup["commit"] or "unknown"), ""]
+             "Runner    %s" % (setup["commit"] or "unknown")]
+    others: Dict[str, List[str]] = {}
+    for one in summary["components"]:
+        if one.get("commit") and one["commit"] != setup["commit"]:
+            others.setdefault(one["commit"], []).append(one["name"])
+    lines += ["          %s asked by another version, %s" % (", ".join(names), version) for version, names in others.items()] + [""]
     if index["value"] is None:
         lines.append("INDEX     no component has a score yet")
     else:
@@ -989,6 +994,9 @@ def run(args: argparse.Namespace) -> int:
             notes[component] = {"outcome": None, "regrade": None, "problem": unprepared[component]}
         else:
             folder, at_once = output / "runs" / component, slots
+            # A folder can be continued after an update. Then each component names the version that asked it last.
+            record, asked_by = folder / "run.json", notes.get(component, {}).get("commit")
+            before_call = record.read_bytes() if record.is_file() else None
             if settled_slots(folder):  # an earlier call found that the cards hold fewer at once
                 at_once = min(slots, settled_slots(folder))
             while True:
@@ -1000,6 +1008,10 @@ def run(args: argparse.Namespace) -> int:
                 at_once //= 2
                 say("   the server could not load the model for %d questions at once; trying %d" % (request["concurrency"], at_once))
                 shutil.rmtree(folder)  # it holds no reply, and a folder keeps the number it began with
+            if record.is_file() and record.read_bytes() != before_call:
+                asked_by = setup["commit"]
+            if asked_by:
+                notes[component]["commit"] = asked_by
         write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
         one = next(item for item in summary["components"] if item["component"] == component)

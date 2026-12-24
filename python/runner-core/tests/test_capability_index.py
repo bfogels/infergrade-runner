@@ -740,6 +740,20 @@ class RunTests(unittest.TestCase):
         self.assertIn("Asked fewer at once than the run's 4, because the server could not load the model for more: IFBench 2, MMLU-Pro 2, BBEH mini 2.",
                       (self.root / "run/index-report.txt").read_text())
 
+    def test_a_folder_continued_after_an_update_names_the_version_that_asked_each_component(self):
+        self.interrupt = "mmlu_pro"
+        self.assertEqual(self.call()[0], 3)
+        self.interrupt = None
+        with mock.patch.object(index, "commit", lambda: "def"):
+            self.assertEqual(self.call()[0], 0)
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        self.assertEqual([one["commit"] for one in summary["components"]], ["abc", "def", "def"])  # IFBench was not asked again
+        text = (self.root / "run/index-report.txt").read_text()
+        self.assertIn("Runner    def\n          IFBench asked by another version, abc\n", text)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(index.main(["report", "--output", str(self.root / "run")]), 0)  # and the report written again says the same
+        self.assertIn("IFBench asked by another version, abc", (self.root / "run/index-report.txt").read_text())
+
     def test_a_model_that_does_not_load_at_all_is_tried_down_to_one_and_named(self):
         self.room = 0
         code, said = self.call("--slots", "4")
