@@ -2,7 +2,8 @@
 
 `scripts/capability_index.py` asks one model file the components of the capability index on this machine and
 writes one report with an index number. It works from a plain checkout: no install, pairing, account or upload. (The experimental worker can also
-run it as a job from a Hub and send the report there: `docs/experimental_worker.md`.)
+run it as a job from a Hub and send the report there: `docs/experimental_worker.md`.) An installed Runner has the
+same command as `infergrade capability-index`; see [From an installed Runner](#from-an-installed-runner).
 
 ```bash
 python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier standard
@@ -20,6 +21,42 @@ Questions, prompts, answer reading and grading are the pinned public harnesses' 
 [SciCode](public_harness_lane.md#scicode) and [BFCL](bfcl_single_turn.md) where they are asked. The command starts the pinned llama-server,
 hands each panel to the [public benchmark lane](public_harness_lane.md), has every finished panel graded again
 offline, and adds up what the lane reports. It holds no prompt, parser or scorer.
+
+## From an installed Runner
+
+The run is part of Runner's Python package (`infergrade.capability_index`), and the script above only calls it.
+An installed Runner has the same five commands with the same options under `infergrade capability-index`:
+
+```bash
+infergrade capability-index plan --model /models/my-model-Q4_K_M.gguf --sampler temperature=0.6,top_p=0.95,top_k=20 \
+  --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
+infergrade capability-index run --model spark-x2.6-4b --tier quick
+infergrade capability-index report --output index-runs/spark-x2.6-4b-q4_k_m-quick
+infergrade capability-index compare index-runs/model-a-quick index-runs/model-b-quick
+infergrade capability-index describe
+```
+
+Everything in this guide holds for them. `infergrade --all --help` lists the command among the experimental ones.
+
+What the run reads beside its code is a set of files: the current index's definition, the panels it names, the lock
+files of the benchmark tools, the sandbox and container files of LiveCodeBench and SciCode, Terminal-Bench's task
+list, and the list of pinned servers. Which copy of Runner has them:
+
+| Copy of Runner | Has the files |
+|---|---|
+| A checkout | Yes, all of the repository. |
+| Installed on Linux with `scripts/install.sh` | Yes. That install is a copy of the repository's files at its release. |
+| The desktop app | Yes, from the first release that is built after this change: the app's bundle list names each file, and a test keeps the list complete. No release with them has been built and tried yet, and the app's window has no button for the run. |
+
+A copy that lacks one of the files a tier needs says "this copy of Runner does not carry the capability index run"
+and runs nothing.
+
+A report names the Runner that made it. From a checkout that is its commit, with `+changes` when files differ from
+it. An installed Runner has no checkout to ask and its package records no commit, so it reports its version, such
+as `v0.3.75`.
+
+The other commands of this guide and of its neighbours are scripts of a checkout and are not installed as
+commands: `capability_index_batch.py`, `server_session.py`, `setup_effects.py` and `speed_grid.py`.
 
 ## On the two-GPU Linux server
 

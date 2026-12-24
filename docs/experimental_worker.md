@@ -44,8 +44,10 @@ The Hub takes at most 64 setups from one machine. The command adds no more than 
 offers none of them and says so, because it does not choose which ones to leave out. It still finishes a
 job that it claimed before and sends the result. Remove some setups from the file and start the worker again.
 
-The setup file stays here. When the worker asks for work, the Hub learns only the setup
-**names**. A finished report says more; see [What is sent back](#what-is-sent-back).
+The setup file stays here. When the worker asks for work, the Hub learns the setup
+**names**, and for a setup that allows the capability index also that it does, with the sampler if the setup
+names one; see [What the worker tells the Hub](#what-the-worker-tells-the-hub). A finished report says more; see
+[What is sent back](#what-is-sent-back).
 `--once` runs at most one job and then stops.
 
 **In the desktop app** the same three steps exist as commands for its window, which does not show them
@@ -59,8 +61,8 @@ claim, also after a restart, it offers the Hub only:
 - setups whose server Runner starts itself and whose two files are there. A server that somebody else runs is
   not offered.
 - speed jobs if aiperf and evalscope are prepared, and questions if evalscope is prepared.
-- the capability index if a usable setup allows it and this copy of Runner carries its run. Nothing has to be
-  prepared for it: its run prepares what it asks.
+- the capability index if a usable setup allows it and this copy of Runner carries the files its run reads. Nothing
+  has to be prepared for it: its run prepares what it asks.
 
 With nothing to offer it does not start. A job that was claimed before and is not possible any more goes back
 to the queue and does not fail. A finished result is still sent. Questions that need another benchmark, such
@@ -130,7 +132,8 @@ only after its worker has been started once.
 
 A `capability-index` job asks for one run of the [capability index](capability_index_run.md): the benchmarks
 of one tier, for the model file of one setup, under `reference_v1` (thinking on, the sampler from the model's
-card). The worker calls `scripts/capability_index.py run` for it and sends back the report that the run wrote.
+card). The worker calls the index run for it, the one behind `infergrade capability-index run`, and sends back the
+report that the run wrote.
 
 ```json
 {"job_version": 1, "type": "capability-index", "setup": "small-q4",
@@ -159,8 +162,7 @@ settings a model card can name, at most three decimals, a Hugging Face link at a
 names a sampler, a job that quotes another one fails and nothing runs. The entry may hold nothing else, and only
 a setup whose server Runner starts itself may have it, because the run needs the model file. The worker names
 `capability-index` to the Hub only if some setup has the entry. `experimental-setup --check` then lists the job
-type too. The Hub's queue pairs any job type a machine names with any of its setups, so a job for a setup without
-the entry can still arrive. It fails with "this setup does not allow the capability index", and nothing runs.
+type too.
 
 **What a setup means for this job.** The model file, its label and its SHA-256, which the run checks before it
 asks anything. The server is not the setup's: the run starts the llama-server that the index pins, which it
@@ -187,10 +189,13 @@ tests them in a closed container. Allowing the index for a setup allows both.
 that index's definition file, and then fails with the reason that the run asks no other index. A job for an
 index or a tier without a definition here is refused like any job outside the vocabulary.
 
-**Only from a source checkout.** The run is `scripts/capability_index.py`, with the definitions in
-`runtime/capability_index/`. An installed Runner and the desktop app carry neither. They do not name the job type
-to the Hub, and a job that reaches them anyway fails with "this copy of Runner does not carry the capability
-index run".
+**Which copies of Runner can run it.** The run is part of Runner's Python package. Beside it, it reads files:
+the index's definition, the panels of its tiers, the lock files of the benchmark tools, the sandbox and container
+files of LiveCodeBench and SciCode, and the list of pinned servers. A checkout has them, and so has a Runner
+installed on Linux with `scripts/install.sh`. The desktop app carries them from the first release built after
+this change; none has been built and tried yet. A copy that lacks one of them does not name the job type to the
+Hub, and a job that reaches it anyway fails with "this copy of Runner does not carry the capability index run". See
+[From an installed Runner](capability_index_run.md#from-an-installed-runner).
 
 **It fetches and installs.** On first use the run installs the benchmark tools (about 1.2 GB, into the harness
 cache, with a Python 3.11 to 3.13 found on the PATH) and fetches the questions of GPQA Diamond and LiveCodeBench
@@ -209,16 +214,57 @@ page. They stay there.
 | The run asks no question at all, for example because the server exits while it loads the model | The job fails in the same way, and no report is sent. |
 | The run ends without a whole index: a benchmark ran out of its time, could not be prepared or was left out | The report is sent. It says what is missing, and whether the index is partial or an estimate. |
 
+### What the worker tells the Hub
+
+A job type and setup names do not say whether an index job can run here: the index or the tier may be one this
+Runner does not have, the setup may not allow the index, or it may name another sampler. So each time the worker
+asks for work and names `capability-index`, its request also carries `capability_index`:
+
+```json
+{"claim_id": "<32 hexadecimal digits>",
+ "types": ["endpoint-performance", "public-benchmark", "capability-index"],
+ "setups": ["big-q8", "other-q4", "small-q4"],
+ "ready": ["big-q8", "other-q4", "small-q4"],
+ "capability_index": {
+   "indexes": {"capability-index-v1.0-candidate.5": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
+   "setups": {"big-q8": {},
+              "small-q4": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+                                       "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}}}}
+```
+
+- `indexes` is what this Runner runs: its current index and no other, with the one protocol a job may name and the
+  tiers in the definition's order.
+- `setups` holds the offered setups that allow the index, each with its `capability_index` entry as the setup file
+  has it: `{}` for any sampler a job quotes, or the one sampler the setup names. A setup that is not in it does not
+  allow the index. Here that is `other-q4`.
+
+A job fits if its index is in `indexes`, its tier and protocol are that index's, its setup is in `setups`, and the
+setup names no sampler or the job's own. A sampler is the same when it has the same settings with the same values,
+`20` and `20.0` being one value, and the same source. The Hub can hold a job against this when it is queued and when
+it is handed out. `python/runner-core/tests/experimental_offer_v1.examples.json` has one such request with jobs
+that fit and jobs that do not, and Runner's tests run them: the first all run, and the others all fail before the
+run is called.
+
+The worker leaves `capability_index` out when it does not name the job type. With more than 64 setups in the file it
+offers no setup, as [above](#experimental-worker), and `setups` is then empty. A Hub that does not read
+`capability_index` is not affected by it: it pairs any job type a machine names with any of its setups, as before,
+and a job that does not fit then arrives and fails, for example with "this setup does not allow the capability
+index". Nothing runs.
+
+This is the one thing of the setup file beside the names that the Hub learns before a report: which setups allow
+the index, and for a setup that names a sampler its settings and the link to the model card, which names the
+model's repository. No file, folder, digest or server setting is in it.
+
 ## What is sent back
 
 For a capability index, `index-report.json` as the run wrote it, and nothing else of the run's folder. It holds
 the index with its interval and what was not measured, and for each benchmark its panel, score, interval,
 counts, timings and remarks. It names the model by its label, the name of its file without the folder, and its
 SHA-256. It holds the sampler, the pinned server's name and SHA-256, the label and SHA-256 of the model that
-played the customer, the tier, the seed, the cards by number, the time limit and Runner's commit. It describes the machine: system, processor, the cards' names, memory and driver,
+played the customer, the tier, the seed, the cards by number, the time limit and Runner's commit, or from an installed Runner its version. It describes the machine: system, processor, the cards' names, memory and driver,
 the number of processor cores and the Python version. It holds no question and no reply. A benchmark that could
 not be prepared or asked is in it with the reason that the program gave, and such a sentence can name a folder.
-Before the report is sent, the names of the home folder, the worker's state folder, Runner's checkout, the harness
+Before the report is sent, the names of the home folder, the worker's state folder, Runner's own folder, the harness
 cache and the model's folder are taken out of every sentence. What was sent is `result.json` in the job's folder.
 The text report and the page end with a line that says the report stays on this machine. That line is from before
 a job could send one, and it is true of those two files.
