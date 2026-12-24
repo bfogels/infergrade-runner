@@ -212,14 +212,15 @@ finished and would not ask it again.
 | `a_reply_of_the_customer_has_no_known_ending_or_length` | The same for the customer, and a reply of the customer that is a tool call |
 | `the_harness_gave_a_conversation_no_single_grade` | Not exactly one grade of passed or failed |
 
-**The limit.** The run has no score, and ends as `too_many_conversations_ended_without_an_outcome`,
-when such conversations are more than 5% of the panel's, or, at the end, a larger share of
-them than half the width of the score's 95% interval. Below that, the bound they put on the
-score is small beside what the score leaves open anyway. In numbers: none of 12 conversations,
-one of 36, and five of 114, or fewer of 114 when the score is close to 0 or 1. The run ends as
-soon as more than 5% are of this kind, as the rest could not change that. This limit is the
-starting point of a rule that is being set for all panels of the lane, and follows it when it
-is set.
+**The limit.** The run keeps its score with one such conversation in twenty, with one on a
+panel of fewer than twenty, and, at the end, with no more of them than half the width of the
+score's 95% interval, counted in conversations. Up to there, the bound they put on the score is
+small beside what the score leaves open anyway. In numbers: one of 12 conversations, one of
+36, and five of 114, or fewer of 114 when the score is close to 0 or 1. With more, the run has
+no score and ends as `too_many_conversations_ended_without_an_outcome`, as soon as the first
+part of the limit is passed: the rest could not change that. This is the rule that the lane is
+getting for items without a grade on every panel (`edf33830` on `develop-claude-caveats`),
+kept here in `too_many()` until the two are merged.
 
 A conversation of kind 1 or 3 carries its name as `counted_as_failed`, its `scores.correct` is
 0, and `harness_grade` holds what the harness itself gave it. If a conversation is of more than
@@ -395,9 +396,10 @@ Without any model, with one stand-in server that makes scripted calls and one th
   finishes with a score and the upper bound beside it, and the regrade gets the same refusals
   and agrees. A request that the model's server fails on nine times: the run ends without a
   score; continued, Inspect runs that conversation again and no finished one, the run completes,
-  and the regrade agrees. A customer that ends one conversation at once: of 12 conversations
-  that ends the run without a score, of 36 the run keeps its score, says 35 of 36 and that it
-  would be 36 of 36, and the regrade agrees. A customer's server that goes away ends the run.
+  and the regrade agrees. A customer that ends one conversation of 12 at once: the run
+  keeps its score, says 11 of 12 and that it would be 12 of 12, and the regrade agrees. With two
+  such conversations of 12 the run ends without a score. A customer's server that goes away
+  ends the run.
 - Marking one conversation of a log of 114 as invalid, with Inspect's own functions, took
   4 minutes and 20 seconds and 4.8 GB of memory on the machine these checks ran on. The log was
   the one of the 114 solutions: 52 MB on disk and 1.2 GB as text. Real conversations are longer.

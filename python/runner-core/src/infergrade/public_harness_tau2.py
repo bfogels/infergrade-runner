@@ -66,7 +66,8 @@ NO_OUTCOME = (
     "a_reply_of_the_agent_has_no_known_ending_or_length", "a_reply_of_the_customer_has_no_known_ending_or_length",
     "the_harness_gave_a_conversation_no_single_grade")
 OUTGREW, SERVER, OTHER = NO_OUTCOME[:2], NO_OUTCOME[2:4], NO_OUTCOME[4:]
-# How a run ends that has more conversations of the OTHER kind than a score can carry, and the share of a panel that is always too many.
+# How a run ends that has more conversations of the OTHER kind than a score can carry. SHARE is the largest share of a panel that
+# it can carry: the lane's own rule for items without a grade, see too_many().
 TOO_MANY = "too_many_conversations_ended_without_an_outcome"
 # The endings of a run that no continued run can change: the harness holds those conversations as finished. After the endings of
 # SERVER the same command continues the run.
@@ -705,15 +706,17 @@ def failure(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
 def too_many(items: Sequence[Mapping[str, Any]], finished: bool) -> bool:
     """Whether more conversations came to nothing than a score can carry: the OTHER kind, which count as not passed.
 
-    The limit: more than SHARE of the panel's conversations, or, once the run has ended, a larger share of them than half the width
-    of the score's 95% interval. Then the bound that these conversations put on the score is no longer small beside what the score
-    leaves open anyway. Conversations that outgrew a context have no limit: not finishing within the context is the model's result.
+    The limit is the lane's rule for items without a grade: one conversation in twenty, one on a panel of fewer than twenty, and,
+    once the run has ended, never more than half the width of the score's 95% interval. Beyond it the bound that these conversations
+    put on the score is no longer small beside what the score leaves open anyway. Conversations that outgrew a context have no
+    limit: not finishing within the context is the model's result.
     """
     other = sum(item.get("counted_as_failed") in OTHER for item in items)
-    if not other:
-        return False
-    low, high = lane.wilson_score_interval(sum(item["scores"]["correct"] == 1 for item in items if item.get("scores")), len(items), 0.95)
-    return other / len(items) > (min(SHARE, (high - low) / 2) if finished else SHARE)
+    most = max(1, int(SHARE * len(items)))
+    if finished and other:
+        low, high = lane.wilson_score_interval(sum(item["scores"]["correct"] == 1 for item in items if item.get("scores")), len(items), 0.95)
+        most = min(most, int((high - low) / 2 * len(items) + 1e-9))
+    return other > most
 
 
 def no_outcome(items: Sequence[Mapping[str, Any]], finished: bool = False) -> Optional[str]:

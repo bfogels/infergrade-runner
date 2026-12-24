@@ -324,10 +324,13 @@ class ConversationTests(unittest.TestCase):
         for place, name in enumerate(tau2.SERVER):
             items = [counted(tau2.OTHER[0]), passed, missing] + [{"scores": None, "no_outcome": later} for later in reversed(tau2.SERVER[place:])]
             self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.no_outcome(items, True)), (name,) * 3)
-        # Conversations that came to nothing: up to one in twenty the run keeps its score. Every kind counts the same.
+        # Conversations that came to nothing: one in twenty, and one on a smaller panel, and the run keeps its score. Every kind counts the same.
         for name in tau2.OTHER:
-            self.assertEqual([tau2.no_outcome([counted(name)] + [passed] * rest) for rest in (19, 18)], [None, tau2.TOO_MANY], name)
-            self.assertIsNone(tau2.failure([counted(name)] + [passed] * 18))
+            for size, most in ((12, 1), (36, 1), (40, 2), (114, 5)):
+                self.assertEqual([tau2.no_outcome([counted(name)] * count + [passed] * (size - count)) for count in (most, most + 1)], [None, tau2.TOO_MANY], (name, size))
+            self.assertIsNone(tau2.failure([counted(name)] * 12))
+        # Of two conversations, one is fewer than the limit while the run is under way and more than the score can carry at its end.
+        self.assertEqual([tau2.no_outcome([counted(tau2.OTHER[0]), passed], finished) for finished in (False, True)], [None, tau2.TOO_MANY])
         # While a run is under way the conversations that are still to come count as scheduled.
         self.assertEqual([tau2.no_outcome([counted(tau2.OTHER[0])] * 5 + [passed] * 9 + [missing] * rest) for rest in (100, 85)], [None, tau2.TOO_MANY])
         # Once it has ended, they must also be fewer than half the width of the score's 95% interval, which is 4.0% of 114 conversations
@@ -390,8 +393,8 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual((shown["scores"]["correct"]["passed"], shown["conversations"]["counted_as_not_passed"]["came_to_nothing"], shown["conversations"]["counted_as_not_passed"]["passed_by_the_harness"]), (1, {hasty: 1}, 1))
         self.assertEqual(shown["conversations"]["counted_as_not_passed"]["in_words"],
                          "Of 2 conversations, 1 came to nothing that can be trusted. They count as not passed. The score is 1 of 2; had all of them passed, it would be 2 of 2.")
-        # One of two is too many for a score. One of twenty is not: see the test of the limit.
-        self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.log_problem(self.logs, items, True)), (None, tau2.TOO_MANY, tau2.TOO_MANY))
+        # One of two is too many for a score at the end. One of twelve is not: see the test of the limit.
+        self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.log_problem(self.logs, items, True)), (None, None, tau2.TOO_MANY))
 
     def test_cut_off_empty_and_overlong_replies_are_seen_on_each_side(self):
         def change(sample, customer, place, **output):
@@ -411,7 +414,7 @@ class ConversationTests(unittest.TestCase):
             why = "a_reply_of_the_%s_has_no_known_ending_or_length" % ("customer" if customer else "agent")
             self.assertEqual((items[0]["status"], items[0]["scores"], items[0]["counted_as_failed"], items[0]["no_outcome"]), ("graded", {"correct": 0.0}, why, None), (customer, output))
             # Each has a name and counts as not passed: the harness holds the conversation as finished and would never ask it again.
-            self.assertEqual((tau2.no_outcome(items), tau2.failure(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (tau2.TOO_MANY, None) + (tau2.TOO_MANY,) * 2)
+            self.assertEqual((tau2.no_outcome(items), tau2.failure(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (None, None, tau2.TOO_MANY, None))
             shown = lane.summarize(items, ("correct",))["conversations"]
             self.assertEqual((shown["without_an_outcome"], shown["counted_as_not_passed"]["came_to_nothing"]), ({}, {why: 1}))
         rambling = self.ingest(change(talk("7"), True, 0, stop_reason="max_tokens", output_tokens=tau2.REPLY_LIMIT))[0]
@@ -1061,14 +1064,14 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(whole["agent"], 6)
 
     def test_too_many_conversations_that_came_to_nothing_end_the_run_while_the_harness_goes_on(self):
-        hasty = talk("7", rounds=(), last="###STOP###")
-        self.plan(samples=[hasty], head=False)
-        (self.bin / "plan.json").write_text(json.dumps([{"customer": 1, "log": "2026-01-01T00-00-00_tau2-retail_a.eval", "sleep": 60}]))
+        hasty = [talk(item, rounds=(), last="###STOP###") for item in ("7", "9")]
+        self.plan(samples=hasty, head=False)
+        (self.bin / "plan.json").write_text(json.dumps([{"customer": 2, "log": "2026-01-01T00-00-00_tau2-retail_a.eval", "sleep": 60}]))
         started = time.monotonic()
         report = self.run_lane()
         self.assertLess(time.monotonic() - started, 30, "the run did not wait for the harness")
-        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["missing"]), ("incomplete", tau2.TOO_MANY, 1))
-        self.assertEqual(report["summary"]["conversations"]["counted_as_not_passed"]["came_to_nothing"], {"the_customer_ended_a_conversation_before_the_agent_replied": 1})
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]), ("incomplete", tau2.TOO_MANY, None))
+        self.assertEqual(report["summary"]["conversations"]["counted_as_not_passed"]["came_to_nothing"], {"the_customer_ended_a_conversation_before_the_agent_replied": 2})
         self.assertNotIn(str(self.work), subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout, "the harness and both servers are stopped")
         # The same when the customer's server goes away under the harness.
         Path(self.request["customer"]["path"]).write_text(json.dumps({"tokens": 7, "dies_on_answer": True}))
@@ -1438,21 +1441,21 @@ class RealHarnessTests(unittest.TestCase):
 
     def test_a_customer_that_is_no_customer_costs_a_conversation_and_one_that_goes_away_the_score(self):
         hasty_name = "the_customer_ended_a_conversation_before_the_agent_replied"
-        # One conversation of twelve came to nothing: more than one in twenty, so the run ends there without a score.
-        hasty = self.panel["item_ids"][3]
+        # One conversation of twelve came to nothing: it counts as not passed, the run goes on and keeps its score, and the report
+        # says what the score could have been.
+        hasty, second = self.panel["item_ids"][3], self.panel["item_ids"][5]
         report = lane.run(self.request(customer={hasty: ["###STOP###"]}), self.work / "hasty", self.cache, poll_seconds=0.1)
-        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, tau2.TOO_MANY))
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]["correct"]["passed"]), ("complete", "finished", 11))
         item = next(item for item in report["items"] if item["item_id"] == hasty)
         self.assertEqual((item["status"], item["scores"], item["replies"], item["finish_reason"], item["counted_as_failed"]), ("graded", {"correct": 0.0}, 0, "stop", hasty_name))
-        self.assertGreater(report["summary"]["missing"], 0, "the run ends there: the harness would not ask that conversation again")
-        # One of thirty-six: it counts as not passed, the run goes on and keeps its score, and the report says what the score could have been.
-        self.panel_id, self.panel = PANELS[1], lane.load_panel(PANELS[1])
-        report = lane.run(self.request(customer={hasty: ["###STOP###"]}), self.work / "one-of-36", self.cache, poll_seconds=0.1)
-        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]["correct"]["passed"]), ("complete", "finished", 35))
         shown = report["summary"]["conversations"]["counted_as_not_passed"]
-        self.assertEqual((shown["came_to_nothing"], shown["conversations"], shown["passed_if_they_had_passed"], shown["outgrew_the_context"]), ({hasty_name: 1}, 1, 36, {"agent": 0, "customer": 0}))
-        self.assertTrue(lane.rescore(self.work / "one-of-36", self.cache)["harness_regrade_identical"])
-        self.panel_id, self.panel = PANELS[0], lane.load_panel(PANELS[0])
+        self.assertEqual((shown["came_to_nothing"], shown["conversations"], shown["passed_if_they_had_passed"], shown["outgrew_the_context"]), ({hasty_name: 1}, 1, 12, {"agent": 0, "customer": 0}))
+        self.assertTrue(lane.rescore(self.work / "hasty", self.cache)["harness_regrade_identical"])
+        # Two of twelve are more than a score can carry: the run ends after the second, without a score.
+        report = lane.run(self.request(customer={hasty: ["###STOP###"], second: ["###STOP###"]}), self.work / "two", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, tau2.TOO_MANY))
+        self.assertEqual(report["summary"]["conversations"]["counted_as_not_passed"]["came_to_nothing"], {hasty_name: 2})
+        self.assertGreater(report["summary"]["missing"], 0, "the run ends there: the harness would not ask those conversations again")
         report = lane.run(self.request(customer_behavior={"dies_on_answer": True}), self.work / "gone", self.cache, poll_seconds=0.1)
         self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "customer_server_exited"))
         with self.assertRaisesRegex(lane.HarnessError, "the customer's server: the server exited while loading the model; see private/customer.log"):
