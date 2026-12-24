@@ -150,6 +150,11 @@ class RelayTests(unittest.TestCase):
                     code, got = post(base, body)
                     self.assertEqual(code, 400)
                     self.assertIn(words, got["error"]["message"])
+            # Another way to ask the model would bring its text to the harness as it is. Only chat goes on.
+            for path in ("/completions", "/responses", "/embeddings", "/chat/completions/x"):
+                with self.subTest(path=path):
+                    code, got = post(base, {"prompt": "x", "messages": QUESTION}, path)
+                    self.assertEqual((code, got["error"]["message"]), (404, "the relay passes on chat completions only"))
             self.assertEqual(self.heard, [])  # the model server never saw them
             self.says = [(500, {"error": {"message": "busy"}})]
             self.assertEqual(post(base, {"messages": QUESTION}), (500, {"error": {"message": "busy"}}))
@@ -176,6 +181,30 @@ class RelayTests(unittest.TestCase):
         answers = sandbox.kept_answers(self.kept)
         self.assertEqual({said: answer["response"]["choices"][0]["message"]["content"] for said, answer in answers.items()},
                          {lcb.sent_digest(QUESTION): "second", lcb.sent_digest(other): "second"})
+
+    def test_the_kept_answer_of_a_question_is_the_one_whose_id_the_harness_recorded(self):
+        """With several places on the server, the answer to a question that the harness gave up on can arrive after the answer to its second try."""
+        def answer(name, text):
+            made = json.loads(json.dumps(ANSWER))
+            made["id"], made["choices"][0]["message"]["content"] = name, text
+            return made
+        other = [QUESTION[0], {"role": "user", "content": "### Question:\nq1"}]
+        self.says = [(200, answer("try-2", "recorded")), (200, answer("try-1", "arrived late")), (200, answer("only", "the other question"))]
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            self.assertEqual([post(base, {"messages": asked})[1]["id"] for asked in (QUESTION, QUESTION, other)], ["try-2", "try-1", "only"])  # the harness is told each id
+        panel = {"benchmark": "live_code_bench", "sent_sha256": [lcb.sent_digest(QUESTION), lcb.sent_digest(other)]}
+        log = self.work / "collect/predictions/m/live_code_bench_v6.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text("".join(json.dumps(row) + "\n" for row in ({"index": 0, "model_output": {"id": "try-2"}}, {"index": 1, "model_output": {"id": ""}}, {"index": 7, "model_output": {"id": "x"}})))
+        recorded = sandbox.recorded_ids(self.work / "collect", "m", panel)
+        self.assertEqual(recorded, {lcb.sent_digest(QUESTION): "try-2"})
+
+        def texts(answers):
+            return {said: row["response"]["choices"][0]["message"]["content"] for said, row in answers.items()}
+        self.assertEqual(texts(sandbox.kept_answers(self.kept)), {lcb.sent_digest(QUESTION): "arrived late", lcb.sent_digest(other): "the other question"})
+        self.assertEqual(texts(sandbox.kept_answers(self.kept, recorded)), {lcb.sent_digest(QUESTION): "recorded", lcb.sent_digest(other): "the other question"})
+        # An id that the relay never kept is no answer at all: the run stops rather than grade another reply.
+        self.assertEqual(texts(sandbox.kept_answers(self.kept, {lcb.sent_digest(QUESTION): "unknown"})), {lcb.sent_digest(other): "the other question"})
 
 
 class ItemTests(unittest.TestCase):
@@ -517,14 +546,44 @@ class PlaceTests(unittest.TestCase):
         for place in (ours, theirs):
             place.mkdir()
             lane.write_json_atomic(str(private / sandbox.PLACE), {"scratch": str(place)})
-            sandbox.clean(private, "macos_sandbox_exec")
+            self.assertEqual(sandbox.clean(private, "macos_sandbox_exec"), [])
             self.assertFalse((private / sandbox.PLACE).exists())
         self.assertEqual((ours.exists(), theirs.exists()), (False, True))
-        sandbox.clean(private, "macos_sandbox_exec")  # nothing to do
+        self.assertEqual(sandbox.clean(private, "macos_sandbox_exec"), [])  # nothing to do
+        # A program can lock what it wrote. The lock is ours to open, and the folder goes.
+        (ours / "work/deep").mkdir(parents=True)
+        (ours / "work/deep/file").write_text("x")
+        (ours / "work/deep").chmod(0)
+        (ours / "work").chmod(0o500)
+        lane.write_json_atomic(str(private / sandbox.PLACE), {"scratch": [str(ours)]})
+        self.assertEqual((sandbox.clean(private, "macos_sandbox_exec"), ours.exists()), ([], False))
+        # A folder that will not go is not forgotten: it stays on record beside the next pass's folder, and goes when it can.
+        ours.mkdir()
+        lane.write_json_atomic(str(private / sandbox.PLACE), {"scratch": [str(ours)]})
+        with mock.patch.object(sandbox, "_remove"), mock.patch("builtins.print") as said:
+            self.assertEqual(sandbox.clean(private, "macos_sandbox_exec"), [str(ours)])
+            self.assertIn(str(ours), said.call_args.args[0])
+            self.assertEqual(lane._load(private / sandbox.PLACE), {"scratch": [str(ours)]})
+            scratch, _work = sandbox._pass_folder("linux_confine", private)
+            self.assertEqual(lane._load(private / sandbox.PLACE), {"scratch": [str(ours), str(scratch)]})
+        self.assertEqual((sandbox.clean(private, "macos_sandbox_exec"), ours.exists(), scratch.exists(), (private / sandbox.PLACE).exists()), ([], False, False, False))
         with mock.patch.object(sandbox, "_docker", side_effect=["c1 c2", ""]) as docker:
             sandbox.clean(private, "docker")
         self.assertEqual(docker.call_args_list[0].args[:4], ("ps", "-aq", "--filter", "label=infergrade.livecodebench=" + hashlib.sha256(str(private).encode()).hexdigest()[:16]))
         self.assertEqual(docker.call_args_list[1].args, ("rm", "-f", "-v", "c1", "c2"))
+
+    def test_a_folder_that_the_programs_fill_ends_the_pass(self):
+        """No sandbox here gives the writable folder a size of its own, so the lane looks at it while the pass runs."""
+        work = self.work / "work"
+        (work / "a/b").mkdir(parents=True)
+        (work / "a/b/big").write_bytes(b"x" * 300_000)
+        (work / "a/link").symlink_to("/usr")  # never followed
+        (work / "a/sparse").write_bytes(b"")
+        os.truncate(str(work / "a/sparse"), 10**9)  # a hole takes no room
+        self.assertIsNone(sandbox.folder_problem(work, 10**6, 100))
+        self.assertEqual(sandbox.folder_problem(work, 200_000, 100), "sandbox_folder_over_limit")
+        self.assertEqual(sandbox.folder_problem(work, 10**6, 4), "sandbox_folder_over_limit")
+        self.assertIsNone(sandbox.folder_problem(self.work / "gone"))
 
 
 @unittest.skipUnless(sys.platform == "darwin" and os.access(sandbox.SANDBOX_EXEC, os.X_OK), "needs macOS's own sandbox")
@@ -695,6 +754,15 @@ class MacosPassTests(unittest.TestCase):
         with mock.patch.object(sandbox, "programs_left", return_value=[]), self.assertRaisesRegex(lane.HarnessError, "leftovers could not be found"), \
                 mock.patch.object(sandbox.time, "monotonic", side_effect=[0, 100, 200, 300]):
             sandbox.ready(self.home, self.private)
+
+    def test_a_pass_that_fills_its_folder_is_ended_and_has_no_grades(self):
+        fills = self.WRITES + "import time\nwith open(work / 'big', 'wb') as big:\n    big.write(b'x' * 3_000_000)\ntime.sleep(60)\n"
+        started = time.monotonic()
+        real = sandbox.folder_problem
+        with mock.patch.object(sandbox, "_LOOK_SECONDS", 0.2), mock.patch.object(sandbox, "folder_problem", side_effect=lambda work: real(work, 1_000_000)):
+            reason, _command = self.grade(fills)
+        self.assertEqual((reason, (self.private / "harness").exists(), self.made[-1].exists()), ("sandbox_folder_over_limit", False, False))
+        self.assertLess(time.monotonic() - started, 40)
 
     def test_a_pass_whose_logs_are_links_or_whose_harness_failed_has_no_grades(self):
         note = self.top / "note.txt"

@@ -56,6 +56,8 @@ OWN_WAY = ("On Ubuntu 23.10 and later the machine's own sandbox works after `sud
 PREPARE = "run `infergrade public-benchmark prepare --harness evalscope --livecodebench`"
 _LABEL = "infergrade.livecodebench"
 _CPUS, _MEMORY, _PROCESSES = 2, 4 * 2**30, 512  # the benchmark's own text names 4 GB
+# The one folder a pass can write in holds the harness's logs and its cache of the panel's rows: some hundred megabytes.
+_FOLDER_BYTES, _FOLDER_ENTRIES, _LOOK_SECONDS = 4 * 2**30, 200_000, 2.0
 _INSIDE = Path("/opt/evalscope")  # the harness's environment in the container
 _PORT = 8000  # in the container or in Linux's own sandbox, which have a network of their own with nothing on it
 # What the harness's runner does for every program: a process of its own and a channel to it. A sandbox that
@@ -232,6 +234,8 @@ def relay(upstream: str, kept: Path, silent_seconds: float) -> Iterator[str]:
         def passed_on(self, body: Optional[bytes]) -> None:
             chat = body is not None and self.path.split("?")[0].endswith("/chat/completions")
             asked = None
+            if body is not None and not chat:  # another way to ask the model, whose answer would reach the harness as it is
+                return self.reply(404, json.dumps({"error": {"message": "the relay passes on chat completions only"}}).encode())
             if chat:
                 try:
                     asked = json.loads(body)
@@ -292,9 +296,30 @@ def relay(upstream: str, kept: Path, silent_seconds: float) -> Iterator[str]:
         thread.join()
 
 
-def kept_answers(path: Path) -> Dict[str, Dict[str, Any]]:
-    """What the harness said -> the model server's last answer to it. A question that was asked again has a newer answer."""
-    return {row["sent_sha256"]: row for row in lane._jsonl(path) if isinstance(row.get("sent_sha256"), str) and _is_answer(row.get("response"))}
+def kept_answers(path: Path, recorded: Mapping[str, str] = {}) -> Dict[str, Dict[str, Any]]:
+    """What the harness said -> the model server's answer to it that the harness recorded, by the answer's `id`.
+
+    A question can be asked twice: after a silence the harness asks again while a server with several places still
+    writes the first answer, and that one can arrive last. So "the last answer" is not always the recorded one.
+    `recorded` says which `id` the harness saved for a question. Without one, the last answer it is.
+    """
+    answers: Dict[str, Dict[str, Any]] = {}
+    for row in lane._jsonl(path):
+        said = row.get("sent_sha256")
+        if isinstance(said, str) and _is_answer(row.get("response")) and (not recorded.get(said) or row["response"].get("id") == recorded[said]):
+            answers[said] = row
+    return answers
+
+
+def recorded_ids(first: Path, label: str, panel: Mapping[str, Any]) -> Dict[str, str]:
+    """What the harness said -> the `id` of the answer that the first pass's log holds for it. The relay passes the server's `id` on."""
+    found: Dict[str, str] = {}
+    for path in lane._native_files(first, "predictions", label, panel["benchmark"]):
+        for row in lane._jsonl(path):
+            name, place = (row.get("model_output") or {}).get("id"), row.get("index")
+            if isinstance(name, str) and name and type(place) is int and 0 <= place < len(panel["sent_sha256"]):
+                found[panel["sent_sha256"][place]] = name
+    return found
 
 
 def kept_logs(private: Path, label: str, panel: Mapping[str, Any]) -> List[Path]:
@@ -353,7 +378,7 @@ def graded(asked: List[Mapping[str, Any]], second: List[Mapping[str, Any]]) -> L
 
 def items(private: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[str, Any]], token_cap: int, second: Optional[Path] = None) -> List[Dict[str, Any]]:
     """One outcome per scheduled item, from both passes. Without a finished second pass nothing has a grade."""
-    asked = collected(lane.ingest(private / COLLECT, label, panel, rows, token_cap), panel, kept_answers(private / REPLIES))
+    asked = collected(lane.ingest(private / COLLECT, label, panel, rows, token_cap), panel, kept_answers(private / REPLIES, recorded_ids(private / COLLECT, label, panel)))
     second = second or private / "harness"
     return graded(asked, lane.ingest(second, label, panel, rows, token_cap)) if second.is_dir() else asked
 
@@ -374,18 +399,49 @@ def _remove_containers(run_id: str) -> None:
         print("warning: a LiveCodeBench container may still be running; see `docker ps --filter label=%s` (%s)" % (_LABEL, error), file=sys.stderr, flush=True)
 
 
-def clean(private: Path, chosen: Optional[str] = None) -> None:
-    """Remove what an earlier grading pass of this run folder left behind, also one that was killed."""
-    record = private / PLACE
+def _noted(private: Path) -> List[str]:
+    """The folders of grading passes that this run folder still has to remove."""
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
-        place = Path(lane._load(record)["scratch"])
+        found = lane._load(private / PLACE)["scratch"]
+        return [place for place in ([found] if isinstance(found, str) else found) if isinstance(place, str)]
+    return []
+
+
+def _remove(place: Path) -> None:
+    """Remove a pass's folder. A program can take away the permissions of what it wrote; they are ours to give back first. No link is followed."""
+    todo = [str(place)]
+    while todo:
+        with contextlib.suppress(OSError):
+            here = todo.pop()
+            os.chmod(here, 0o700, follow_symlinks=False)
+            with os.scandir(here) as found:
+                todo.extend(entry.path for entry in found if entry.is_dir(follow_symlinks=False))
+    shutil.rmtree(str(place), ignore_errors=True)
+
+
+def clean(private: Path, chosen: Optional[str] = None) -> List[str]:
+    """Remove what earlier grading passes of this run folder left behind, also one that was killed. Returns what could not be removed.
+
+    A folder that will not go stays on record, so that the next pass or regrade tries again and nobody has to find it.
+    """
+    record, left = private / PLACE, []
+    if (chosen or kind()) == DOCKER:  # first, so that nothing writes in the folder any more
+        _remove_containers(_run_id(private))
+    for noted in _noted(private):
+        place = Path(noted)
         # Only a folder that this code made: its name says so, and it sits where such folders are made.
         if place.name.startswith("ig-lcb-") and place.parent in (Path("/private/tmp"), private.resolve()):
-            shutil.rmtree(str(place), ignore_errors=True)
-    with contextlib.suppress(OSError):
-        record.unlink()
-    if (chosen or kind()) == DOCKER:
-        _remove_containers(_run_id(private))
+            if place.is_dir() and not place.is_symlink():
+                _remove(place)
+            if os.path.lexists(str(place)):
+                left.append(noted)
+    if left:
+        lane.write_json_atomic(str(record), {"scratch": left})
+        print("warning: a LiveCodeBench pass's folder could not be removed and will be tried again: %s" % ", ".join(left), file=sys.stderr, flush=True)
+    else:
+        with contextlib.suppress(OSError):
+            record.unlink()
+    return left
 
 
 def profile(work: Path, port: int, readable: List[Path]) -> str:
@@ -505,11 +561,35 @@ def _outlived(work: Path, seconds: float = 5.0) -> List[int]:
         time.sleep(0.25)
 
 
+def folder_problem(work: Path, most_bytes: int = _FOLDER_BYTES, most_entries: int = _FOLDER_ENTRIES) -> Optional[str]:
+    """Whether the programs filled the one folder they can write in. Nothing in it is followed.
+
+    None of the three sandboxes can give that folder a size of its own, so the lane looks at it while a pass runs.
+    """
+    size = entries = 0
+    todo = [str(work)]
+    while todo:
+        try:
+            with os.scandir(todo.pop()) as found:
+                for entry in found:
+                    entries += 1
+                    with contextlib.suppress(OSError):
+                        if entry.is_dir(follow_symlinks=False):
+                            todo.append(entry.path)
+                        else:
+                            size += entry.stat(follow_symlinks=False).st_blocks * 512
+                    if size > most_bytes or entries > most_entries:
+                        return "sandbox_folder_over_limit"
+        except OSError:
+            continue  # gone while it was looked at
+    return None
+
+
 def _pass_folder(chosen: str, private: Path) -> Any:
     """(a new folder for one pass, the one folder in it that the sandbox may write in). `clean` removes it."""
     # macOS limits the path of the socket that the runner's processes talk over to 104 bytes, so the folder's name is short.
     scratch = Path(tempfile.mkdtemp(prefix="ig-lcb-", dir="/private/tmp" if chosen == MACOS else str(private.resolve()))).resolve()
-    lane.write_json_atomic(str(private / PLACE), {"scratch": str(scratch)})
+    lane.write_json_atomic(str(private / PLACE), {"scratch": [*_noted(private), str(scratch)]})
     for name in ("dataset", "work", "work/home", "work/tmp", "work/cwd"):
         (scratch / name).mkdir(mode=0o700)
     (scratch / "replies.json").write_text("{}", encoding="utf-8")
@@ -623,15 +703,33 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
     scratch, work = _pass_folder(chosen, private)
     try:
         lane._write_dataset(home, scratch / "dataset", panel, [])
-        answers = kept_answers(private / REPLIES)
+        answers = kept_answers(private / REPLIES, recorded_ids(private / COLLECT, label, panel))
         (scratch / "replies.json").write_text(json.dumps({said: answers[said]["response"] for said in panel["sent_sha256"] if said in answers}, ensure_ascii=False), encoding="utf-8")
         place = _confined(chosen, home, private, scratch, work)
         python = str(place["home"] / "venv/bin/python")
         _try(place)
         command = lane.harness_command(place["home"], request, panel, "http://127.0.0.1:%d/v1" % place["port"], place["dataset"], place["work"] / "harness")
+        full: List[str] = []
         with lane.leashed([*place["before"], python, "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command],
                           place["env"], private / LOG, place["cwd"]) as process:
-            reason = watch(process)
+            ended = threading.Event()
+
+            def guard() -> None:
+                while not ended.wait(_LOOK_SECONDS):
+                    if folder_problem(work):
+                        full.append("sandbox_folder_over_limit")
+                        with contextlib.suppress(OSError):
+                            process.stdin.close()  # the leash ends the pass
+                        return
+            looking = threading.Thread(target=guard, daemon=True)
+            looking.start()
+            try:
+                reason = watch(process)
+            finally:
+                ended.set()
+                looking.join()
+        if full:
+            reason = reason or full[0]
         if reason is None and process.returncode:
             reason = "grading_failed"
         # Nothing is read from the pass's folder while a process that the pass started may still be alive. A container

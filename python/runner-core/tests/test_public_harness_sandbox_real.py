@@ -88,6 +88,14 @@ class RealSandboxTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         open_machine.calm(self)
+        self.made, real = [], tempfile.mkdtemp  # every folder that a pass of this test makes, wherever it is made
+
+        def made(*given, **named):
+            self.made.append(Path(real(*given, **named)).resolve())
+            return str(self.made[-1])
+        patcher = mock.patch.object(sandbox.tempfile, "mkdtemp", side_effect=made)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def asks(self):
         """What the test's program asks of macOS's services inside the sandbox. An application is only asked for if the owner has none of it open."""
@@ -118,10 +126,11 @@ class RealSandboxTests(unittest.TestCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def left_behind(self, out):
-        """Folders and containers of a grading pass that should be gone."""
-        folders = [path for place in (Path("/private/tmp"), out / "private") if place.is_dir() for path in place.glob("ig-lcb-*")]
+        """What the passes of this run should not leave: their own folders, processes under their rules, containers, and the note of a folder still to remove."""
+        folders = sorted(str(path) for path in self.made if path.exists())
+        processes = [pid for path in self.made for pid in sandbox.programs_left(path / "work")] if self.kind == sandbox.MACOS else []
         containers = sandbox._docker("ps", "-aq", "--filter", "label=infergrade.livecodebench=" + sandbox._run_id(out / "private")).split() if self.kind == sandbox.DOCKER else []
-        return sorted(map(str, folders)), containers, (out / "private" / sandbox.PLACE).exists()
+        return folders, processes, containers, (out / "private" / sandbox.PLACE).exists()
 
     def run_and_interrupt(self, request, out, *, after_requests=None, in_the_sandbox=None, **options):
         path, stopped = Path(request["model"]["path"] + ".requests"), threading.Event()
@@ -148,7 +157,7 @@ class RealSandboxTests(unittest.TestCase):
 
     def test_both_passes_are_stopped_continued_graded_and_regraded(self):
         request, out, panel = self.request(delay=0.3), self.work / "out", lane.load_panel(PANEL)
-        private, before = out / "private", self.left_behind(self.work / "out")
+        private, before = out / "private", ([], [], [], False)
 
         # Stopped while the harness collects replies.
         first = self.run_and_interrupt(request, out, after_requests=9)
@@ -164,6 +173,7 @@ class RealSandboxTests(unittest.TestCase):
         # Every reply is known as the model gave it, and none has a grade.
         self.assertEqual((summary["ungraded"], summary["scores"], summary["hit_token_cap"], summary["empty_answers"], summary["items_with_reasoning"]), (30, None, 1, 20, 1))
         self.assertFalse((private / "harness").exists())
+        self.assertTrue(self.made)  # a pass was started, so there was something to leave
         self.assertEqual(self.left_behind(out), before)
 
         # Continued again: no question is asked a second time, and the grading pass starts over.
