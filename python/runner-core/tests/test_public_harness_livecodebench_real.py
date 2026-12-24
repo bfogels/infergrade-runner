@@ -86,9 +86,17 @@ ENVIRONMENT = sorted({*lane.harness_env(Path("/h"), Path("/s")), "TMPDIR", "PATH
 
 def found_by_the_probe(out, label="stand-in"):
     """What the probe printed, from the harness's own note on its wrong answer."""
-    rows = [json.loads(line) for line in (out / "private/harness/reviews" / label / "live_code_bench_v6.jsonl").read_text().splitlines()]
-    (row,) = [row for row in rows if row["index"] == lane.load_panel(PANEL)["item_ids"].index("abc400_e")]
-    return json.loads(json.loads(row["sample_score"]["score"]["metadata"]["final_metadata"][0][0])["output"])
+    return json.loads(printed(out, "400 number", label))
+
+
+def printed(out, words, label="stand-in"):
+    """What the program for the question with these words printed, from the harness's own note on its wrong answer.
+
+    On the open machine one log holds every problem. In a sandbox each problem has a log of its own.
+    """
+    rows = [json.loads(line) for path in sorted((out / "private/harness").rglob("reviews/%s/live_code_bench_v6.jsonl" % label)) for line in path.read_text().splitlines()]
+    (row,) = [row for row in rows if any(message["role"] == "user" and words in str(message["content"]) for message in row["messages"])]
+    return json.loads(row["sample_score"]["score"]["metadata"]["final_metadata"][0][0])["output"]
 
 
 def calm(test):
@@ -187,6 +195,7 @@ class RealLiveCodeBenchTests(unittest.TestCase):
         self.assertEqual((report["state"], report["summary"]["graded"], report["attempts"][1]["items_already_answered"]), ("complete", 30, kept), report["attempts"])
         self.assertLessEqual(len(self.asked(request)), 31)  # at most the interrupted question is asked again
         self.assertEqual((report["model_code"], report["identity"]["model_code"]), ("runs_on_this_machine", "runs_on_this_machine"))
+        self.assertEqual((report["grade_integrity"]["other_grades_protected"], report["grade_integrity"]["open_points"]), (False, [lcb.OWN_GRADE, lcb.OTHER_GRADES["runs_on_this_machine"], lcb.UNCHECKED]))
 
         items = {item["item_id"]: item for item in report["items"]}
         self.assertEqual({name: (items[name]["scores"]["acc"], items[name]["code_found"], items[name]["program_ended"], items[name]["hit_token_cap"]) for name in EXPECTED}, EXPECTED)

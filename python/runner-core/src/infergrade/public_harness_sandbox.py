@@ -48,11 +48,13 @@ COLLECT, REPLIES, LOG, PLACE, HEARD = "collect", "replies.jsonl", "grading.log",
 # The harness finds no code in it and its runner fails the item at once, without running anything.
 PLACEHOLDER = "```python\n```"
 MACOS, LINUX, DOCKER = "macos_sandbox_exec", "linux_confine", "docker"
+INSTANCES = "one_per_problem"  # each problem's program is tested in a sandbox of its own, with its own start of the harness
+PROBLEMS = "not_graded.json"  # in a pass's logs: the problems whose sandbox gave nothing that could be taken, and why
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 CHOICE = "INFERGRADE_LIVECODEBENCH_SANDBOX"  # "docker" uses the container where another sandbox would be used
-# For a machine whose own sandbox is refused. Changing the machine's settings is its owner's decision, never Runner's.
-OWN_WAY = ("On Ubuntu 23.10 and later the machine's own sandbox works after `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, "
-           "which is for the machine's owner to decide")
+# For a machine whose own sandbox is refused. Never an instruction to change the machine: Runner does not lower a
+# system's protection and does not tell anyone to. The index run puts these words into its own messages.
+OWN_WAY = "The container is the way on such a machine, or not to measure coding there"
 PREPARE = "run `infergrade public-benchmark prepare --harness evalscope --livecodebench`"
 _LABEL = "infergrade.livecodebench"
 _CPUS, _MEMORY, _PROCESSES = 2, 4 * 2**30, 512  # the benchmark's own text names 4 GB
@@ -137,6 +139,8 @@ def _docker(*arguments: str, timeout: float = 120) -> str:
 def prepare(cache: Path, harness: Path) -> Optional[Path]:
     """Build the container here and check what is in it. macOS's own sandbox needs no preparation."""
     if kind() != DOCKER:
+        print("nothing to build: this machine's own sandbox works (%s) and is the one a run uses. A container is only built where it does not, or with %s=%s" % (
+            kind(), CHOICE, DOCKER), file=sys.stderr, flush=True)
         return None
     pins, home = load_pins(), folder(cache)
     lock = lane._resources() / lane.harness_pins(lane.load_pins(), "evalscope")["lock_file"]
@@ -163,9 +167,9 @@ def verified(cache: Path, harness: Path) -> Dict[str, Any]:
     if kind() == MACOS:
         if not os.access(SANDBOX_EXEC, os.X_OK):
             raise lane.HarnessError("LiveCodeBench's sandbox needs %s, which this Mac does not have" % SANDBOX_EXEC)
-        return {"sandbox": {"kind": MACOS, "definition_sha256": definition_sha256(), "profile_sha256": lane._sha256_file(_resources() / "macos.sb")}}
+        return {"sandbox": {"kind": MACOS, "instances": INSTANCES, "definition_sha256": definition_sha256(), "profile_sha256": lane._sha256_file(_resources() / "macos.sb")}}
     if kind() == LINUX:
-        return {"sandbox": {"kind": LINUX, "definition_sha256": definition_sha256(), "confine_sha256": lane._sha256_file(Path(confine_linux.__file__))}}
+        return {"sandbox": {"kind": LINUX, "instances": INSTANCES, "definition_sha256": definition_sha256(), "confine_sha256": lane._sha256_file(Path(confine_linux.__file__))}}
     home = folder(cache)
     try:
         ready = lane._load(home / "ready.json")
@@ -181,7 +185,7 @@ def verified(cache: Path, harness: Path) -> Dict[str, Any]:
     if (offered.get("NCPU") or 0) < _CPUS or (offered.get("MemTotal") or 0) < _MEMORY:
         raise lane.HarnessError("LiveCodeBench's container needs %d processors and 4 GB of memory, and Docker offers %s and %d MB" % (
             _CPUS, offered.get("NCPU"), (offered.get("MemTotal") or 0) // 2**20))
-    return {"sandbox": {"kind": DOCKER, "definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
+    return {"sandbox": {"kind": DOCKER, "instances": INSTANCES, "definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
 
 
 # Pass 1: the relay -----------------------------------------------------------------------
@@ -322,9 +326,15 @@ def recorded_ids(first: Path, label: str, panel: Mapping[str, Any]) -> Dict[str,
     return found
 
 
+def _name(place: int) -> str:
+    """The folder of one problem's sandbox and of its logs: its place in the panel."""
+    return "%03d" % place
+
+
 def kept_logs(private: Path, label: str, panel: Mapping[str, Any]) -> List[Path]:
-    """The first pass's own logs and the kept answers. A regrade checks that none of them changed."""
-    return [*lane.native_logs(private / COLLECT, label, panel), private / REPLIES]
+    """The first pass's own logs, the kept answers, and each problem's logs from its own sandbox. A regrade checks that none of them changed."""
+    second = [path for place in range(len(panel["item_ids"])) for path in lane.native_logs(private / "harness" / _name(place), label, lcb.part(panel, place))]
+    return [*lane.native_logs(private / COLLECT, label, panel), private / REPLIES, *second]
 
 
 # What a run says about its items ---------------------------------------------------------------
@@ -380,7 +390,15 @@ def items(private: Path, label: str, panel: Mapping[str, Any], rows: List[Mappin
     """One outcome per scheduled item, from both passes. Without a finished second pass nothing has a grade."""
     asked = collected(lane.ingest(private / COLLECT, label, panel, rows, token_cap), panel, kept_answers(private / REPLIES, recorded_ids(private / COLLECT, label, panel)))
     second = second or private / "harness"
-    return graded(asked, lane.ingest(second, label, panel, rows, token_cap)) if second.is_dir() else asked
+    if not second.is_dir():
+        return asked
+    # Each problem was graded by a start of the harness that knew no other problem, so each has logs of its own.
+    after = [lane.ingest(second / _name(place), label, lcb.part(panel, place), rows[place:place + 1], token_cap)[0] for place in range(len(panel["item_ids"]))]
+    try:
+        problems = lane._load(second / PROBLEMS) if (second / PROBLEMS).is_file() else {}
+    except (OSError, ValueError):
+        raise lane.HarnessError("the grading pass's note on problems without a grade cannot be read") from None
+    return [{**item, **({"sandbox_problem": problems[_name(place)]} if _name(place) in problems else {})} for place, item in enumerate(graded(asked, after))]
 
 
 # Pass 2: the sandbox ----------------------------------------------------------------------
@@ -492,7 +510,7 @@ def _readable(home: Path, scratch: Path, links: bool = False) -> List[Path]:
     return list(dict.fromkeys([home.resolve(), (home / "venv").resolve(), python.parents[1], *(interpreter_folders(home) if links else []), _resources().resolve(), scratch]))
 
 
-def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path) -> Dict[str, Any]:
+def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path, where: Optional[str] = None) -> Dict[str, Any]:
     """How to start something in the sandbox: the words that come before a command, its surroundings, and the paths as seen from inside."""
     if chosen == MACOS:
         port = lane._free_port()
@@ -512,7 +530,7 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path)
     # A Docker configuration without the user's registry logins.
     (scratch / "docker").mkdir(exist_ok=True)
     (scratch / "docker/config.json").write_text(json.dumps({}))
-    where = os.environ.get("DOCKER_HOST") or _docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+    where = where or os.environ.get("DOCKER_HOST") or _docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")  # asked once for a pass
     user = (os.getuid(), os.getgid()) if os.getuid() else (65534, 65534)
     if not os.getuid():  # root's files would be out of reach for the unprivileged user in the container
         for path in (scratch / "replies.json", scratch / "dataset", *(scratch / "dataset").rglob("*")):
@@ -588,15 +606,39 @@ def folder_problem(work: Path, most_bytes: int = _FOLDER_BYTES, most_entries: in
     return None
 
 
-def _pass_folder(chosen: str, private: Path) -> Any:
-    """(a new folder for one pass, the one folder in it that the sandbox may write in). `clean` removes it."""
+def _pass_folder(chosen: str, private: Path) -> Path:
+    """A new folder for one pass. Each sandbox of the pass gets a folder of its own in it. `clean` removes it."""
     # macOS limits the path of the socket that the runner's processes talk over to 104 bytes, so the folder's name is short.
     scratch = Path(tempfile.mkdtemp(prefix="ig-lcb-", dir="/private/tmp" if chosen == MACOS else str(private.resolve()))).resolve()
     lane.write_json_atomic(str(private / PLACE), {"scratch": [*_noted(private), str(scratch)]})
-    for name in ("dataset", "work", "work/home", "work/tmp", "work/cwd"):
-        (scratch / name).mkdir(mode=0o700)
-    (scratch / "replies.json").write_text("{}", encoding="utf-8")
-    return scratch, scratch / "work"
+    return scratch
+
+
+def _instance(scratch: Path, name: str) -> Path:
+    """The folder of one sandbox: what it may read, and `work`, the one folder it may write in."""
+    folder = scratch / name
+    for part in (".", "dataset", "work", "work/home", "work/tmp", "work/cwd"):
+        (folder / part).mkdir(mode=0o700)
+    (folder / "replies.json").write_text("{}", encoding="utf-8")
+    return folder
+
+
+def _write_parts(home: Path, panel: Mapping[str, Any], folders: Mapping[int, Path]) -> None:
+    """Each problem's row alone, where its own start of the harness reads it. The whole panel is checked against its pin on the way."""
+    key, source = lane._ROW_ID[panel["benchmark"]], home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]
+    targets = {}
+    for place, folder in folders.items():
+        target = folder / "dataset" / lcb.data_file()
+        target.parent.mkdir(exist_ok=True, mode=0o700)
+        (folder / "dataset/README.md").write_text(lcb.card(), encoding="utf-8")
+        targets[str(place)] = str(target)
+    done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", lcb.PARTS, str(source), key, json.dumps(panel["item_ids"]), json.dumps(targets)],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+    found = done.stdout.split()
+    if done.returncode or len(found) != 2 or not found[0].isdigit():
+        raise lane.HarnessError("the panel's data could not be read")
+    if int(found[0]) != panel["dataset"]["rows"] or found[1] != panel["rows_sha256"]:
+        raise lane.HarnessError("the panel's rows differ from the pinned rows")
 
 
 def _try(place: Mapping[str, Any]) -> None:
@@ -618,9 +660,11 @@ def ready(home: Path, private: Path) -> None:
     """
     chosen = kind()
     clean(private, chosen)
-    scratch, work = _pass_folder(chosen, private)
+    scratch = _pass_folder(chosen, private)
     try:
-        place = _confined(chosen, home, private, scratch, work)
+        folder = _instance(scratch, "try")
+        work = folder / "work"
+        place = _confined(chosen, home, private, folder, work)
         _try(place)
         if chosen == MACOS:
             waits = subprocess.Popen([*place["before"], "/bin/sleep", "30"], env=place["env"], cwd=str(place["cwd"]), stdin=subprocess.DEVNULL,
@@ -694,60 +738,96 @@ def _most(private: Path) -> int:
     return 64 * 2**20 + 8 * (private / REPLIES).stat().st_size
 
 
+def _test_one(chosen: str, private: Path, place: Mapping[str, Any], command: List[str], work: Path, target: Path, label: str, name: str,
+              watch: Callable[[Any], Optional[str]]) -> Any:
+    """One problem's program in a sandbox of its own. (why the whole pass has to stop, why this problem has no grade): at most one of the two."""
+    full: List[str] = []
+    with lane.leashed([*place["before"], str(place["home"] / "venv/bin/python"), "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command],
+                      place["env"], private / LOG, place["cwd"]) as process:
+        ended = threading.Event()
+
+        def guard() -> None:
+            while not ended.wait(_LOOK_SECONDS):
+                if folder_problem(work):
+                    full.append("sandbox_folder_over_limit")
+                    with contextlib.suppress(OSError):
+                        process.stdin.close()  # the leash ends this sandbox
+                    return
+        looking = threading.Thread(target=guard, daemon=True)
+        looking.start()
+        try:
+            reason = watch(process)
+        finally:
+            ended.set()
+            looking.join()
+    # Nothing is read from a sandbox's folder while a process that was started in it may still be alive. A container is
+    # removed with all of them, and Linux's own sandbox ends them with its first process. On macOS they are looked for.
+    if chosen == DOCKER:
+        _remove_containers(_run_id(private))
+    left = _outlived(work) if chosen == MACOS and work.is_dir() else []
+    if left:
+        said = ("%d process(es) that the program of problem %s started outlived its test: PID %s. Nothing was read from that problem's folder, so it has no grade. "
+                "They cannot write anywhere or reach the network any more, and they are yours to end." % (len(left), name, ", ".join(map(str, left))))
+        print(said, file=sys.stderr, flush=True)
+        with (private / LOG).open("a", encoding="utf-8") as log:
+            log.write(said + "\n")
+    if reason:
+        return reason, None
+    if left:
+        return None, "program_left_a_process_running"
+    if full:
+        return None, full[0]
+    if process.returncode:
+        return None, "grading_failed"
+    return None, take(work / "harness", target, label, _most(private))
+
+
 def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, request: Mapping[str, Any], target: Path,
           watch: Callable[[Any], Optional[str]]) -> Optional[str]:
-    """The second pass: the harness and a repeating server in the sandbox. None if it finished and `target` holds its logs.
+    """The second pass: for each problem, the harness and a repeating server in a sandbox of that problem's own. None if it finished and `target` holds its logs.
 
-    `watch` waits for the process and returns why it had to stop, if it had to. A pass that did not finish leaves no logs.
+    The harness is started once for each problem, with a dataset of that one row and the one kept answer. So a program
+    finds nothing of another problem: not its tests, not its program, not its grade. The logs of a problem are taken out
+    when its sandbox has ended and before the next one starts, into a folder named for the problem's place.
+
+    `watch` waits for a process and returns why the pass had to stop, if it had to. A pass that did not finish leaves no
+    logs. A problem whose sandbox gave nothing that could be taken has no grade, and `target` says why in a note; if that
+    is so for every problem, it was not one program's doing and the pass has failed.
     """
     chosen = kind()
     clean(private, chosen)
     shutil.rmtree(str(target), ignore_errors=True)
-    scratch, work = _pass_folder(chosen, private)
+    answers = kept_answers(private / REPLIES, recorded_ids(private / COLLECT, label, panel))
+    places = [place for place, said in enumerate(panel["sent_sha256"]) if said in answers]
+    scratch = _pass_folder(chosen, private)
+    problems: Dict[str, str] = {}
     try:
-        lane._write_dataset(home, scratch / "dataset", panel, [])
-        answers = kept_answers(private / REPLIES, recorded_ids(private / COLLECT, label, panel))
-        (scratch / "replies.json").write_text(json.dumps({said: answers[said]["response"] for said in panel["sent_sha256"] if said in answers}, ensure_ascii=False), encoding="utf-8")
-        place = _confined(chosen, home, private, scratch, work)
-        python = str(place["home"] / "venv/bin/python")
-        _try(place)
-        command = lane.harness_command(place["home"], request, panel, "http://127.0.0.1:%d/v1" % place["port"], place["dataset"], place["work"] / "harness")
-        full: List[str] = []
-        with lane.leashed([*place["before"], python, "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command],
-                          place["env"], private / LOG, place["cwd"]) as process:
-            ended = threading.Event()
-
-            def guard() -> None:
-                while not ended.wait(_LOOK_SECONDS):
-                    if folder_problem(work):
-                        full.append("sandbox_folder_over_limit")
-                        with contextlib.suppress(OSError):
-                            process.stdin.close()  # the leash ends the pass
-                        return
-            looking = threading.Thread(target=guard, daemon=True)
-            looking.start()
-            try:
-                reason = watch(process)
-            finally:
-                ended.set()
-                looking.join()
-        if full:
-            reason = reason or full[0]
-        if reason is None and process.returncode:
-            reason = "grading_failed"
-        # Nothing is read from the pass's folder while a process that the pass started may still be alive. A container
-        # is removed with all of them, and Linux's own sandbox ends them with its first process. On macOS they are looked for.
-        if chosen == DOCKER:
-            _remove_containers(_run_id(private))
-        left = _outlived(work) if chosen == MACOS and work.is_dir() else []
-        if left:
-            said = ("%d process(es) that a reply's program started outlived the pass: PID %s. Nothing was read from the pass's folder. "
-                    "They cannot write anywhere or reach the network any more. End them, then continue the run." % (len(left), ", ".join(map(str, left))))
-            print(said, file=sys.stderr, flush=True)
-            with (private / LOG).open("a", encoding="utf-8") as log:
-                log.write(said + "\n")
-            return reason or "programs_outlived_the_pass"
-        return reason or take(work / "harness", target, label, _most(private))
+        folders = {place: _instance(scratch, _name(place)) for place in places}
+        _write_parts(home, panel, folders)
+        where = None
+        for count, place in enumerate(places):
+            folder, said, name = folders[place], panel["sent_sha256"][place], _name(place)
+            work = folder / "work"
+            (folder / "replies.json").write_text(json.dumps({said: answers[said]["response"]}, ensure_ascii=False), encoding="utf-8")
+            inside = _confined(chosen, home, private, folder, work, where)
+            where = inside["env"].get("DOCKER_HOST")
+            if not count:
+                _try(inside)
+            command = lane.harness_command(inside["home"], request, lcb.part(panel, place), "http://127.0.0.1:%d/v1" % inside["port"], inside["dataset"], inside["work"] / "harness")
+            reason, problem = _test_one(chosen, private, inside, command, work, target / name, label, panel["item_ids"][place], watch)
+            if reason:
+                shutil.rmtree(str(target), ignore_errors=True)
+                return reason
+            if problem:
+                problems[name] = problem
+            _remove(folder)
+        if problems and len(problems) == len(places):
+            shutil.rmtree(str(target), ignore_errors=True)
+            return problems[_name(places[0])] if len(set(problems.values())) == 1 else "grading_failed"
+        target.mkdir(parents=True, exist_ok=True)
+        if problems:
+            lane.write_json_atomic(str(target / PROBLEMS), problems)
+        return None
     finally:
         clean(private, chosen)
 

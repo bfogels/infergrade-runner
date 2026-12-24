@@ -2,6 +2,7 @@
 
 test_public_harness_sandbox_real.py runs both passes with the real EvalScope, in the real sandbox, on programs that the test wrote.
 """
+import contextlib
 import hashlib
 import http.server
 import importlib.util
@@ -246,9 +247,14 @@ class ItemTests(unittest.TestCase):
     def first_pass(self, indexes=(0, 1, 2)):
         self.save("collect", [self.entry(index, sandbox.PLACEHOLDER, 0.0) for index in indexes])
 
+    def alone(self, place, entry, **changed):
+        """The logs of one problem's own sandbox: its harness knew one problem, which it numbered 0."""
+        self.save("harness/%03d" % place, [{**entry, "index": 0, **changed}])
+
     def second_pass(self, **changed):
-        self.save("harness", [self.entry(0, changed.get("reply", self.replies[0]), 1.0, seconds=0.001, code="print(1)", ended=None),
-                              self.entry(1, self.replies[1], 0.0, self.thinking[1], seconds=0.001), self.entry(2, self.replies[2], 0.0, seconds=0.001)])
+        for place, entry in enumerate((self.entry(0, changed.get("reply", self.replies[0]), 1.0, seconds=0.001, code="print(1)", ended=None),
+                                       self.entry(1, self.replies[1], 0.0, self.thinking[1], seconds=0.001), self.entry(2, self.replies[2], 0.0, seconds=0.001))):
+            self.alone(place, entry)
 
     def items(self):
         return sandbox.items(self.private, "m", self.panel, self.rows, 10)
@@ -276,7 +282,8 @@ class ItemTests(unittest.TestCase):
         self.assertEqual((items[1]["empty_answer"], items[1]["reasoning_characters"], items[2]["program_ended"]), (True, 9, "runtime_error"))
         self.assertEqual(lane.summarize(items, lane.METRICS["live_code_bench"])["scores"]["acc"]["passed"], 1)
         self.assertEqual([path.relative_to(self.private).as_posix() for path in sandbox.kept_logs(self.private, "m", self.panel)],
-                         ["collect/predictions/m/live_code_bench_v6.jsonl", "collect/reviews/m/live_code_bench_v6.jsonl", "replies.jsonl"])
+                         ["collect/predictions/m/live_code_bench_v6.jsonl", "collect/reviews/m/live_code_bench_v6.jsonl", "replies.jsonl",
+                          *["harness/%03d/%s/m/live_code_bench_v6.jsonl" % (place, kind) for place in range(3) for kind in ("predictions", "reviews")]])
         self.assertEqual(lane._logged(self.private, "m", self.panel, self.rows, 10, {"model_code": "runs_in_a_sandbox"}), items)
 
     def test_a_grade_counts_only_for_the_reply_that_was_kept(self):
@@ -291,8 +298,37 @@ class ItemTests(unittest.TestCase):
         self.second_pass(reply="```python\nprint(2)\n```")
         with self.assertRaisesRegex(lane.HarnessError, "grading pass did not see the kept reply to item a"):
             self.items()
-        self.save("harness", [self.entry(0, self.replies[0], 1.0, code="print(1)", ended=None)])  # a pass that tested one program only
+        shutil.rmtree(str(self.private / "harness"))
+        self.alone(0, self.entry(0, self.replies[0], 1.0, code="print(1)", ended=None))  # a pass that tested one program only
         self.assertEqual([item["status"] for item in self.items()], ["graded", "ungraded", "ungraded"])
+
+    def test_a_problems_logs_count_for_that_problem_only(self):
+        """Each problem is tested in a sandbox of its own, and its logs are taken from there. Whatever a program wrote into them, they say nothing about another problem."""
+        self.first_pass()
+        self.keep()
+        self.second_pass()
+        whole = self.items()
+        # The sandbox of problem b leaves a log that speaks of problem a, with a pass: by its place, or by its question.
+        passed = self.entry(0, self.replies[0], 1.0, code="print(1)", ended=None)
+        self.alone(1, passed, index=1)
+        with self.assertRaisesRegex(lane.HarnessError, "recorded items that were never scheduled"):
+            self.items()
+        self.alone(1, passed)
+        with self.assertRaisesRegex(lane.HarnessError, "saved reply 0 does not belong to pinned item b"):
+            self.items()
+        # Or two rows where one belongs: its own, and one more.
+        own = self.entry(1, self.replies[1], 0.0, self.thinking[1], seconds=0.001)
+        self.save("harness/001", [{**own, "index": 0}, {**own, "index": 0, "sample_score": passed["sample_score"]}])
+        self.assertEqual([item["status"] for item in self.items()], ["graded", "ungraded", "graded"])
+        # A problem whose sandbox gave nothing that could be taken has no grade, and the run no score. The report says which, and why.
+        shutil.rmtree(str(self.private / "harness/001"))
+        (self.private / "harness" / sandbox.PROBLEMS).write_text(json.dumps({"001": "program_left_a_process_running"}))
+        items = self.items()
+        self.assertEqual([(item["status"], item.get("sandbox_problem")) for item in items], [("graded", None), ("ungraded", "program_left_a_process_running"), ("graded", None)])
+        self.assertEqual((items[0], items[2]), (whole[0], whole[2]))
+        summary = lane.summarize(items, lane.METRICS["live_code_bench"])
+        self.assertEqual((summary["scores"], summary["not_graded_in_the_sandbox"]), (None, {"program_left_a_process_running": 1}))
+        self.assertNotIn("not_graded_in_the_sandbox", lane.summarize(whole, lane.METRICS["live_code_bench"]))
 
 
 class PlaceTests(unittest.TestCase):
@@ -310,15 +346,31 @@ class PlaceTests(unittest.TestCase):
                 with mock.patch.object(sandbox.confine_linux, "available", return_value=(True, "full")):
                     self.assertEqual(sandbox.kind(), "linux_confine")
                     self.assertEqual(sandbox.verified(self.work, self.work), {"sandbox": {
-                        "kind": "linux_confine", "definition_sha256": sandbox.definition_sha256(), "confine_sha256": lane._sha256_file(Path(sandbox.confine_linux.__file__))}})
+                        "kind": "linux_confine", "instances": "one_per_problem", "definition_sha256": sandbox.definition_sha256(),
+                        "confine_sha256": lane._sha256_file(Path(sandbox.confine_linux.__file__))}})
                 with mock.patch.object(sandbox.confine_linux, "available", return_value=(False, "AppArmor gives a user namespace no privileges")):
                     self.assertEqual(sandbox.kind(), "docker")
-                    # Without a container either, the refusal names both ways, and leaves the machine's settings to its owner.
+                    # Without a container either, the refusal says why and names the container. It never tells anyone to weaken the machine.
                     with self.assertRaises(lane.HarnessError) as refused:
                         sandbox.verified(self.work, self.work)
                     for words in ("prepare --harness evalscope --livecodebench", "needs Docker", "refused its own sandbox (AppArmor gives a user namespace no privileges)",
-                                  "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0", "for the machine's owner to decide"):
+                                  "The container is the way on such a machine, or not to measure coding there"):
                         self.assertIn(words, str(refused.exception))
+                    for words in ("sysctl", "sudo", "apparmor_restrict", "kernel."):
+                        self.assertNotIn(words, str(refused.exception) + sandbox.OWN_WAY)
+                    with mock.patch.object(sandbox, "_docker", side_effect=lane.HarnessError("no Docker")), self.assertRaises(lane.HarnessError) as refused:
+                        (sandbox.folder(self.work) / "x").parent.mkdir(parents=True)
+                        lane.write_json_atomic(str(sandbox.folder(self.work) / "ready.json"), {"image_id": "i"})
+                        sandbox.verified(self.work, self.work)
+                    self.assertNotIn("sysctl", str(refused.exception))
+                    shutil.rmtree(str(sandbox.folder(self.work)))
+                # Where the machine's own sandbox works, `prepare --livecodebench` builds nothing, and says so.
+                with mock.patch.object(sandbox.confine_linux, "available", return_value=(True, "full")), mock.patch("builtins.print") as said, \
+                        mock.patch.object(sandbox, "_docker") as docker:
+                    self.assertIsNone(sandbox.prepare(self.work, self.work))
+                    self.assertFalse(docker.called)
+                    for words in ("nothing to build", "this machine's own sandbox works (linux_confine)", "INFERGRADE_LIVECODEBENCH_SANDBOX=docker"):
+                        self.assertIn(words, said.call_args.args[0])
             environment[sandbox.CHOICE] = "docker"
             with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):
                 self.assertEqual(sandbox.kind(), "docker")
@@ -461,7 +513,7 @@ class PlaceTests(unittest.TestCase):
             with mock.patch.object(sandbox, "_docker", side_effect=["sha256:a", json.dumps({"NCPU": 8, "MemTotal": 2 * 2**30})]), self.assertRaisesRegex(lane.HarnessError, "needs 2 processors and 4 GB"):
                 sandbox.verified(self.work, self.work)
             with mock.patch.object(sandbox, "_docker", side_effect=["sha256:a", json.dumps({"NCPU": 8, "MemTotal": 8 * 2**30})]):
-                self.assertEqual(sandbox.verified(self.work, self.work), {"sandbox": {"kind": "docker", "definition_sha256": sandbox.definition_sha256(), "contents_sha256": "c", "architecture": "amd64"}})
+                self.assertEqual(sandbox.verified(self.work, self.work), {"sandbox": {"kind": "docker", "instances": "one_per_problem", "definition_sha256": sandbox.definition_sha256(), "contents_sha256": "c", "architecture": "amd64"}})
 
     def test_the_sandbox_is_part_of_what_a_run_is(self):
         panel, spec = lane.load_panel("livecodebench-v6-30-v1"), {"name": "evalscope"}
@@ -544,6 +596,24 @@ class PlaceTests(unittest.TestCase):
             source.symlink_to(self.work / "real")
             self.assertEqual(sandbox.take(source, self.work / "taken", "m", 1000), "grading_left_no_plain_logs")
 
+    def test_each_problems_row_is_written_alone_and_the_whole_panel_is_checked_against_its_pin(self):
+        panel = {"benchmark": "live_code_bench", "item_ids": ["a", "b", "c"], "rows_sha256": "f" * 64, "dataset": {"file": "v6/test-00000-of-00001.parquet", "rows": 175}}
+        folders = {0: self.work / "000", 2: self.work / "002"}
+        for folder in folders.values():
+            (folder / "dataset").mkdir(parents=True)
+        for said, refused in (("175 " + "f" * 64, None), ("175 " + "e" * 64, "rows differ from the pinned rows"), ("174 " + "f" * 64, "rows differ from the pinned rows"), ("", "could not be read")):
+            with self.subTest(said=said), mock.patch.object(sandbox.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=said)) as ran:
+                if refused:
+                    with self.assertRaisesRegex(lane.HarnessError, refused):
+                        sandbox._write_parts(self.work, panel, folders)
+                else:
+                    sandbox._write_parts(self.work, panel, folders)
+                command = ran.call_args.args[0]
+                self.assertEqual((command[:4], command[5:7]), ([str(self.work / "venv/bin/python"), "-I", "-c", lcb.PARTS], ["question_id", json.dumps(["a", "b", "c"])]))
+                self.assertEqual(json.loads(command[7]), {"0": str(self.work / "000/dataset/v6/test-00000-of-00001.parquet"), "2": str(self.work / "002/dataset/v6/test-00000-of-00001.parquet")})
+        self.assertEqual((self.work / "000/dataset/README.md").read_text(), lcb.card())
+        compile(lcb.PARTS, "PARTS", "exec")
+
     def test_only_what_a_grading_pass_left_behind_is_removed(self):
         private = self.work / "private"
         private.mkdir()
@@ -569,7 +639,7 @@ class PlaceTests(unittest.TestCase):
             self.assertEqual(sandbox.clean(private, "macos_sandbox_exec"), [str(ours)])
             self.assertIn(str(ours), said.call_args.args[0])
             self.assertEqual(lane._load(private / sandbox.PLACE), {"scratch": [str(ours)]})
-            scratch, _work = sandbox._pass_folder("linux_confine", private)
+            scratch = sandbox._pass_folder("linux_confine", private)
             self.assertEqual(lane._load(private / sandbox.PLACE), {"scratch": [str(ours), str(scratch)]})
         self.assertEqual((sandbox.clean(private, "macos_sandbox_exec"), ours.exists(), scratch.exists(), (private / sandbox.PLACE).exists()), ([], False, False, False))
         with mock.patch.object(sandbox, "_docker", side_effect=["c1 c2", ""]) as docker:
@@ -675,6 +745,24 @@ class MacosRulesTests(unittest.TestCase):
             self.assertEqual(started, [], "an application was opened for the program")
 
 
+    def test_a_process_under_one_problems_rules_cannot_touch_another_problems_sandbox(self):
+        """Each problem has rules of its own. What one program leaves running is outside every other problem's sandbox."""
+        other = Path(tempfile.mkdtemp(prefix="ig-lcb-test-", dir="/private/tmp")).resolve()
+        self.addCleanup(shutil.rmtree, str(other), True)
+        (other / "work").mkdir()
+        (other / "note.txt").write_text("the other problem's")
+        (other / "rules.sb").write_text(sandbox.profile(other / "work", lane._free_port(), [Path(os.path.realpath(sys.executable)).parents[1], other]))
+        there = subprocess.Popen([sandbox.SANDBOX_EXEC, "-f", str(other / "rules.sb"), "/bin/sleep", "30"], cwd=str(other / "work"))
+        self.addCleanup(there.wait)
+        self.addCleanup(there.kill)  # this test's own process, by its handle
+        tried = {"signal it": "__import__('os').kill(%d, 0)" % there.pid, "write in its folder": "open(%r, 'w').close()" % str(other / "work/x"),
+                 "read its files": "open(%r).read()" % str(other / "note.txt"), "list its folder": "__import__('os').listdir(%r)" % str(other)}
+        code = "import json\nfound = {}\nfor name, action in %r.items():\n    try:\n        exec(action); found[name] = 'ok'\n    except OSError as error:\n        found[name] = type(error).__name__\nprint(json.dumps(found))" % tried
+        done = self.python(code)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        self.assertEqual(json.loads(done.stdout), dict.fromkeys(tried, "PermissionError"))
+        self.assertEqual((sandbox.programs_left(other / "work"), sandbox.programs_left(self.work)), ([there.pid], []))
+
     def test_a_process_that_a_program_put_in_a_session_of_its_own_is_found_after_the_pass(self):
         """Ending the harness's process group does not end it. It cannot leave the sandbox, and that is how it is found."""
         hides = ("import os\nchild = os.posix_spawn('/bin/sleep', ['sleep', '30'], {}, setsid=True)\nopen('child.txt', 'w').write(str(child))\n")
@@ -710,25 +798,36 @@ class MacosPassTests(unittest.TestCase):
         (self.home / "venv/bin").mkdir(parents=True)
         (self.home / "venv/bin/python").symlink_to(sys.executable)
         self.private.mkdir()
-        (self.private / sandbox.REPLIES).write_text("")
         self.panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a"], "sent_sha256": ["0" * 64]}
+        self.keep(self.panel)
         self.made = []
         real = tempfile.mkdtemp
 
         def made(**named):
             self.made.append(Path(real(**named)).resolve())
             return str(self.made[-1])
-        for patcher in (mock.patch.object(sandbox, "kind", return_value=sandbox.MACOS), mock.patch.object(lane, "_write_dataset"), mock.patch.object(sandbox.tempfile, "mkdtemp", side_effect=made)):
+        for patcher in (mock.patch.object(sandbox, "kind", return_value=sandbox.MACOS), mock.patch.object(sandbox, "_write_parts"), mock.patch.object(sandbox.tempfile, "mkdtemp", side_effect=made)):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def grade(self, harness):
-        """One pass in which `harness` is run where the real harness would be: by the pass's own launcher, inside the sandbox."""
+    def keep(self, panel):
+        """An answer of the model server to each problem's question, as the first pass keeps them."""
+        (self.private / sandbox.REPLIES).write_text("".join(json.dumps({"sent_sha256": said, "seconds": 1, "response": {"id": name, "choices": [{"message": {"content": "reply to " + name}}]}}) + "\n"
+                                                              for name, said in zip(panel["item_ids"], panel["sent_sha256"])))
+
+    def grade(self, harness, panel=None):
+        """One pass in which `harness` is run where the real harness would be: by the pass's own launcher, inside the sandbox.
+
+        `harness` is one program for every problem, or a program for each problem by its name.
+        """
         def watch(process):
             process.wait(120)
-        with mock.patch.object(lane, "harness_command", side_effect=lambda home, request, panel, base, dataset, work: [sys.executable, "-I", "-c", harness, str(work), base]), \
-                mock.patch.object(lane, "leashed", wraps=lane.leashed) as started, mock.patch("builtins.print"):
-            reason = sandbox.grade(self.home, self.private, self.panel, "m", {}, self.private / "harness", watch)
+
+        def command(home, request, panel, base, dataset, work):
+            (name,) = panel["item_ids"]  # each start of the harness is given one problem
+            return [sys.executable, "-I", "-c", harness if isinstance(harness, str) else harness[name], str(work), base, str(dataset)]
+        with mock.patch.object(lane, "harness_command", side_effect=command), mock.patch.object(lane, "leashed", wraps=lane.leashed) as started, mock.patch("builtins.print"):
+            reason = sandbox.grade(self.home, self.private, panel or self.panel, "m", {}, self.private / "harness", watch)
         return reason, started.call_args.args[0]
 
     WRITES = ("import os, sys\nfrom pathlib import Path\nwork = Path(sys.argv[1])\n"
@@ -740,7 +839,7 @@ class MacosPassTests(unittest.TestCase):
         self.assertEqual((command[0], command[1], Path(command[2]).name), (sandbox.SANDBOX_EXEC, "-f", "rules.sb"))
         self.assertEqual(Path(command[5]).name, "replay_and_grade.py")
         self.assertEqual(sorted(path.relative_to(self.private / "harness").as_posix() for path in (self.private / "harness").rglob("*") if path.is_file()),
-                         ["predictions/m/live_code_bench_v6.jsonl", "reviews/m/live_code_bench_v6.jsonl"])
+                         ["000/predictions/m/live_code_bench_v6.jsonl", "000/reviews/m/live_code_bench_v6.jsonl"])
         self.assertRegex((self.private / sandbox.LOG).read_text(), r"asks http://127\.0\.0\.1:\d+/v1")
         (scratch,) = self.made
         self.assertEqual((scratch.parent, scratch.exists(), (self.private / sandbox.PLACE).exists()), (Path("/private/tmp"), False, False))
@@ -759,6 +858,46 @@ class MacosPassTests(unittest.TestCase):
         with mock.patch.object(sandbox, "programs_left", return_value=[]), self.assertRaisesRegex(lane.HarnessError, "leftovers could not be found"), \
                 mock.patch.object(sandbox.time, "monotonic", side_effect=[0, 100, 200, 300]):
             sandbox.ready(self.home, self.private)
+
+    def test_each_problem_has_a_sandbox_of_its_own_and_one_cannot_reach_another(self):
+        """A review's point: with one sandbox for the whole pass, a program could rewrite another problem's grade, and it did.
+
+        Three problems. The program of "a" leaves a process behind and looks for the others' folders. That of "b" behaves.
+        That of "c" says what it finds of the others. Only "a" loses its grade.
+        """
+        panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a", "b", "c"], "sent_sha256": ["%064d" % number for number in range(3)]}
+        self.keep(panel)
+        looks = ("import json\nplace = Path(sys.argv[1]).parents[1]\n"
+                 "def tried(action):\n    try:\n        return action()\n    except OSError as error:\n        return type(error).__name__\n"
+                 "found = {'own answers': sorted(json.load(open(place / 'replies.json'))), 'folders beside': tried(lambda: sorted(os.listdir(place.parent))),\n"
+                 "         'each folder': [tried(lambda: sorted(os.listdir(place.parent / name))) for name in ('000', '001', '002')],\n"
+                 "         'write in the second': tried(lambda: open(place.parent / '001' / 'work' / 'x', 'w').close())}\n"
+                 "print('FOUND', json.dumps(found), flush=True)\n")
+        hides = self.WRITES + looks + "child = os.posix_spawn('/bin/sleep', ['sleep', '60'], {}, setsid=True)\nprint('child', child, flush=True)\n"
+        reason, _command = self.grade({"a": hides, "b": self.WRITES, "c": self.WRITES + looks}, panel)
+        log = (self.private / sandbox.LOG).read_text()
+        child = int(re.search(r"child (\d+)", log)[1])
+        try:
+            self.assertIsNone(reason, log[-600:])
+            taken = sorted(path.relative_to(self.private / "harness").as_posix() for path in (self.private / "harness").rglob("*") if path.is_file())
+            self.assertEqual(taken, ["001/predictions/m/live_code_bench_v6.jsonl", "001/reviews/m/live_code_bench_v6.jsonl",
+                                     "002/predictions/m/live_code_bench_v6.jsonl", "002/reviews/m/live_code_bench_v6.jsonl", "not_graded.json"])
+            self.assertEqual(lane._load(self.private / "harness/not_graded.json"), {"000": "program_left_a_process_running"})
+            self.assertIn("the program of problem a started outlived its test: PID %d" % child, log)
+            # Each sandbox held one answer, its own. The folders of the others could not be listed, read or written in, also while they existed.
+            first, last = [json.loads(line.split("FOUND ", 1)[1]) for line in log.splitlines() if line.startswith("FOUND ")]
+            sha = panel["sent_sha256"]
+            own = ["dataset", "replies.json", "rules.sb", "work"]
+            self.assertEqual(first, {"own answers": [sha[0]], "folders beside": "PermissionError", "each folder": [own, "PermissionError", "PermissionError"],
+                                     "write in the second": "PermissionError"})
+            # By the time of the last problem, the folders of the earlier ones are gone.
+            self.assertEqual(last, {"own answers": [sha[2]], "folders beside": "PermissionError", "each folder": ["FileNotFoundError", "FileNotFoundError", own],
+                                    "write in the second": "FileNotFoundError"})
+            (scratch,) = self.made
+            self.assertFalse(scratch.exists())
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child, signal.SIGKILL)  # this test's own process, by its PID
 
     def test_a_pass_that_fills_its_folder_is_ended_and_has_no_grades(self):
         fills = self.WRITES + "import time\nwith open(work / 'big', 'wb') as big:\n    big.write(b'x' * 3_000_000)\ntime.sleep(60)\n"
@@ -791,7 +930,7 @@ class MacosPassTests(unittest.TestCase):
             reason, _command = self.grade(hides)
         child = int(re.search(r"child (\d+)", (self.private / sandbox.LOG).read_text())[1])
         try:
-            self.assertEqual((reason, (self.private / "harness").exists()), ("programs_outlived_the_pass", False))
+            self.assertEqual((reason, (self.private / "harness").exists()), ("program_left_a_process_running", False))
             self.assertEqual(seen[-1], [child])
             self.assertIn("PID %d" % child, (self.private / sandbox.LOG).read_text())
         finally:

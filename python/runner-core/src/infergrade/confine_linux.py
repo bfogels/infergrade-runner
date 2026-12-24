@@ -434,10 +434,7 @@ def _seccomp(level):
 def _namespace_hint():
     """What the system's own settings say about a refusal, for the message."""
     if _read_text("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == "1":
-        return (
-            "AppArmor on this system restricts user namespaces to programs that have a profile "
-            "(kernel.apparmor_restrict_unprivileged_userns=1, the default on Ubuntu 23.10 and later)"
-        )
+        return "AppArmor on this system restricts user namespaces to programs that have a profile, the default on Ubuntu 23.10 and later"
     if _read_text("/proc/sys/kernel/unprivileged_userns_clone") == "0":
         return "unprivileged user namespaces are switched off (kernel.unprivileged_userns_clone=0)"
     if _read_text("/proc/sys/user/max_user_namespaces") == "0":
@@ -607,12 +604,37 @@ def _limits(options, helpers=0):
         resource.setrlimit(resource.RLIMIT_FSIZE, (options.max_file_mb * megabyte,) * 2)
 
 
+def _link_folders(path):
+    """Every folder that holds a symbolic link on the way from ``path`` to the file it names.
+
+    Inside, only the folders that were given exist. A program that is reached through links needs each folder that
+    one of them sits in: /usr/local/bin/python3.12 can be a link to a Python that uv installed, and uv itself reaches
+    that Python through a folder that is a link to the real one.
+    """
+    folders, todo = [], os.path.abspath(path)
+    for _ in range(64):
+        at, parts = "/", todo.split("/")[1:]
+        for place, part in enumerate(parts):
+            step = os.path.join(at, part)
+            if os.path.islink(step):
+                if at not in folders:
+                    folders.append(at)
+                todo = os.path.normpath(os.path.join(at, os.readlink(step), *parts[place + 1:]))
+                break
+            at = step
+        else:
+            break
+    return folders
+
+
 def _python_folders():
-    """Where this interpreter lives, when that is outside the system folders."""
-    folders = []
-    for path in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix):
-        path = os.path.realpath(path)
-        if path.count("/") >= 2 and path.split("/")[1] not in SYSTEM_FOLDERS and path not in folders:
+    """Where this interpreter lives, when that is outside the system folders, and each folder that a link to it leads through.
+
+    Never the home folder or a folder above it: a link that sits there is no reason to show all of it to the command.
+    """
+    folders, home = [], os.path.realpath(os.path.expanduser("~"))
+    for path in [os.path.realpath(path) for path in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)] + _link_folders(sys.executable):
+        if path.count("/") >= 2 and path.split("/")[1] not in SYSTEM_FOLDERS and path not in folders and not (home + "/").startswith(path + "/"):
             folders.append(path)
     return folders
 
