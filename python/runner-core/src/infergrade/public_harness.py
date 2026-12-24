@@ -835,18 +835,25 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
     return seen
 
 
-def longest_conversation(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], rows: List[Mapping[str, Any]]) -> Optional[int]:
+def longest_conversation(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], rows: List[Mapping[str, Any]], renders: bool) -> Optional[int]:
     """Tokens of the longest conversation, as llama-server itself renders and counts it. Null if the server cannot say.
 
     Asks about the ten that are longest with o200k_base. Another tokenizer needs more tokens, but for all of them alike.
+    A server that `renders` one short question and then refuses a conversation has a chat template that cannot take it.
     """
-    switch, longest = {key: value for key, value in generation_config(request)["extra_body"].items() if key == "chat_template_kwargs"}, 0
+    switch, longest, refused = {key: value for key, value in generation_config(request)["extra_body"].items() if key == "chat_template_kwargs"}, 0, False
     ranked = sorted(zip(panel["prompt_tokens"], range(len(rows))), reverse=True)[:10]
     with contextlib.suppress(Exception):
         for row in (rows[place] for _, place in ranked):
-            prompt = _http_json(base[:-3] + "/apply-template", {"messages": json.loads(row["prompt"]), **switch}, timeout=60)["prompt"]
+            try:
+                prompt = _http_json(base[:-3] + "/apply-template", {"messages": json.loads(row["prompt"]), **switch}, timeout=60)["prompt"]
+            except urllib.error.HTTPError as error:
+                refused = renders and error.code in (400, 500)
+                raise
             longest = max(longest, len(_http_json(base[:-3] + "/tokenize", {"content": prompt, "add_special": True, "parse_special": True}, timeout=60)["tokens"]))
         return longest
+    if refused:
+        raise HarnessError(mrcr.template_problem(panel))
     return None
 
 
@@ -1231,7 +1238,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     if "binary" in request["server"]:
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
     model = {key: value for key, value in request["model"].items() if key not in ("path", "folder")}
-    adapter = documents if panel["benchmark"] == documents.BENCHMARK else _OWN.get(panel["benchmark"])
+    adapter = documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else _OWN.get(panel["benchmark"])
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else [])]
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), "generation": generation_config(request),
@@ -1453,8 +1460,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 with contextlib.suppress(Exception):
                     seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
             problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own is bfcl else None)
-            if panel["benchmark"] == mrcr.BENCHMARK and "prompt_tokens" in panel and not problem:  # hours of reading would come before the refusal
-                problem = mrcr.room_problem(panel, reply, seen["context_tokens_per_slot"], longest_conversation(base, request, panel, rows) if managed else None)
+            if mrcr.applies(panel) and not problem:  # hours of reading would come before the refusal
+                longest = longest_conversation(base, request, panel, rows, seen["thinking_switch"] is not None) if managed else None
+                problem = mrcr.room_problem(panel, reply, seen["context_tokens_per_slot"], longest)
             if problem:
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
@@ -1469,7 +1477,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
                 harness_env(home, private / "home", extra),
                 private / "harness.log", private))
-            own_check = panel["benchmark"] in (documents.BENCHMARK, mrcr.BENCHMARK)
+            own_check = panel["benchmark"] == documents.BENCHMARK or mrcr.applies(panel)
             shown, carried, checked = -1, progress(work, label, panel)[0], not managed and not container and not own_check
             while child.poll() is None and reason is None:
                 time.sleep(poll_seconds)
@@ -1889,6 +1897,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     component.add_argument("--advance", action="store_true", help="Request one attempt, subject to admission.")
     component.add_argument("--setups", type=Path)
     component.add_argument("--packet-a", type=Path)
+    component.add_argument("--request-file", type=Path, help="MRCR only: check a run's request file against the panel. Starts nothing.")
     preview = actions.add_parser("plan", help="Preview a private benchmark plan offline. Does not queue or run it.")
     preview.add_argument("--panel", required=True, help="Planned panel ID, currently ifbench-all-pilot-v1.")
     preview.add_argument("--setups", type=Path, help="Check a local experimental setup and its files.")

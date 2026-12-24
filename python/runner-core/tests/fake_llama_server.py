@@ -197,6 +197,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({}, 404)
         if self.path == "/apply-template" and BEHAVIOR.get("needs_switch") and "chat_template_kwargs" not in body:
             return self.answer({"error": {"code": 400, "message": "no thinking switch"}}, 400)
+        roles = [message["role"] for message in body.get("messages", ())]
+        if BEHAVIOR.get("insists_on_turns") and any(before == after for before, after in zip(roles, roles[1:])):
+            return self.answer({"error": {"code": 500, "message": "Conversation roles must alternate user/assistant/user/assistant/..."}}, 500)
         if self.path == "/apply-template" and BEHAVIOR.get("renders"):
             return self.answer({"prompt": rendered(body)})
         if self.path == "/apply-template":
