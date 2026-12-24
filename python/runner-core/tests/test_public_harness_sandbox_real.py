@@ -316,6 +316,19 @@ class RealSandboxTests(unittest.TestCase):
         self.assertEqual(report["grade_integrity"]["open_points"], [lcb.OWN_GRADE, lcb.UNCHECKED])
         self.assertEqual(self.left_behind(out), ([], [], [], False))
 
+    def test_a_program_that_leaves_a_process_running_costs_its_own_problem_the_grade_and_not_the_run_its_score(self):
+        leaves = "import os\nos.posix_spawn('/bin/sleep', ['sleep', '45'], {}, setsid=True)\nprint(0)"  # it ends by itself
+        out = self.work / "out"
+        report = lane.run(self.request([["four types of oysters", open_machine.fenced(leaves)], ["400 number", open_machine.fenced(TAKES_THE_EXPECTED_OUTPUT)]]), out, self.cache, poll_seconds=0.1)
+        lost = 1 if self.kind == sandbox.MACOS else 0  # Linux's two sandboxes end such a process with them, so there the program is a wrong one like any other
+        item = next(item for item in report["items"] if item["item_id"] == "abc393_a")
+        self.assertEqual((report["state"], report["summary"]["graded"], report["summary"]["scores"]["acc"]["passed"]), ("complete", 30 - lost, 1), report["attempts"])
+        self.assertEqual((item["status"], item.get("sandbox_problem")), ("ungraded", "program_left_a_process_running") if lost else ("graded", None))
+        self.assertEqual([caveat["items"] for caveat in report.get("caveats", [])], [1] * lost)
+        # It does so again in the regrade, which still confirms every grade that the run gave.
+        again = lane.rescore(out, self.cache)
+        self.assertEqual((again["harness_regrade_identical"], again.get("without_a_grade")), (True, {"items": 1, "graded_by_the_regrade": 0} if lost else None))
+
     @unittest.skipUnless(os.environ.get("INFERGRADE_TEST_LIVECODEBENCH_ALL") == "1", "plays a stand-in answer to all 168 problems, which takes about half an hour")
     def test_every_kept_problem_can_pass_in_the_sandbox(self):
         """The dataset has no reference solutions. A program that hands each stored input its stored output shows that every test can be passed where it is run."""

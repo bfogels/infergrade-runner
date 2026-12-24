@@ -150,17 +150,52 @@ The report adds, beside the lane's usual fields:
 |---|---|
 | `model_code` | Where the programs ran, as the request said |
 | `grade_integrity` | What the grades are protected against, as yes or no and in words: `own_grade_protected` (never), `other_grades_protected` and `one_sandbox_per_problem` (in a sandbox), `independently_checked` (not yet), and `open_points`, the sentences to show beside a score |
-| `not_graded_in_the_sandbox` | Only if there are any: problems whose own sandbox gave no grade that could be taken, by reason. Each such item has `sandbox_problem`. The run then has no score |
+| `not_graded_in_the_sandbox` | Only if there are any: problems whose own sandbox gave no grade that could be taken, by reason. Each such item has `sandbox_problem`. A few of them count as not right, more leave no score: see [below](#problems-without-a-grade) |
 | `by_platform`, `by_difficulty`, `by_contest_month` | Scheduled, graded and passed problems of each kind |
 | `no_code_found` | Replies in which the harness found no code |
 | `programs_out_of_time` | Programs that the harness stopped at the time limit. They depend on this machine's speed and on what else it was doing |
 | `programs_without_result` | Failed programs about which the harness noted nothing: the process crashed, was killed, or could not be started |
 | Each item: `platform`, `difficulty`, `contest_month`, `code_found`, `program_ended` | The same for one problem. `program_ended` is `wrong_answer`, `out_of_time`, `runtime_error` or `no_result` for a failed program, as the harness noted it |
 
+### Problems without a grade
+
 **A grader that cannot test is not a wrong answer.** The harness records a program that it
-could not start exactly like one that crashed. So Runner gives a run no score
-(`the_grader_could_not_test_a_program`) if the harness says that it could not test, or if
-not one of two or more programs gave a result.
+could not test as a failed one. In a sandbox each problem is graded by a start of the harness
+of its own, so Runner takes that failure for what it is: the problem has no grade. The same
+holds for a problem whose sandbox gave nothing that could be taken. Its `sandbox_problem` says why:
+
+| `sandbox_problem` | |
+|---|---|
+| `the_grader_could_not_test_the_program` | The harness says that it could not test the program |
+| `program_left_a_process_running` | macOS only: a process outlived the problem's sandbox, so nothing was read from it |
+| `sandbox_folder_over_limit` | The program filled its sandbox's folder |
+| `grading_failed` | The harness ended with an error in the problem's sandbox |
+| `grading_left_no_plain_logs` | The sandbox left something else in place of a log |
+
+**Where the line is between "counted as not right" and "no score":**
+
+- **A few problems without a grade count as not right,** and the run keeps its score. This is
+  the [lane's rule](public_harness_lane.md#items-without-a-grade) for every benchmark: at most
+  one in twenty, which is 1 of 30, 4 of 90 and 8 of 168, and fewer where the score is so near
+  0% or 100% that its interval is narrow. The report's `caveats` says how many, why, and what
+  the score would be if all of them had been right.
+- **More than that, and there is no score** (`too_many_items_without_a_grade`).
+- **No score either where the whole pass failed,** whatever the count: if no problem's sandbox
+  gave a grade, the run ends with the one reason they share, or `grading_failed`. If two or
+  more programs were tested and not one gave a result, because each crashed without a word or
+  could not be tested, it ends as `the_grader_could_not_test_a_program`: that says something
+  about where they ran.
+- **Refused altogether:** a log that speaks of another problem, or a grade for another reply
+  than the kept one.
+- **On the open machine** one start of the harness grades every problem, so one program that
+  it could not test still leaves the run without a score.
+
+`rescore` compares the grades that the run gave. A problem without one has none to compare. If
+a problem that the run did grade gets no grade in the regrade, the regrade ends as
+`could_not_run` and names it. That is no other grade, and says nothing against the score.
+
+A run from before each problem had a sandbox of its own cannot be continued or regraded by
+this version: the sandbox and the lane's code are part of what a run is.
 
 ## In a sandbox
 
@@ -205,8 +240,8 @@ are plain files of a size that the kept replies can explain, and looks at nothin
 the sandbox's folder. They count for that problem only: a log that speaks of another
 problem, or holds more than one row, is refused. A problem whose sandbox leaves anything
 else in their place has no grade (`grading_left_no_plain_logs`), the report says which
-problem and why (`sandbox_problem`), and the run has no score. If that happens to every
-problem, the pass has failed.
+problem and why (`sandbox_problem`), and [the rule above](#problems-without-a-grade) decides
+about the score. If that happens to every problem, the pass has failed.
 
 ### What a program can reach
 
@@ -283,10 +318,9 @@ no job, `security list-keychains` listed none, and `open` opened no application.
   grade (`program_left_a_process_running`), and the message names the PIDs. The other
   problems are tested and graded as usual: the process is under its own problem's rules,
   cannot write in another problem's folder or signal its processes, and its own folder is
-  gone. Runner does not end it: that is yours to do, with `kill`. Three things remain. A
-  run with such a reply has no score on macOS, however often it is continued, because the
-  lane gives no score while a problem has no grade; the report shows the other grades and
-  names the problem. The search uses a function of macOS (`sandbox_check`) that Apple does
+  gone. Runner does not end it: that is yours to do, with `kill`. Three things remain. Such a
+  reply counts as not right on macOS, and a run with more of them than
+  [the rule](#problems-without-a-grade) allows has no score, however often it is continued. The search uses a function of macOS (`sandbox_check`) that Apple does
   not document; a Mac without it is refused before the first question. And a process that
   hid and ended before its sandbox did could have changed that problem's logs, which a
   program can do to its own grade anyway.
@@ -426,7 +460,11 @@ No model ran in any of this, and no program here was written by one.
   the pass: on rented Ubuntu 22.04 machines (x86-64, kernel 6.8, as root, uv's Python 3.12)
   the two-pass test and all 168 stand-in answers in Linux's own sandbox, and the two-pass
   test in the container, built there in under two minutes.
-- **Not verified:** any model's replies in this arrangement. One sandbox for each problem on
+- **Not verified:** any model's replies in this arrangement. The rule for
+  [problems without a grade](#problems-without-a-grade) with the real harness: it is tested
+  with made-up logs, and the real test for it
+  (`test_a_program_that_leaves_a_process_running_costs_its_own_problem_the_grade_and_not_the_run_its_score`)
+  is written and has not run. One sandbox for each problem on
   a Linux machine itself or on x86-64. The guard on Linux. macOS versions other than 27.
   Whether a program can get out of a sandbox by a way that we did not try. And nobody
   independent has checked any of it.

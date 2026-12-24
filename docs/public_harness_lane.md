@@ -182,7 +182,8 @@ before its answer, applied to a reply that could not be graded.
   `items_without_a_grade`. A run in which every item has a grade has neither field.
 - **The kinds:** `no_reply_saved`, `no_usable_reply` (a server error saved as a reply, or a reply longer than its
   limit), `reply_not_graded` (a real reply that the grader gave no grade), or the name that a benchmark's own reader
-  gives, as [AutomationBench](automation_bench.md) does.
+  gives, as [AutomationBench](automation_bench.md) does and
+  [LiveCodeBench](livecodebench.md#problems-without-a-grade) for a problem that its sandbox could not grade.
 - **More than that, and the run has no score.** Its last attempt ends as `too_many_items_without_a_grade`, the
   report's `no_score` says why in a sentence, and the state is `incomplete`. This is no 0%: on one machine the
   grader could not load its language data and graded none of 400 IFBench answers, which says nothing about the
@@ -282,7 +283,8 @@ Continue the run with `--resume`. A run on managed vLLM cannot be resumed and ha
   keeps what it found under `partial` in the note. If another item's grade differs, that is the finding:
   `rescore.json` says so and lists the items left out under `not_regradable`.
 - An item that the run gave no grade has none to compare. `rescore.json` then has `without_a_grade`, with how many
-  there were and how many of them the regrade could grade.
+  there were and how many of them the regrade could grade. One that the regrade could not grade either is no reason
+  for `could_not_run`.
 
 - **IFBench:** by the harness, and by the benchmark authors' own code at a pinned
   commit. EvalScope carries its own version of the IFBench scorer, so agreement is

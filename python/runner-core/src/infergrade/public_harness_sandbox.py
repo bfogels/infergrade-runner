@@ -398,7 +398,7 @@ def items(private: Path, label: str, panel: Mapping[str, Any], rows: List[Mappin
         problems = lane._load(second / PROBLEMS) if (second / PROBLEMS).is_file() else {}
     except (OSError, ValueError):
         raise lane.HarnessError("the grading pass's note on problems without a grade cannot be read") from None
-    return [{**item, **({"sandbox_problem": problems[_name(place)]} if _name(place) in problems else {})} for place, item in enumerate(graded(asked, after))]
+    return [{**lcb.without_the_untested(item), **({"sandbox_problem": problems[_name(place)]} if _name(place) in problems else {})} for place, item in enumerate(graded(asked, after))]
 
 
 # Pass 2: the sandbox ----------------------------------------------------------------------
@@ -833,7 +833,7 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
 
 
 def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str, identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """The second pass again, on the kept answers. No model. What comes back is the grade of every item."""
+    """The second pass again, on the kept answers. No model. What comes back is the grade of every item, or why its own sandbox gave none this time."""
     cap, rows = identity["limits"]["output_tokens_per_item"], lane.read_rows(home, panel)
 
     def watch(process: Any) -> Optional[str]:
@@ -848,4 +848,5 @@ def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], 
         reason = grade(home, private, panel, label, lane._asked(identity), scratch / "harness", watch)
     if reason:
         raise lane.HarnessError("the harness could not regrade the kept replies (%s); see private/%s" % (reason, LOG))
-    return [item["scores"] or {} for item in items(private, label, panel, rows, cap, scratch / "harness")]
+    return [item["scores"] or ({lane.NOT_REGRADABLE: item["sandbox_problem"]} if item.get("sandbox_problem") else {})
+            for item in items(private, label, panel, rows, cap, scratch / "harness")]

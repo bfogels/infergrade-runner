@@ -320,15 +320,64 @@ class ItemTests(unittest.TestCase):
         own = self.entry(1, self.replies[1], 0.0, self.thinking[1], seconds=0.001)
         self.save("harness/001", [{**own, "index": 0}, {**own, "index": 0, "sample_score": passed["sample_score"]}])
         self.assertEqual([item["status"] for item in self.items()], ["graded", "ungraded", "graded"])
-        # A problem whose sandbox gave nothing that could be taken has no grade, and the run no score. The report says which, and why.
+        # A problem whose sandbox gave nothing that could be taken has no grade. By the lane's rule one such problem counts as not right. The report says which, and why.
         shutil.rmtree(str(self.private / "harness/001"))
         (self.private / "harness" / sandbox.PROBLEMS).write_text(json.dumps({"001": "program_left_a_process_running"}))
         items = self.items()
         self.assertEqual([(item["status"], item.get("sandbox_problem")) for item in items], [("graded", None), ("ungraded", "program_left_a_process_running"), ("graded", None)])
         self.assertEqual((items[0], items[2]), (whole[0], whole[2]))
         summary = lane.summarize(items, lane.METRICS["live_code_bench"])
-        self.assertEqual((summary["scores"], summary["not_graded_in_the_sandbox"]), (None, {"program_left_a_process_running": 1}))
+        self.assertEqual((summary["scores"]["acc"]["passed"], summary["scores"]["acc"]["rate"], summary["not_graded_in_the_sandbox"]), (1, 1 / 3, {"program_left_a_process_running": 1}))
+        lost = summary["without_a_grade"]
+        self.assertEqual((lost["items"], lost["kinds"], lost["counted_as_not_right"], lost["scores_if_all_were_right"]["acc"]["passed"]), (1, {"program_left_a_process_running": 1}, True, 2))
+        self.assertIn("1 whose program left a process running, so nothing was read from its sandbox", lane.caveats(summary)[0]["words"])
+        # Two of three are more than the rule allows: no score.
+        (self.private / "harness" / sandbox.PROBLEMS).write_text(json.dumps({"001": "program_left_a_process_running", "002": "grading_failed"}))
+        shutil.rmtree(str(self.private / "harness/002"))
+        summary = lane.summarize(self.items(), lane.METRICS["live_code_bench"])
+        self.assertEqual((summary["scores"], summary["without_a_grade"]["kinds"], summary["without_a_grade"]["counted_as_not_right"]),
+                         (None, {"grading_failed": 1, "program_left_a_process_running": 1}, False))
         self.assertNotIn("not_graded_in_the_sandbox", lane.summarize(whole, lane.METRICS["live_code_bench"]))
+
+
+    def test_a_program_that_the_grader_could_not_test_has_no_grade_and_only_a_whole_pass_of_them_is_the_graders_failure(self):
+        """The harness records it as a wrong answer. In a sandbox of its own that is one problem's matter, until no program at all could be tested."""
+        self.first_pass()
+        self.keep()
+        self.second_pass()
+
+        def untested(place, code="print(1)"):
+            entry = self.entry(place, self.replies[place], 0.0, self.thinking[place], seconds=0.001, code=code)
+            entry["sample_score"]["score"]["metadata"] = {"error": "could not start a process"}
+            self.alone(place, entry)
+        untested(2)
+        items = self.items()
+        self.assertEqual([(item["status"], item["scores"], item.get("sandbox_problem")) for item in items],
+                         [("graded", {"acc": 1.0}, None), ("graded", {"acc": 0.0}, None), ("ungraded", None, lcb.UNTESTED)])
+        summary = lane.summarize(items, lane.METRICS["live_code_bench"])
+        self.assertEqual((lcb.run_problem(items), summary["scores"]["acc"]["passed"], summary["without_a_grade"]["kinds"]), (None, 1, {lcb.UNTESTED: 1}))
+        for place in (0, 1):
+            untested(place)
+        self.assertEqual(lcb.run_problem(self.items()), "the_grader_could_not_test_a_program")
+
+    def test_a_regrade_says_which_problem_its_sandbox_could_not_grade_this_time(self):
+        self.first_pass()
+        self.keep()
+        self.second_pass()
+        scratch, identity = self.private / "again", {"limits": {"output_tokens_per_item": 10}}
+
+        def second(home, private, panel, label, request, target, watch):
+            shutil.copytree(str(self.private / "harness"), str(target))
+            shutil.rmtree(str(target / "001"))
+            (target / sandbox.PROBLEMS).write_text(json.dumps({"001": "sandbox_folder_over_limit"}))
+        with mock.patch.object(sandbox, "grade", side_effect=second), mock.patch.object(lane, "read_rows", return_value=self.rows), mock.patch.object(lane, "_asked", return_value={}):
+            again = sandbox.regrade(self.private, self.private, scratch, self.panel, "m", identity)
+        self.assertEqual(again, [{"acc": 1.0}, {lane.NOT_REGRADABLE: "sandbox_folder_over_limit"}, {"acc": 0.0}])
+
+    def test_every_reason_that_a_sandbox_can_give_has_words(self):
+        source = Path(sandbox.__file__).read_text(encoding="utf-8")
+        named = set(re.findall(r'return None, "(\w+)"', source)) | set(re.findall(r'full.append\("(\w+)"\)', source)) | set(re.findall(r'return "(grading_left_\w+)"', source))
+        self.assertEqual({*named, lcb.UNTESTED}, set(lcb.NOT_GRADED))
 
 
 class PlaceTests(unittest.TestCase):

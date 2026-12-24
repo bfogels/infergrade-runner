@@ -118,7 +118,7 @@ MOST_WITHOUT_A_GRADE = 0.05
 # Why a run that asked everything has no score. An attempt's outcome carries the name.
 TOO_MANY_WITHOUT_A_GRADE, RECORDED_TWICE = "too_many_items_without_a_grade", "an_item_was_recorded_twice"
 _KINDS = {"no_reply_saved": "without a saved reply", "no_usable_reply": "whose saved reply is no finished reply of the model",
-          "reply_not_graded": "whose reply the harness gave no grade"}
+          "reply_not_graded": "whose reply the harness gave no grade", **lcb.NOT_GRADED}
 # The two kinds of a regrade that did not end with grades. Only the first says that a score is wrong.
 REGRADE_CONTRADICTED, REGRADE_NOT_RUN = "report_contradicts_its_saved_files", "could_not_run"
 REGRADE_FAILED = "rescore-failed.json"  # what `rescore` leaves in a run's folder when it ends with neither
@@ -1312,7 +1312,9 @@ def _kind_without_a_grade(item: Mapping[str, Any]) -> str:
         return "no_reply_saved"
     if item.get("no_outcome"):
         return str(item["no_outcome"])
-    return "reply_not_graded" if item.get("model_reply") else "no_usable_reply"
+    if not item.get("model_reply"):
+        return "no_usable_reply"
+    return str(item.get("sandbox_problem") or "reply_not_graded")  # LiveCodeBench: why the problem's own sandbox gave no grade
 
 
 def _half_interval(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Optional[float]:
@@ -2089,8 +2091,9 @@ def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dic
         # SuperGPQA pins only a dataset here, not a separate scorer.
         has_scorer = "run_eval.py" in spec["scorers"].get(benchmark, {}).get("files", {})
         official = _authors_grades(home, private, scratch, panel, label) if has_scorer else None
-    # Items that the harness could not grade again are left out of the comparison, by name and with the reason.
-    unread = {str(item): grade[NOT_REGRADABLE] for item, grade in zip(panel["item_ids"], again) if NOT_REGRADABLE in grade}
+    # Items that the harness could not grade again are left out of the comparison, by name and with the reason. One that the run
+    # gave no grade either has nothing to compare: a program that leaves a process behind does so each time.
+    unread = {str(item): grade[NOT_REGRADABLE] for item, scores, grade in zip(panel["item_ids"], original, again) if NOT_REGRADABLE in grade and scores is not None}
     comparison = {}
     for metric in metrics:
         first = [(scores or {}).get(metric) for scores in original]  # None: the run gave this item no grade, and counted it as not right
@@ -2112,9 +2115,10 @@ def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dic
               "authors_scorer_identical": not any(v["authors_scorer_mismatches"] for v in comparison.values()) if official else None}
     if unread and result["harness_regrade_identical"]:
         # Not a regrade of the whole run, so no rescore.json says that it matched. The rest is in the note that `rescore` leaves.
+        same = sum(scores is not None for scores in original) - len(unread)
         told = RescoreError("%d of %d items could not be graded again (%s). The other %d got the same grades as in the run" % (
-            len(unread), len(original), "; ".join("%s: %s" % one for one in sorted(unread.items())[:3]), len(original) - len(unread)), REGRADE_NOT_RUN)
-        told.partial = {"items": len(original), "regraded": len(original) - len(unread), NOT_REGRADABLE: unread, "metrics": comparison}
+            len(unread), len(original), "; ".join("%s: %s" % one for one in sorted(unread.items())[:3]), same), REGRADE_NOT_RUN)
+        told.partial = {"items": len(original), "regraded": same, NOT_REGRADABLE: unread, "metrics": comparison}
         raise told
     if unread:
         result[NOT_REGRADABLE] = unread

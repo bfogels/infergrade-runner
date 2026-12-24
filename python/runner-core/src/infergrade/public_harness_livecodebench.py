@@ -25,6 +25,14 @@ PLATFORMS, DIFFICULTIES = ("atcoder", "leetcode"), ("easy", "medium", "hard")
 ENDINGS = {-2: "wrong_answer", -3: "out_of_time", -4: "runtime_error"}
 # A failed program about which the harness noted nothing: its process crashed, was killed, or could not be started.
 NO_RESULT = "no_result"
+# Why a problem has no grade although the model replied, by the name in its `sandbox_problem`, in words that follow a count.
+# The first is the harness's own word for it, which it records as a failed program. The others are public_harness_sandbox.py's.
+UNTESTED = "the_grader_could_not_test_the_program"
+NOT_GRADED = {UNTESTED: "whose program the grader could not test",
+              "program_left_a_process_running": "whose program left a process running, so nothing was read from its sandbox",
+              "sandbox_folder_over_limit": "whose program filled its sandbox's folder",
+              "grading_failed": "whose test ended with an error in its sandbox",
+              "grading_left_no_plain_logs": "whose sandbox left no log that could be taken"}
 # The harness gives each test 6 seconds and a problem 7 seconds for each test before it gives up on all of them.
 SECONDS_PER_TEST = 7
 # Runs in the harness's own environment, which has a Parquet reader. Prints the file's row count and the digest of the
@@ -203,14 +211,26 @@ def notes(score: Mapping[str, Any]) -> Dict[str, Any]:
     return {"code_found": bool(code.strip()) if isinstance(code, str) else None, "program_ended": ending, "grader_failed": failed}
 
 
+def without_the_untested(item: Mapping[str, Any]) -> Dict[str, Any]:
+    """An item that was graded in a sandbox of its own. If the harness says that it could not test the program, the failure it recorded is no grade."""
+    if not item.get("grader_failed"):
+        return dict(item)
+    return {**item, "status": "ungraded", "scores": None, "sandbox_problem": UNTESTED}
+
+
 def run_problem(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """Why a run gets no score although every item has a grade: a failure of the grader is not a wrong answer.
+    """Why a run gets no score whatever the count of grades says: a failure of the grader is not a wrong answer.
+
+    In a sandbox each problem is graded by a start of the harness of its own. So one that the grader could not test has lost
+    its grade already (`without_the_untested`), and the lane's rule for items without a grade decides. On the open machine one start graded
+    them all, and one such failure is this one's.
 
     The harness records a program that it could not start like one that crashed. One such program proves nothing. If
-    no program at all gave a result, the cause is where they ran.
+    none of two or more programs gave a result, the cause is where they ran, in a sandbox as outside one.
     """
-    programs = [item for item in items if item.get("code_found")]
-    if any(item.get("grader_failed") for item in items) or (len(programs) > 1 and all(item.get("program_ended") == NO_RESULT for item in programs)):
+    programs = [item for item in items if item.get("code_found") or item.get("grader_failed")]
+    if any(item.get("grader_failed") and not item.get("sandbox_problem") for item in programs) or (
+            len(programs) > 1 and all(item.get("grader_failed") or item.get("program_ended") == NO_RESULT for item in programs)):
         return "the_grader_could_not_test_a_program"
     return None
 
