@@ -29,6 +29,10 @@ request. `server` also accepts the lane's `attach` form. Runner leaves an attach
 server running and labels the result `community_observation`. A run cannot be resumed.
 On Linux with NVIDIA cards, Runner can also start [vLLM](#vllm).
 
+A run is refused while another model server or benchmark is running on this machine. `--beside-others`
+starts it anyway, for example beside a run on other cards. The report then has `beside_others: true`, and
+its times are no timing evidence. Elevated memory pressure on a Mac still refuses.
+
 A managed llama-server can name its [KV cache types](kv_cache_precision.md) with
 `server.kv_cache`. The load starts only if the server's log confirms them.
 

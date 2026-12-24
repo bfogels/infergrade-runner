@@ -230,6 +230,8 @@ def weak_spots(report: Mapping[str, Any]) -> List[str]:
         found.append("Runner did not start this server, so its model and settings are unproven")
     elif not report["sampler_confirmed_by_server_log"]:
         found.append("the server's log does not confirm the sampler")
+    if report.get("beside_others"):
+        found.append("the run started beside another benchmark or model server, so its times are no timing evidence")
     if context_tokens(report) is None:
         found.append("the context per session is unknown")
     seen = report.get("reported_server") or {}
