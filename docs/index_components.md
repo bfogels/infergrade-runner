@@ -26,7 +26,7 @@ SuperGPQA, is refused unless the rules call it a diagnostic too.
 | SciCode | Coding | Candidate | 65 problems | No |
 | BBEH mini | Reasoning and knowledge | Headline | 460 questions | 46-question screen only |
 | MMLU-Pro | Reasoning and knowledge | Headline | 1,000 questions | Yes |
-| MRCR | Context and instructions | Candidate | Open | 12-question screen only |
+| MRCR | Context and instructions | Candidate | Open | [Every length bin up to 128K](mrcr.md), one at a time. None is chosen |
 | IFBench | Context and instructions | Headline | 300 questions | 30-question screen only |
 | BFCL multi-turn, SuperGPQA, IFStruct | | Diagnostic | | Shown, never counted |
 
@@ -183,8 +183,8 @@ The invented abilities are assumptions, so read the directions and not the decim
 ## Not done
 
 - Agent tasks and SciCode cannot be read yet, so they always report insufficient evidence.
-- The 300-question IFBench, 460-question BBEH mini and MRCR panels are not pinned, and no
-  component has its questions for a second run with more room named.
+- The 300-question IFBench and 460-question BBEH mini panels are not pinned, no MRCR panel is
+  chosen, and no component has its questions for a second run with more room named.
 - A new panel counts as kept back until the rules list it as seen in the pilot.
 
 Intervals are those of [paired difference](paired_difference.md). They cover the choice of
@@ -201,7 +201,7 @@ python3 -m infergrade public-benchmark component
 python3 -m infergrade public-benchmark component --panel ifbench-all-pilot-v1 > plan.json
 ```
 
-The new command has three local panels. It never starts a queue job.
+The new command has three local panels, and the length bins of [MRCR](mrcr.md). It never starts a queue job.
 
 | Panel | Saved result input | Interpretation |
 |---|---|---|
@@ -219,7 +219,7 @@ Use the new Hub component command on the resulting JSON bundle.
 
 The draft still has nine entries and no tool-use component. Terminal-Bench needs
 the task count, panel and run policy. SciCode needs a protocol and test image.
-MRCR needs lengths and needle counts. BFCL multi-turn, SuperGPQA and IFStruct
+MRCR needs a choice of [lengths and needle counts](mrcr.md#open-decisions). BFCL multi-turn, SuperGPQA and IFStruct
 remain diagnostic. The catalog reads the draft each time, including the open
 reply limits, seeds, reruns and statistical decisions. No combined score.
 The Packet A verifier lives in Runner core. The desktop resource map must also include the index draft, Inspect lock and both Inspect panels.

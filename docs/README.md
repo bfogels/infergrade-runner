@@ -45,6 +45,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Server packet A (experimental)](server_packet_a.md)
 - [Server packet B (experimental)](server_packet_b.md)
 - [Capability index components (draft rules, experimental)](index_components.md)
+- [MRCR as a long-context component (experimental)](mrcr.md)
 - [Local Benchmark Methodology](local_benchmark_methodology.md)
 - [Local Capability Score](local_capability_score.md)
 - [Benchmark Legitimacy Program](benchmark_legitimacy_program.md)

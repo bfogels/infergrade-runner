@@ -17,6 +17,7 @@ too small to compare models.
 | `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
 | `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
+| `mrcr-{2,4,8}needle-{8k,16k,32k,64k,128k}-v1`, `mrcr-8needle-32k-24-v1` | OpenAI MRCR | EvalScope 1.16.0 | Every item of one upstream length bin, 94 to 106, or the first 24. See [MRCR](mrcr.md) |
 | `longbench-v2-docs-24-v1`, `-88-v1` | LongBench v2 | EvalScope 1.16.0 | 24 or 88 questions about whole documents, several at once if asked. See [document questions](document_questions.md) |
 | `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
@@ -49,6 +50,8 @@ MRCR needs a 191 MB dataset that is fetched only on request:
 item has 31,162 tokens, counted with another tokenizer than your model's. If a
 conversation does not fit, llama-server refuses it and the run gets no score. **A reply
 that is cut off still earns part of the score,** so check that `hit_token_cap` is 0.
+That is the 12-item panel. The larger ones each fetch one file with `prepare --panel`, and Runner
+refuses a context that is too small for them before it asks anything. See [MRCR](mrcr.md).
 
 ```json
 {
@@ -213,6 +216,7 @@ Continue the run with `--resume`. A run on managed vLLM cannot be resumed and ha
 - **MRCR:** by the harness only. The score is how closely the reply matches the hidden
   passage, from 0 to 1, so the report gives a mean and no pass count. EvalScope ignores
   blank space before the required opening code, which OpenAI's own script does not.
+  `scripts/mrcr_upstream.py regrade` grades a finished run again with OpenAI's function.
 - **Inspect panels:** the whole upstream task runs again against a loopback stub that
   can only repeat saved replies to exactly the same questions. A changed question
   would get no answer, so this also checks the questions. No separate authors' scorer
