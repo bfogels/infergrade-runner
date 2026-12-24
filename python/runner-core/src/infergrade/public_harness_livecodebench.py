@@ -8,6 +8,7 @@ on this machine as the user who started Runner. See docs/livecodebench.md.
 """
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence
@@ -41,6 +42,50 @@ ROWS = (
     "for row in chosen.to_pylist(): digest.update((json.dumps(row,sort_keys=True,ensure_ascii=False,separators=(',',':'))+'\\n').encode())\n"
     "print(table.num_rows,digest.hexdigest())\n"
 )
+
+
+# The same check, and each wanted row written alone to the file named for its place: {"<place>": "<file>"}. A row is read
+# again after it was written and has to be the pinned row.
+PARTS = (
+    "import hashlib,json,sys,pyarrow as pa,pyarrow.parquet as pq\n"
+    "table=pq.read_table(sys.argv[1]); wanted=json.loads(sys.argv[3]); targets=json.loads(sys.argv[4]); place={}\n"
+    "for n,name in enumerate(table[sys.argv[2]].to_pylist()): place.setdefault(name,[]).append(n)\n"
+    "if any(len(place.get(name,()))!=1 for name in wanted): sys.exit('the file does not hold each wanted row once')\n"
+    "chosen=table.take(pa.array([place[name][0] for name in wanted]))\n"
+    "digest=hashlib.sha256()\n"
+    "for n,row in enumerate(chosen.to_pylist()):\n"
+    "    digest.update((json.dumps(row,sort_keys=True,ensure_ascii=False,separators=(',',':'))+'\\n').encode())\n"
+    "    if str(n) in targets:\n"
+    "        pq.write_table(chosen.slice(n,1),targets[str(n)])\n"
+    "        if pq.read_table(targets[str(n)]).to_pylist()!=[row]: sys.exit('a row was not written as it is')\n"
+    "print(table.num_rows,digest.hexdigest())\n"
+)
+
+# What a run's report says about how far its grades can be trusted. The benchmark's test runner executes a program
+# inside the process that holds the expected outputs and decides the result (EvalScope 1.16.0, live_code_bench:
+# testing_util.py compile_code and grade_stdio, evaluate_utils.py _temp_run). No sandbox around it changes that.
+OWN_GRADE = ("A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process "
+             "that holds the expected outputs and records the result.")
+OTHER_GRADES = {
+    IN_A_SANDBOX: "Each problem's program is tested in a sandbox of its own, so it cannot read or change another problem's tests, program or grade.",
+    ON_THIS_MACHINE: "The programs ran on the open machine, where one program can change any other problem's grade, and the machine itself."}
+UNCHECKED = "Nobody independent has checked this arrangement. Do not use these grades as a trusted public score."
+
+
+def integrity(settings: Mapping[str, Any]) -> Dict[str, Any]:
+    """For the report of a LiveCodeBench run: what its grades are protected against, in words and as yes or no. Empty for every other panel."""
+    if settings.get(FIELD) not in WHERE:
+        return {}
+    alone = settings[FIELD] == IN_A_SANDBOX
+    return {"grade_integrity": {"own_grade_protected": False, "other_grades_protected": alone, "one_sandbox_per_problem": alone, "independently_checked": False,
+                                "open_points": [OWN_GRADE, *([] if alone else [OTHER_GRADES[ON_THIS_MACHINE]]), UNCHECKED],
+                                "closed_points": [OTHER_GRADES[IN_A_SANDBOX]] if alone else []}}
+
+
+def part(panel: Mapping[str, Any], place: int) -> Dict[str, Any]:
+    """The panel of one problem: every list that has one entry for each problem keeps the entry of this one."""
+    size = len(panel["item_ids"])
+    return {name: [value[place]] if isinstance(value, list) and len(value) == size else value for name, value in panel.items()}
 
 
 def applies(panel: Mapping[str, Any]) -> bool:
@@ -189,7 +234,10 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             "no_code_found": sum(item.get("code_found") is False for item in graded),
             # Depends on this machine's speed and on what else it was doing.
             "programs_out_of_time": sum(item.get("program_ended") == "out_of_time" for item in graded),
-            "programs_without_result": sum(item.get("program_ended") == NO_RESULT for item in graded)}
+            "programs_without_result": sum(item.get("program_ended") == NO_RESULT for item in graded),
+            # Problems whose own sandbox gave no grade that could be taken, and why. Only there when there are any.
+            **({"not_graded_in_the_sandbox": dict(collections.Counter(item["sandbox_problem"] for item in items if item.get("sandbox_problem")))}
+               if any(item.get("sandbox_problem") for item in items) else {})}
 
 
 def labels(panel: Mapping[str, Any], index: int) -> Dict[str, str]:

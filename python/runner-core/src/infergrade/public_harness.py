@@ -1690,7 +1690,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 def watch(grading: Any) -> Optional[str]:
                     """Wait for the grading pass under the same limits as the questions. The total of output tokens no longer grows."""
                     while grading.poll() is None:
-                        time.sleep(poll_seconds)
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            grading.wait(poll_seconds)  # no longer than it runs: the pass starts one process for each problem
                         tick()
                         if stop.reason:
                             return stop.reason
@@ -1773,7 +1774,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in [*native_logs(work, label, panel), *(sandbox.kept_logs(private, label, panel) if confined else [])]}}
-    report.update({**diagnostic_mark(panel["benchmark"]), **lcb.where(identity)})  # adds nothing to other panels, whose reports keep their exact fields
+    report.update({**diagnostic_mark(panel["benchmark"]), **lcb.where(identity), **lcb.integrity(identity)})  # adds nothing to other panels, whose reports keep their exact fields
     if panel["benchmark"] in tau2.BENCHMARKS:  # the floor under a tau2 score, beside it
         report.update(tau2.report_fields(panel))
     if panel["benchmark"] == automation.BENCHMARK:  # what its tasks score when nothing is done
@@ -1918,7 +1919,7 @@ def rescore(output: Path, cache: Path, *, model_code_on_this_machine: bool = Fal
             comparison[metric].update(authors_scorer=int(sum(official[metric])),
                                       authors_scorer_mismatches=_differences(panel, first, official[metric]))
     result = {"rescore_version": RESCORE_VERSION, **diagnostic_mark(benchmark), "identity_sha256": report["identity_sha256"], "report_sha256": _digest(report), "items": len(original),
-              "model_server_used": False, **({"test_container_used": True} if panel["benchmark"] == "scicode" else {}), **lcb.where(identity), "metrics": comparison,
+              "model_server_used": False, **({"test_container_used": True} if panel["benchmark"] == "scicode" else {}), **lcb.where(identity), **lcb.integrity(identity), "metrics": comparison,
               "authors_scorer_commit": spec["scorers"][benchmark]["commit"] if official else None,
               "harness_regrade_identical": not any(v["harness_regrade_mismatches"] for v in comparison.values()),
               # None: no separate scorer is pinned for this benchmark, so nothing independent was checked.
@@ -2236,5 +2237,5 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a saved or harness file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
-    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", lcb.FIELD, "thinking", kv_cache.FIELD, "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
+    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", lcb.FIELD, "grade_integrity", "thinking", kv_cache.FIELD, "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
     return EXIT_CODES[report["state"]]
