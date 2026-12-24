@@ -45,6 +45,8 @@ import server_packet_a as packet  # noqa: E402 - the helpers that already ran on
 from infergrade import agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
+from infergrade import public_harness_livecodebench as lcb  # noqa: E402
+from infergrade import public_harness_sandbox as sandbox  # noqa: E402
 from infergrade import public_harness_scicode as scicode  # noqa: E402
 from infergrade import public_harness_tau2 as tau2  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
@@ -55,14 +57,18 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # index definition alone does not: a report names its definition and that file's sha256. candidate_2: the index's interval is
 # put together from the rows' intervals, MRCR and SciCode carry Student's t, a pair's difference has `interval_from`, `level`
 # and `questions` in place of `error`, the setup can name a customer, and a row of conversations carries what the lane saw of them.
-VERSION = "infergrade.capability_index_run.candidate_2"
+# candidate_3: an index is also an estimate when its tier does not ask a counted component (`estimated`, `not_measured` and the new
+# `tier_leaves_out`), where until then only the tier's own components were looked for. A row says what scores its floor
+# (`floor_is`), a row of programs carries where they were tested and how they ended, and the projected hours name what they lack.
+VERSION = "infergrade.capability_index_run.candidate_3"
 HF = "https://huggingface.co/"
 
 # What is asked ---------------------------------------------------------------------------------------
 # The index is data: runtime/capability_index/<index>.json names its categories, the benchmarks in each, whether each is
 # counted or only shown, its limits and floor, and the panel each tier asks (scripts/capability_index_definition.py).
 # A change to any of it is a new file and a new index name. `floor` is what a model scores without the skill, and
-# `tokens_guess` what a small model wrote for one question when measured.
+# `tokens_guess` what a small model wrote for one question when measured, or a guess where the definition says so.
+# Everything below that names a benchmark reads it from here; `use` puts another definition in the place of all of it.
 DEFINITION = definition.load()
 INDEX = DEFINITION["index"]
 COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(DEFINITION)
@@ -83,6 +89,30 @@ STAYS_HERE = ("This report is experimental. The run uploads nothing: only a work
 NO_SHARED = "These runs share no counted component, so their indexes cannot be set side by side. No index is shown for any of them, and there is nothing to compare by question."
 FEW_SHARED = 100  # below this many shared questions a pair's verdict rests on a handful of answers, and the comparison says so
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look
+SANDBOXES = {sandbox.MACOS: "macOS's own sandbox", sandbox.LINUX: "Linux's own sandbox", sandbox.DOCKER: "a container without network"}
+
+
+def use(found: Mapping[str, Any]) -> None:
+    """Work with this definition of the index in place of the current one.
+
+    The command itself never calls this: it runs, reports and compares by the current definition. It is here so that one
+    definition is one argument: the tests of the adding up keep to an older file, which is never edited, and so do not
+    change when a benchmark is replaced.
+    """
+    global DEFINITION, INDEX, COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN, CUSTOMER, PROTOCOL
+    DEFINITION, INDEX, CUSTOMER, PROTOCOL = found, found["index"], found.get("customer") or {}, found["protocol"]
+    COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(found)
+    capability_index_html.CATEGORIES, capability_index_html.NO_COUNTED = CATEGORIES, NOT_IN_THIS_RUN  # the page's names are the report's
+
+
+def expected() -> List[str]:
+    """The counted components that the index is meant to hold: every one that some tier asks. One that runs only on request is not."""
+    return [name for name, spec in COMPONENTS.items() if not spec.get("diagnostic") and any(name in panels for panels in TIERS.values())]
+
+
+def flag_of(name: str) -> str:
+    """How the command line's parser names the option that brings a component on request: --tool-use-diagnostic is tool_use_diagnostic."""
+    return DEFINITION["on_request"][name]["flag"].split()[0].lstrip("-").replace("-", "_")
 
 # Models with a pinned file and the sampler their card names. Any other model comes as a JSON file, see the guide.
 MODELS: Dict[str, Dict[str, Any]] = {
@@ -328,6 +358,8 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
     if COMPONENTS[component].get("needs_customer"):  # the second model of a conversation, on the processor
         request["customer"] = {"label": found["customer_label"], "path": found["customer"], "sha256": found["customer_sha256"],
                                "context_tokens": CUSTOMER["context_tokens"], "threads": CUSTOMER["threads"]}
+    if COMPONENTS[component].get("model_code"):  # graded by running programs that the model wrote: the index only ever asks for a sandbox
+        request[lcb.FIELD] = lcb.IN_A_SANDBOX
     return request
 
 
@@ -356,6 +388,52 @@ def customer_problem(kind: str, model: Mapping[str, Any], shared: bool = False) 
     return None
 
 
+def left_out_words(gone: Sequence[str], kept: Iterable[str]) -> str:
+    """What it means for the index that these components are left out of a run that still asks `kept`, in one sentence."""
+    listed = ", ".join(COMPONENTS[name]["name"] for name in gone)
+    counted = [name for name in gone if not COMPONENTS[name].get("diagnostic")]
+    if not counted:
+        return "%s is left out. It is only shown beside the index, which does not need it" % listed
+    still = {COMPONENTS[name]["category"] for name in kept if name not in gone and not COMPONENTS[name].get("diagnostic")}
+    lost = [label.lower() for category, label in CATEGORIES.items() if category not in still and any(COMPONENTS[name]["category"] == category for name in counted)]
+    return "%s is left out and %s" % (listed, "%s is not measured" % " and ".join(lost) if lost else "the index is an estimate without it")
+
+
+def sandbox_problem(cache: Path) -> Optional[str]:
+    """Why this machine has no sandbox that the lane accepts for programs a model wrote, in the lane's own words, or None.
+
+    macOS has its own, and Linux has its own where the kernel allows it. Any other machine needs a container. With
+    Docker running there is nothing to say: the run's preparation builds the container if it is not there.
+    """
+    container = False
+    try:
+        container = sandbox.kind() == sandbox.DOCKER
+        if container and docker_ready():
+            return None
+        sandbox.verified(cache, cache)
+    except lane.HarnessError as error:
+        return "%s%s" % (error, ". With Docker running, this command builds that container itself" if container else "")
+    return None
+
+
+def with_a_sandbox(panels: Mapping[str, str], cache: Path, named: bool, say: Callable[[str], None], left: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The panels this machine can ask: all of them, or all but those graded by running the model's programs where there is no sandbox for them.
+
+    The index never has such programs run on the open machine. As with Docker and the customer: a component that was named
+    with --components is refused in a sentence, and one that only the tier brings is left out with a line and the reason.
+    """
+    needs = [name for name in panels if COMPONENTS[name].get("model_code")]
+    none = sandbox_problem(cache) if needs else None
+    if not none:
+        return dict(panels)
+    if named:
+        raise IndexError_("%s is graded by running programs that the model wrote, and this machine has no sandbox for them: %s" % (COMPONENTS[needs[0]]["name"], none))
+    say("%s: no sandbox for the programs that the model writes. %s" % (left_out_words(needs, panels), none))
+    if left is not None:
+        left.update({name: "no sandbox for the model's programs: %s" % none for name in needs})
+    return {name: panel for name, panel in panels.items() if name not in needs}
+
+
 def with_room_for_the_customer(panels: Mapping[str, str], kind: str, model: Mapping[str, Any], named: bool, say: Callable[[str], None],
                                left: Optional[Dict[str, str]] = None, shared: bool = False) -> Dict[str, str]:
     """The panels this machine can ask: all of them, or all but those that need a customer model where memory is too little for one.
@@ -371,7 +449,7 @@ def with_room_for_the_customer(panels: Mapping[str, str], kind: str, model: Mapp
         return dict(panels)
     if named:
         raise IndexError_("%s needs a second model as the customer, and %s" % (COMPONENTS[needs[0]]["name"], no_room))
-    say("%s is left out and tool use is not measured: %s" % (", ".join(COMPONENTS[name]["name"] for name in needs), no_room))
+    say("%s: %s" % (left_out_words(needs, panels), no_room))
     if left is not None:
         left.update({name: "no room for the customer model: %s" % no_room for name in needs})
     return {name: panel for name, panel in panels.items() if name not in needs}
@@ -489,7 +567,8 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
     note["outcome"] = report["attempts"][-1]["outcome"]
     if report["state"] == "complete":
         try:
-            regrade = regraded_before(folder, report) or lane.rescore(folder, cache)
+            # A regrade runs saved programs again where a benchmark has any. Never outside a sandbox: the index asked for none to run there.
+            regrade = regraded_before(folder, report) or lane.rescore(folder, cache, model_code_on_this_machine=False)
             note["regrade"] = "matches" if regrade["harness_regrade_identical"] and regrade.get("authors_scorer_identical") is not False else "differs"
         except lane.HarnessError as error:
             note["regrade"] = "failed: %s" % error
@@ -640,6 +719,8 @@ def floor_of(component: str, panel: str) -> float:
     if spec.get("floor_from_panel"):  # tau2: the tasks that pass when the agent does nothing, counted when the panel was drawn
         pinned = lane.load_panel(panel)
         return pinned[spec["floor_from_panel"]] / scheduled(pinned)
+    if spec.get("floor_share_from_panel"):  # GPQA Diamond: the panel file says what guessing scores on it
+        return float(lane.load_panel(panel)[spec["floor_share_from_panel"]])
     if "floor_strata" not in spec:
         # Panels of one benchmark can have other floors: MMLU-Pro's questions have 3 to 10 choices, and each panel its own mix.
         return (spec.get("floor_by_panel") or {}).get(panel, spec["floor"])
@@ -687,6 +768,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic, whatever the definition says.
     held = None if spec.get("agent") else lane.DIAGNOSTIC.get(lane.load_panel(panel)["benchmark"])
     result: Dict[str, Any] = {"component": component, "name": spec["name"], "panel": panel, "category": spec["category"], "floor": floor_of(component, panel),
+                              "floor_is": spec.get("without_the_skill", definition.GUESSING),  # what scores the floor, in words
                               "questions": size_of(component, panel), "state": "not_run", "score": None, "counted": False,
                               "diagnostic": bool(spec.get("diagnostic")) or held is not None, "remarks": [], **note}
     if result["diagnostic"]:
@@ -707,6 +789,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     counted_floor = report.get(spec.get("floor_from_panel") or "")
     if counted_floor is not None and counted_floor != lane.load_panel(panel)[spec["floor_from_panel"]]:
         result["problem"] = "its saved run says that %s of its tasks pass when nothing is done, and the panel says %s" % (counted_floor, lane.load_panel(panel)[spec["floor_from_panel"]])
+        return result
+    # Programs that the model wrote count only if they ran in a sandbox. The index asks for nothing else, and a folder from elsewhere does not change that.
+    if spec.get("model_code") and identity.get(lcb.FIELD) != lcb.IN_A_SANDBOX:
+        result["problem"] = "its saved run did not test the model's programs in a sandbox, and the index counts no other"
         return result
     regraded = folder / "rescore.json"
     if regraded.is_file() and not str(result.get("regrade") or "").startswith("failed"):  # what the lane left in the folder decides
@@ -746,7 +832,13 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             "replies_the_server_could_not_read", "replies_cut_by_the_context", "without_an_outcome", "rounds", "replies", "tool_calls")}
         # How near the conversations came to the context: after the longest request, would a reply of full length still have fitted?
         longest = [item.get("largest_request_tokens") for item in report["items"] if type(item.get("largest_request_tokens")) is int]
-        result["conversations"]["longest_request_tokens"], result["context_tokens"] = max(longest) if longest else None, spec.get("context")
+        # The context is the one this run had, which an older definition may have named smaller than today's.
+        result["conversations"]["longest_request_tokens"] = max(longest) if longest else None
+        result["context_tokens"] = (identity.get("server") or {}).get("context_tokens") or spec.get("context")
+    if spec.get("model_code"):  # programs that the model wrote: which sandbox tested them, and what the harness noted of them
+        result["model_code"] = identity[lcb.FIELD]
+        result["sandbox"] = ((identity.get("harness") or {}).get("sandbox") or {}).get("kind")
+        result["programs"] = {key: summary.get(key) for key in ("no_code_found", "programs_out_of_time", "programs_without_result")}
     scores = summary.get("scores")
     if report["state"] == "complete" and scores:
         score, groups = scores[spec["metric"]], {}
@@ -839,8 +931,18 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     elif one.get("failed_attempts"):
         said.append("%d requests failed at the server and were asked again, most often after a tool call that it could not read. "
                     "A reply graded here can be a later try" % one["failed_attempts"])
+    if one.get("model_code"):
+        programs = one.get("programs") or {}
+        said.append("the model's programs were tested in %s. Compare this score only with runs whose programs were tested in the same kind of sandbox" % (
+            SANDBOXES.get(one.get("sandbox"), "a sandbox that the report does not name")))
+        if programs.get("no_code_found"):
+            said.append("the harness found no program in %d replies, which fail" % programs["no_code_found"])
+        if programs.get("programs_out_of_time"):
+            said.append("%d programs were stopped by the time limit of their tests, which depends on this machine's speed and on what else it was doing" % programs["programs_out_of_time"])
+        if programs.get("programs_without_result"):
+            said.append("%d failed programs left no result: the process crashed, was killed or could not be started" % programs["programs_without_result"])
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
-        said.append("not clearly above %s, which scores %.1f%%" % ({"mrcr": "repeating any one of the eight answers", "bfcl_single": "never calling a tool", "tau2_retail": "doing nothing at all"}.get(one["component"], "guessing"), 100 * one["floor"]))
+        said.append("not clearly above %s, which scores %.1f%%" % (one.get("floor_is") or definition.GUESSING, 100 * one["floor"]))
     unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))
     if unread:
         said.append("the harness could not read an answer in %d replies and counts them as wrong" % unread)
@@ -943,22 +1045,35 @@ def not_measured(index: Mapping[str, Any], results: List[Mapping[str, Any]], set
     """What the index is meant to hold and this run lacks, each with its reason. With any of it, the number is an estimate:
     the mean of the categories that were measured stands in for the whole."""
     left, lacking, why = setup.get("left_out") or {}, [], why_not_counted
+    tier, meant = TIERS.get(setup["tier"], {}), expected()
+    not_asked = "not part of the %s tier" % setup["tier"]  # a tier may leave a counted component out. The index lacks it all the same
 
     for name, label in CATEGORIES.items():
         mine = [part for part in COMPONENTS if COMPONENTS[part]["category"] == name and not COMPONENTS[part].get("diagnostic")]
         ran = [one for one in results if one["component"] in mine and not one["counted"]]
+        outside = [part for part in mine if part in meant and part not in tier and part not in setup["panels"]]
         if name not in index["categories"]:
             reasons = [left[part] for part in mine if part in left] + ["%s, %s" % (one["name"], why(one)) for one in ran] + NOT_IN_THIS_RUN.get(name, [])
+            reasons += [not_asked] if outside and not any(part in tier for part in mine) else []
             lacking.append("%s (%s)" % (label, reasons[0] if reasons else "not in this run"))
         else:
             lacking += ["%s (%s)" % (one["name"], why(one)) for one in ran]
-            lacking += ["%s (%s)" % (COMPONENTS[part]["name"], left.get(part, "not in this run"))
-                        for part in TIERS.get(setup["tier"], {}) if part in mine and part not in setup["panels"]]
+            lacking += ["%s (%s)" % (COMPONENTS[part]["name"], left.get(part, "not in this run")) for part in tier if part in mine and part not in setup["panels"]]
+            lacking += ["%s (%s)" % (COMPONENTS[part]["name"], not_asked) for part in outside]
     return lacking
 
 
+def projection_lacks(results: List[Mapping[str, Any]]) -> Dict[str, List[str]]:
+    """For each tier, the components it asks that this run did not, so that no projected figure is taken for the whole tier's time."""
+    here = {one["component"] for one in results}
+    return {other: [COMPONENTS[name]["name"] for name in panels if name not in here] for other, panels in TIERS.items() if any(name not in here for name in panels)}
+
+
 def projections(results: List[Mapping[str, Any]], tier: str) -> Dict[str, Any]:
-    """Hours the other tiers would take for this model on this machine, at the tokens per question and the speed seen here."""
+    """Hours the other tiers would take for this model on this machine, at the tokens per question and the speed seen here.
+
+    Only for the components that this run asked: one that another tier adds is in no figure, and `projection_lacks` names it.
+    """
     hours: Dict[str, Any] = {}
     for other, panels in TIERS.items():
         total = 0.0
@@ -1012,7 +1127,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         if index.get("estimated"):
             lines.append("          * Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
         lines += ["          " + line for line in index["beside"]]
-        lines.append("          Mean of %d of the draft index's 4 categories, each the mean of its components:" % index["categories_measured"])
+        lines.append("          Mean of %d of the draft index's %d categories, each the mean of its components:" % (index["categories_measured"], len(CATEGORIES)))
         for name, label in CATEGORIES.items():
             if name in index["categories"]:
                 one = index["categories"][name]
@@ -1051,8 +1166,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if noted:
         lines += ["", "Read before using a score:"] + ["  %-16s %s" % pair for pair in noted]
     if any(one.get("passed_within") and one["score"] is not None for one in summary["components"]):
+        scored = [one["name"] for one in summary["components"] if one.get("passed_within") and one["score"] is not None and COMPONENTS[one["component"]].get("continuous")]
         lines += ["", "Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens",
-                  "(right answers, or for MRCR the sum of its scores):"]
+                  "(right answers%s):" % (", or for %s the sum of its scores" % ", ".join(scored) if scored else "")]
     for one in summary["components"]:
         if one.get("passed_within") and one["score"] is not None:  # of a run that broke off, such figures would be of a part
             lines.append("  %-16s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
@@ -1061,6 +1177,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if summary.get("projected_hours"):
         lines += ["", "At the speed and reply lengths seen here, the components of this run would need about: " +
                   ", ".join("%s %.1f h" % (name, hours) for name, hours in summary["projected_hours"].items())]
+        lacks = {name: names for name, names in (summary.get("projection_lacks") or {}).items() if name in summary["projected_hours"]}
+        if lacks:
+            lines.append("Not in those figures, because this run did not ask them: " + "; ".join("%s %s" % (name, ", ".join(names)) for name, names in lacks.items()))
     fewer = [one for one in summary["components"] if not COMPONENTS[one["component"]].get("one_at_a_time") and not COMPONENTS[one["component"]].get("agent")
              and one.get("slots") and one["slots"] < (setup.get("slots") or 1)]
     if fewer:
@@ -1071,9 +1190,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
     lines += ["", "Read this as a candidate. An interval treats each question as one draw, so it covers the choice of questions and the",
               "luck of this one run together. More seeds would narrow it. The index's interval is put together from the intervals",
               "of the rows above and from nothing else.",
-              "Scores belong to this model file, this sampler and this reply limit. A cut-off reply counts as the harness graded it.",
-              "They are not comparable with published numbers: IFBench's authors run at temperature 0, and Inspect's MMLU-Pro uses",
-              "no worked examples and another answer reader than the benchmark's authors.", "", STAYS_HERE, ""]
+              "Scores belong to this model file, this sampler and this reply limit. A cut-off reply counts as the harness graded it."]
+    differs = [COMPONENTS[one["component"]]["published_differs"] for one in summary["components"] if COMPONENTS[one["component"]].get("published_differs")]
+    lines += ["They are not comparable with published numbers%s" % (":" if differs else ".")] + ["  %s%s" % (words, ";" if number < len(differs) - 1 else ".") for number, words in enumerate(differs)]
+    lines += ["", STAYS_HERE, ""]
     return "\n".join(lines)
 
 
@@ -1083,18 +1203,22 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
                for component in COMPONENTS if component in setup["panels"]]
     # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
     summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
-               "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"])}
+               "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"]), "projection_lacks": projection_lacks(results)}
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
     # Only counted components are parts of the index. Diagnostics are named apart, so that no count of the index holds one.
     tier = TIERS.get(setup["tier"], {})
     counted_in_tier = [name for name in tier if not COMPONENTS[name].get("diagnostic")]
     summary["index"]["tier_also_has"] = [COMPONENTS[name]["name"] for name in counted_in_tier if name not in setup["panels"]]
+    # What the index counts and this tier does not ask, by design. A folder from an older definition may hold such a component all the same.
+    summary["index"]["tier_leaves_out"] = [COMPONENTS[name]["name"] for name in expected() if name not in tier and name not in setup["panels"]]
     here = [name for name in summary["index"]["components_counted"] if name in counted_in_tier]
-    beyond = [COMPONENTS[name]["name"] for name in summary["index"]["components_counted"] if name not in counted_in_tier]
+    asked_for = [COMPONENTS[name]["name"] for name in summary["index"]["components_counted"] if name not in counted_in_tier and name in DEFINITION["on_request"]]
+    older = [COMPONENTS[name]["name"] for name in summary["index"]["components_counted"] if name not in counted_in_tier and name not in DEFINITION["on_request"]]
     summary["index"]["holds"] = "PARTIAL: missing " + ", ".join(summary["index"]["components_missing"]) if not summary["index"].get("complete") else (
         ("all counted components of this tier" if len(here) == len(counted_in_tier) else "%d of the tier's %d counted components. Not in this run: %s" % (
             len(here), len(counted_in_tier), ", ".join(summary["index"]["tier_also_has"])))
-        + (". Also counted, on request: %s" % ", ".join(beyond) if beyond else ""))
+        + (". Also counted, on request: %s" % ", ".join(asked_for) if asked_for else "")
+        + (". Also counted, though this tier no longer asks it: %s" % ", ".join(older) if older else ""))
     summary["index"]["diagnostics_unfinished"] = ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one.get("outcome"))))
                                                   for one in results if one["diagnostic"] and (one["state"] != "complete" or one["score"] is None)]
     shown = ["%s %s" % (one["name"], percent(one["score"]).strip()) for one in results if one["diagnostic"] and one["score"] is not None]
@@ -1136,8 +1260,9 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
         if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
             raise IndexError_("Terminal-Bench needs Linux on x86_64: its task containers are built for it")
         panels["terminal_bench"] = TERMINAL_BENCH + asked_for_agent
-    if getattr(args, "tool_use_diagnostic", False):
-        panels["bfcl"] = ON_REQUEST["bfcl"]
+    for name, panel in ON_REQUEST.items():  # what has one fixed panel and runs only with its own option
+        if getattr(args, flag_of(name), False):
+            panels[name] = panel
     names = [name.strip() for name in args.components.split(",")] if args.components else sorted(panels, key=RUN_ORDER.index)
     flags = {name: one["flag"] for name, one in DEFINITION["on_request"].items()}
     for name, flag in flags.items():
@@ -1152,7 +1277,7 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
     if needy and not docker_ready():
         if args.components or asked_for_agent:
             raise IndexError_("%s need%s Docker, which is not running here" % (" and ".join(COMPONENTS[name]["name"] for name in needy), "s" if len(needy) == 1 else ""))
-        say("Docker is not running here, so %s is left out and coding is not measured" % ", ".join(COMPONENTS[name]["name"] for name in needy))
+        say("Docker is not running here, so %s" % left_out_words(needy, names))
         names = [name for name in names if name not in needy]
         if left is not None:  # the report says why its index is an estimate
             left.update({name: "Docker is not running here" for name in needy})
@@ -1182,22 +1307,40 @@ def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
     slots = args.slots or default_slots(kind, model)
     print("%s, tier %s, on %s, %d question%s at once" % (model["label"], args.tier, kind, slots, "" if slots == 1 else "s"))
-    panels = with_room_for_the_customer(chosen(args, print), kind, model, bool(args.components), print)  # what `run` would ask on this machine
+    # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
+    panels = with_a_sandbox(chosen(args, print), lane.default_cache(), bool(args.components), print)
+    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), print)
     print("%-16s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
-    total = 0
+    total, unmeasured = 0, []
     for component, panel in panels.items():
         spec, count = COMPONENTS[component], size_of(component, panel)
         # A conversation and an agent's task are many replies: the guess is for the whole of one, and no single reply's limit bounds it.
         whole = spec.get("agent") or spec.get("conversations")
         guess = count * (spec["tokens_guess"] if whole else min(spec["tokens_guess"], limits[component]))
         total += guess
-        print("%-16s %-26s %9d %11s %s" % (spec["name"], panel, count, format(limits[component], ","), format(guess, ",")))
+        if spec.get("tokens_guess_is_measured") is False:  # the definition says where a figure rests on no run at all
+            unmeasured.append(spec["name"])
+        print("%-16s %-26s %9d %11s %s%s" % (spec["name"], panel, count, format(limits[component], ","), format(guess, ","), "  (no model measured yet)" if spec["name"] in unmeasured else ""))
     print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
-    print("that is %.1f hours. The quick tier measures the real figure and its report projects the other tiers." % (total / 500 / 3600))
+    print("that is %.1f hours. A run measures the real figure, and its report projects the other tiers for the components it asked." % (total / 500 / 3600))
+    if unmeasured:
+        print("No model has been measured on %s through this command: %s." % (" or ".join(unmeasured), "its figure is a guess" if len(unmeasured) == 1 else "their figures are guesses"))
     for component in panels:
         if COMPONENTS[component].get("diagnostic"):
             print("%s is a diagnostic: shown beside the index, never counted.%s" % (
                 COMPONENTS[component]["name"], " Each of its replies reads the whole conversation again." if COMPONENTS[component].get("conversations") else ""))
+    left = [COMPONENTS[name]["name"] for name in definition.left_out_by(DEFINITION, args.tier)]
+    if left and not args.components:
+        print("The %s tier does not ask %s, which the index counts: its index is an estimate and says so." % (args.tier, ", ".join(left)))
+    for component, panel in panels.items():
+        spec = COMPONENTS[component]
+        if spec.get("model_code"):
+            where = sandbox.kind()
+            print("%s is graded by running the programs that the model writes, one problem at a time, in a sandbox and nowhere else: here %s%s." % (
+                spec["name"], SANDBOXES[where], ", which `run` builds first if it is not there (about 1.5 GB)" if where == sandbox.DOCKER else ""))
+            if spec.get("test_seconds_guess"):
+                print("Testing them is in no figure above: about %d minutes more, by a guess from stand-in answers on another machine." % round(
+                    spec["test_seconds_guess"] * size_of(component, panel) / 60))
     customer = MODELS.get(CUSTOMER.get("model", ""))
     for component in panels:
         if COMPONENTS[component].get("needs_customer") and customer:
@@ -1210,6 +1353,11 @@ def plan(args: argparse.Namespace) -> int:
     if not model.get("path") or fetched_too:
         files = (["the model (%.1f GB)" % (model["bytes"] / 1e9)] if not model.get("path") else []) + (["the customer model (%.1f GB)" % (customer["bytes"] / 1e9)] if fetched_too else [])
         print("Downloads: %s, the pinned llama-server, and about 1.2 GB of benchmark tools on first use." % ", ".join(files))
+    data = ["%s (%s)" % (COMPONENTS[component]["name"], "%d MB" % round(size / 1e6) if size < 1e9 else "%.1f GB" % (size / 1e9)) for component, size in (
+        (component, lane.load_panel(panel).get("dataset", {}).get("size_bytes") if "sha256" in lane.load_panel(panel).get("dataset", {}) else None)
+        for component, panel in panels.items() if not COMPONENTS[component].get("agent")) if size]
+    if data:
+        print("Benchmark data that is fetched once, on first use: %s." % ", ".join(data))
     return 0
 
 
@@ -1278,6 +1426,12 @@ def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Option
             if not COMPONENTS[name].get("agent") and "sha256" in lane.load_panel(panel).get("dataset", {}):  # a panel that pins its own data file: MRCR's is about 200 MB
                 say("preparing the data of %s" % panel)
                 lane.prepare(cache, python, name=COMPONENTS[name]["harness"], panels=(panel,))
+            if COMPONENTS[name].get("model_code") and sandbox.kind() == sandbox.DOCKER and docker_ready():
+                try:  # the container is built once: only where Docker is running and the machine's own sandbox is not to be had
+                    sandbox.verified(cache, homes[COMPONENTS[name]["harness"]])
+                except lane.HarnessError:
+                    say("building the container that %s's programs are tested in, because this machine has no sandbox of its own that can be used: about 1.5 GB, nothing is uploaded" % COMPONENTS[name]["name"])
+                    sandbox.prepare(cache, homes[COMPONENTS[name]["harness"]])
             if name == "scicode":
                 say("preparing SciCode: 1 GB of test data and its test container")
                 scicode.prepare(cache, homes["inspect"])
@@ -1300,7 +1454,6 @@ def run(args: argparse.Namespace) -> int:
     model, limits, kind, panels = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator(), chosen(args, say, left)
     lane._check_sampler(model["sampler"])  # before anything is fetched
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine))
-    with_customer = [name for name in panels if COMPONENTS[name].get("needs_customer")]
     slots = args.slots or default_slots(kind, model)
     cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
     output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
@@ -1309,6 +1462,8 @@ def run(args: argparse.Namespace) -> int:
     if shared and kind != "cuda":
         raise IndexError_("--share-machine is for a machine with several NVIDIA cards, one run on each")
     cache = cache_for(cards, shared)
+    panels = with_a_sandbox(panels, cache, bool(args.components), say, left)
+    with_customer = [name for name in panels if COMPONENTS[name].get("needs_customer")]
     # Before a folder is made or anything is fetched: can the benchmark tools be installed here at all?
     no_python = harness_python_problem({COMPONENTS[name]["harness"] for name in panels}, args.python, cache)
     if no_python:
@@ -1492,6 +1647,17 @@ def difference(first: Path, second: Path, components: List[str], alpha: float = 
                            for name, part in parts.items()}}
 
 
+def tiers_apart(one: str, other: str) -> str:
+    """What two tiers of the index ask differently, as a sentence for a comparison that is refused, or nothing."""
+    first, second = TIERS.get(one, {}), TIERS.get(other, {})
+    said = ["other panels of %s" % ", ".join(COMPONENTS[name]["name"] for name in first if name in second and first[name] != second[name])] \
+        if any(name in second and first[name] != second[name] for name in first) else []
+    for tier, here, there in ((one, first, second), (other, second, first)):
+        only = [COMPONENTS[name]["name"] for name in here if name not in there]
+        said += ["%s only in the %s tier" % (", ".join(only), tier)] if only else []
+    return " The two tiers ask %s. Paired differences need the same questions: run both in the same tier." % "; ".join(said) if said else ""
+
+
 def read_run(folder: Path) -> Dict[str, Any]:
     """A run folder's report, built again from its saved runs as `report` would build it now. Nothing is written.
 
@@ -1521,12 +1687,14 @@ def compare(args: argparse.Namespace) -> int:
     summaries = [read_run(folder) for folder in folders]
     first = summaries[0]["setup"]
     # Every run against every other, so that the order in which they are named decides nothing.
-    for (here, one), (there, other) in itertools.combinations([(folder, summary["setup"]) for folder, summary in zip(folders, summaries)], 2):
-        both, differ = (one["model"]["label"], other["model"]["label"]), None
+    for (here, one, mine), (there, other, theirs) in itertools.combinations([(folder, summary["setup"], summary["components"]) for folder, summary in zip(folders, summaries)], 2):
+        both, differ, apart = (one["model"]["label"], other["model"]["label"]), None, ""
         if both[0] == both[1]:  # two runs of one model: their folders tell them apart
             both = (here.name, there.name)
-        if one.get("protocol") != other.get("protocol") or one.get("tier") != other.get("tier"):
-            differ = "tier or mode"
+        if one.get("protocol") != other.get("protocol"):
+            differ = "mode (%s and %s)" % (one.get("protocol"), other.get("protocol"))
+        elif one.get("tier") != other.get("tier"):
+            differ, apart = "tier (%s and %s)" % (one.get("tier"), other.get("tier")), tiers_apart(str(one.get("tier")), str(other.get("tier")))
         # A component that both runs have must be the same measurement. One that a run lacks is shown as missing and not compared.
         for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not differ]:
             for key, words in (("panels", "panels"), ("reply_limits", "reply limits")):
@@ -1536,8 +1704,11 @@ def compare(args: argparse.Namespace) -> int:
                 differ = differ or "most turns for %s" % COMPONENTS[name]["name"]
             if COMPONENTS[name].get("needs_customer") and one.get("customer") != other.get("customer"):  # another customer is another benchmark
                 differ = differ or "customer model for %s" % COMPONENTS[name]["name"]
+            kinds = [next((row.get("sandbox") for row in rows if row["component"] == name), None) for rows in (mine, theirs)]
+            if COMPONENTS[name].get("model_code") and None not in kinds and kinds[0] != kinds[1]:  # another sandbox is another Python and another clock
+                differ = differ or "sandbox for the programs of %s (%s and %s)" % (COMPONENTS[name]["name"], SANDBOXES.get(kinds[0], kinds[0]), SANDBOXES.get(kinds[1], kinds[1]))
         if differ:
-            raise IndexError_("%s and %s differ in their %s, so their scores cannot be set side by side" % (*both, differ))
+            raise IndexError_("%s and %s differ in their %s, so their scores cannot be set side by side.%s" % (*both, differ, apart))
     components = [name for name in COMPONENTS if any(name in summary["setup"]["panels"] for summary in summaries)]
 
     def part(summary: Mapping[str, Any], name: str) -> Dict[str, Any]:
@@ -1560,9 +1731,10 @@ def compare(args: argparse.Namespace) -> int:
     if not usable:  # indexes over sets that share nothing are different quantities: none is shown, so none can be ranked
         for summary in summaries:
             summary["index"] = {**summary["index"], "value": None, "interval": None}
-    for summary in summaries:  # an index that lacks a category is an estimate, whichever way it was formed
-        summary["index"]["estimated"] = summary["index"]["value"] is not None and (
-            summary["index"].get("estimated") or summary["index"]["categories_measured"] < len(CATEGORIES))
+    for summary in summaries:  # an index that lacks a category or a counted component is an estimate, whichever way it was formed
+        summary["index"]["estimated"] = summary["index"]["value"] is not None and bool(
+            summary["index"].get("estimated") or summary["index"]["categories_measured"] < len(CATEGORIES)
+            or set(expected()) - set(summary["index"]["components_counted"]))
     print("Capability index, tier %s. Scores in percent with 95%% intervals over the choice of questions.\n" % first["tier"])
     print("%-30s %s%s" % ("model", "%-22s " % "index" if usable else "", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
     daggers = False
@@ -1586,7 +1758,7 @@ def compare(args: argparse.Namespace) -> int:
     elif len(usable) < len(components):
         print("\nDifferences below use only the components that every run counts: %s" % ", ".join(usable))
     if any(summary["index"].get("estimated") for summary in summaries):
-        print("\n* An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole.")
+        print("\n* %s" % capability_index_html.ESTIMATED)
     # Each pair is a test of its own, and among many tests some come out "higher" by luck alone: with six equally good
     # models about one comparison in three showed at least one. So each interval is widened for the number of pairs.
     pairs = len(folders) * (len(folders) - 1) // 2 if usable else 0
@@ -1655,7 +1827,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
         sub.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default on NVIDIA cards: 4, or 2 for a file of 16 GB or more. Otherwise 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="Another reply limit for one component.")
-        sub.add_argument("--tool-use-diagnostic", action="store_true", help="Also run BFCL multi-turn, 40 tool conversations. Shown beside the index, never counted. About an hour.")
+        for component, one in DEFINITION["on_request"].items():  # each benchmark that has one fixed panel and runs only when asked for
+            if "panel" in one:
+                sub.add_argument(one["flag"], action="store_true", help=one.get("help") or "Also run %s, %s.%s" % (
+                    COMPONENTS[component]["name"], one["panel"], " Shown beside the index, never counted." if COMPONENTS[component].get("diagnostic") else ""))
         sub.add_argument("--terminal-bench", metavar="TASKS", help="Also run Terminal-Bench 2.1: sample_12, sample_30, all, or one task's name. "
                                                                    "Takes hours. Needs Linux on x86_64 with Docker.")
         if name == "run":

@@ -226,14 +226,14 @@ class QueueTests(unittest.TestCase):
             where = session.Where(Path(temporary) / "s")
             queue = session.load_queue(queue_file(temporary, [
                 step("own", "index", model={"file": "Mine-Q4_K_M.gguf", "sampler": {"temperature": 0.6, "top_p": 0.95, "top_k": 20}, "sampler_source": SOURCE, "label": "mine-q4_k_m"},
-                     tier="standard", components=["ifbench", "mmlu_pro"], slots=2, seed=3, hours=1.5, reply_limits={"ifbench": 32768, "mmlu_pro": 4096}, share_machine=True,
+                     tier="standard", components=["ifbench", "gpqa_diamond"], slots=2, seed=3, hours=1.5, reply_limits={"ifbench": 32768, "gpqa_diamond": 4096}, share_machine=True,
                      tool_use_diagnostic=False),
                 step("many", "index-batch", models=["lfm3-1.7b", "spark-x2.6-4b"], tier="quick", one_at_a_time=True, tool_use_diagnostic=True),
                 step("grid", "speed-grid", model={"file": "Mine-Q4_K_M.gguf"}, contexts=[8192, "limit"], parallel=[1, 4], cards="0,1", memory_gb=47.5, try_all=True)]))
             own, many, speed = (session.commands_for(one, where, queue, "/opt/python3.12")[-1] for one in queue["steps"])
             self.assertEqual(own[2:], ["run", "--model", str(where.files / "Mine-Q4_K_M.gguf"), "--sampler", "temperature=0.6,top_p=0.95,top_k=20", "--sampler-source", SOURCE,
-                                       "--label", "mine-q4_k_m", "--tier", "standard", "--components", "ifbench,mmlu_pro", "--slots", "2", "--seed", "3", "--hours", "1.5",
-                                       "--reply-limit", "ifbench=32768", "--reply-limit", "mmlu_pro=4096", "--share-machine",
+                                       "--label", "mine-q4_k_m", "--tier", "standard", "--components", "ifbench,gpqa_diamond", "--slots", "2", "--seed", "3", "--hours", "1.5",
+                                       "--reply-limit", "ifbench=32768", "--reply-limit", "gpqa_diamond=4096", "--share-machine",
                                        "--output", str(where.step(queue["steps"][0])), "--files", str(where.files), "--python", "/opt/python3.12"])
             self.assertEqual(many[2:], ["--models", "lfm3-1.7b,spark-x2.6-4b", "--tier", "quick", "--tool-use-diagnostic", "--one-at-a-time",
                                         "--folder", str(where.step(queue["steps"][1])), "--python", "/opt/python3.12"])
@@ -244,7 +244,7 @@ class QueueTests(unittest.TestCase):
             # The words are ones the scripts' own parsers take. The grid's is tried here: it reads no file before it parses.
             with mock.patch.object(grid, "run", side_effect=lambda args: 0) as ran, mock.patch.object(index, "run", side_effect=lambda args: 0) as asked:
                 self.assertEqual((grid.main(speed[2:]), index.main(own[2:])), (0, 0))
-            self.assertEqual((ran.call_args[0][0].contexts, ran.call_args[0][0].try_all, asked.call_args[0][0].reply_limit), ("8192,limit", True, ["ifbench=32768", "mmlu_pro=4096"]))
+            self.assertEqual((ran.call_args[0][0].contexts, ran.call_args[0][0].try_all, asked.call_args[0][0].reply_limit), ("8192,limit", True, ["ifbench=32768", "gpqa_diamond=4096"]))
 
     def test_names_that_the_scripts_do_not_know_are_said_before_anything_runs(self):
         queue = self.loaded([step("a", "index", model="spark-x9", tier="huge", components=["ifbench", "chess"], reply_limits={"go": 100}),
@@ -332,7 +332,7 @@ GOOD = {"kind": "cuda", "kind_problem": None, "os": "Ubuntu 22.04.5 LTS", "docke
         "free": (400e9, 1), "free_tools": (400e9, 1)}
 
 
-class Session(unittest.TestCase):
+class Session(made_index.WithTheEarlierDefinition, unittest.TestCase):
     """A session folder, a queue file and the stand-ins, in a folder of their own for each test."""
 
     def setUp(self):
@@ -650,7 +650,7 @@ class RunTests(Session):
         self.assertEqual(said.count("What its script plans:"), 1)
 
 
-class CheckTests(unittest.TestCase):
+class CheckTests(made_index.WithTheEarlierDefinition, unittest.TestCase):
     def found(self, steps=EVERY_KIND, **facts):
         with tempfile.TemporaryDirectory() as temporary:
             queue = session.load_queue(queue_file(temporary, steps))
@@ -1031,6 +1031,70 @@ class CommandTests(unittest.TestCase):
         self.assertEqual([session.lasted(seconds) for seconds in (None, 42, 2280, 14760)], ["-", "42 s", "38 min", "4.1 h"])
         self.assertEqual([session.size_words(count) for count in (300, 212_000, 2_600_225_280)], ["1 KB", "0.2 MB", "2.6 GB"])
         self.assertEqual(session.tilde(Path.home() / "infergrade-4090/session"), "~/infergrade-4090/session")
+
+
+class CandidateFiveChecks(made_index.WithCandidateFive, unittest.TestCase):
+    """What the checks say of the index of candidate.5: a quick tier of four, programs that need a sandbox, and SciCode that is only shown.
+
+    Each class that makes index runs names the definition it means, which is never edited (see test_capability_index.py).
+    """
+
+    def wants(self, **args):
+        return session.asks(step("s", "index", model="spark-x2.6-4b", **args), index)
+
+    def found(self, steps, **facts):
+        with tempfile.TemporaryDirectory() as temporary:
+            queue = session.load_queue(queue_file(temporary, steps))
+            facts = {**GOOD, "wants": {one["id"]: session.asks(one, index) for one in queue["steps"]}, **facts}
+            return session.checks(queue, session.Where("/data/session"), facts)
+
+    def test_a_step_needs_a_sandbox_where_programs_are_tested_and_docker_only_for_what_is_shown(self):
+        quick, full = self.wants(tier="quick"), self.wants(tier="full")
+        self.assertEqual((quick["harnesses"], quick["docker"], quick["customer"], quick["programs"]),
+                         ({"evalscope", "inspect"}, None, True, ("left out", "LiveCodeBench v6 is left out and coding is not measured")))
+        self.assertEqual((full["docker"], full["docker_for_shown_only"]), (("left out", ["SciCode"]), True))
+        self.assertEqual(self.wants(tier="quick", components=["ifbench", "livecodebench"])["programs"][0], "refused")  # asked for by name
+        self.assertIsNone(self.wants(tier="quick", components=["ifbench"])["programs"])
+        # Without Docker the full tier loses only what is shown beside the index, and the note says so.
+        notes = [text for kind, text, _ in self.found([step("full", "index", model="spark-x2.6-4b", tier="full")], docker=False) if kind == "note"]
+        self.assertEqual(notes, ["Docker is not running. SciCode is left out of step full. It is only shown beside the index, which does not need it."])
+        self.assertEqual([text for kind, text, _ in self.found([step("quick", "index", model="spark-x2.6-4b")], docker=False) if kind != "ok"], [])
+
+    def test_a_machine_without_a_sandbox_is_a_note_for_a_tier_and_a_stop_for_a_named_benchmark(self):
+        why = "LiveCodeBench's sandbox is a container here, and it is not prepared"
+        steps = [step("quick", "index", model="spark-x2.6-4b"), step("named", "index", model="spark-x2.6-4b", components=["livecodebench"]),
+                 step("none", "index", model="spark-x2.6-4b", components=["ifbench"])]
+        with tempfile.TemporaryDirectory() as temporary:
+            queue, where = session.load_queue(queue_file(temporary, steps)), session.Where(Path(temporary) / "s")
+            looked = []
+            with mock.patch.object(index, "accelerator", lambda: "cuda"), mock.patch.object(index.packet, "inventory", lambda kind: {"gpus": GOOD["gpus"], "os": "Ubuntu", "docker": False}), \
+                    mock.patch.object(lane, "competing_benchmark", lambda: False), mock.patch.object(index, "customer_problem", lambda kind, model, shared=False: None), \
+                    mock.patch.object(index, "harness_python_problem", lambda harnesses, requested, cache: None), \
+                    mock.patch.object(index, "sandbox_problem", lambda cache: looked.append(cache) or why):
+                facts = session.look(queue, where, {"steps": {}})
+            self.assertEqual(looked, [lane.default_cache()] * 2)  # the step that tests no programs does not look for a sandbox
+            said = "LiveCodeBench v6 is left out and coding is not measured in step %s: no sandbox for the programs that the model writes. " + why
+            self.assertEqual(facts["sandbox"], [("left out", said % "quick"), ("refused", said % "named")])
+            found = session.checks(queue, where, facts)
+            self.assertIn(("note", said % "quick" + ".", "As it says. Nothing to do if an index without that benchmark is fine."), found)
+            self.assertEqual([text for kind, text, _ in found if kind == "stop" and "sandbox" in text], [said % "named" + "."])
+            self.assertFalse(where.folder.exists())
+
+    def test_a_queue_that_names_a_benchmark_its_tier_does_not_ask_is_told_before_anything_runs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            queue = session.load_queue(queue_file(temporary, [
+                step("a", "index", model="spark-x2.6-4b", components=["ifbench", "mrcr"]), step("b", "index", model="spark-x2.6-4b", tier="standard", components=["ifbench", "mrcr"]),
+                step("c", "index-batch", models=["lfm3-1.7b", "spark-x2.6-4b"], tier="standard", components=["mmlu_pro"]),
+                step("d", "index", model="spark-x2.6-4b", components=["bfcl"], tool_use_diagnostic=True, reply_limits={"mrcr": 4096})]))
+        self.assertEqual(session.unknown_names(queue), ["step a: the quick tier does not ask mrcr. It asks: gpqa_diamond, ifbench, livecodebench, tau2_retail",
+                                                        "step c: the standard tier does not ask mmlu_pro. It asks: gpqa_diamond, ifbench, mrcr, livecodebench, tau2_retail"])
+
+    def test_the_first_queues_tools_are_counted_with_the_data_of_what_it_asks(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(lane, "default_cache", lambda: Path(temporary) / "no-tools-yet"):
+            found = session.needed(session.load_queue(session.QUEUE), session.Where(Path(temporary) / "s"), "cuda", ["0", "1"], True)
+        # Three tool folders: the quick run's, and one for each of the two runs side by side. MRCR's conversations and LiveCodeBench's problems, and no SciCode.
+        tools = next(line for line in found["lines"] if line[0] == "benchmark tools")
+        self.assertEqual((round(tools[1] / 1e9, 6), tools[2]), (4.5, "to install: 3 tool folders of about 1.5 GB. Runs that share the machine each keep their own"))
 
 
 if __name__ == "__main__":
