@@ -1,0 +1,763 @@
+"""tau2-bench in the public benchmark lane: conversations from a hand-made log, and from the real harness.
+
+The second half needs the prepared harness, as in test_public_harness_real.py. No model runs: one stand-in server
+plays scripted tool calls as the agent and another plays the customer, so no score here says anything about a model.
+"""
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
+import zipfile
+
+from infergrade import public_harness as lane
+from infergrade import public_harness_compare
+from infergrade import public_harness_tau2 as tau2
+from test_public_harness import make_request
+
+PANELS = ("tau2-retail-12-v1", "tau2-retail-36-v1", "tau2-retail-114-v1")  # each is the start of the next
+SALT = "tau2-retail-v1"
+CAP = 100
+POLICY = "<instructions>Help the user.</instructions><policy>Be kind.</policy>"
+TOOLS = [{"type": "function", "function": {"name": name}} for name in ("find_user", "cancel_order")]
+BEGIN = "Begin the interaction."
+OVERFLOW = "Error code: 400 - request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it"
+ROUNDS = (("I want to cancel my order.", [["find_user", {"name": "Ann"}], ["cancel_order", {"order": 3}]], "It is cancelled."), ("Is it really?", [], "Yes."))
+# What llama-server writes for one generation, as far as the lane reads it.
+GENERATION = ("0.01 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> temp-ext -> greedy\n"
+              "0.01 I slot launch_slot_: id  0 | task -1 | sampler params: \n"
+              "\trepeat_last_n = 64, repeat_penalty = %.3f, frequency_penalty = 0.000, presence_penalty = 0.000\n"
+              "\tdry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64\n"
+              "\ttop_k = 50, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, temp = 0.000\n"
+              "\tmirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900\n"
+              "0.01 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0\n"
+              "0.02 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)\n")
+
+
+def talk(item="7", rounds=ROUNDS, last="Thank you. ###STOP###", score="C", why="The retail database matches the expected state.", limit=None, **change):
+    """One finished conversation in Inspect's log format.
+
+    A round is the customer's message, the agent's calls made one by one, and its answer. An answer of None is a turn that the
+    harness dropped after its calls, as it does when anything raises. An answer {"error": text} is a request that failed for good.
+    """
+    given = [{"id": "g0", "role": "system", "content": "You are a customer.\n<scenario>\nTask %s\n</scenario>\n" % item}, {"id": "g1", "role": "user", "content": BEGIN}]
+    pool, events, count = [], [], [0]
+    hears, messages = [{"role": message["role"], "content": message["content"]} for message in given], list(given)
+    sent, kept = [{"role": "system", "content": "attachment://policy"}], [{"id": "s0", "role": "system", "content": POLICY}]
+
+    def said(text, calls=()):
+        count[0] += 1
+        return {"id": "m%d" % count[0], "role": "assistant", "content": text,
+                **({"tool_calls": [{"id": "x%d" % count[0], "function": name, "arguments": arguments} for name, arguments in calls]} if calls else {})}
+
+    def ask(customer, history, reply=None, stop="stop", error=None):
+        start = len(pool)
+        pool.extend(copy.deepcopy(history))
+        events.append({"event": "model", **({"role": "user"} if customer else {}), "error": error,
+                       "call": {"request": {"tools": None if customer else TOOLS}, "call_refs": [[start, len(pool)]], "call_key": "messages",
+                                "response": None if error else {"choices": [{"message": reply}]}},
+                       "output": {"choices": [{"message": reply or {"id": "none", "role": "assistant", "content": ""}, "stop_reason": stop}],
+                                  **({} if error else {"usage": {"input_tokens": 10 * len(history), "output_tokens": 7}, "time": 0.5})}})
+
+    for words, calls, answer in rounds:
+        reply = said(words)
+        ask(True, hears, reply)
+        hears.append({"role": "assistant", "content": words})
+        messages.append(copy.deepcopy(reply))
+        sent.append({"role": "user", "content": words})
+        kept.append({"id": "u%d" % count[0], "role": "user", "content": words})
+        turn, state = list(sent), list(kept)
+        for name, arguments in calls:
+            reply = said("", [[name, arguments]])
+            ask(False, turn, reply, "tool_calls")
+            events.append({"event": "tool", "function": name, "error": None})
+            turn += [{"role": "assistant", "content": "", "tool_calls": [name]}, {"role": "tool", "content": "done"}]
+            state += [copy.deepcopy(reply), {"id": "t%d" % count[0], "role": "tool", "content": "done"}]
+        if isinstance(answer, dict):
+            ask(False, turn, error=answer["error"])
+        if not isinstance(answer, str):
+            continue
+        reply = said(answer)
+        ask(False, turn, reply)
+        sent[:], kept[:] = turn + [{"role": "assistant", "content": answer}], state + [copy.deepcopy(reply)]
+        hears.append({"role": "user", "content": answer})
+        messages.append({"id": "h%d" % count[0], "role": "user", "content": answer})
+    if last is not None:
+        reply = said(last)
+        ask(True, hears, reply)
+        messages.append(copy.deepcopy(reply))
+    if limit:
+        events.append({"event": "sample_limit", "type": limit, "limit": 200})
+    sample = {"id": item, "input": given, "target": "Performs required actions.", "metadata": {"instance": "RetailAgent", "task": {"id": item}},
+              "messages": messages, "events": events, "events_data": {"calls": pool, "messages": []}, "attachments": {"policy": POLICY},
+              "store": {"StoredAgentState:RetailAgent:messages": kept, "RetailAgentTools:RetailTools:db": {"orders": "a database"}}, "total_time": 9.0,
+              "output": {"completion": last or ""}, "scores": {"retail_scorer": {"value": score, "explanation": why}}}
+    return {**sample, **change}
+
+
+def header(generation, **config):
+    """What Inspect says it used, for a run with the lane's settings."""
+    return {"status": "success", "eval": {
+        "model": "openai-api/local/stand-in", "config": {"turn_limit": tau2.TURN_LIMIT, **config},
+        "model_generate_config": {**generation, **tau2.GENERATE, "max_connections": 1, "max_retries": 2},
+        "model_roles": {"user": {"model": "openai-api/customer/customer", "config": {}, "base_url": "http://127.0.0.1:1/v1", "args": {}}}}}
+
+
+def write_log(folder, samples, name="2026-01-01T00-00-00_tau2-retail_a.eval", head=None):
+    """A log as Inspect lays it out, with a compression that every Python can read."""
+    folder.mkdir(exist_ok=True)
+    with zipfile.ZipFile(folder / name, "w", zipfile.ZIP_DEFLATED) as log:
+        for sample in samples:
+            log.writestr("samples/%s_epoch_1.json" % sample["id"], json.dumps(sample))
+        if head:
+            log.writestr("header.json", json.dumps(head))
+    return folder / name
+
+
+class ConversationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.logs = Path(temporary.name) / "harness"
+        reader = mock.patch.object(tau2, "_python", [Path(sys.executable)])  # the hand-made logs need no Zstandard
+        reader.start()
+        self.addCleanup(reader.stop)
+        self.good = [talk("7"), talk("9", rounds=(("Where is my parcel?", [["find_user", {"name": "Bo"}]], "On its way."),))]
+        found = [tau2.facts(sample) for sample in self.good]
+        self.panel = {"panel_id": "hand-made", "benchmark": tau2.BENCHMARK, "harness": "inspect", "item_ids": ["7", "9"], "strata": ["database_changes", "database_stays"],
+                      "min_context_tokens": 32768, "item_sha256": [one["item_sha256"] for one in found], "agent_sha256": found[0]["agent_sha256"][0]}
+
+    def ingest(self, *samples, **head):
+        write_log(self.logs, samples, **head)
+        return lane.ingest(self.logs, "m", self.panel, [], CAP)
+
+    def test_a_conversation_is_one_item_and_the_customers_tokens_are_kept_apart(self):
+        first, second = self.ingest(*self.good)
+        self.assertEqual((first["status"], first["scores"], first["finish_reason"], first["hit_token_cap"], first["stratum"]), ("graded", {"correct": 1.0}, "stop", False, "database_changes"))
+        self.assertEqual((first["rounds"], first["replies"], first["tool_calls"], first["reply_tokens"], first["output_tokens"]), (3, 4, 2, [7, 7, 7, 7], 28))
+        self.assertEqual((first["input_tokens"], first["largest_request_tokens"], first["seconds"], first["response_seconds"]), (20 + 40 + 60 + 80, 80, 9.0, 2.0))
+        self.assertEqual(first["customer"], {"replies": 3, "reply_tokens": [7, 7, 7], "input_tokens": 20 + 40 + 60, "output_tokens": 21, "largest_request_tokens": 60, "response_seconds": 1.5,
+                                             "replies_cut_off": 0, "reasoning_characters": 0, "failed_attempts": 0, "gave_up": False, "did_not_fit": False})
+        self.assertEqual((second["replies"], second["customer"]["replies"], second["stratum"]), (2, 2, "database_stays"))
+        self.assertNotIn("cancel", json.dumps([first, second]), "an item holds no question, reply or tool text")
+        summary = lane.summarize([first, second], lane.METRICS[tau2.BENCHMARK])
+        self.assertEqual((summary["output_tokens"], summary["scores"]["correct"]["passed"], summary["generation_seconds"]), (42, 2, 3.0), "the agent's alone")
+        shown = summary["conversations"]
+        self.assertEqual((shown["customer"]["output_tokens"], shown["customer"]["replies"], shown["rounds"], shown["replies"], shown["ended"]), (35, 5, 5, 6, {"stop": 2}))
+        self.assertEqual(shown["by_category"], {"database_changes": {"scheduled": 1, "graded": 1, "passed": 1}, "database_stays": {"scheduled": 1, "graded": 1, "passed": 1}})
+        self.assertEqual(lane.progress(self.logs, "m", self.panel), (2, 42))
+        self.assertEqual(lane.native_logs(self.logs, "m", self.panel), [self.logs / "2026-01-01T00-00-00_tau2-retail_a.eval"])
+
+    def test_the_harness_grade_and_its_reason_are_taken_as_they_are(self):
+        for value, why, wanted, note in (("I", "The retail database does not match the expected state after performing the required actions.", 0.0, "database"),
+                                         ("I", "The agent did not communicate the following required info: 10.", 0.0, "information"), ("C", "The agent communicated all required info.", 1.0, None)):
+            item = self.ingest(talk("7", score=value, why=why))[0]
+            self.assertEqual((item["status"], item["scores"], item["grading_note"]), ("graded", {"correct": wanted}, note))
+        for scores in ({}, {"retail_scorer": {"value": "N", "explanation": ""}}, {"retail_scorer": {"value": 1, "explanation": ""}}, {"other": {"value": "C"}},
+                       {"retail_scorer": {"value": "C"}, "other": {"value": "C"}}):
+            item = self.ingest(talk("7", scores=scores))[0]
+            self.assertEqual((item["status"], item["scores"]), ("ungraded", None), scores)
+
+    def test_every_ending_is_named_and_only_a_known_one_counts(self):
+        for last, wanted in (("Bye. ###STOP###", "stop"), ("###TRANSFER###", "transfer"), ("I do not know. ###OUT-OF-SCOPE###", "out_of_scope")):
+            item = self.ingest(talk("7", last=last))[0]
+            self.assertEqual((item["finish_reason"], item["status"], item["hit_token_cap"]), (wanted, "graded", False))
+        # The lane's own limit on replies. The harness swallows it, grades the conversation as it stands, and drops the turn in which it struck.
+        stopped = self.ingest(talk("7", rounds=(("Go on.", [["find_user", {"name": "Ann"}]] * 5, None),), last=None, limit="turn", score="I", why="The retail database does not match"))[0]
+        self.assertEqual((stopped["finish_reason"], stopped["status"], stopped["scores"], stopped["hit_token_cap"], stopped["replies"], stopped["replies_dropped"]),
+                         ("turn_limit", "graded", {"correct": 0.0}, True, 5, 5))
+        # The harness's own 100 rounds, used up without a closing word.
+        endless = self.ingest(talk("7", rounds=(("And then?", [], "Then nothing."),) * tau2.ROUNDS, last=None, score="I", why="The retail database does not match"))[0]
+        self.assertEqual((endless["finish_reason"], endless["status"], endless["rounds"], endless["hit_token_cap"]), ("message_limit", "graded", 100, True))
+        for change, wanted in (({"last": None}, "unfinished"), ({"error": {"message": "boom"}}, "error"), ({"limit": "time"}, "stop"), ({"limit": "token"}, "stop")):
+            item = self.ingest(talk("7", **change), self.good[1])[0]
+            self.assertEqual((item["status"], item["scores"], item["model_reply"], item["finish_reason"]), ("ungraded", None, False, wanted), change)
+        # A conversation that ended in an error is asked again by a retry, so a log that holds nothing else holds nothing finished.
+        self.assertEqual([item["status"] for item in self.ingest(talk("7", error={"message": "boom"}))], ["missing", "missing"])
+
+    def test_a_request_that_a_server_refused_for_good_leaves_no_outcome_and_names_whose_it_was(self):
+        refused = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": OVERFLOW}), ("Hello? Are you there?", [], "Yes."))
+        for error, flag, reason in ((OVERFLOW, "did_not_fit", "a_conversation_did_not_fit_the_context"), ("Error code: 500 - Failed to parse input at pos 12", "gave_up", "the_server_kept_failing_on_one_reply")):
+            rounds = (refused[0][:2] + ({"error": error},), refused[1])
+            # The harness graded it as passed, with a turn that never happened.
+            item = self.ingest(talk("7", rounds=rounds), self.good[1])[0]
+            self.assertEqual((item["status"], item["scores"], item["model_reply"], item["gave_up"], item[flag]), ("ungraded", None, False, True, True))
+            self.assertEqual((item["replies"], item["replies_dropped"], item["failed_attempts"], item["finish_reason"]), (2, 1, 1, "stop"), "the call before the failure was made and then dropped")
+            items = lane.ingest(self.logs, "m", self.panel, [], CAP)
+            self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (reason,) * 4)
+            summary = lane.summarize(items, ("correct",))
+            self.assertEqual((summary["scores"], summary["conversations"]["with_a_request_that_failed_for_good"]), (None, {"agent": 1, "customer": 0}))
+        # The customer's server: its last request is refused, and the harness's 100 rounds go by.
+        sample = talk("7", last=None)
+        asked = [event for event in sample["events"] if event.get("role") == "user"][-1]
+        sample["events"] += [{**copy.deepcopy(asked), "error": OVERFLOW, "output": {"choices": []}, "call": {**asked["call"], "call_refs": [[0, 3]], "response": None}}]
+        item = self.ingest(sample)[0]
+        self.assertEqual((item["status"], item["customer"]["gave_up"], item["customer"]["did_not_fit"], item["gave_up"]), ("ungraded", True, True, False))
+        self.assertEqual(tau2.failure([item]), "a_conversation_did_not_fit_the_customers_context")
+        sample["events"][-1]["error"] = "Connection error."
+        self.assertEqual(tau2.failure(self.ingest(sample)), "the_customers_server_kept_failing_on_one_reply")
+
+    def test_a_failed_try_that_is_sent_again_and_answered_changes_nothing_but_a_count(self):
+        plain = self.ingest(*self.good)[0]
+        sample = talk("7")
+        for place, event in reversed(list(enumerate(sample["events"]))):
+            if event["event"] == "model":  # every request fails once, and is then sent again unchanged
+                sample["events"].insert(place, {**copy.deepcopy(event), "error": "busy", "output": {"choices": []}})
+        again = self.ingest(sample, self.good[1])[0]
+        self.assertEqual((again["failed_attempts"], again["customer"]["failed_attempts"], again["gave_up"], again["customer"]["gave_up"]), (4, 3, False, False))
+        self.assertEqual({**again, "failed_attempts": 0, "customer": {**again["customer"], "failed_attempts": 0}}, plain)
+        self.assertIsNone(tau2.failure([again]))
+
+    def test_a_turn_that_the_harness_dropped_without_a_server_failing_stays_the_models(self):
+        # An error inside a tool ends the agent's turn. Its replies are thrown away, and what its calls changed stays changed.
+        rounds = (("I want to cancel my order.", [["find_user", {"name": "Ann"}], ["cancel_order", {"order": 3}]], None), ("Hello?", [], "It is cancelled."))
+        item = self.ingest(talk("7", rounds=rounds, score="I", why="The retail database does not match"), self.good[1])[0]
+        self.assertEqual((item["status"], item["scores"], item["replies"], item["replies_dropped"], item["tool_calls"], item["gave_up"]), ("graded", {"correct": 0.0}, 3, 2, 2, False))
+        items = lane.ingest(self.logs, "m", self.panel, [], CAP)
+        self.assertEqual((tau2.failure(items), lane.summarize(items, ("correct",))["conversations"]["replies_dropped"]), (None, 2))
+
+    def test_a_conversation_without_a_reply_of_the_model_never_scores(self):
+        # A customer that says its closing word at once. The harness passes such a conversation when the task needs no change.
+        item = self.ingest(talk("7", rounds=(), last="###STOP###"), self.good[1])[0]
+        self.assertEqual((item["status"], item["scores"], item["model_reply"], item["replies"], item["finish_reason"]), ("ungraded", None, False, 0, "stop"))
+        items = lane.ingest(self.logs, "m", self.panel, [], CAP)
+        self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.log_problem(self.logs, items, True)), (None,) + ("the_customer_ended_a_conversation_before_the_agent_replied",) * 2)
+        self.assertIsNone(lane.summarize(items, ("correct",))["scores"])
+
+    def test_cut_off_empty_and_overlong_replies_are_seen_on_each_side(self):
+        def change(sample, customer, place, **output):
+            events = [event for event in sample["events"] if event["event"] == "model" and (event.get("role") == "user") == customer]
+            choice = events[place]["output"]["choices"][0]
+            choice.update({name: value for name, value in output.items() if name == "stop_reason"})
+            events[place]["output"]["usage"].update({name: value for name, value in output.items() if name != "stop_reason"})
+            return sample
+
+        cut = self.ingest(change(talk("7"), False, 1, stop_reason="max_tokens", output_tokens=CAP))[0]
+        self.assertEqual((cut["status"], cut["replies_cut_off"], cut["hit_token_cap"], cut["reply_tokens"]), ("graded", 1, True, [7, CAP, 7, 7]))
+        whole = self.ingest(change(talk("7"), False, 1, output_tokens=CAP))[0]
+        self.assertEqual((whole["replies_cut_off"], whole["hit_token_cap"]), (0, False), "a reply that ended by itself at exactly the limit is whole")
+        for customer, output in ((False, {"output_tokens": CAP + 1}), (False, {"output_tokens": None}), (False, {"stop_reason": "content_filter"}),
+                                 (True, {"output_tokens": tau2.REPLY_LIMIT + 1}), (True, {"output_tokens": 0}), (True, {"stop_reason": "tool_calls"})):
+            item = self.ingest(change(talk("7"), customer, 0, **output))[0]
+            self.assertEqual((item["status"], item["scores"]), ("ungraded", None), (customer, output))
+        rambling = self.ingest(change(talk("7"), True, 0, stop_reason="max_tokens", output_tokens=tau2.REPLY_LIMIT))[0]
+        self.assertEqual((rambling["status"], rambling["customer"]["replies_cut_off"], rambling["replies_cut_off"], rambling["hit_token_cap"]), ("graded", 1, 0, False))
+        unknown = self.ingest(change(talk("7"), False, 2, input_tokens=None))[0]
+        self.assertEqual((unknown["status"], unknown["input_tokens"], unknown["largest_request_tokens"], unknown["output_tokens"]), ("graded", None, None, 28))
+        silent = talk("7", rounds=(("Hello.", [], ""), ("Hello?", [], "Yes.")))
+        self.assertTrue(self.ingest(silent)[0]["empty_answer"])
+
+    def test_changed_conversations_are_refused(self):
+        def other_task(sample):
+            sample["metadata"]["task"]["evaluation_criteria"] = {"actions": []}
+
+        def other_scenario(sample):
+            sample["input"][0]["content"] += "You are rich."
+            sample["messages"][0]["content"] += "You are rich."
+            for message in sample["events_data"]["calls"]:
+                if message["role"] == "system" and message["content"] != "attachment://policy":
+                    message["content"] += "You are rich."
+
+        def other_policy(sample):
+            sample["attachments"]["policy"] = POLICY + " Refunds are free."
+
+        def other_tools(sample):
+            sample["events"][1]["call"]["request"]["tools"] = TOOLS[:1]
+
+        def customer_given_a_tool(sample):
+            sample["events"][0]["call"]["request"]["tools"] = TOOLS
+
+        def customer_given_other_words(sample):
+            sample["events_data"]["calls"][1]["content"] = "Begin, and be rude."
+
+        def graded_on_another_answer(sample):
+            next(message for message in sample["messages"][2:] if message["role"] == "user")["content"] = "It is cancelled, and here is 10."
+
+        def graded_on_another_message_of_the_customer(sample):
+            sample["messages"][2]["content"] = "Cancel everything."
+
+        def agent_given_another_message(sample):
+            next(message for message in sample["store"]["StoredAgentState:RetailAgent:messages"] if message["role"] == "user")["content"] = "Cancel everything."
+
+        def agent_kept_another_call(sample):
+            next(message for message in sample["store"]["StoredAgentState:RetailAgent:messages"] if message.get("tool_calls"))["tool_calls"][0]["arguments"] = {"name": "Bo"}
+
+        for change, wanted in ((other_task, "not the pinned one"), (other_scenario, "not the pinned one"), (other_policy, "not asked as the benchmark asks it"),
+                               (other_tools, "not asked as the benchmark asks it"), (customer_given_a_tool, "not asked as the benchmark asks it"),
+                               (customer_given_other_words, "not asked as the benchmark asks it"), (graded_on_another_answer, "graded on other replies of the agent"),
+                               (graded_on_another_message_of_the_customer, "graded on other replies of the customer"),
+                               (agent_given_another_message, "other messages than the customer's"), (agent_kept_another_call, "other replies of the agent than the server gave")):
+            sample = talk("7")
+            change(sample)
+            with self.assertRaisesRegex(lane.HarnessError, wanted, msg=change.__name__):
+                self.ingest(sample)
+        with self.assertRaisesRegex(lane.HarnessError, "never scheduled"):
+            self.ingest(talk("8"))
+        twice = write_log(self.logs, [talk("7")])
+        with zipfile.ZipFile(twice, "a", zipfile.ZIP_DEFLATED) as log:
+            log.writestr("samples/7_epoch_2.json", json.dumps(talk("7", last="Bye. ###STOP###")))
+        self.assertEqual([item["status"] for item in lane.ingest(self.logs, "m", self.panel, [], CAP)], ["duplicated", "missing"])
+
+    def test_a_conversation_that_a_continued_run_saved_again_under_its_name_counts_once(self):
+        # Inspect's retry writes the conversation that was under way when the run stopped, marked as failed, and later the whole one.
+        # Until then it must not end the continued run, whatever it looks like: it may hold no reply of the agent, or a request that was cut short.
+        for rounds in ((), (("I want to cancel my order.", [], {"error": "Connection error."}),)):
+            cancelled = self.ingest(talk("7", rounds=rounds, last=None if rounds else "I want to", error={"message": "cancelled"}, scores={}), self.good[1])
+            self.assertEqual((cancelled[0]["status"], cancelled[0]["finish_reason"], tau2.no_outcome(cancelled), tau2.failure(cancelled)), ("ungraded", "error", None, None))
+        path = write_log(self.logs, [talk("7", rounds=ROUNDS[:1], last=None, error={"message": "cancelled"}, scores={}), self.good[1]])
+        with self.assertWarns(UserWarning), zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as log:
+            log.writestr("samples/7_epoch_1.json", json.dumps(self.good[0]))
+        items = lane.ingest(self.logs, "m", self.panel, [], CAP)
+        self.assertEqual([(item["status"], item["finish_reason"], item["replies"]) for item in items], [("graded", "stop", 4), ("graded", "stop", 2)])
+        self.assertEqual(lane.progress(self.logs, "m", self.panel)[0], 2)
+
+    def test_only_what_is_new_in_a_log_is_read_again_and_the_database_is_never_kept(self):
+        self.ingest(self.good[0])
+        with mock.patch.object(tau2, "facts", wraps=tau2.facts) as read:
+            self.assertEqual([item["status"] for item in lane.ingest(self.logs, "m", self.panel, [], CAP)], ["graded", "missing"])
+            self.assertEqual(read.call_count, 0, "an unchanged log is not opened again")
+            self.assertEqual([item["status"] for item in self.ingest(*self.good)], ["graded", "graded"])
+            self.assertEqual([call.args[0]["id"] for call in read.call_args_list], ["9"], "only the conversation that was added")
+            self.assertEqual(list(read.call_args.args[0]["store"]), ["StoredAgentState:RetailAgent:messages"], "the shop's database stays in the file")
+        # The log with the most finished conversations counts, and of two such the newer one: a retry begins by copying them.
+        write_log(self.logs, [self.good[0]], name="2026-01-02T00-00-00_tau2-retail_b.eval")
+        self.assertEqual(tau2.latest_log(self.logs).name, "2026-01-01T00-00-00_tau2-retail_a.eval")
+        write_log(self.logs, self.good, name="2026-01-03T00-00-00_tau2-retail_c.eval", head={"status": "error"})
+        self.assertEqual((tau2.latest_log(self.logs).name, tau2.newest_status(self.logs)), ("2026-01-03T00-00-00_tau2-retail_c.eval", "error"))
+        (self.logs / "2026-01-04T00-00-00_tau2-retail_d.eval").write_bytes(b"not a zip file")
+        self.assertEqual(tau2.latest_log(self.logs).name, "2026-01-03T00-00-00_tau2-retail_c.eval")
+
+    def test_the_settings_the_limit_and_the_customers_sampler_are_checked_after_a_run(self):
+        request = dict(make_request(self.logs.parent), panel="tau2-retail-12-v1")
+        generation = lane.generation_config(request)
+
+        def problems(log=GENERATION % (1.0, 7), head=None, **config):
+            items = self.ingest(*self.good, head=head or header(generation, **config))
+            (self.logs.parent / "customer.log").write_text(log * 5)
+            return (tau2.settings_problem(tau2.latest_log(self.logs), "stand-in", generation, tau2.GENERATE), tau2.log_problem(self.logs, items, True))
+
+        self.assertEqual(problems(), (None, None))
+        for config in ({"turn_limit": 50}, {"turn_limit": None}, {"message_limit": 10}, {"time_limit": 60}, {"token_limit": 1000}):
+            self.assertEqual(problems(**config), (None, "harness_used_other_settings"), config)
+        other = header(generation)
+        other["eval"]["model_roles"]["user"]["model"] = "openai-api/customer/another"
+        self.assertEqual(problems(head=other)[1], "harness_used_other_settings")
+        other = header(generation)
+        other["eval"]["model_roles"]["user"]["config"] = {"temperature": 1.0}
+        self.assertEqual(problems(head=other)[1], "harness_used_other_settings")
+        for change in ({"reasoning_history": "all"}, {"temperature": 0.7}, {"max_tokens": 9}):
+            other = header(generation)
+            other["eval"]["model_generate_config"].update(change)
+            self.assertEqual(problems(head=other)[0], "harness_used_other_settings", change)
+        self.assertEqual(tau2.settings_problem(tau2.latest_log(self.logs), "another", generation, tau2.GENERATE), "harness_used_other_settings")
+        # The customer's own server log: a generation for every reply, greedy, and with nothing of the model file's own sampler.
+        self.assertEqual(problems(log=GENERATION % (1.1, 7))[1], "customers_server_used_another_sampler")
+        self.assertEqual(problems(log=GENERATION % (1.0, 8))[1], "customers_server_log_does_not_account_for_every_reply")
+        self.assertEqual(problems(log=(GENERATION % (1.0, 7)).replace("greedy", "dist"))[1], "customers_server_did_not_sample_greedily")
+
+    def test_replay_answers_only_the_saved_requests_of_the_conversation_that_is_being_played(self):
+        # Both conversations begin alike for the agent: the same instructions and the same first message. Their replies differ.
+        one, two = talk("7", rounds=(("Hello.", [], "Hello, Ann."),)), talk("9", rounds=(("Hello.", [], "Hello, Bo."),))
+        path = write_log(self.logs, [one, two])
+
+        def ask(base, messages, tools=None):
+            body = json.dumps({"model": "m", "messages": messages, "tools": tools}).encode()
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(base + "/chat/completions", body, {"Content-Type": "application/json"})) as response:
+                return json.load(response)["choices"][0]["message"]["content"]
+
+        def begin(item):
+            return [{"role": "system", "content": "You are a customer.\n<scenario>\nTask %s\n</scenario>\n" % item}, {"role": "user", "content": BEGIN}]
+
+        opening = [{"role": "system", "content": POLICY}, {"role": "user", "content": "Hello."}]
+        with tau2.replay(path) as base:
+            with self.assertRaises(urllib.error.HTTPError):
+                ask(base, opening, TOOLS)  # no conversation has begun
+            for item, wanted in (("9", "Hello, Bo."), ("7", "Hello, Ann."), ("9", "Hello, Bo.")):
+                self.assertEqual((ask(base, begin(item)), ask(base, opening, TOOLS)), ("Hello.", wanted))
+            for messages, tools in ((opening, TOOLS[:1]), (opening + [{"role": "user", "content": "And?"}], TOOLS), (begin("8"), None)):
+                with self.assertRaises(urllib.error.HTTPError):
+                    ask(base, messages, tools)
+        with self.assertRaisesRegex(ValueError, "begin with the same request"):
+            with tau2.replay(write_log(self.logs, [one, {**two, "input": one["input"], "events_data": one["events_data"]}])):
+                pass
+
+
+class RequestTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.request = dict(make_request(self.work), panel=PANELS[0])
+        file = self.work / "customer.gguf"
+        file.write_text("{}")
+        self.request["customer"] = {"label": "customer-4b", "path": str(file), "sha256": hashlib.sha256(b"{}").hexdigest(), "context_tokens": 16384, "threads": 6}
+
+    def test_a_customer_is_needed_here_and_refused_everywhere_else(self):
+        checked = lane.validate_request(self.request)
+        self.assertEqual(checked["customer"], self.request["customer"])
+        self.assertIsNone(tau2.request_problem(checked, lane.load_panel(PANELS[0])))
+        without = {name: value for name, value in self.request.items() if name != "customer"}
+        self.assertRegex(tau2.request_problem(without, lane.load_panel(PANELS[0])), "needs a customer")
+        self.assertEqual(tau2.request_problem(checked, lane.load_panel("mmlu-pro-28-v1")), "only tau2 panels take a customer")
+        self.assertIsNone(tau2.request_problem(without, lane.load_panel("mmlu-pro-28-v1")))
+        attached = {**checked, "server": {"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}}
+        self.assertRegex(tau2.request_problem(attached, lane.load_panel(PANELS[0])), "managed server")
+        with mock.patch.object(lane, "readiness_problem", return_value=None), mock.patch.object(lane, "competing_benchmark", return_value=False):
+            for request, wanted in ((without, "needs a customer"), ({**self.request, "panel": "mmlu-pro-28-v1"}, "only tau2 panels take a customer"),
+                                    ({**self.request, "concurrency": 2}, "one question at a time")):
+                with self.assertRaisesRegex(lane.HarnessError, wanted):
+                    lane.run(request, self.work / "out", self.work / "cache")
+        self.assertFalse((self.work / "out" / "run.json").exists())
+
+    def test_the_customers_block_is_checked_like_the_models(self):
+        for change, wanted in (({"label": "a b"}, "customer.label"), ({"sha256": "ABC"}, "customer.sha256"), ({"context_tokens": 100}, "out of range"), ({"threads": 0}, "out of range"),
+                               ({"threads": "6"}, "customer.threads must be int"), ({"gpu_layers": 99}, "unknown fields"), ({"path": "/m/customer-00001-of-00002.gguf"}, "split GGUF")):
+            with self.assertRaisesRegex(lane.HarnessError, wanted):
+                lane.validate_request({**self.request, "customer": {**self.request["customer"], **change}})
+        with self.assertRaisesRegex(lane.HarnessError, "customer is missing: threads"):
+            lane.validate_request({**self.request, "customer": {name: value for name, value in self.request["customer"].items() if name != "threads"}})
+        lane.check_files(self.request)
+        Path(self.request["customer"]["path"]).write_text("{ }")
+        with self.assertRaisesRegex(lane.HarnessError, "customer's model is missing or is not the requested file"):
+            lane.check_files(self.request)
+
+    def test_the_customer_runs_on_processors_with_thinking_off_a_cache_and_a_reply_limit(self):
+        words = tau2.server_command(self.request, 4321)
+        value = {name: words[words.index(name) + 1] for name in words if name.startswith("-")}
+        self.assertEqual((words[0], value["-m"], value["--port"], value["-c"], value["-np"]), (self.request["server"]["binary"], self.request["customer"]["path"], "4321", "16384", "1"))
+        self.assertEqual((value["-ngl"], value["--threads"], value["--reasoning"], value["--predict"], value["--alias"]), ("0", "6", "off", str(tau2.REPLY_LIMIT), "customer"))
+        self.assertNotIn("--no-cache-prompt", words, "the customer reads a growing conversation again with every reply")
+        self.assertIn("--no-cache-prompt", lane.server_command(self.request, 1), "the model under test still reads everything anew")
+        # Every sampler that a model file could bring is named and off, so that a temperature of 0 is all there is.
+        self.assertEqual((value["--temp"], value["--repeat-penalty"], value["--presence-penalty"], value["--frequency-penalty"], value["--dry-multiplier"], value["--samplers"]),
+                         ("0", "1.0", "0.0", "0.0", "0.0", "temperature"))
+
+    def test_a_runs_identity_covers_the_customer_its_servers_arguments_and_its_port(self):
+        panel = lane.load_panel(PANELS[0])
+
+        def identity(port=4321, **change):
+            request = {**self.request, "customer": {**self.request["customer"], **change}}
+            return lane._identity(request, panel, {}, 1234, port)
+
+        plain = identity()
+        self.assertEqual({name: plain["customer"][name] for name in ("label", "sha256", "context_tokens", "threads", "port")},
+                         {**{name: value for name, value in self.request["customer"].items() if name != "path"}, "port": 4321})
+        self.assertNotIn(str(self.work), json.dumps(plain["customer"]), "no path of this machine")
+        self.assertEqual(plain["customer"]["arguments"][:3], ["<llama-server>", "-m", "<model>"])
+        self.assertEqual(plain["customer"]["arguments"], ["<port>" if word == "4321" else word for word in tau2.server_command(
+            {"customer": {**self.request["customer"], "path": "<model>"}, "server": {"binary": "<llama-server>"}}, 4321)])
+        for change in ({"sha256": "1" * 64}, {"context_tokens": 8192}, {"threads": 4}, {"label": "another"}):
+            self.assertNotEqual(lane._digest(identity(**change)), lane._digest(plain), change)
+        self.assertNotEqual(lane._digest(identity(port=4322)), lane._digest(plain))
+        self.assertEqual(lane._digest(identity(path="/elsewhere/customer.gguf")), lane._digest(plain), "the same file in another folder is the same customer")
+        with mock.patch.object(tau2, "REPLY_LIMIT", 2048):
+            self.assertNotEqual(lane._digest(identity()), lane._digest(plain), "the server's arguments are part of it")
+        self.assertNotIn("customer", lane._identity({name: value for name, value in self.request.items() if name != "customer"}, lane.load_panel("mmlu-pro-28-v1"), {}, 1234))
+        # A comparison of two model files takes runs with the same customer, on whatever ports, and no others.
+        def report(port=4321, **change):
+            return {"identity": {**identity(port, **change), "port": port - 1}, "evidence_tier": "managed_local_run"}
+
+        self.assertIsNone(public_harness_compare.unfair(report(), report(5000)))
+        for change in ({"sha256": "1" * 64}, {"context_tokens": 8192}, {"threads": 4}):
+            self.assertEqual(public_harness_compare.unfair(report(), report(**change)), "the runs also differ in: customer", change)
+
+    def test_the_harness_is_started_with_its_own_log_format_the_customer_and_the_lanes_three_options(self):
+        logs = self.work / "harness"
+        with mock.patch.object(tau2, "_python", [Path(sys.executable)]):
+            words = lane.harness_command(self.work, self.request, lane.load_panel(PANELS[0]), "http://127.0.0.1:1/v1", self.work, logs)
+            value = {name: words[place + 1] for place, name in enumerate(words[:-1]) if name.startswith("--")}
+            self.assertEqual(words[1:7], ["-I", "-u", "-m", "inspect_ai", "eval", "inspect_evals/tau2_retail"])
+            self.assertEqual((value["--model"], value["--model-role"], value["--log-format"], value["--reasoning-history"], value["--turn-limit"]),
+                             ("openai-api/local/stand-in", "user=openai-api/customer/customer", "eval", "none", "200"))
+            self.assertEqual((value["--max-samples"], value["--max-connections"], value["--sample-id"].split(","), words[words.index("-T") + 1]),
+                             ("1", "1", lane.load_panel(PANELS[0])["item_ids"], "shuffle=false"))
+            self.assertIn("--log-model-api", words)
+            self.assertFalse({"--message-limit", "--time-limit", "--token-limit", "--working-limit"} & set(words), "no other limit")
+            earlier = write_log(logs, [talk("7")])
+            again = lane.harness_command(self.work, self.request, lane.load_panel(PANELS[0]), "http://127.0.0.1:1/v1", self.work, logs)
+        self.assertEqual(again[1:7], ["-I", "-u", "-m", "inspect_ai", "eval-retry", str(earlier)])
+        self.assertEqual(tau2.environment("http://127.0.0.1:9/v1"), {"CUSTOMER_BASE_URL": "http://127.0.0.1:9/v1", "CUSTOMER_API_KEY": "none"})
+        self.assertRegex(tau2.server_problem(lane.load_panel(PANELS[0]), {"context_tokens_per_slot": 16384}), "at least 32768")
+        self.assertIsNone(tau2.server_problem(lane.load_panel(PANELS[0]), {"context_tokens_per_slot": 32768}))
+
+    def test_it_is_counted_many_replies_make_one_item_and_a_changed_adapter_changes_only_its_own_runs(self):
+        self.assertNotIn(tau2.BENCHMARK, lane.DIAGNOSTIC)
+        self.assertEqual((lane._OWN[tau2.BENCHMARK], tau2.BENCHMARK in lane.MANY_REPLIES, lane.METRICS[tau2.BENCHMARK]), (tau2, True, ("correct",)))
+        request = {"protocol": "paired_v1", "model": {"label": "m"}, "server": {"mode": "attach"}, "limits": {"output_tokens_per_item": 1, "request_timeout_seconds": 5}}
+
+        def code(panel):
+            return lane._identity(request, lane.load_panel(panel), {}, None)["runner"]["lane_sha256"]
+
+        before = code(PANELS[0]), code("mmlu-pro-28-v1"), code("bfcl-single-turn-40-v1")
+        changed = self.work / "adapter.py"
+        changed.write_text(Path(tau2.__file__).read_text() + "# changed\n")
+        with mock.patch.object(tau2, "__file__", str(changed)):
+            after = code(PANELS[0]), code("mmlu-pro-28-v1"), code("bfcl-single-turn-40-v1")
+        self.assertNotEqual(before[0], after[0])
+        self.assertEqual(before[1:], after[1:])
+
+    def test_the_panels_follow_their_written_rule(self):
+        small, middle, whole = (lane.load_panel(name) for name in PANELS)
+        ranked = sorted(map(str, range(114)), key=lambda item: hashlib.sha256(("%s:%s" % (SALT, item)).encode()).hexdigest())
+        self.assertEqual((whole["item_ids"], middle["item_ids"], small["item_ids"]), (ranked, ranked[:36], ranked[:12]))
+        for panel in (small, middle, whole):
+            count = len(panel["item_ids"])
+            self.assertEqual((panel["benchmark"], panel["task"], panel["task_args"], panel["min_context_tokens"]), (tau2.BENCHMARK, "inspect_evals/tau2_retail", {"shuffle": False}, 32768))
+            self.assertEqual((len(panel["strata"]), len(panel["item_sha256"]), len(set(panel["item_sha256"])), set(panel["strata"]) <= set(tau2.STRATA)), (count, count, count, True))
+            self.assertEqual((panel["strata"], panel["item_sha256"], panel["agent_sha256"]), (whole["strata"][:count], whole["item_sha256"][:count], whole["agent_sha256"]))
+        self.assertNotIn("left_out", whole, "the harness passes every task's own solution")
+        self.assertEqual([(panel["strata"].count("database_stays"), panel["passes_when_nothing_is_done"]) for panel in (small, middle, whole)], [(1, 0), (5, 3), (11, 7)])
+        self.assertEqual(whole["dataset"]["rows"], 114)
+
+
+# With the real harness -----------------------------------------------------------------
+
+def opening(task):
+    """The stand-in customer's first message, which tells the stand-in agent which conversation this is."""
+    return "This is conversation %s." % task["id"]
+
+
+def scenario(task):
+    """Texts by which the stand-in customer knows a task: the harness puts them into its instructions."""
+    instructions = task["user_scenario"]["instructions"]
+    return [instructions[name] for name in ("reason_for_call", "known_info", "unknown_info", "task_instructions") if instructions.get(name)]
+
+
+def solution(task):
+    """The task's own solution as one turn of the agent: its reference calls one by one, then the information it must give."""
+    criteria = task["evaluation_criteria"]
+    return [[action["name"], action["arguments"]] for action in criteria.get("actions") or []] + [[None, " ".join(criteria.get("communicate_info") or []) or "Done."]]
+
+
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
+class RealHarnessTests(unittest.TestCase):
+    panel_id = PANELS[0]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        self.cache = lane.default_cache()
+        self.home = lane.harness_home(lane.harness_pins(lane.load_pins(), "inspect"), self.cache)
+        self.panel = lane.load_panel(self.panel_id)
+        data = lane._site_packages(self.home) / "inspect_evals/tau2/data/domains/retail"
+        base = lane._load(data / "split_tasks.json")["base"]
+        self.tasks = {task["id"]: task for task in lane._load(data / "tasks.json") if task["id"] in base}
+        for name, value in (("readiness_problem", None), ("competing_benchmark", False)):
+            patcher = mock.patch.object(lane, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def request(self, ids=None, agent=None, customer=None, behavior=None, customer_behavior=None):
+        """Both stand-ins play the tasks' own solutions unless told otherwise. `agent` and `customer` replace the script of single tasks."""
+        ids = self.panel["item_ids"] if ids is None else ids
+        plays = {opening(self.tasks[item]): [solution(self.tasks[item])] for item in ids}
+        plays.update({opening(self.tasks[item]): turns for item, turns in (agent or {}).items()})
+        scripts = {item: [opening(self.tasks[item]), "###STOP###"] for item in ids}
+        scripts.update(customer or {})
+        request = dict(make_request(self.work, plays=plays, plays_by="first_user", **(behavior or {})), panel=self.panel_id)
+        request["server"] = dict(request["server"], context_tokens=self.panel["min_context_tokens"], gpu_layers=0)
+        file = self.work / "customer.gguf"
+        file.write_text(json.dumps({"customer": [[scenario(self.tasks[item]), replies] for item, replies in scripts.items()], **(customer_behavior or {})}))
+        request["customer"] = {"label": "stand-in-customer", "path": str(file), "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "context_tokens": 16384, "threads": 2}
+        return request
+
+    def sent(self, request, who="model"):
+        path = Path(request[who]["path"] + ".requests")
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line.strip()] if path.is_file() else []
+
+    def direct(self, ids, request, *options):
+        """Plain Inspect, started by hand with both stand-ins. Returns each conversation's grade and what reached the two servers."""
+        ports, folder = [lane._free_port(), lane._free_port()], self.work / ("direct-%d" % time.monotonic_ns())
+        folder.mkdir()
+        for who in ("model", "customer"):
+            Path(request[who]["path"] + ".requests").unlink(missing_ok=True)
+        environment = dict(os.environ, LOCAL_API_KEY="none", LOCAL_BASE_URL="http://127.0.0.1:%d/v1" % ports[0], **tau2.environment("http://127.0.0.1:%d/v1" % ports[1]))
+        with lane.leashed(lane.server_command(request, ports[0]), lane._base_env({}), self.work / "direct.log", self.work), \
+                lane.leashed(tau2.server_command(request, ports[1]), lane._base_env({}), self.work / "direct-customer.log", self.work):
+            time.sleep(1)
+            done = subprocess.run(
+                [str(self.home / "venv/bin/python"), "-I", "-B", "-m", "inspect_ai", "eval", "inspect_evals/tau2_retail", "-T", "shuffle=false", "--sample-id", ",".join(ids), "--model", "openai-api/local/stand-in",
+                 "--model-role", "user=openai-api/customer/customer", "--temperature", "0", "--seed", "1", "--max-tokens", "256", "--max-samples", "1", "--max-connections", "1",
+                 "--extra-body", json.dumps(lane.generation_config(request)["extra_body"]), "--display", "none", "--log-dir", str(folder / "logs"), *options],
+                env=environment, cwd=str(folder), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 0, done.stderr[-1500:])
+        with mock.patch.object(tau2, "_python", [self.home / "venv/bin/python"]):
+            grades = {row["sample"]["id"]: row["sample"]["scores"]["retail_scorer"] for row in tau2._read(folder / "logs", {}) if "member" in row}
+        return grades, self.sent(request), self.sent(request, "customer")
+
+    def test_the_tasks_own_solutions_pass_and_every_request_is_the_upstream_one(self):
+        request = self.request(behavior={"thinks": True})
+        report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("complete", "finished"))
+        self.assertEqual(report["summary"]["scores"]["correct"]["passed"], 12, [item for item in report["items"] if item["scores"] != {"correct": 1.0}])
+        self.assertNotIn("diagnostic", report)
+        shown = report["summary"]["conversations"]
+        self.assertEqual((shown["ended"], shown["replies_dropped"], shown["passed_without_a_tool_call"], shown["without_known_time"]), ({"stop": 12}, 0, 0, 0))
+        self.assertEqual(shown["by_category"], {"database_changes": {"scheduled": 11, "graded": 11, "passed": 11}, "database_stays": {"scheduled": 1, "graded": 1, "passed": 1}})
+        for item in report["items"]:
+            steps = solution(self.tasks[item["item_id"]])
+            self.assertEqual((item["replies"], item["tool_calls"], item["rounds"], item["customer"]["replies"]), (len(steps), len(steps) - 1, 2, 2))
+            self.assertEqual((item["output_tokens"], item["customer"]["output_tokens"]), (60 * len(steps), 120), "the customer's tokens are not the model's")
+            self.assertTrue(0 < item["response_seconds"] <= item["seconds"], item)
+        self.assertEqual(report["summary"]["output_tokens"], sum(item["output_tokens"] for item in report["items"]))
+
+        ours, theirs = self.sent(request), self.sent(request, "customer")
+        self.assertEqual((len(ours), len(theirs)), (shown["replies"], shown["customer"]["replies"]))
+        allowed = {"model", "messages", "tools", "tool_choice", "temperature", "seed", "max_tokens", "chat_template_kwargs", *lane.NEUTRAL, "repetition_penalty", "samplers"}
+        self.assertLessEqual(set().union(*ours), allowed, "an unexpected request field")
+        # The harness sends the customer a temperature of 0 and nothing else: no reply limit, no thinking switch, no sampler.
+        self.assertEqual(({name for body in theirs for name in body}, {body["temperature"] for body in theirs}, {body["model"] for body in theirs}), ({"model", "messages", "temperature"}, {0.0}, {"customer"}))
+        for body in ours:
+            self.assertEqual((body["messages"][0]["role"], body["tool_choice"], len(body["tools"])), ("system", "auto", 15))
+            for message in body["messages"]:  # earlier thinking is not sent again
+                self.assertNotIn("reasoning_content", message)
+                self.assertNotIn("<think>", str(message.get("content")))
+        # The customer's server was started as the identity says, and its log accounts for its replies.
+        seen = report["attempts"][0]["customer"]
+        self.assertEqual((seen["server"]["context_tokens_per_slot"], seen["server"]["slots"], seen["server"]["gpu_layers_offloaded"]), (16384, 1, 0))
+        self.assertEqual((seen["server_logged"]["generations"], seen["server_logged"]["sampler_chains"]), (24, ["logits -> temp-ext -> greedy"]))
+        self.assertEqual(report["attempts"][0]["server_logged"]["generations"], shown["replies"])
+        self.assertTrue((self.work / "out/private/customer.log").stat().st_size)
+
+        regraded = lane.rescore(self.work / "out", self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == 12 and not regraded["model_server_used"], regraded)
+        observed = report["observed"]
+        self.assertEqual((observed["metrics"]["correct"]["correct_and_finished"], observed["metrics"]["correct"]["correct_and_finished_within_tokens"], observed["curves"]), (12, None, None))
+        self.assertEqual((observed["output_tokens_per_item_limit"], observed["output_tokens_per_reply_limit"]), (None, 256))
+        self.assertEqual(public_harness_compare.load(self.work / "out"), report, "the comparison must accept a regraded run")
+
+        # What the lane adds changes nothing that a model is sent, except that earlier thinking is left out.
+        grades, direct, direct_customer = self.direct(self.panel["item_ids"], request, "--reasoning-history", "none")
+        self.assertEqual({value["value"] for value in grades.values()}, {"C"})
+        self.assertEqual([json.dumps(body, sort_keys=True) for body in direct], [json.dumps(body, sort_keys=True) for body in ours])
+        self.assertEqual([json.dumps(body, sort_keys=True) for body in direct_customer], [json.dumps(body, sort_keys=True) for body in theirs])
+        _grades, default, _customer = self.direct(self.panel["item_ids"][:2], request)
+        self.assertIn("hidden", {message.get("reasoning_content") for body in default for message in body["messages"]}, "the harness's default sends earlier thinking again")
+
+    def test_wrong_and_stopped_conversations_keep_the_harness_grade_and_the_regrade_agrees(self):
+        wrong, silent, idle, loop = (self.panel["item_ids"][n] for n in (1, 4, 6, 9))
+        talks = next(item for item in self.panel["item_ids"] if self.tasks[item]["evaluation_criteria"]["communicate_info"] and item not in (wrong, silent, idle, loop))
+        calls = solution(self.tasks[wrong])
+        change = next(call for call in calls if call[0] and not call[0].startswith(("get_", "find_", "calculate")))
+        agent = {wrong: [[call for call in calls if call is not change] + [[None, "Done."]]],  # leaves out the call that changes the order
+                 silent: [solution(self.tasks[silent])[:-1] + [[None, ""]]],  # does everything and says nothing
+                 talks: [solution(self.tasks[talks])[:-1] + [[None, "All done."]]],  # does everything but does not say what it had to
+                 idle: [[[None, "I cannot help with that."]]],
+                 loop: [[["get_order_details", {"order_id": "#W0000000"}]] * 400]}  # never stops calling, and the shop refuses each call
+        request, out = self.request(agent=agent), self.work / "out"
+        report = lane.run(request, out, self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("complete", "finished"))
+        items = {item["item_id"]: item for item in report["items"]}
+        self.assertEqual({name: items[item]["scores"]["correct"] for name, item in (("wrong", wrong), ("idle", idle), ("loop", loop), ("talks", talks))}, dict.fromkeys(("wrong", "idle", "loop", "talks"), 0.0))
+        self.assertEqual((items[wrong]["grading_note"], items[talks]["grading_note"], items[idle]["tool_calls"]), ("database", "information", 0))
+        self.assertTrue(items[silent]["empty_answer"])
+        # 200 replies of both sides: the customer's first message and 199 calls. The harness then drops the turn, and grades what the shop holds.
+        self.assertEqual((items[loop]["finish_reason"], items[loop]["replies"], items[loop]["replies_dropped"], items[loop]["refused_tool_calls"], items[loop]["hit_token_cap"], items[loop]["rounds"]),
+                         ("turn_limit", tau2.TURN_LIMIT - 1, tau2.TURN_LIMIT - 1, tau2.TURN_LIMIT - 1, True, 1))
+        self.assertEqual(report["summary"]["conversations"]["ended"], {"stop": 11, "turn_limit": 1})
+        self.assertEqual(report["summary"]["scores"]["correct"]["passed"], sum(item["scores"]["correct"] == 1 for item in report["items"]))
+        regraded = lane.rescore(out, self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"], regraded)
+        self.assertEqual(regraded["metrics"]["correct"]["run"], report["summary"]["scores"]["correct"]["passed"])
+
+    def test_an_interrupted_run_goes_on_with_the_customer_at_the_same_address_and_asks_no_finished_conversation_again(self):
+        request, out = self.request(behavior={"delay": 0.05}), self.work / "out"
+        requests, stopped = Path(request["model"]["path"] + ".requests"), threading.Event()
+
+        def interrupt():
+            while not stopped.wait(0.05):
+                if requests.exists() and requests.read_bytes().count(b"\n") >= 30:
+                    return os.kill(os.getpid(), signal.SIGINT)
+
+        watcher = threading.Thread(target=interrupt, daemon=True)
+        watcher.start()
+        try:
+            first = lane.run(request, out, self.cache, poll_seconds=0.1)
+        finally:
+            stopped.set()
+            watcher.join()
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"], first["summary"]["scores"]), ("incomplete", "interrupted", None))
+        kept = [item for item in first["items"] if item["status"] == "graded"]
+        self.assertTrue(0 < len(kept) < 12, len(kept))
+        asked_before = len(self.sent(request))
+        with self.assertRaisesRegex(lane.HarnessError, "different customer"):  # the customer is part of what a run is
+            lane.run({**request, "customer": {**request["customer"], "threads": 3}}, out, self.cache, resume=True)
+        second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((second["state"], second["attempts"][1]["outcome"], second["attempts"][1]["items_already_answered"]), ("complete", "finished", len(kept)))
+        items = {item["item_id"]: item for item in second["items"]}
+        for before in kept:
+            self.assertEqual(before, items[before["item_id"]], "a finished conversation must not be asked again")
+        self.assertEqual(second["summary"]["scores"]["correct"]["passed"], 12)
+        # Only the conversation in flight was asked again, from its first message.
+        self.assertLessEqual(len(self.sent(request)) - second["summary"]["conversations"]["replies"], max(item["replies"] for item in second["items"]))
+        self.assertGreater(len(self.sent(request)), asked_before)
+        # Inspect keeps the customer's address in its log and reads it back, so the customer came back on its port.
+        port = second["identity"]["customer"]["port"]
+        self.assertEqual((first["identity"]["customer"]["port"], second["attempts"][1]["customer"]["server"]["slots"]), (port, 1))
+        with mock.patch.object(tau2, "_python", [self.home / "venv/bin/python"]):
+            used = tau2._used(tau2.latest_log(out / "private/harness"))
+        self.assertEqual(used["model_roles"]["user"]["base_url"], "http://127.0.0.1:%d/v1" % port)
+        self.assertEqual(sum(attempt["customer"]["server_logged"]["generations"] for attempt in second["attempts"]), len(self.sent(request, "customer")))
+        self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
+
+    def test_a_request_that_a_server_refuses_ends_the_run_without_a_score_and_says_whose_it_was(self):
+        # The stand-ins count the characters of a request's messages. The agent's grows with every call, the customer's with every message.
+        tight = self.request(behavior={"fits": 13000})
+        report = lane.run(tight, self.work / "agent", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "a_conversation_did_not_fit_the_context"))
+        refused = [item for item in report["items"] if item.get("did_not_fit")]
+        self.assertTrue(refused and all(item["status"] == "ungraded" and item["replies_dropped"] for item in refused), refused)
+        self.assertGreater(report["summary"]["missing"], 0, "the run ends after the conversation in which it happened")
+        # The harness itself said nothing: it graded the conversation, and its evaluation would have gone on.
+        self.assertIn("Error in user_simulator_agent loop", (self.work / "agent/private/harness.log").read_text())
+        long = {item: [opening(self.tasks[item]), "x" * 3000, "###STOP###"] for item in self.panel["item_ids"]}
+        answers = {item: [solution(self.tasks[item]), [[None, "Is that all?"]]] for item in self.panel["item_ids"]}
+        report = lane.run(self.request(agent=answers, customer=long, customer_behavior={"fits": 3500}), self.work / "customer", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "a_conversation_did_not_fit_the_customers_context"))
+        self.assertTrue(any(item.get("customer", {}).get("did_not_fit") for item in report["items"]))
+        # A server that answers every request with an error, also when it is asked again.
+        report = lane.run(self.request(behavior={"fails_every": 1}), self.work / "broken", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "the_server_kept_failing_on_one_reply"))
+        self.assertGreater(report["summary"]["missing"], 0)
+
+    def test_a_customer_that_is_no_customer_or_goes_away_gives_no_score(self):
+        hasty = self.panel["item_ids"][3]
+        report = lane.run(self.request(customer={hasty: ["###STOP###"]}), self.work / "hasty", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "the_customer_ended_a_conversation_before_the_agent_replied"))
+        item = next(item for item in report["items"] if item["item_id"] == hasty)
+        self.assertEqual((item["status"], item["replies"], item["finish_reason"]), ("ungraded", 0, "stop"))
+        self.assertGreater(report["summary"]["missing"], 0, "the run ends there: the harness would not ask that conversation again")
+        report = lane.run(self.request(customer_behavior={"dies_on_answer": True}), self.work / "gone", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "customer_server_exited"))
+        with self.assertRaisesRegex(lane.HarnessError, "the customer's server: the server exited while loading the model; see private/customer.log"):
+            lane.run(self.request(customer_behavior={"crash": True}), self.work / "never", self.cache, poll_seconds=0.1)
+
+    def test_every_task_passes_with_its_own_solution_and_seven_pass_when_nothing_is_done(self):
+        ids = sorted(self.tasks, key=int)
+        self.panel_id = PANELS[2]
+        self.panel = lane.load_panel(self.panel_id)
+        grades, sent, _customer = self.direct(ids, self.request(ids), "--log-model-api")
+        self.assertEqual((len(grades), {value["value"] for value in grades.values()}), (114, {"C"}), {item: value for item, value in grades.items() if value["value"] != "C"})
+        self.assertEqual((len(sent), max(len(solution(task)) for task in self.tasks.values())), (667, 14))
+        nothing, _sent, _customer = self.direct(ids, self.request(ids, customer={item: ["###STOP###"] for item in ids}))
+        free = {item for item, value in nothing.items() if value["value"] == "C"}
+        stays = {item for item, value in nothing.items() if not value["explanation"].startswith("The retail database does not match")}
+        for name in PANELS:
+            panel = lane.load_panel(name)
+            self.assertEqual(panel["passes_when_nothing_is_done"], len(free & set(panel["item_ids"])), name)
+            self.assertEqual(panel["strata"], ["database_stays" if item in stays else "database_changes" for item in panel["item_ids"]], name)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,6 +24,7 @@ too small to compare models.
 | `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
 | `bfcl-single-turn-40-v1`, `-120-v1`, `-360-v1` | BFCL single-turn | Inspect, as above | 4, 12 or up to 40 single requests with tools in each of 10 categories, 359 in the largest. Each smaller panel is the start of the next. See [BFCL single-turn](bfcl_single_turn.md) |
+| `tau2-retail-12-v1`, `-36-v1`, `-114-v1` | tau2-bench retail | Inspect, as above | 12, 36 or all 114 customer service conversations with tools. Each smaller panel is the start of the next. A second model plays the customer, and scores compare only between runs with the same one. See [tau2-bench retail](tau2.md) |
 
 **Do not put these scores beside published ones without checking how those were made.** A panel is a part of a benchmark, and
 the settings differ. MMLU-Pro is asked without worked examples, the default of inspect-evals, which also has an option
@@ -270,7 +271,7 @@ handed to the harness's own option (`--eval-batch-size`, `--max-connections`), t
 full context each, and nothing about the load is checked. Replies are then not reproducible from the seed. A request
 that names no `concurrency` is unchanged. Every other panel asks one question at a time.
 
-**Refused before anything starts:** any protocol but `paired_v1`, SciCode and BFCL, fewer `max_sessions` than
+**Refused before anything starts:** any protocol but `paired_v1`, SciCode, BFCL and tau2, fewer `max_sessions` than
 `concurrency`, less context than 2,048 tokens plus one reply (for documents, than the longest one plus a reply),
 and a `prefix_caching` that differs from `prompt_cache`, because vLLM decides about reuse when it starts.
 
@@ -453,7 +454,7 @@ These times are **indicative**. They come from quality runs, on a machine that o
 programs may have used. Use `endpoint-performance` to measure speed. Tokens carry over to
 other machines, but only compare them between files of one model.
 
-BFCL multi-turn conversations and SciCode problems span multiple replies. Their time and token
+BFCL multi-turn conversations, tau2 conversations and SciCode problems span multiple replies. Their time and token
 totals cover the whole item. The token cap applies to each reply, so these reports
 leave the per-item limit and token curve null and record the per-reply limit.
 `check-curve` refuses these panels. SciCode step counts have no binary success label.
@@ -462,8 +463,8 @@ counts distinct problems or conversations and `items_per_side` includes each see
 `reply_counts` counts individual replies on each side. `replies_per_side` is null if
 the counts differ or are unknown. A changed hash identifies a changed item. The number of
 changed replies within it is unknown. BFCL multi-turn timing uses elapsed conversation time
-including tool calls. SciCode uses cumulative model response time and reports
-elapsed problem time separately.
+including tool calls, and tau2 timing also includes the customer's replies. SciCode uses
+cumulative model response time and reports elapsed problem time separately.
 
 `correct_and_finished_within_tokens` is the completion curve of that one run: the share of all
 questions that were correct and finished in fewer than N tokens. It stops at the run's own

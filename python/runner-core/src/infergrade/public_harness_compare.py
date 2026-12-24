@@ -283,9 +283,9 @@ def _valid(score: Any, metric: str) -> bool:
 
 
 def _settings(report: Report, free: Collection[str]) -> Dict[str, Any]:
-    """The recorded settings without the port and without what is free to differ."""
+    """The recorded settings without the ports and without what is free to differ."""
     identity = json.loads(json.dumps(report["identity"]))
-    for path in ("port", *free):
+    for path in ("port", "customer.port", *free):
         *where, last = path.split(".")
         node = identity
         for key in where:
@@ -334,7 +334,7 @@ def weak_spots(report: Report) -> List[str]:
     """
     summary, found = report["summary"], []
     benchmark = lane.load_panel(report["identity"]["panel_id"])["benchmark"]
-    unit = {"scicode": "problems", lane.bfcl.BENCHMARK: "conversations"}.get(benchmark, "replies")
+    unit = {"scicode": "problems", lane.bfcl.BENCHMARK: "conversations", lane.tau2.BENCHMARK: "conversations"}.get(benchmark, "replies")
     if report["evidence_tier"] != "managed_local_run":
         found.append("the server was not started by Runner, so its model file and settings are unproven")
     if summary["empty_answers"] > MAX_CUT_OFF * summary["scheduled"]:
