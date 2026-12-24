@@ -280,7 +280,7 @@ class PinTests(unittest.TestCase):
         for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"}),
                                 (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
                                 (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set()), (lane.mrcr, set()), (lane.lcb, set()),
-                                (lane.sandbox, {"public_harness", "public_harness_livecodebench", "file_lock"})):
+                                (lane.sandbox, {"confine_linux", "public_harness", "public_harness_livecodebench", "file_lock"})):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
         adapter = ast.parse(Path(lane.scicode.__file__).read_text(encoding="utf-8"))

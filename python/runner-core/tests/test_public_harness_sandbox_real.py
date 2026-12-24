@@ -3,7 +3,8 @@
 Opt-in, because it needs the prepared harness and the benchmark's data (124 MB), and a sandbox:
   infergrade public-benchmark prepare --harness evalscope --panel livecodebench-v6-30-v1
   INFERGRADE_TEST_LIVECODEBENCH=1 python3 -m unittest test_public_harness_sandbox_real
-macOS uses its own sandbox. Linux uses the container, and so does macOS with INFERGRADE_LIVECODEBENCH_SANDBOX=docker:
+macOS uses its own sandbox, and Linux its own where the machine allows it. Otherwise, and with INFERGRADE_LIVECODEBENCH_SANDBOX=docker,
+it is the container:
   infergrade public-benchmark prepare --harness evalscope --livecodebench
 INFERGRADE_TEST_LIVECODEBENCH_ALL=1 also plays a stand-in answer to all 168 problems, which takes about half an hour.
 No model runs, so no score here says anything about a model, and no program here was written by one.
@@ -34,7 +35,9 @@ MINE = ("min(n * n, maxWeight // w)", "defaultdict(int)", "time.sleep(8)", "accu
 FOUND = {
     # macOS: the folder outside is not in the home folder, so it can be read. It cannot be written.
     sandbox.MACOS: {"here": "ok", "out": "Permission", "read": "ok", "home": "Permission", "net": "Permission", "nets": None, "nolimit": "ok", "off": 8, "spawn": "ok", "env": []},
-    # The container: nothing of the machine is there, and the only network is its own loopback.
+    # Linux's own sandbox and the container: nothing of the machine is there, and the only network is its own loopback.
+    sandbox.LINUX: {"here": "ok", "out": "FileNotFound", "read": "FileNotFound", "home": "FileNotFound", "net": "ConnectionRefused", "nets": ["lo"], "nolimit": "ok", "off": 8,
+                    "spawn": "ok", "env": []},
     sandbox.DOCKER: {"here": "ok", "out": "FileNotFound", "read": "FileNotFound", "home": "FileNotFound", "net": "ConnectionRefused", "nets": ["lo"], "nolimit": "ok", "off": 8,
                      "spawn": "ok", "env": []}}
 # Runs in the harness's own environment, which can read the data. Prints [words of the question, reply] for every wanted item.

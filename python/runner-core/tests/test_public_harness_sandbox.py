@@ -235,13 +235,24 @@ class PlaceTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name).resolve()
 
-    def test_macos_uses_its_own_sandbox_and_everything_else_a_container(self):
+    def test_each_system_uses_its_own_sandbox_and_linux_a_container_where_its_own_is_refused(self):
         with mock.patch.dict(os.environ, clear=False) as environment:
             environment.pop(sandbox.CHOICE, None)
             with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):
                 self.assertEqual(sandbox.kind(), "macos_sandbox_exec")
             with mock.patch.object(sandbox.platform, "system", return_value="Linux"):
-                self.assertEqual(sandbox.kind(), "docker")
+                with mock.patch.object(sandbox.confine_linux, "available", return_value=(True, "full")):
+                    self.assertEqual(sandbox.kind(), "linux_confine")
+                    self.assertEqual(sandbox.verified(self.work, self.work), {"sandbox": {
+                        "kind": "linux_confine", "definition_sha256": sandbox.definition_sha256(), "confine_sha256": lane._sha256_file(Path(sandbox.confine_linux.__file__))}})
+                with mock.patch.object(sandbox.confine_linux, "available", return_value=(False, "AppArmor gives a user namespace no privileges")):
+                    self.assertEqual(sandbox.kind(), "docker")
+                    # Without a container either, the refusal names both ways, and leaves the machine's settings to its owner.
+                    with self.assertRaises(lane.HarnessError) as refused:
+                        sandbox.verified(self.work, self.work)
+                    for words in ("prepare --harness evalscope --livecodebench", "needs Docker", "refused its own sandbox (AppArmor gives a user namespace no privileges)",
+                                  "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0", "for the machine's owner to decide"):
+                        self.assertIn(words, str(refused.exception))
             environment[sandbox.CHOICE] = "docker"
             with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):
                 self.assertEqual(sandbox.kind(), "docker")
@@ -292,6 +303,24 @@ class PlaceTests(unittest.TestCase):
             self.assertEqual((lambda found: found[found.index("--user") + 1])(sandbox._confined("docker", Path("/home"), self.work, scratch, work)["before"]), "65534:65534")
         self.assertEqual([(scratch / name).stat().st_mode & 0o777 for name in ("dataset", "dataset/v6", "dataset/v6/rows.parquet", "replies.json", "work", "work/home")],
                          [0o755, 0o755, 0o644, 0o644, 0o777, 0o777])
+
+    def test_linux_own_sandbox_gets_one_folder_to_write_in_and_what_the_harness_is_made_of(self):
+        scratch, work, home = self.work / "ig-lcb-x", self.work / "ig-lcb-x/work", self.work / "harness"
+        (home / "venv/bin").mkdir(parents=True)
+        (self.work / "python/bin").mkdir(parents=True)
+        (self.work / "python/bin/python3").write_text("")
+        (home / "venv/bin/python").symlink_to(self.work / "python/bin/python3")
+        work.mkdir(parents=True)
+        place = sandbox._confined("linux_confine", home, self.work, scratch, work)
+        words = place["before"]
+        self.assertEqual(words[:5] + words[-1:], [str(self.work / "python/bin/python3"), "-I", os.path.abspath(sandbox.confine_linux.__file__), "--level", "full", "--"])
+        self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--write"], [str(work)])
+        self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--read"],
+                         [str(home), str(home / "venv"), str(self.work / "python"), str(lane._resources() / "livecodebench"), str(scratch)])
+        self.assertEqual((words[words.index("--max-processes") + 1], words[words.index("--tmpfs-mb") + 1]), ("512", "1024"))
+        # A clean environment, a home folder in the scratch folder, and the sandbox's own short /tmp.
+        self.assertEqual((place["env"]["HOME"], place["env"]["TMPDIR"], place["cwd"], place["home"], place["port"]), (str(work / "home"), "/tmp", work / "cwd", home, 8000))
+        self.assertFalse({"SECRET_TOKEN", "HF_TOKEN", "SSH_AUTH_SOCK"} & set(place["env"]))
 
     def test_a_machine_without_a_sandbox_is_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"), mock.patch.object(sandbox, "SANDBOX_EXEC", str(self.work / "missing")), \

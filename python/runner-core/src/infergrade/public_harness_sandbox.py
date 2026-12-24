@@ -9,9 +9,10 @@ The benchmark's own test runner executes the model's programs in the harness's p
 2. **Grade.** The unmodified harness runs again inside a sandbox, beside a server that can only repeat the kept
    answers. Now the benchmark's runner tests the real programs, and these grades are the run's grades.
 
-The sandbox is macOS's own (`sandbox-exec`, with a profile written for the run) or, on Linux, a container built here
-from pinned parts. Both give the programs no network and one folder to write in. EvalScope still writes every prompt,
-takes the code out of every reply and decides every grade. See docs/livecodebench.md.
+The sandbox is macOS's own (`sandbox-exec`, with a profile written for the run). On Linux it is the kernel's own
+means where the machine allows them (confine_linux.py), and otherwise a container built here from pinned parts. Each
+gives the programs no network and one folder to write in. EvalScope still writes every prompt, takes the code out of
+every reply and decides every grade. See docs/livecodebench.md.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from infergrade import confine_linux
 from infergrade import public_harness as lane
 from infergrade import public_harness_livecodebench as lcb
 from infergrade.process_locks import file_lock
@@ -42,14 +44,17 @@ COLLECT, REPLIES, LOG, PLACE, HEARD = "collect", "replies.jsonl", "grading.log",
 # What the harness gets instead of a reply while it runs on the open machine: a fenced block with nothing in it.
 # The harness finds no code in it and its runner fails the item at once, without running anything.
 PLACEHOLDER = "```python\n```"
-MACOS, DOCKER = "macos_sandbox_exec", "docker"
+MACOS, LINUX, DOCKER = "macos_sandbox_exec", "linux_confine", "docker"
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
-CHOICE = "INFERGRADE_LIVECODEBENCH_SANDBOX"  # "docker" uses the container on macOS too
+CHOICE = "INFERGRADE_LIVECODEBENCH_SANDBOX"  # "docker" uses the container where another sandbox would be used
+# For a machine whose own sandbox is refused. Changing the machine's settings is its owner's decision, never Runner's.
+OWN_WAY = ("On Ubuntu 23.10 and later the machine's own sandbox works after `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, "
+           "which is for the machine's owner to decide")
 PREPARE = "run `infergrade public-benchmark prepare --harness evalscope --livecodebench`"
 _LABEL = "infergrade.livecodebench"
 _CPUS, _MEMORY, _PROCESSES = 2, 4 * 2**30, 512  # the benchmark's own text names 4 GB
 _INSIDE = Path("/opt/evalscope")  # the harness's environment in the container
-_PORT = 8000  # in the container, which has a network of its own with nothing on it
+_PORT = 8000  # in the container or in Linux's own sandbox, which have a network of their own with nothing on it
 # What the harness's runner does for every program: a process of its own and a channel to it. A sandbox that
 # forbids this would fail every program, and the harness would record each as a wrong answer.
 _CANARY = ("import multiprocessing as m\n"
@@ -89,12 +94,21 @@ def definition_sha256() -> str:
 
 
 def kind() -> str:
-    """Which sandbox this machine uses. macOS has one of its own. Elsewhere it is a container."""
+    """Which sandbox this machine uses: macOS's own, Linux's own where the machine allows it, and otherwise a container."""
     if os.environ.get(CHOICE) == DOCKER:
         return DOCKER
     if os.environ.get(CHOICE):
         raise lane.HarnessError("%s can only be %s" % (CHOICE, DOCKER))
-    return MACOS if platform.system() == "Darwin" else DOCKER
+    if platform.system() == "Darwin":
+        return MACOS
+    return LINUX if confine_linux.available()[0] else DOCKER
+
+
+def _own_way() -> str:
+    """What to say beside a missing container on a Linux machine that refused its own sandbox."""
+    if os.environ.get(CHOICE) or platform.system() != "Linux":
+        return ""
+    return ". This machine refused its own sandbox (%s). %s" % (confine_linux.available()[1], OWN_WAY)
 
 
 def folder(cache: Path) -> Path:
@@ -145,15 +159,17 @@ def verified(cache: Path, harness: Path) -> Dict[str, Any]:
         if not os.access(SANDBOX_EXEC, os.X_OK):
             raise lane.HarnessError("LiveCodeBench's sandbox needs %s, which this Mac does not have" % SANDBOX_EXEC)
         return {"sandbox": {"kind": MACOS, "definition_sha256": definition_sha256(), "profile_sha256": lane._sha256_file(_resources() / "macos.sb")}}
+    if kind() == LINUX:
+        return {"sandbox": {"kind": LINUX, "definition_sha256": definition_sha256(), "confine_sha256": lane._sha256_file(Path(confine_linux.__file__))}}
     home = folder(cache)
     try:
         ready = lane._load(home / "ready.json")
     except (OSError, ValueError):
-        raise lane.HarnessError("LiveCodeBench's sandbox is a container here, and it is not prepared; %s. That needs Docker" % PREPARE) from None
+        raise lane.HarnessError("LiveCodeBench's sandbox is a container here, and it is not prepared; %s. That needs Docker%s" % (PREPARE, _own_way())) from None
     try:
         found = _docker("image", "inspect", "--format", "{{.Id}}", image())
     except lane.HarnessError as error:
-        raise lane.HarnessError("LiveCodeBench's container is not available; start Docker or %s (%s)" % (PREPARE, error)) from None
+        raise lane.HarnessError("LiveCodeBench's container is not available; start Docker or %s (%s)%s" % (PREPARE, error, _own_way())) from None
     if found != ready["image_id"]:
         raise lane.HarnessError("LiveCodeBench's container was replaced; %s" % PREPARE)
     offered = json.loads(_docker("info", "--format", "{{json .}}"))
@@ -377,6 +393,14 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path)
         return {"before": [SANDBOX_EXEC, "-f", str(scratch / "rules.sb")], "env": lane.harness_env(home, work / "home", {"TMPDIR": str(work / "tmp")}),
                 "cwd": work / "cwd", "home": home, "dataset": scratch / "dataset", "work": work, "replies": scratch / "replies.json",
                 "launcher": _resources() / "replay_and_grade.py", "port": port}
+    if chosen == LINUX:
+        # Everything the harness is made of that is no system folder. Inside, the folders are where they are outside, the
+        # network is the sandbox's own loopback, and /tmp is its own and short enough for the runner's socket files.
+        python = Path(os.path.realpath(home / "venv/bin/python"))
+        readable = [home.resolve(), (home / "venv").resolve(), python.parents[1], _resources().resolve(), scratch]
+        before = confine_linux.command_prefix(write=[work], read=readable, level="full", max_processes=_PROCESSES, tmpfs_mb=1024, python=str(python))
+        return {"before": before, "env": lane.harness_env(home, work / "home", {"TMPDIR": "/tmp"}), "cwd": work / "cwd", "home": home, "dataset": scratch / "dataset",
+                "work": work, "replies": scratch / "replies.json", "launcher": _resources() / "replay_and_grade.py", "port": _PORT}
     # A Docker configuration without the user's registry logins.
     (scratch / "docker").mkdir(exist_ok=True)
     (scratch / "docker/config.json").write_text(json.dumps({}))

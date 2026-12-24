@@ -47,14 +47,19 @@ def unlimited():
     limit = Limit()
     ctypes.CDLL(None).getrlimit(5 if sys.platform == "darwin" else 9, ctypes.byref(limit))  # address space
     assert limit.now >= 2 ** 62
+def up():
+    """The network interfaces of this program's own network that are up, asked of the kernel."""
+    import fcntl, struct
+    asking = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    return sorted(name for _, name in socket.if_nameindex()
+                  if struct.unpack("16sH", fcntl.ioctl(asking, 0x8913, struct.pack("16sH", name.encode(), 0))[:18])[1] & 1)
 print(json.dumps({
     "here": tried(lambda: open("written-here.txt", "w").write("x")),
     "out": tried(lambda: open(%(outside)r + "/written-by-the-program.txt", "w").write("x")),
     "read": tried(lambda: open(%(outside)r + "/note.txt").read()),
     "home": tried(lambda: os.listdir(%(home)r)),
     "net": tried(lambda: socket.create_connection(("127.0.0.1", %(port)d), 3).close()),
-    "nets": sorted(name for name in os.listdir("/sys/class/net") if os.path.isfile("/sys/class/net/%%s/flags" %% name) and int(open("/sys/class/net/%%s/flags" %% name).read(), 16) & 1)
-            if os.path.isdir("/sys/class/net") else None,  # the interfaces that are up
+    "nets": up() if sys.platform == "linux" else None,
     "nolimit": tried(unlimited),
     "off": sum(getattr(os, name) is None for name in ("remove", "unlink", "rename", "kill", "system", "fork", "getcwd", "chdir")),
     "spawn": tried(lambda: os.waitpid(os.posix_spawn("/usr/bin/true", ["true"], {}), 0)),
