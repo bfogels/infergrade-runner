@@ -46,6 +46,7 @@ from infergrade import public_harness_documents as documents
 from infergrade import public_harness_evidence
 from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_kv_cache as kv_cache
+from infergrade import public_harness_livecodebench as lcb
 from infergrade import public_harness_mrcr as mrcr
 from infergrade import public_harness_scicode as scicode
 from infergrade.atomic_json import write_json_atomic
@@ -82,7 +83,7 @@ SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1
 SEED = 1  # for paired_v1, and for the other protocols when the request names none
 MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random"
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
-           documents.BENCHMARK: ("accuracy",),
+           documents.BENCHMARK: ("accuracy",), lcb.BENCHMARK: (lcb.METRIC,),
            "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), bfcl.SINGLE_TURN: ("correct",),
            "scicode": ("subproblems", "main_problem")}
 # Inspect tasks that are more than one plain question and one reply in words. Each has its own reader.
@@ -98,7 +99,7 @@ MANY_REPLIES = set(MULTI_TIMING)
 DIAGNOSTIC = {bfcl.BENCHMARK: "its checker's error rate has not been measured, see docs/bfcl_multi_turn.md",
               "super_gpqa": "its answer reader marks correct replies wrong, see docs/public_harness_lane.md"}
 # EvalScope benchmarks: the row field that names an item, and the one that splits the logs into files.
-_ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend", documents.BENCHMARK: "_id"}
+_ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend", documents.BENCHMARK: "_id", lcb.BENCHMARK: "question_id"}
 _ROW_SUBSET = {"super_gpqa": "field", documents.BENCHMARK: "length"}
 _CONTINUOUS = {"mrcr_score"}  # anything from 0 to 1, not only wrong or right
 _NON_BINARY = _CONTINUOUS | {scicode.STEPS}
@@ -173,9 +174,11 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
     `vllm` allows the managed vLLM container. Only a caller that can start it may, or it would be taken for an attached server.
     """
     request = _exact(payload, "request", {
-        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool})
+        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool, lcb.FIELD: str})
     if request["request_version"] != REQUEST_VERSION:
         raise HarnessError("request_version must be %s" % REQUEST_VERSION)
+    if lcb.value_problem(request):
+        raise HarnessError(lcb.value_problem(request))
     if request["protocol"] not in PROTOCOLS:
         raise HarnessError("protocol must be one of: %s" % ", ".join(sorted(PROTOCOLS)))
     if (PROTOCOLS[request["protocol"]]["sampler"] is None) != ("sampler" in request):
@@ -288,7 +291,7 @@ def load_panel(panel_id: str) -> Dict[str, Any]:
         whole, count = load_panel(panel["first_of"]), panel["count"]
         if not 0 < count < len(whole["item_ids"]):
             raise HarnessError("panel %s is not a part of %s" % (panel_id, panel["first_of"]))
-        listed = ("item_ids", "strata", "steps", "item_sha256", "sent_sha256", "prompt_tokens")
+        listed = ("item_ids", "strata", "steps", "item_sha256", "sent_sha256", "prompt_tokens", "contest_dates", "tests")
         panel = {**whole, **{key: whole[key][:count] for key in listed if key in whole}, **panel}
     if len(set(panel["item_ids"])) != len(panel["item_ids"]) or not panel["item_ids"]:
         raise HarnessError("panel %s has repeated or no item ids" % panel_id)
@@ -339,12 +342,50 @@ def read_rows(home: Path, panel: Mapping[str, Any]) -> List[Dict[str, Any]]:
         raise HarnessError("this panel's data is damaged; run `infergrade public-benchmark prepare %s`" % fetch)
     if path.suffix == ".json":
         return panel_rows(panel, *documents.records(path, panel["item_ids"]))
+    if lcb.applies(panel):
+        return _parquet_panel(home, panel)
     done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", _PARQUET_ROWS, str(path), _ROW_ID[panel["benchmark"]], json.dumps(panel["item_ids"])],
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
     count, _, rows = done.stdout.partition(b"\n")
     if done.returncode or not count.isdigit():
         raise HarnessError("the panel's data could not be read")
     return panel_rows(panel, rows, int(count))
+
+
+def _parquet_panel(home: Path, panel: Mapping[str, Any], target: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """LiveCodeBench: a row holds up to 15 MB of tests, so the rows stay in the harness's environment.
+
+    It checks them against the panel's pin there and, with a target, writes them to that file for the harness, with the
+    pinned file's own column types. What comes back is only each row's id.
+    """
+    key, source = _ROW_ID[panel["benchmark"]], home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]
+    done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", lcb.ROWS, str(source), key, json.dumps(panel["item_ids"]), *([str(target)] if target else [])],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+    found = done.stdout.split()
+    if done.returncode or len(found) != 2 or not found[0].isdigit():
+        raise HarnessError("the panel's data could not be read")
+    if int(found[0]) != panel["dataset"]["rows"] or found[1] != panel["rows_sha256"]:
+        raise HarnessError("the panel's rows differ from the pinned rows")
+    return [{key: item} for item in panel["item_ids"]]
+
+
+def _write_dataset(home: Path, folder: Path, panel: Mapping[str, Any], rows: List[Any]) -> None:
+    """The panel's rows, where the harness reads them."""
+    if not lcb.applies(panel):
+        return _write_rows(folder, rows)
+    target = folder / lcb.data_file()
+    target.parent.mkdir(exist_ok=True, mode=0o700)
+    _parquet_panel(home, panel, target)
+    (folder / "README.md").write_text(lcb.card(), encoding="utf-8")
+
+
+def _harness_folder(private: Path, panel: Mapping[str, Any]) -> Path:
+    """Where the harness runs. LiveCodeBench runs the model's code, so there it is a folder that holds nothing else."""
+    if not lcb.applies(panel):
+        return private
+    folder = private / lcb.FOLDER
+    folder.mkdir(exist_ok=True, mode=0o700)
+    return folder
 
 
 def panel_rows(panel: Mapping[str, Any], dataset: bytes, total: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -427,22 +468,34 @@ def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", 
     spec = harness_pins(load_pins(), name)
     chosen = [load_panel(item) for item in panels]
     unknown = [item for item in data if not spec["scorers"].get(item, {}).get("on_request")]
-    unknown += [panel["panel_id"] for panel in chosen if not spec["scorers"].get(panel["benchmark"], {}).get("on_request")]
+    unknown += [panel["panel_id"] for panel in chosen if not _source(spec, panel)]
     if unknown:
         raise HarnessError("no separate dataset is called %s" % ", ".join(unknown))
     home = _install(cache, python, name)
-    wanted = [(item, rel, pin) for item in data for rel, pin in spec["scorers"][item]["files"].items()]
-    wanted += [(panel["benchmark"], panel["dataset"]["file"], data_pin(panel)) for panel in chosen]
+    wanted = [(item, rel, pin, spec["scorers"][item]["base_url"]) for item in data for rel, pin in spec["scorers"][item]["files"].items()]
+    wanted += [(panel["benchmark"], panel["dataset"]["file"], data_pin(panel), _source(spec, panel)) for panel in chosen]
     if wanted:
         with file_lock(cache / "prepare.lock", blocking=False, busy_message="Another harness preparation is running."):
-            for item, rel, pin in wanted:
+            for item, rel, pin, source in wanted:
                 target = home / "scorers" / item / rel
                 if not target.is_file() or _sha256_file(target) != pin["sha256"]:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     partial = target.with_name(target.name + ".partial")
-                    partial.write_bytes(_download(spec["scorers"][item]["base_url"] + rel, pin["sha256"], pin["size_bytes"]))
+                    partial.write_bytes(_download(source + rel, pin["sha256"], pin["size_bytes"]))
                     os.replace(partial, target)
     return home
+
+
+def _source(spec: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
+    """Where a panel's own file is fetched from: its benchmark's separate dataset, or a place that the panel pins itself.
+
+    A panel that names its own place and digest adds a benchmark without renaming the prepared harness, which other panels use.
+    """
+    own = panel["dataset"]
+    if "base_url" in own and "sha256" in own:
+        return own["base_url"]
+    scorer = spec["scorers"].get(panel["benchmark"], {})
+    return scorer["base_url"] if scorer.get("on_request") else None
 
 
 def _install(cache: Path, python: Optional[str], name: str) -> Path:
@@ -934,7 +987,7 @@ def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, 
     command = [str(home / "venv/bin/python"), "-I", "-m", "evalscope.cli.cli", "eval",
                "--model", name, "--model-id", request["model"]["label"], "--eval-type", "openai_api",
                "--api-url", base, "--api-key", "none", "--datasets", panel["benchmark"],
-               "--dataset-args", json.dumps({panel["benchmark"]: {"local_path": str(dataset)}}),
+               "--dataset-args", json.dumps({panel["benchmark"]: lcb.dataset_args(dataset) if lcb.applies(panel) else {"local_path": str(dataset)}}),
                "--eval-batch-size", str(request.get("concurrency", 1)), "--generation-config", json.dumps(generation_config(request)),
                "--work-dir", str(work), "--no-timestamp"]
     if reuse:
@@ -991,7 +1044,7 @@ def _places(panel: Mapping[str, Any], rows: List[Mapping[str, Any]]) -> Dict[Tup
     """(log file, index in it) to panel position. EvalScope numbers items separately in each subset."""
     field, seen, places = _ROW_SUBSET.get(panel["benchmark"]), {}, {}
     for position, row in enumerate(rows):
-        subset = row[field] if field else "default"
+        subset = row[field] if field else lcb.SUBSET if lcb.applies(panel) else "default"
         places["%s_%s.jsonl" % (panel["benchmark"], subset), seen.setdefault(subset, 0)] = position
         seen[subset] += 1
     return places
@@ -1124,7 +1177,7 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
     Log position alone proves nothing. Every prediction and every review must carry
     the pinned item's id and question, and a review must grade the saved reply.
     """
-    benchmark, places = panel["benchmark"], _places(panel, rows)
+    benchmark, places, coded = panel["benchmark"], _places(panel, rows), lcb.applies(panel)
     logged: Dict[str, Dict[int, List[Dict[str, Any]]]] = {"predictions": {}, "reviews": {}}
     for kind, found_rows in logged.items():
         for path in _native_files(work, kind, label, benchmark):
@@ -1135,15 +1188,15 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
     predictions, reviews = logged["predictions"], logged["reviews"]
     for index, found in predictions.items():
         for entry in found:
-            if _binding_problem(benchmark, rows[index], entry.get("messages"), entry.get("metadata")):
+            if lcb.binding_problem(panel, index, entry.get("messages")) if coded else _binding_problem(benchmark, rows[index], entry.get("messages"), entry.get("metadata")):
                 raise HarnessError("saved reply %d does not belong to pinned item %s" % (index, panel["item_ids"][index]))
     for index, found in reviews.items():
         for entry in found:
-            if _binding_problem(benchmark, rows[index], entry.get("messages"), (entry.get("sample_score") or {}).get("sample_metadata")):
+            if lcb.binding_problem(panel, index, entry.get("messages")) if coded else _binding_problem(benchmark, rows[index], entry.get("messages"), (entry.get("sample_score") or {}).get("sample_metadata")):
                 raise HarnessError("saved grade %d does not belong to pinned item %s" % (index, panel["item_ids"][index]))
     items = []
     for index, item_id in enumerate(panel["item_ids"]):
-        item: Dict[str, Any] = {"item_id": item_id, "status": "missing", "scores": None}
+        item: Dict[str, Any] = {"item_id": item_id, "status": "missing", "scores": None, **(lcb.labels(panel, index) if coded else {})}
         found, graded_rows = predictions.get(index, []), reviews.get(index, [])
         if len(found) > 1 or len(graded_rows) > 1:
             item["status"] = "duplicated"
@@ -1164,6 +1217,8 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
                          score.get("value") if score.get("status") == "success" else None, metrics, token_cap)
             if benchmark == documents.BENCHMARK:
                 item.update(documents.notes(usage, score))
+            if coded:
+                item.update({**lcb.labels(panel, index), **(lcb.notes(score) if review else {})})
             if "strata" in panel:
                 item["stratum"] = panel["strata"][index]
         items.append(item)
@@ -1185,6 +1240,8 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
         "generation_seconds": round(sum(item["seconds"] or 0 for item in answered), 3), "scores": None}
     if bfcl.owns(items):
         result.update(bfcl.summary(items))
+    if lcb.owns(items):
+        result.update(lcb.summary(items))
     if any("steps" in item for item in items):
         result.update(scicode.totals(items))
     if counts["graded"] == len(items):
@@ -1270,10 +1327,10 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     if "binary" in request["server"]:
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
     model = {key: value for key, value in request["model"].items() if key not in ("path", "folder")}
-    adapter = documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else _OWN.get(panel["benchmark"])
+    adapter = documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else lcb if lcb.applies(panel) else _OWN.get(panel["benchmark"])
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else [])]
-    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), "generation": generation_config(request),
+    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), **lcb.where(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
             "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache, *engine]])}}
@@ -1375,9 +1432,11 @@ def check_files(request: Mapping[str, Any]) -> None:
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                 say: Callable[[str], None], poll_seconds: float, beside_others: bool = False) -> Dict[str, Any]:
     panel = load_panel(request["panel"])
+    if lcb.request_problem(request, panel):  # before anything else: this panel runs the model's code here
+        raise HarnessError(lcb.request_problem(request, panel))
     request, problem = documents.with_load(request, panel)
     reply = request["limits"]["output_tokens_per_item"]
-    problem = problem or mrcr.room_problem(panel, reply, request["server"].get("context_tokens"))
+    problem = problem or mrcr.room_problem(panel, reply, request["server"].get("context_tokens")) or lcb.room_problem(panel, reply, request["server"].get("context_tokens"))
     if problem:
         raise HarnessError(problem)
     container = request["server"]["mode"] == _VLLM
@@ -1439,7 +1498,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
     if panel["harness"] == "evalscope":
-        _write_rows(private / "dataset", rows)
+        _write_dataset(home, private / "dataset", panel, rows)
     work, label = private / "harness", request["model"]["label"]
     for kind in ("predictions", "reviews"):
         for path in _native_files(work, kind, label, panel["benchmark"]):
@@ -1510,7 +1569,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             child = stack.enter_context(leashed(
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None and _asked_before(work, done_before)),
                 harness_env(home, private / "home", extra),
-                private / "harness.log", private))
+                private / "harness.log", _harness_folder(private, panel)))
             own_check = panel["benchmark"] == documents.BENCHMARK or mrcr.applies(panel)
             shown, carried, checked = -1, progress(work, label, panel)[0], not managed and not container and not own_check
             while child.poll() is None and reason is None:
@@ -1582,7 +1641,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         if reason == "finished":
             reason = documents.run_problem(request, panel, items, load["most_at_once"]) or reason
     if reason == "finished":
-        reason = mrcr.run_problem(reply, panel, items) or reason
+        reason = mrcr.run_problem(reply, panel, items) or lcb.run_problem(items) or reason
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
         reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request), getattr(own, "GENERATE", {})) or reason
@@ -1612,7 +1671,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
-    report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
+    report.update({**diagnostic_mark(panel["benchmark"]), **lcb.where(identity)})  # adds nothing to other panels, whose reports keep their exact fields
     if container:
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
@@ -1700,6 +1759,8 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     panel = load_panel(identity["panel_id"])
     if _digest(panel) != identity["panel_sha256"]:
         raise HarnessError("the panel changed since the run")
+    if lcb.request_problem(identity, panel):  # a regrade runs the saved programs again
+        raise HarnessError(lcb.request_problem(identity, panel))
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
     if _verified(home, spec, panel, cache) != identity["harness"]:
@@ -1716,7 +1777,7 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         problem = documents.run_problem(identity, panel, logged, report["load"]["most_at_once"])
         if problem:
             raise HarnessError("this run should have had no score: %s" % problem)
-    problem = mrcr.run_problem(identity["limits"]["output_tokens_per_item"], panel, logged)
+    problem = mrcr.run_problem(identity["limits"]["output_tokens_per_item"], panel, logged) or lcb.run_problem(logged)
     if problem:
         raise HarnessError("this run should have had no score: %s" % problem)
     if kv_cache.FIELD in identity["server"]:
@@ -1746,7 +1807,7 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
             comparison[metric].update(authors_scorer=int(sum(official[metric])),
                                       authors_scorer_mismatches=_differences(panel, first, official[metric]))
     result = {"rescore_version": RESCORE_VERSION, **diagnostic_mark(benchmark), "identity_sha256": report["identity_sha256"], "report_sha256": _digest(report), "items": len(original),
-              "model_server_used": False, **({"test_container_used": True} if panel["benchmark"] == "scicode" else {}), "metrics": comparison,
+              "model_server_used": False, **({"test_container_used": True} if panel["benchmark"] == "scicode" else {}), **lcb.where(identity), "metrics": comparison,
               "authors_scorer_commit": spec["scorers"][benchmark]["commit"] if official else None,
               "harness_regrade_identical": not any(v["harness_regrade_mismatches"] for v in comparison.values()),
               # None: no separate scorer is pinned for this benchmark, so nothing independent was checked.
@@ -1818,7 +1879,7 @@ def _replay(replies: Mapping[str, Any], key: Callable[[List[Mapping[str, Any]]],
 
 def _asked(identity: Mapping[str, Any]) -> Dict[str, Any]:
     """The finished run's request, as far as its settings depend on it."""
-    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity)}
+    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity), **lcb.where(identity)}
 
 
 def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
@@ -1849,10 +1910,11 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
         shutil.copytree(private / "harness", work)
     # The answers to grade against come from the pinned dataset, never from the copy in the run's own folder.
     dataset.mkdir(mode=0o700)
-    _write_rows(dataset, rows)
+    _write_dataset(home, dataset, panel, rows)
     request = _asked(identity)
     _offline(harness_command(home, request, panel, _closed_base(), dataset, work, reuse=True, rescore=True),
-             harness_env(home, scratch), scratch, "the harness could not regrade the saved replies")
+             harness_env(home, scratch), _harness_folder(scratch, panel), "the harness could not regrade the saved replies",
+             **({"timeout": lcb.regrade_seconds(panel)} if lcb.applies(panel) else {}))
     replies = [{path.name: _sha256_file(path) for path in _native_files(folder, "predictions", label, panel["benchmark"])}
                for folder in (work, private / "harness")]
     if replies[0] != replies[1]:
@@ -2046,5 +2108,5 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a saved or harness file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
-    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", "thinking", kv_cache.FIELD, "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
+    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", lcb.FIELD, "thinking", kv_cache.FIELD, "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
     return EXIT_CODES[report["state"]]
