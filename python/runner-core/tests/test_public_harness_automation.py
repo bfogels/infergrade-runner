@@ -383,6 +383,21 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(lane.harness_home(lane.harness_pins(changed, "evalscope"), Path("/c")), before)
         self.assertNotEqual(lane.harness_home(lane.harness_pins(changed, automation.HARNESS), Path("/c")), lane.harness_home(spec, Path("/c")))
 
+    def test_the_benchmark_is_built_with_locked_tools_before_anything_else_is_installed(self):
+        # The benchmark is published as source and builds with hatchling. With no build isolation the tools have to be there first,
+        # each from the lock by its digest. A harness that names none gets setuptools alone, as before.
+        pins = lane.load_pins()
+        for name, wanted in ((automation.HARNESS, ["setuptools", "hatchling", "packaging", "pathspec", "pluggy", "trove-classifiers"]), ("evalscope", ["setuptools"])):
+            spec, steps = lane.harness_pins(pins, name), []
+            with tempfile.TemporaryDirectory() as temporary, mock.patch.object(lane.subprocess, "run", side_effect=lambda step, **_how: steps.append(step) or mock.Mock(returncode=0)):
+                lane._build_environment(Path(temporary), spec, sys.executable, lane._resources() / spec["lock_file"], {})
+                tools = (Path(temporary) / "build-tools.txt").read_text()
+            self.assertEqual([line.split("==")[0] for line in tools.splitlines() if "==" in line], wanted, name)
+            self.assertTrue(all(line.startswith("    --hash=sha256:") for line in tools.splitlines() if "==" not in line))
+            self.assertEqual(len(steps), 3, "the environment, the tools, then everything else")
+            self.assertTrue(steps[1][-1].endswith("build-tools.txt") and "--require-hashes" in steps[1] and "--no-deps" in steps[1])
+            self.assertTrue({"--no-build-isolation", "--require-hashes", "--no-deps"} <= set(steps[2]) and steps[2][-1].endswith(spec["lock_file"]))
+
     def test_a_modified_benchmark_package_or_a_missing_search_index_is_refused(self):
         pin = lane.load_pins()["scorers"][automation.BENCHMARK]
         with tempfile.TemporaryDirectory() as temporary:
