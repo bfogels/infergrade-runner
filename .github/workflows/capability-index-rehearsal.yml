@@ -16,6 +16,8 @@ on:
       - ".github/workflows/capability-index-rehearsal.yml"
       - "scripts/capability_index*.py"
       - "scripts/server_packet_a.py"
+      - "python/runner-core/src/infergrade/capability_index*.py"
+      - "python/runner-core/src/infergrade/packet_a_*.py"
       - "python/runner-core/src/infergrade/public_harness*.py"
       - "python/runner-core/src/infergrade/agent_tasks.py"
       - "runtime/public_harness/**"

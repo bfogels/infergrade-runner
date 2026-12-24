@@ -2,7 +2,7 @@
  "schema_version": "infergrade.model_makers.experimental_v1",
  "about": "Whose new models scripts/benchmark_citations.py counts, and the words its release rule goes by. docs/benchmark_citations.md says how to extend it.",
  "pipeline_tags": ["text-generation", "image-text-to-text"],
- "together_days": 7,
+ "together_days": 30,
  "count_fine_tunes_of_other_makers": true,
  "helper_tags": ["speculative-decoding", "draft-model"],
  "helper_words": ["draft", "drafter", "dflash", "dflash2", "dspark", "specdecoder"],

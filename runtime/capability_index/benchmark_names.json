@@ -53,7 +53,7 @@
   {"id": "mbpp", "name": "MBPP", "aliases": ["MBPP+"]},
   {"id": "bigcodebench", "name": "BigCodeBench"},
   {"id": "aider_polyglot", "name": "Aider Polyglot", "aliases": ["Aider-Polyglot"]},
-  {"id": "automationbench", "name": "AutomationBench", "aliases": ["Automation-Bench", "AutomationBench-AA", "AA-AutomationBench"]},
+  {"id": "automationbench", "name": "AutomationBench", "aliases": ["Automation-Bench", "AutomationBench-AA", "AA-AutomationBench"], "components": ["automation_bench"]},
   {"id": "aa_briefcase", "name": "AA-Briefcase", "aliases": ["Briefcase-AA", "AA-Briefcase-Lite"]},
   {"id": "gdp_pdf", "name": "GDP.pdf"},
   {"id": "gdpval", "name": "GDPval", "aliases": ["GDPval-AA", "GDPval-S"]},

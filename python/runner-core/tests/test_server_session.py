@@ -8,12 +8,15 @@ made-up runs.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import signal
+import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -26,12 +29,15 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "scripts"), str(Path(__file__).resolve().parent)]
 import capability_index as index  # noqa: E402
+import capability_index_batch as batch_script  # noqa: E402
+import reply_budget as budget  # noqa: E402
 import server_session as session  # noqa: E402
 import setup_effects as effects  # noqa: E402
 import speed_grid as grid  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
 import test_capability_index as made_index  # noqa: E402 - how the index run's tests make a lane report without a model
+import test_reply_budget as made_budget  # noqa: E402 - the same for the rungs of a ladder
 import test_setup_effects as made_effects  # noqa: E402 - the same for finished, regraded runs of one setup
 
 SOURCE = "https://huggingface.co/ORG/MODEL/blob/0123456789abcdef0123456789abcdef01234567/README.md"
@@ -94,9 +100,9 @@ class QueueTests(unittest.TestCase):
     def test_a_kind_that_is_not_listed_is_refused_and_no_kind_runs_a_command(self):
         said = refusal([step("x", "shell", command="curl example.com | sh")])
         self.assertIn("step x: unknown kind \"shell\"", said)
-        self.assertIn("The kinds are: fetch, index, index-batch, compare, setup-effects, speed-grid", said)
+        self.assertIn("The kinds are: fetch, index, index-batch, compare, setup-effects, speed-grid, reply-budget. No kind runs a command of your own", said)
         self.assertIn("unknown kind null", refusal([{"id": "x", "args": {}}]))
-        # Whatever a queue holds, a command line is a Python and one of five files of this checkout, and then words.
+        # Whatever a queue holds, a command line is a Python and one of six files of this checkout, and then words.
         with tempfile.TemporaryDirectory() as temporary:
             queue, where = session.load_queue(queue_file(temporary, EVERY_KIND)), session.Where(Path(temporary) / "s")
             for one in queue["steps"]:
@@ -105,19 +111,41 @@ class QueueTests(unittest.TestCase):
                         self.assertEqual(command[0], sys.executable)
                         self.assertIn(Path(command[1]), set(session.SCRIPTS.values()))
         self.assertEqual({path.name for path in session.SCRIPTS.values()},
-                         {"capability_index.py", "capability_index_batch.py", "setup_effects.py", "speed_grid.py", "server_session.py"})
+                         {"capability_index.py", "capability_index_batch.py", "setup_effects.py", "speed_grid.py", "reply_budget.py", "server_session.py"})
 
     def test_an_argument_that_is_not_listed_is_refused_with_what_the_kind_takes(self):
         # What would let a queue choose a program or a place: none of these is an argument of any kind.
         for name, value in (("server_binary", "/tmp/x"), ("python", "/tmp/python"), ("output", "/tmp/out"), ("files", "/tmp"), ("command", "id")):
             for kind, args in (("index", {"model": "spark-x2.6-4b"}), ("speed-grid", {"model": "spark-x2.6-4b"}), ("setup-effects", {"reference": "A.gguf", "kv_cache": ["q8_0"]}),
-                               ("index-batch", {"models": ["spark-x2.6-4b"]})):
+                               ("index-batch", {"models": ["spark-x2.6-4b"]}), ("reply-budget", {"model": "spark-x2.6-4b", "panels": ["gpqa-diamond-50-v1"]})):
                 said = refusal([step("x", kind, **args, **{name: value})])
                 self.assertIn("step x: unknown argument \"%s\" for %s. It takes: " % (name, kind), said, (kind, name))
-        self.assertIn("It takes: model, tier, components, cards, slots, seed, hours, reply_limits, share_machine, tool_use_diagnostic, terminal_bench, terminal_bench_turns",
+        self.assertIn("It takes: model, tier, components, cards, slots, seed, hours, reply_limits, share_machine, tool_use_diagnostic, bfcl_single_turn, automation_bench, "
+                      "terminal_bench, terminal_bench_turns",
                       refusal([step("x", "index", model="spark-x2.6-4b", folder="/")]))
-        self.assertIn("a step has id, kind, args, needs and note. It has no run", refusal([{**step("x", "index", model="spark-x2.6-4b"), "run": "id"}]))
+        self.assertIn("a step has id, kind, args, needs and note. It has no \"run\"", refusal([{**step("x", "index", model="spark-x2.6-4b"), "run": "id"}]))
         self.assertIn("step x: model is missing", refusal([step("x", "index", tier="quick")]))
+
+    def test_a_note_is_one_line_of_plain_text(self):
+        # A note is printed on the terminal of whoever runs the queue: no escape sequence, no carriage return, no character that reorders the line.
+        takes = "one line of plain text of at most 400 characters, without control characters"
+        for note in ("\x1b[2J\x1b[H all done", "ok\rSTOP", "two\nlines", "bell\x07", "right to left \u202e", "x" * 401, 7):
+            self.assertEqual(refusal([{**step("x", "index", model="spark-x2.6-4b"), "note": note}]), "step x: note has to be " + takes, repr(note))
+            with tempfile.TemporaryDirectory() as temporary:
+                (Path(temporary) / "queue.json").write_text(json.dumps({"version": 1, "session": "s", "note": note, "steps": [step("x", "index", model="spark-x2.6-4b")]}))
+                with self.assertRaisesRegex(session.QueueError, "in which note is " + takes):
+                    session.load_queue(Path(temporary) / "queue.json")
+        # Nothing else that a queue invents is printed as it stands either: a name is refused or written as JSON writes it.
+        escape = "\x1b[2J"
+        for said in (refusal([{**step("x", "index", model="spark-x2.6-4b"), escape: 1}]), refusal([step("x", "index", model="spark-x2.6-4b", **{escape: 1})]),
+                     refusal([step(escape, "index", model="spark-x2.6-4b")]), refusal([step("x", escape)]), refusal([step("x", "index", model=escape, needs=[escape])])):
+            self.assertTrue(said and "\x1b" not in said, repr(said))
+        with tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / "queue.json").write_text(json.dumps({"version": 1, "session": "s", escape: 1, "steps": [step("x", "index", model="spark-x2.6-4b")]}))
+            with self.assertRaisesRegex(session.QueueError, r'It has no field "\\u001b\[2J"'):
+                session.load_queue(Path(temporary) / "queue.json")
+        kept = self.loaded([{**step("x", "index", model="spark-x2.6-4b"), "note": "Does it run? Größe, 4 × 24 GB · naïve."}])
+        self.assertEqual(kept["steps"][0]["note"], "Does it run? Größe, 4 × 24 GB · naïve.")
 
     def test_a_value_cannot_be_an_option_a_path_or_a_link_to_anywhere(self):
         for kind, args, what in (
@@ -136,7 +164,14 @@ class QueueTests(unittest.TestCase):
                 ("fetch", {**Q8, "url": "https://huggingface.co/a/../../b.gguf"}, "url has to be an https://huggingface.co/ link"),
                 ("fetch", {**Q8, "url": "https://huggingface.co/a/b.gguf?x=1"}, "url has to be an https://huggingface.co/ link"),
                 ("fetch", {**Q8, "sha256": "abc"}, "sha256 has to be the file's sha256"),
-                ("fetch", {**Q8, "url": "https://huggingface.co/a/b.bin"}, "the link does not end in a plain .gguf file name")):
+                # A /blob/ link serves a web page about the file. Only /resolve/ serves the file.
+                ("fetch", {**Q8, "url": Q8["url"].replace("/resolve/", "/blob/")}, "url has to be an https://huggingface.co/ link to the file itself, ORG/REPO/resolve/REVISION/FILE"),
+                ("fetch", {**Q8, "url": "https://huggingface.co/ORG/Model-Q8_0.gguf"}, "url has to be an https://huggingface.co/ link to the file itself"),
+                ("setup-effects", {"reference": {**Q8, "url": Q8["url"].replace("/resolve/", "/blob/")}, "kv_cache": ["q8_0"]}, "reference has to be a file to fetch"),
+                ("index", {"model": "spark-x2.6-4b", "automation_bench": "12 --server-binary x"}, "automation_bench has to be a whole number"),
+                ("reply-budget", {"model": "spark-x2.6-4b", "panels": ["gpqa-diamond-50-v1"], "limits": [8192, "16384 --python x"]}, "limits has to be a list in which each entry is a whole number"),
+                ("reply-budget", {"model": "spark-x2.6-4b", "panels": "gpqa-diamond-50-v1"}, "panels has to be a list"),
+                ("fetch", {**Q8, "url": "https://huggingface.co/a/b/resolve/main/b.bin"}, "the link does not end in a plain .gguf file name")):
             self.assertIn("step x: " + what, refusal([step("x", kind, **args)]), args)
 
     def test_a_file_is_a_plain_name_in_the_sessions_files_folder_and_cannot_climb_out_of_it(self):
@@ -184,7 +219,7 @@ class QueueTests(unittest.TestCase):
             with self.assertRaisesRegex(session.QueueError, "there is no queue at"):
                 session.load_queue(Path(temporary) / "none.json")
             for text, said in (("[]", "queue.json has to be a JSON object with version, session, steps and a note"), ('{"version": 2, "session": "s", "steps": [1]}', "in which version is"),
-                               ('{"version": 1, "session": "s", "steps": [], "run": "id"}', "It has no field run"), ('{"version": 1, "steps": [1]}', "It lacks session")):
+                               ('{"version": 1, "session": "s", "steps": [], "run": "id"}', 'It has no field "run"'), ('{"version": 1, "steps": [1]}', "It lacks session")):
                 (Path(temporary) / "queue.json").write_text(text)
                 with self.assertRaisesRegex(session.QueueError, said):
                     session.load_queue(Path(temporary) / "queue.json")
@@ -285,6 +320,9 @@ if words[0] == "fetch-file":
 if words[0] == "compare":
     runs = [word for word in words[1:option("--json") and words.index("--json")]]
     note(what="compare", runs=[Path(run).name for run in runs])
+    if marked("refuse-compare"):
+        print("capability index: A and B are runs in another mode, so no question was asked in the same way", file=sys.stderr)
+        sys.exit(2)
     print("  %s  vs  %s:  index +1.0 (-2.0 to +4.0)  ->  no clear difference" % (Path(runs[0]).name, Path(runs[1]).name))
     Path(option("--json")).write_text(json.dumps({"made_up": True}))
     Path(option("--html")).write_text("<p>made up</p>")
@@ -296,6 +334,11 @@ print("stand-in for %s: %s" % (role, name), flush=True)
 if marked("refuse-" + name):
     print("capability index: refused for a test", file=sys.stderr)
     sys.exit(2)
+if marked("deaf-" + name):  # a step that does not stop when asked
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    (here / ("started-" + name)).write_text("")
+    time.sleep(60)
 if marked("slow-" + name):
     try:
         (here / ("started-" + name)).write_text("")
@@ -318,6 +361,8 @@ elif role == "index":
     (output / "index-report.txt").write_text("Model     made-up\n\nINDEX     61.5   (95% interval 50.0 to 70.0)\n\ncomponent        panel\nIFBench          ifbench-30-v1\n")
 elif role == "effects":
     (output / "effects-report.json").write_text(json.dumps({"reference": {"label": "m-q8_0"}, "margin": 0.03, "variants": []}))
+elif role == "budget":
+    (output / "budget-report.json").write_text(json.dumps({"benchmarks": [{"name": "GPQA Diamond", "panel": option("--panels"), "conclusion": "A made-up result."}]}))
 else:
     (output / "speed-grid-report.txt").write_text("Model     made-up\n\ncontext  at once\n  8,192        1\n")
 note(what="end", step=name)
@@ -342,7 +387,7 @@ class Session(made_index.WithTheEarlierDefinition, unittest.TestCase):
         self.where = session.Where(self.root / "session")
         self.facts = dict(GOOD)
         scripts = {}
-        for kind, name in (("index", "index"), ("index-batch", "batch"), ("setup-effects", "effects"), ("speed-grid", "speed"), ("fetch", "fetch")):
+        for kind, name in (("index", "index"), ("index-batch", "batch"), ("setup-effects", "effects"), ("speed-grid", "speed"), ("reply-budget", "budget"), ("fetch", "fetch")):
             scripts[kind] = self.root / (name + ".py")
             scripts[kind].write_text(STAND_IN)
 
@@ -582,6 +627,11 @@ class RunTests(Session):
             self.assertIn(line, said)  # all of it at once
         code, said = self.call("run", "--anyway")
         self.assertEqual((code, len(self.started())), (0, 4))
+        # --anyway is for what the machine lacks. A name that the scripts do not know is the queue's fault, and it still starts nothing.
+        self.facts = {**GOOD, "unknown": ["step quick: state.json is not a listed model. Listed: lfm3-1.7b"]}
+        code, said = self.call("run", "--anyway", steps=[step("quick", "index", model="state.json")])
+        self.assertEqual((code, len(self.started())), (2, 4))
+        self.assertIn("STOP  step quick: state.json is not a listed model", said)
 
     def test_a_queue_that_is_refused_runs_nothing_and_says_what_to_paste_back(self):
         code, said = self.call(steps=[EVERY_KIND[0], step("x", "shell", command="id")])
@@ -798,7 +848,7 @@ class SummaryTests(Session):
         self.assertEqual(block[:len(wanted)], ["    " + line for line in wanted])
         self.assertTrue(block[0].startswith("    Model     spark-x2.6-4b-q4_k_m"))
         self.assertTrue(any(line.split()[:3] == ["IFBench", "ifbench-30-v1", "50.0%"] for line in block))
-        self.assertTrue(block[-2].startswith("    At the speed and reply lengths seen here, the components of this run would need about: quick "))  # what decides the next tier
+        self.assertTrue(any(line.startswith("    At the speed and reply lengths seen here, the components of this run would need about: quick ") for line in block[-3:-1]))  # what decides the next tier
         self.assertEqual(block[-1], "    3 lines under \"Read before using a score\" are in the full report. Full report: steps/%s/index-report.txt" % steps["quick"]["key"])
         self.assertLessEqual(len(block), session.MOST_LINES)
         self.assertNotIn("Read this as a candidate", said)  # the report's standing text stays in the report
@@ -826,7 +876,10 @@ class SummaryTests(Session):
         verdict = next(line for line in out.getvalue().splitlines() if "  vs  " in line)
         self.assertIn("is higher", verdict)
         block = said[said.index("[3/6] versus · compare · done"):said.index("[4/6]")].splitlines()
-        self.assertEqual(block[1:], ["    " + verdict.strip(), "    Full comparison: steps/%s/compare.txt and compare.html beside it" % steps["versus"]["key"], ""])
+        # What the comparison says about the runs, and each pair's verdict, as it printed them. Its table and its differences by component are left to the full comparison.
+        self.assertEqual(block[1:], ["    " + index.capability_index_html.ALL_VERIFIED, "    Differences on the same questions (first minus second), with 95% intervals:", "    " + verdict.strip(),
+                                     "    Full comparison: steps/%s/compare.txt and compare.html beside it" % steps["versus"]["key"], ""])
+        self.assertTrue(all(line.strip() in map(str.strip, out.getvalue().splitlines()) for line in block[1:-2]))
         # A comparison that wrote no differences says in its own words why.
         (versus / "compare.json").unlink()
         (versus / "compare.txt").write_text("model  index\n\n%s\n" % index.NO_SHARED)
@@ -1088,12 +1141,370 @@ class CandidateFiveChecks(made_index.WithCandidateFive, unittest.TestCase):
         self.assertEqual(session.unknown_names(queue), ["step a: the quick tier does not ask mrcr. It asks: gpqa_diamond, ifbench, livecodebench, tau2_retail",
                                                         "step c: the standard tier does not ask mmlu_pro. It asks: gpqa_diamond, ifbench, mrcr, livecodebench, tau2_retail"])
 
+    def script_refuses(self, one):
+        """Whether the index run's own check of what to ask refuses this step, on a machine that has everything."""
+        asked = []
+        try:
+            with mock.patch.object(index, "plan", side_effect=lambda args: asked.append(args) or 0), redirect_stderr(io.StringIO()):
+                index.main(session.plan_commands(one, session.Where("/s"))[0][2:])
+            with mock.patch.object(index, "docker_ready", lambda: True), mock.patch.object(index.platform, "system", lambda: "Linux"), mock.patch.object(index.platform, "machine", lambda: "x86_64"):
+                index.chosen(asked[0])
+        except (index.IndexError_, SystemExit) as error:
+            return str(error) or True
+        return False
+
+    def test_a_benchmark_that_runs_only_with_its_own_option_gets_it_from_the_queue_and_the_check_agrees_with_the_script(self):
+        every = {"components": ["ifbench", "automation_bench", "bfcl_single", "bfcl"], "automation_bench": 102, "bfcl_single_turn": True, "tool_use_diagnostic": True}
+        steps = [step("a", "index", model="spark-x2.6-4b", components=["ifbench", "automation_bench"]), step("b", "index", model="spark-x2.6-4b", components=["bfcl_single"]),
+                 step("c", "index", model="spark-x2.6-4b", automation_bench=12, components=["ifbench"]), step("d", "index", model="spark-x2.6-4b", automation_bench=50),
+                 step("e", "index", model="spark-x2.6-4b", components=["terminal_bench", "bfcl"], tool_use_diagnostic=True),
+                 step("f", "index", model="spark-x2.6-4b", **every), step("g", "index", model="spark-x2.6-4b", automation_bench=30, bfcl_single_turn=True),
+                 step("h", "index", model="spark-x2.6-4b", tier="standard", terminal_bench="sample_12", components=["gpqa_diamond", "terminal_bench"]),
+                 step("i", "index-batch", models=["lfm3-1.7b", "spark-x2.6-4b"], **every)]
+        with tempfile.TemporaryDirectory() as temporary:
+            queue, where = session.load_queue(queue_file(temporary, steps)), session.Where(Path(temporary) / "s")
+        said = session.unknown_names(queue)
+        self.assertEqual(said, [
+            "step a: automation_bench runs only with \"automation_bench\" beside it, which is the script's --automation-bench TASKS",
+            "step b: bfcl_single runs only with \"bfcl_single_turn\" beside it, which is the script's --bfcl-single-turn",
+            "step c: automation_bench is given, but components leaves out automation_bench. Name it there too, or drop automation_bench",
+            "step d: automation_bench takes one of: 12, 30, 102",
+            "step e: terminal_bench runs only with \"terminal_bench\" beside it, which is the script's --terminal-bench TASKS"])
+        # What the check passes, the script's own choice of what to ask passes, and what the check names, the script refuses.
+        for one in queue["steps"][:8]:
+            self.assertEqual(bool(self.script_refuses(one)), any(line.startswith("step %s:" % one["id"]) for line in said), one["id"])
+        self.assertIn("automation_bench runs only with --automation-bench TASKS", self.script_refuses(queue["steps"][0]))
+        # The options reach the script, the index run's and the batch's, and the plan.
+        run, batch = (session.commands_for(queue["steps"][place], where, queue)[-1] for place in (5, 8))
+        for words in (run, batch, session.plan_commands(queue["steps"][5], where)[0]):
+            self.assertEqual(words[words.index("--tool-use-diagnostic"):words.index("--tool-use-diagnostic") + 4], ["--tool-use-diagnostic", "--bfcl-single-turn", "--automation-bench", "102"])
+        self.assertEqual(session.commands_for(queue["steps"][7], where, queue)[-1][2:10], ["run", "--model", "spark-x2.6-4b", "--tier", "standard", "--components", "gpqa_diamond,terminal_bench", "--terminal-bench"])
+        with mock.patch.object(batch_script, "main", wraps=batch_script.main), mock.patch.object(batch_script.index, "accelerator", side_effect=index.IndexError_("as far as the parser")), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(batch_script.main(batch[2:]), 2)  # the batch's parser takes every word, and stops at the first look at the machine
+        # What such a step needs from the machine counts what the options bring: AutomationBench's tools are an environment of their own.
+        wants = session.asks(queue["steps"][5], index)
+        self.assertEqual(wants["harnesses"], {index.COMPONENTS[name]["harness"] for name in ("ifbench", "automation_bench", "bfcl_single", "bfcl")})
+        self.assertIn(index.COMPONENTS["automation_bench"]["harness"], session.asks(queue["steps"][6], index)["harnesses"])
+        self.assertEqual(session.asks(queue["steps"][7], index)["docker"], ("refused", ["Terminal-Bench"]))
+
+    def test_terminal_bench_is_stopped_anywhere_but_on_linux(self):
+        steps = [step("agent", "index", model="spark-x2.6-4b", terminal_bench="sample_12"), step("plain", "index", model="spark-x2.6-4b")]
+        here = [text for kind, text, _ in self.found(steps, system=("Darwin", "arm64")) if kind == "stop"]
+        self.assertEqual(here, ["Step agent asks Terminal-Bench, which needs Linux on x86_64: its task containers are built for it."])
+        self.assertEqual([text for kind, text, _ in self.found(steps, system=("Linux", "x86_64")) if kind == "stop"], [])
+
     def test_the_first_queues_tools_are_counted_with_the_data_of_what_it_asks(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(lane, "default_cache", lambda: Path(temporary) / "no-tools-yet"):
             found = session.needed(session.load_queue(session.QUEUE), session.Where(Path(temporary) / "s"), "cuda", ["0", "1"], True)
         # Three tool folders: the quick run's, and one for each of the two runs side by side. MRCR's conversations and LiveCodeBench's problems, and no SciCode.
         tools = next(line for line in found["lines"] if line[0] == "benchmark tools")
         self.assertEqual((round(tools[1] / 1e9, 6), tools[2]), (4.5, "to install: 3 tool folders of about 1.5 GB. Runs that share the machine each keep their own"))
+
+
+class ReviewTests(Session):
+    """What an independent review of the session found. Each test fails without its fix."""
+
+    def stop_the_step_alone(self, name):
+        """As `kill -INT <the step's process>` from another terminal: the step ends as stopped, and nobody asked the session to stop."""
+        def go():
+            begun = self.root / ("started-" + name)
+            while not begun.exists():
+                time.sleep(0.02)
+            state = json.loads(self.where.state.read_text())
+            os.kill(next(record["pid"] for record in state["steps"].values() if record.get("state") == "running" and record.get("pid")), signal.SIGINT)  # the stand-in this test started
+
+        thread = threading.Thread(target=go)
+        thread.start()
+        return thread
+
+    STEPS = [step("quick", "index", model="spark-x2.6-4b", tier="quick", cards="0"), step("speed", "speed-grid", needs=["quick"], model="spark-x2.6-4b", cards="0", quick=True),
+             step("pair", "index-batch", models=["spark-x2.6-4b", "minicpm5-15b-a2.5b"], tier="standard"), step("versus", "compare", runs=["pair"])]
+
+    def test_nothing_starts_while_it_waits_for_a_step_that_was_stopped(self):
+        self.mark("slow-quick")
+        thread = self.stop_the_step_alone("quick")
+        code, said = self.call(steps=self.STEPS)
+        thread.join()
+        self.assertEqual((code, self.started()), (2, ["quick", "pair"]))  # the grid needs the quick run, which is not done; the rest does not wait for it
+        self.assertEqual(self.states(), {"quick": "stopped", "speed": "waiting", "pair": "done", "versus": "done"})
+        self.assertIn("[2/4] speed · speed-grid · not run yet: after quick", said)
+        self.assertIn("Not done: quick (stopped), speed (not run yet).", said)
+        # The same command continues the stopped step, and then what waited for it runs.
+        self.mark("slow-quick", False)
+        code, said = self.call()
+        self.assertEqual((code, self.started()), (0, ["quick", "pair", "quick", "speed"]))
+
+    def test_a_comparison_does_not_run_on_a_batch_that_was_stopped_on_its_second_try(self):
+        code, said = self.call(steps=self.STEPS[2:])
+        self.assertEqual((code, len(self.events("compare"))), (0, 1))
+        state = json.loads(self.where.state.read_text())
+        next(record for record in state["steps"].values() if record["id"] == "pair").update(state="failed", failures=1)  # as a batch that ended without a full index
+        self.where.state.write_text(json.dumps(state))
+        self.mark("slow-pair")
+        thread = self.stop_the_step_alone("pair")
+        code, said = self.call()
+        thread.join()
+        self.assertEqual((code, len(self.events("compare")), self.states()), (2, 1, {"pair": "stopped", "versus": "waiting"}))
+        # The comparison of before is of runs that have run again. It is named, and its verdict is not shown as if it stood.
+        block = said[said.rindex("[2/2] versus · compare · not run yet: after pair"):said.rindex("======== end")].splitlines()
+        self.assertEqual(block[1:], ["    It finished before, and what it works from has run again since. What it found then is under steps/%s." % self.queue()["steps"][1]["key"], ""])
+        self.mark("slow-pair", False)
+        code, said = self.call()
+        self.assertEqual((code, len(self.events("compare")), self.states()), (0, 2, {"pair": "done", "versus": "done"}))
+
+    def test_a_finished_step_stays_done_whatever_becomes_of_a_step_it_needed(self):
+        steps = [self.STEPS[0], self.STEPS[1], {**self.STEPS[2], "needs": ["quick"]}, self.STEPS[3]]
+        self.assertEqual(self.call(steps=steps)[0], 0)
+        # The queue changes only the quick run, and the new one fails. What needed the old one is done and stays so.
+        changed = [step("quick", "index", model="spark-x2.6-4b", tier="quick", cards="0", seed=7), *steps[1:]]
+        self.mark("refuse-quick")
+        code, said = self.call(steps=changed)
+        self.assertEqual((code, self.started()), (2, ["quick", "speed", "pair", "quick"]))
+        self.assertEqual(self.states(), {"quick": "failed", "speed": "done", "pair": "done", "versus": "done"})
+        self.assertIn("The session ended with 3 of 4 steps done. Not done: quick (failed).", said)
+        self.assertIn("[3/4] pair · index-batch · done", said)
+        # The same when the new one is stopped: nothing that is done starts a second time.
+        self.mark("refuse-quick", False)
+        self.mark("slow-quick")
+        thread = self.stop_the_step_alone("quick")
+        code, said = self.call()
+        thread.join()
+        self.assertEqual((code, self.started()[4:], self.states()), (2, ["quick"], {"quick": "stopped", "speed": "done", "pair": "done", "versus": "done"}))
+        records = json.loads(self.where.state.read_text())["steps"]
+        self.assertEqual([records[one["key"]]["tries"] for one in self.queue()["steps"]], [2, 1, 1, 1])
+        # `needs` still says when a step may start: a step that has not run does not start while the one it needs is not done.
+        self.mark("slow-quick", False)
+        self.mark("refuse-quick")
+        code, said = self.call(steps=changed + [step("after", "speed-grid", needs=["quick"], model="lfm3-1.7b")])
+        self.assertEqual((code, self.started()[5:]), (2, ["quick"]))
+        self.assertEqual((self.states()["quick"], self.states()["after"]), ("left", "blocked"))
+        self.assertIn("[5/5] after · speed-grid · not run: needs quick, which failed", said)
+
+    def test_an_error_of_the_command_itself_never_leaves_a_steps_process_at_work(self):
+        queue_file(self.root, self.STEPS[:2])
+        queue = self.queue()
+        self.where.folder.mkdir()
+        self.mark("slow-quick")
+        record, seen = {}, []
+
+        def disk_is_full():
+            seen.append(record.get("pid"))
+            if len(seen) == 2:  # the save right after the step's process began
+                while not (self.root / "started-quick").exists():
+                    time.sleep(0.02)
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            session.run_step(queue["steps"][0], self.where, queue, record, session.Stop(), disk_is_full)
+        self.assertIsInstance(seen[1], int)
+        self.assertEqual(session.command_of(seen[1]), "")  # the process is gone
+        self.assertEqual([event["step"] for event in self.events("stopped")], ["quick"])  # and it was asked to stop in order, as Ctrl-C asks
+        self.assertEqual((record["state"], record["exit_code"], record["pid"], record["failures"]), ("failed", 3, None, 1))
+        self.assertEqual(record["problem"], "was stopped after an error of this command: [Errno 28] No space left on device")
+        self.assertIn("stopping quick in order, after an error of this command. Its finished work is kept.", out.getvalue())
+
+    def test_a_step_that_does_not_stop_when_asked_stays_on_record_as_running(self):
+        queue_file(self.root, self.STEPS[:1])
+        queue = self.queue()
+        self.where.folder.mkdir()
+        self.mark("deaf-quick")
+        record, saves = {}, []
+
+        def disk_is_full():
+            saves.append(record.get("pid"))
+            if len(saves) == 2:
+                while not (self.root / "started-quick").exists():
+                    time.sleep(0.02)
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        out, begun, real = io.StringIO(), [], subprocess.Popen
+        with redirect_stdout(out), mock.patch.object(session, "LAST_WAIT", 0.3), \
+                mock.patch.object(session.subprocess, "Popen", side_effect=lambda *words, **how: begun.append(real(*words, **how)) or begun[-1]):
+            session.run_step(queue["steps"][0], self.where, queue, record, session.Stop(), disk_is_full)
+        try:
+            # It is on record with its process, so the check before the next session finds it and says how to stop it.
+            self.assertEqual((record["state"], record["pid"], session.outlived(record)), ("running", saves[1], saves[1]))
+            self.assertIn("quick did not stop within 0 minutes and is still at work as process %d." % saves[1], out.getvalue())
+        finally:
+            begun[0].terminate()  # the stand-in that this test started
+            begun[0].wait()
+
+    def test_a_state_that_cannot_be_saved_ends_the_session_with_its_step_stopped(self):
+        self.mark("slow-quick")
+        real, calls = session.write_json_atomic, []
+
+        def full(path, payload, **how):
+            calls.append(path)
+            if len(calls) == 3:  # the session's first save, the step's first, and the one right after its process began
+                while not (self.root / "started-quick").exists():
+                    time.sleep(0.02)
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, payload, **how)
+
+        with mock.patch.object(session, "write_json_atomic", full):
+            code, said = self.call(steps=self.STEPS[:2])
+        self.assertEqual((code, self.started(), [event["step"] for event in self.events("stopped")]), (2, ["quick"], ["quick"]))
+        self.assertIn("state.json cannot be written (No space left on device), so the session ends here: without it a finished step could run again. "
+                      "Free some disk and type the command again", said)
+        self.assertNotIn("Traceback", said)
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+        # What was saved before says that the step was running, by a process that is gone. The same command continues it.
+        self.mark("slow-quick", False)
+        code, said = self.call()
+        self.assertEqual((code, self.started()), (0, ["quick", "quick", "speed"]))
+
+    def test_a_comparison_that_refuses_leaves_no_verdict_of_an_earlier_try(self):
+        self.mark("incomplete-pair")  # the batch ends without a full index, and is compared on what it has
+        code, said = self.call(steps=self.STEPS[2:])
+        versus = self.where.step(self.queue()["steps"][1])
+        self.assertEqual((code, sorted(path.name for path in versus.iterdir())), (2, ["compare.html", "compare.json", "compare.txt"]))
+        self.assertIn("->  no clear difference", said)
+        # The batch is tried again, the comparison follows, and this time the script refuses.
+        self.mark("incomplete-pair", False)
+        self.mark("refuse-compare")
+        code, said = self.call()
+        self.assertEqual((code, self.states()), (2, {"pair": "done", "versus": "failed"}))
+        self.assertEqual(sorted(path.name for path in versus.iterdir()), ["compare.txt"])
+        block = said[said.rindex("[2/2] versus · compare · FAILED (exit 2)"):said.rindex("======== end")].splitlines()
+        self.assertEqual(block[1:], ["    capability index: A and B are runs in another mode, so no question was asked in the same way", "    Full comparison: steps/%s/compare.txt" % versus.name, ""])
+        with tarfile.open(self.where.bundle()) as bundle:
+            self.assertEqual(sorted(name.rsplit("/", 1)[1] for name in bundle.getnames() if "/%s/" % versus.name in name), ["compare.txt"])
+        # A comparison that cannot start for want of runs leaves nothing of an earlier try either.
+        self.mark("refuse-compare", False)
+        (versus / "compare.json").write_text("{}")
+        for run in self.where.step(self.queue()["steps"][0]).glob("*/index-run.json"):
+            run.unlink()
+        code, said = self.call()
+        self.assertEqual((code, list(versus.iterdir())), (2, []))
+        self.assertIn("    Did not start: there are not two index runs to compare yet: pair left 0", said)
+
+    def test_the_end_of_a_log_is_of_its_last_try(self):
+        self.where.logs.mkdir(parents=True)
+        log = self.where.logs / "x.log"
+        log.write_text("\n== 2026-12-24 10:00:00, try 1: fetch\nfetched\n\n== 2026-12-24 10:00:01, try 1: run\nthe first try's verdict\n"
+                       "\n== 2026-12-24 11:00:00, try 2: fetch\nfetched again\n\n== 2026-12-24 11:00:01, try 2: run\nrefused\n")
+        self.assertEqual(session.last_lines(log, 8), ["fetched again", "refused"])
+        log.write_text("a batch's own log has no such lines\nand is shown whole\n")
+        self.assertEqual(session.last_lines(log, 8), ["a batch's own log has no such lines", "and is shown whole"])
+
+    def test_a_bundle_or_a_summary_that_cannot_be_written_does_not_end_the_session(self):
+        real = tarfile.TarFile.addfile
+
+        def full(bundle, info, fileobj=None):
+            if info.name.endswith("SHA256SUMS"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(bundle, info, fileobj)
+
+        with mock.patch.object(tarfile.TarFile, "addfile", full):
+            code, said = self.call(steps=EVERY_KIND)
+        self.assertEqual((code, self.started()), (0, ["quick", "pair", "ladder", "speed"]))
+        self.assertEqual(said.count("Bundle    could not be written (No space left on device). The reports themselves are under"), 7)  # after each step and at the end
+        self.assertEqual(sorted(path.name for path in self.where.folder.iterdir()), [".session.lock", "files", "logs", "state.json", "steps", "summary.txt"])  # no half a bundle
+        self.assertIn("The session is complete: all 6 steps are done.", said)
+        with mock.patch.object(Path, "write_text", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            code, said = self.call("summary")
+        self.assertEqual(code, 0)
+        self.assertIn("summary.txt could not be written (No space left on device). The text above is whole.", said)
+        self.assertIn("[6/6] speed · speed-grid · done", said)
+        self.assertRegex(said, r"Bundle    .*session-bundle\.tar\.gz \(\d+ KB\)")
+        self.assertEqual([path.name for path in self.where.folder.iterdir() if "unfinished" in path.name], [])
+
+    def test_a_bundle_is_for_its_owner_alone(self):
+        before = os.umask(0o022)  # as a stock Ubuntu account has it
+        try:
+            self.call(steps=EVERY_KIND[:1])
+            self.call("summary", "--with-private")
+        finally:
+            os.umask(before)
+        self.assertEqual([stat.S_IMODE(self.where.bundle(private).stat().st_mode) for private in (True, False)], [0o600, 0o600])
+        # Also where a bundle of an earlier version stood, open to all.
+        os.chmod(self.where.bundle(True), 0o644)
+        self.call("summary", "--with-private")
+        self.assertEqual(stat.S_IMODE(self.where.bundle(True).stat().st_mode), 0o600)
+
+
+class LadderTests(Session):
+    """A reply-budget ladder as a step, and what a report of today's index gives to the text to paste back."""
+
+    DEFINITION = made_index.CANDIDATE_5
+    LADDER = step("ladder", "reply-budget", model="spark-x2.6-4b", panels=["gpqa-diamond-50-v1", "ifbench-30-v1"], limits=[8192, 16384, 32768], seed=3, hours=4, cards="1")
+
+    def test_a_ladder_is_the_reply_budgets_own_command(self):
+        queue_file(self.root, [self.LADDER, step("own", "reply-budget", model={"file": "Mine-Q4_K_M.gguf", "sampler": {"temperature": 0.6}, "sampler_source": SOURCE},
+                                                 panels=["livecodebench-v6-30-v1"], slots=2)])
+        queue = self.queue()
+        ladder, own = (session.commands_for(one, self.where, queue, "/opt/python3.12")[-1] for one in queue["steps"])
+        self.assertEqual(ladder[1:], [str(session.SCRIPTS["reply-budget"]), "run", "--model", "spark-x2.6-4b", "--panels", "gpqa-diamond-50-v1,ifbench-30-v1", "--limits", "8192,16384,32768",
+                                      "--seed", "3", "--hours", "4", "--cards", "1", "--output", str(self.where.step(queue["steps"][0])), "--files", str(self.where.files),
+                                      "--python", "/opt/python3.12"])
+        self.assertEqual(own[2:8], ["run", "--model", str(self.where.files / "Mine-Q4_K_M.gguf"), "--sampler", "temperature=0.6", "--sampler-source"])
+        # The words are ones the script's own parser takes, and its plan is asked for a listed model.
+        with mock.patch.object(budget, "run", side_effect=lambda args: 0) as ran:
+            self.assertEqual(budget.main(ladder[2:]), 0)
+        self.assertEqual((ran.call_args[0][0].panels, ran.call_args[0][0].limits, ran.call_args[0][0].seed, ran.call_args[0][0].python), ("gpqa-diamond-50-v1,ifbench-30-v1", "8192,16384,32768", 3, "/opt/python3.12"))
+        self.assertEqual(session.plan_commands(queue["steps"][0], self.where), [[sys.executable, str(session.SCRIPTS["reply-budget"]), "plan", "--model", "spark-x2.6-4b",
+                                                                                 "--panels", "gpqa-diamond-50-v1,ifbench-30-v1", "--limits", "8192,16384,32768", "--seed", "3", "--hours", "4"]])
+        self.assertEqual(session.plan_commands(queue["steps"][1], self.where), [])
+        # What it needs from the machine: the tools of its panels' benchmarks, its card, and a sandbox where a panel's answers are programs.
+        wants = [session.asks(one, index) for one in queue["steps"]]
+        self.assertEqual((wants[0]["harnesses"], wants[0]["cards"], wants[0]["programs"], wants[0]["customer"]), ({"evalscope", "inspect"}, ["1"], None, False))
+        self.assertEqual((wants[1]["programs"], wants[1]["cards"]), (("refused", "LiveCodeBench v6 has no ladder"), ["0"]))
+        self.assertEqual(session.tool_folders(queue["steps"][0], index, ["0", "1"]), [lane.default_cache()])
+        self.assertEqual(session.unknown_names(queue), [])
+
+    def test_a_panel_without_a_ladder_is_said_before_anything_runs(self):
+        queue_file(self.root, [step("a", "reply-budget", model="spark-x2.6-4b", panels=["tau2-retail-12-v1"]), step("b", "reply-budget", model="nobody-7b", panels=["chess-1"]),
+                               step("c", "reply-budget", model="spark-x2.6-4b", panels=["gpqa-diamond-50-v1", "gpqa-diamond-100-v1"])])
+        said = session.unknown_names(self.queue())
+        self.assertEqual(len(said), 4)
+        self.assertIn("step a: tau2-retail-12-v1 has no ladder: one conversation of tau2 retail is many replies", said[0])
+        self.assertEqual((said[1].split(". ")[0], said[2]), ("step b: nobody-7b is not a listed model", "step b: unknown panel: chess-1"))
+        self.assertEqual(said[3], "step c: gpqa-diamond-50-v1 and gpqa-diamond-100-v1 are the same benchmark. Give one panel of each")
+
+    def test_a_ladder_runs_as_a_step_and_its_result_is_in_the_text_to_paste_back_and_in_the_bundle(self):
+        code, said = self.call(steps=[self.LADDER])
+        self.assertEqual((code, self.started(), self.events()[0]["role"]), (0, ["ladder"], "budget"))
+        self.assertIn("    GPQA Diamond (gpqa-diamond-50-v1,ifbench-30-v1): A made-up result.", said)
+        # With a report that the script's own writer made of two made-up rungs: each benchmark's result, in the report's sentence.
+        folder = self.where.step(self.queue()["steps"][0])
+        rungs = {limit: made_budget.finished(folder / "runs" / made_budget.GPQA / str(limit), made_budget.GPQA, limit) and folder / "runs" / made_budget.GPQA / str(limit) for limit in (16384, 32768)}
+        result = budget.build_report({made_budget.GPQA: rungs})
+        budget.write_report(folder, result)
+        said = self.call("summary")[1]
+        block = said[said.index("[1/1] ladder · reply-budget · done"):said.index("======== end")].splitlines()
+        report = (folder / "budget-report.txt").read_text()
+        conclusion = next(line for line in report.splitlines() if line.startswith("  RESULT   "))[len("  RESULT   "):]
+        self.assertEqual(block[1:], ["    GPQA Diamond (gpqa-diamond-50-v1): " + conclusion, "    Full report: steps/%s/budget-report.txt" % folder.name, ""])
+        self.assertIn("ran out", conclusion)
+        with tarfile.open(self.where.bundle()) as bundle:
+            inside = {name.split("/%s/" % folder.name)[1] for name in bundle.getnames() if "/%s/" % folder.name in name}
+        self.assertEqual(inside, {"budget-report.json", "budget-report.txt", "budget-report.html", *("runs/gpqa-diamond-50-v1/%d/%s" % (limit, name) for limit in rungs for name in ("report.json", "rescore.json"))})
+
+    def test_an_index_run_of_today_says_whether_it_is_verified_and_how_its_replies_used_their_limit(self):
+        steps = self.recorded([step("quick", "index", model="spark-x2.6-4b", tier="quick", cards="0")], quick="done")
+        folder = self.index_run(self.where.step(steps["quick"]), "spark-x2.6-4b-q4_k_m", {"gpqa_diamond": 31, "ifbench": 15})
+        report = (folder / "index-report.txt").read_text().splitlines()
+        said = self.call("summary")[1]
+        block = [line[4:] for line in said[said.index("[1/1] quick · index · done"):said.index("======== end")].splitlines()[1:]]
+        # The line under the index that says it is verified, and the table with the two shares for each benchmark, both as the report has them.
+        verified = "          Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text."
+        self.assertIn(verified, report)
+        self.assertIn(verified, block)
+        table = next(n for n, line in enumerate(report) if line.startswith("component "))
+        self.assertEqual(report[table].split()[5:8], ["questions", "answered", "ran"])
+        self.assertEqual([line for line in block if line.startswith(("component ", "GPQA Diamond ", "IFBench "))], report[table:table + 3])
+        self.assertEqual([line.split()[-8:-6] for line in block if line.startswith(("GPQA Diamond ", "IFBench "))], [["90%", "10%"], ["83%", "17%"]])  # answered, ran out
+        self.assertIn("Not in those figures, because this run did not ask them: quick LiveCodeBench v6, tau2 retail;", " ".join(block))
+        self.assertEqual(block[-2], "1 line under \"Read before using a score\" is in the full report. Full report: steps/%s/index-report.txt" % steps["quick"]["key"])
+        # A score that is not verified is said in the same place, with the reason.
+        (folder / "runs/ifbench/rescore.json").unlink()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(index.main(["report", "--output", str(folder)]), 0)
+        said = self.call("summary")[1]
+        self.assertIn("              Not verified: IFBench: ", said)
+        self.assertNotIn("              Verified: ", said)
 
 
 if __name__ == "__main__":

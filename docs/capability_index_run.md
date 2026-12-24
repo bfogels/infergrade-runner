@@ -2,7 +2,8 @@
 
 `scripts/capability_index.py` asks one model file the components of the capability index on this machine and
 writes one report with an index number. It works from a plain checkout: no install, pairing, account or upload. (The experimental worker can also
-run it as a job from a Hub and send the report there: `docs/experimental_worker.md`.)
+run it as a job from a Hub and send the report there: `docs/experimental_worker.md`.) An installed Runner has the
+same command as `infergrade capability-index`; see [From an installed Runner](#from-an-installed-runner).
 
 ```bash
 python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier standard
@@ -20,6 +21,58 @@ Questions, prompts, answer reading and grading are the pinned public harnesses' 
 [SciCode](public_harness_lane.md#scicode) and [BFCL](bfcl_single_turn.md) where they are asked. The command starts the pinned llama-server,
 hands each panel to the [public benchmark lane](public_harness_lane.md), has every finished panel graded again
 offline, and adds up what the lane reports. It holds no prompt, parser or scorer.
+
+## From an installed Runner
+
+The run is part of Runner's Python package (`infergrade.capability_index`), and the script above only calls it.
+An installed Runner has the same five commands with the same options under `infergrade capability-index`:
+
+```bash
+infergrade capability-index plan --model /models/my-model-Q4_K_M.gguf --sampler temperature=0.6,top_p=0.95,top_k=20 \
+  --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
+infergrade capability-index run --model spark-x2.6-4b --tier quick
+infergrade capability-index report --output index-runs/spark-x2.6-4b-q4_k_m-quick
+infergrade capability-index compare index-runs/model-a-quick index-runs/model-b-quick
+infergrade capability-index describe
+```
+
+Everything in this guide holds for them. `infergrade --all --help` lists the command among the experimental ones.
+
+What the run reads beside its code is a set of files: the current index's definition, the panels it names, the lock
+files of the benchmark tools, the sandbox and container files of LiveCodeBench and SciCode, Terminal-Bench's task
+list, and the list of pinned servers. Which copy of Runner has them:
+
+| Copy of Runner | Has the files |
+|---|---|
+| A checkout | Yes, all of the repository. |
+| Installed on Linux with `scripts/install.sh` | Yes. That install is a copy of the repository's files at its release. |
+| The desktop app | Yes, from the first release that is built after this change: the app's bundle list names each file, and a test keeps the list complete. No release with them has been built and tried yet. The app's window has no button for the run, and the app could not stop one in order if it had: it stops only its listener, the experimental worker and a few other commands that way, and this command is not among them yet. A job of the experimental worker is stopped in order. |
+
+A copy that lacks one of the files a tier needs says "this copy of Runner does not carry the capability index run"
+and runs nothing.
+
+A report names the Runner that made it. From a checkout that is its commit, with `+changes` when files differ from
+it. An installed Runner has no checkout to ask and its package records no commit, so it reports its version, such
+as `v0.3.75`.
+
+The other commands of this guide and of its neighbours are scripts of a checkout and are not installed as
+commands: `capability_index_batch.py`, `server_session.py`, `setup_effects.py` and `speed_grid.py`.
+
+**Trying an install before there is a release.** `scripts/install.sh` installs a published release. To install
+what a checkout holds, build the Linux package there and hand its folder to `install_built_headless.sh`, which runs
+the package's own `install.sh` on it. The package can only be built on Linux x86-64, with Rust for Runner's
+native program and a C compiler for one of its parts:
+
+```bash
+cargo build --locked --release -p infergrade-runner-cli
+python3 scripts/package_headless_runner.py --cli target/release/infergrade-runner --output output/headless
+INFERGRADE_INSTALL_DIR=/somewhere/share INFERGRADE_BIN_DIR=/somewhere/bin bash scripts/install_built_headless.sh output/headless
+cd /tmp && /somewhere/bin/infergrade capability-index run --model lfm3-1.7b --tier quick --output /somewhere/run --python /usr/bin/python3.12
+```
+
+The installed command reads nothing of the checkout: its launcher names the installed folder as Runner's root, and
+the report says `v0.3.75` where a run from the checkout says its commit. Installing also sets up the listener's
+default llama.cpp, as every install does; the index run fetches its own pinned server beside the run.
 
 ## On the two-GPU Linux server
 
@@ -536,9 +589,18 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
     (`regrade_of_another_run`), the benchmark has no offline regrade (`regrade_not_supported`), answers hold
     thinking text (`thinking_in_answers`, with the count and the share), or the regrade gave other grades
     (`regrade_differs`).
-  - **Only a regrade that gave other grades takes a score out of the index.** Then the number itself is in
-    doubt. The row says `NOT COUNTED` and on how many questions the grades differed, for the harness's own regrade
-    and for the authors' scorer, and the score is still shown. Every other reason leaves the score counted.
+  - **Only a regrade that gave other grades for the same answers takes a score out of the index.** Then the
+    number itself is in doubt. The row says `NOT COUNTED` and on how many questions the grades differed, for the
+    harness's own regrade and for the authors' scorer, and the score is still shown. Every other reason leaves the
+    score counted.
+  - **A regrade of programs is another matter.** For LiveCodeBench, and for SciCode's steps, a regrade runs the
+    model's programs again under their time limits, and a program near a limit can come out either way. So a
+    regrade of programs that differs does not take the score out: the run's own grade stays counted and is not
+    verified. The next `run` in the folder grades once more, and only once: the first regrade is kept beside the
+    second as `rescore-earlier.json`. If the second gives the run's own grades, the score is verified and the row
+    says that a first regrade differed. If both differ, the row says on how many programs, which ones
+    (`regrade_differs_on.items`), and how many of those the tests' time limit had stopped in the run, which is all
+    that the saved reports hold of why.
   - **A regrade belongs to a report, and `run`, `report` and `compare` check that in one way.** A regrade names
     the run's settings and the digest of the whole report, which holds every reply's digest and grade. A
     `rescore.json` that names other settings or another report says nothing about this score, whatever it says
@@ -755,7 +817,25 @@ run-to-run luck of both.
 Ctrl-C once stops in order within seconds, and so does `kill` (SIGTERM), also while the command fetches, prepares
 or waits. The same command continues: finished replies are kept. A component whose server or harness broke down
 is continued from its saved replies twice more within the same call. If another benchmark or model server is
-running, the command waits up to 30 minutes for it to end, and then ends itself.
+running, the command waits up to 30 minutes for it to end, and then ends itself. The same holds where another
+run of the public benchmark lane has the machine without a model server to show for it, as the normal listener
+does while it downloads or uploads: the command waits for the lane's lock, and ends as on a busy machine, with 2
+and the sentence that it stayed busy, never with a fault.
+
+**A folder continued on another machine, or on this one after something changed.** What an earlier call
+finished keeps its score, also where this machine could not ask it today: no sandbox, no Docker, no memory for
+the customer. The command says that it is finished and not asked again, and it is not listed as left out. What
+an earlier call only began, and this machine cannot ask, is left out with the reason and has no row in the
+report; its saved replies stay in the folder for a call that can ask it.
+
+**A download that brings nothing ends.** A pass that leaves no more of a file than there was counts as a failed
+try, whatever the server answered, with a longer pause before each next one, and after eight the command ends
+and says how many bytes came. A link to a page about a model, in place of the file, ends this way.
+
+**Tools that only a shown benchmark needs.** If the tools of a benchmark that is only shown, or that runs on
+request, cannot be installed, that benchmark is left without a score and says why, and the others run, as when
+its own preparation fails. Asked for alone and by name, it ends the run with the reason. Tools that a counted
+benchmark of the tier needs still end the run.
 
 To change the setup (model file, label, sampler, seed, slots, cards, tier, server, reply limits, `--hours` or the
 most turns of a Terminal-Bench task), choose another `--output`: one folder holds one setup, and the command
@@ -767,7 +847,9 @@ The command ends with 0 when the index is complete, with 2 when it is not or whe
 when it was stopped. Complete means that every counted benchmark this run asked has a counted score. An estimate
 can be complete: a quick run, and a run that left a benchmark out because the machine cannot ask it, end with 0.
 A diagnostic beside a complete index does not change that: if it did not finish, the last line says "complete; a
-diagnostic did not finish" and names it. Whether the index is verified changes no exit code. A folder continued by a later version of the command names, for each
+diagnostic did not finish" and names it. Whether the index is verified changes no exit code. The report's text
+and page are put in place whole, as its JSON is, so a run that is stopped while it writes leaves the earlier
+ones. Without `git` on the PATH the report names its Runner version as unknown. A folder continued by a later version of the command names, for each
 component, the version that asked it, in the text report and on the page.
 
 ## Several models in one go

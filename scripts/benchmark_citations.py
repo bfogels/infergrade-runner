@@ -10,7 +10,7 @@ revision, licence, size and whether it is gated. A gated repository is never rea
 outside the list whose new models are downloaded a lot. `tally` reads those READMEs and counts, for every benchmark in
 runtime/capability_index/benchmark_names.json, in how many releases a card cites it as an evaluation and in how many
 it stands in a list of training data, overall and by model size, and holds the count against an index definition.
-It writes citations.json (ids, dates, revisions and counts, no card text) and citations.txt.
+It writes citations.json (ids, dates, revisions and counts; of the cards' text only short table labels) and citations.txt.
 
 Only huggingface.co is asked, slowly. Nothing here runs a model or a benchmark. docs/benchmark_citations.md is the guide.
 """
@@ -21,6 +21,7 @@ import bisect
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import html
+import http.client
 import json
 from pathlib import Path
 import re
@@ -41,11 +42,16 @@ MAKERS_SCHEMA, NAMES_SCHEMA = "infergrade.model_makers.experimental_v1", "inferg
 COLLECTION_SCHEMA, TALLY_SCHEMA = "infergrade.benchmark_citations.collection.experimental_v1", "infergrade.benchmark_citations.experimental_v1"
 HUB = "https://huggingface.co/"
 AGENT = "benchmark-citations/1 (python-urllib)"  # names no person and no project
+LARGEST_REPLY, LARGEST_CARD = 64_000_000, 2_000_000  # bytes: a page of the Hub's list with its chat templates is about 1 MB, a card a few hundred KB at most
 # By total parameters. A mixture-of-experts model is placed by its total, and its active parameters are noted.
 SIZE_CLASSES = (("small", "up to 8B", 8e9), ("medium", "over 8B to 20B", 20e9), ("large", "over 20B", float("inf")))
 UNKNOWN_SIZE = "unknown"
 # The definition's rules, as far as a count can apply them. A person applies the rest.
 ADMIT_AT = 3  # "cited in current model release cards": at least this many releases in the window, overall or in one size class
+# A count the rules may be applied to: nothing went wrong while collecting, a card was read for at least half of the releases,
+# and at least this many releases cite a known benchmark. Otherwise "no card cites it" says something about the count, not the benchmark.
+FIT_CITING = 10
+LONGEST_LABEL = 60  # characters of a table label that is kept as an unrecognised name. Nothing longer of a card is ever written down
 NOT_HELD_SHOWN = 20
 RELEASE_RULE = (
     "A release is one model, or several variants of one model published together, by a maker in the makers file.",
@@ -56,9 +62,11 @@ RELEASE_RULE = (
     "Kept: a fine-tune, of the maker's own base model or of another organisation's. Makers publish such models under their own names "
     "with their own evaluations. The makers file can leave fine-tunes of other organisations' models out.",
     "Formats are one model: repositories whose names differ only by a format word of the makers file (GGUF, MLX, NVFP4, BF16 ...), or that "
-    "declare themselves a quantisation of the maker's own repository, count as that model. A new format of a model from before the window is left out.",
-    "Variants are one release: models of one maker whose names are the same up to the first size (35B, A3B, E2B), the makers file's "
-    "variant words (mini, flash, base, preview ...) aside, each first published within the makers file's number of days of the one before it.",
+    "declare themselves a quantisation of the maker's own repository, count as that model. A new format of a model from before the window "
+    "is left out, and so is a format of a model that the rule leaves out or that has another pipeline tag.",
+    "Variants are one release: models of one maker with the same base name, which is the name up to the first size (35B, A3B, E2B) "
+    "without the makers file's variant words (mini, flash, base, preview ...), first published within {days} days of the first of them.",
+    "Organisations that the makers file gives the same 'who' are one maker: one model under two of them is one model.",
     "One card is read for each model: the repository named like the model, else its other repositories, full copies before quantised "
     "ones and the oldest first. A gated repository is never read; a model whose repositories are all gated is 'gated, not read'.",
 )
@@ -75,8 +83,10 @@ BLIND_SPOTS = (
     "The release rule goes by names, dates, tags and declared base models. Makers also publish checkpoints, helper models and narrow "
     "fine-tunes, which count as releases when nothing declares what they are; most cite no benchmark, so shares are given of the releases "
     "that cite at least one. Versions published together (4 and 4.1) are two releases. Two models whose names differ before the size are two releases.",
+    "A repository that was created before the window and made public inside it is taken for an older model and left out with its formats: "
+    "the Hub gives the day a repository was created, not the day it was published.",
     "A model's size is what its name states, else the Hub's parameter count, else the card's text. The Hub's count can differ from the name.",
-    "Unrecognised names come from tables only, and include row labels that are not benchmarks. A label in one release is kept only "
+    "Unrecognised names come from tables only, are table labels of at most 60 characters, and include labels that are not benchmarks. A label in one release is kept only "
     "when it looks like a benchmark's name (bench, eval, QA ...), so a new benchmark with another kind of name shows up with its second release.",
 )
 
@@ -101,7 +111,8 @@ class Hub:
         self.pause, self.sleep, self.requests = pause, sleep, 0
         self._opener = urllib.request.build_opener(_OnlyTheHub)
 
-    def get(self, url: str) -> Tuple[int, Mapping[str, str], bytes]:
+    def get(self, url: str, most: int = LARGEST_REPLY) -> Tuple[int, Mapping[str, str], bytes]:
+        """Status, headers and body. Raises Problem when the Hub does not answer after five tries, or answers more than `most` bytes."""
         if not url.startswith(HUB):
             raise Problem("only huggingface.co is asked, not %s" % url)
         last: Any = "it kept asking to slow down"
@@ -110,21 +121,27 @@ class Hub:
             self.requests += 1
             try:
                 with self._opener.open(urllib.request.Request(url, headers={"User-Agent": AGENT}), timeout=60) as reply:
-                    return reply.status, dict(reply.headers.items()), reply.read()
+                    body = reply.read(most + 1)
+                    if len(body) > most:
+                        raise Problem("the reply to %s is larger than %d MB" % (url, most // 1_000_000))
+                    return reply.status, dict(reply.headers.items()), body
             except urllib.error.HTTPError as error:
                 if error.code == 429 or error.code >= 500:
                     wait = error.headers.get("Retry-After", "") if error.headers else ""
                     self.sleep(min(300.0, float(wait) if wait.isdigit() else 30.0 * (attempt + 1)))
                     continue
                 return error.code, dict(error.headers.items()) if error.headers else {}, b""
-            except (urllib.error.URLError, TimeoutError, OSError) as error:
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:  # a reply cut short is an HTTPException
                 last = error
                 self.sleep(10.0 * (attempt + 1))
         raise Problem("huggingface.co did not answer %s: %s" % (url, last))
 
     def json(self, url: str) -> Tuple[int, Mapping[str, str], Any]:
         status, headers, body = self.get(url)
-        return status, headers, json.loads(body) if status == 200 else None
+        try:
+            return status, headers, json.loads(body) if status == 200 else None
+        except ValueError:
+            raise Problem("the reply to %s is not JSON" % url) from None
 
 
 def written(value: Any, depth: int = 0) -> str:
@@ -150,8 +167,8 @@ def listed(hub: Any, query: Sequence[Tuple[str, str]], stop: Callable[[Mapping[s
     url, found = HUB + "api/models?" + urllib.parse.urlencode(query), []
     for _ in range(pages):
         status, headers, page = hub.json(url)
-        if status != 200:
-            raise Problem("the Hub answered %s to %s" % (status, url))
+        if status != 200 or not isinstance(page, list):
+            raise Problem("the Hub answered %s to %s" % (status if status != 200 else "something that is no list", url))
         for repo in page:
             if stop(repo):
                 return found
@@ -293,23 +310,32 @@ def releases_of(repos: Sequence[Mapping[str, Any]], makers: Mapping[str, Any], s
     tags, helpers = set(makers["pipeline_tags"]), set(makers.get("helper_tags", []))
     helper_words = {word.lower() for word in makers.get("helper_words", [])}
     skip = {one["id"]: one["why"] for one in makers.get("skip", [])}
-    listed_makers = {one["organisation"].lower() for one in makers["makers"]}
+    company = {one["organisation"].lower(): (one.get("who") or one["organisation"]).lower() for one in makers["makers"]}
     formats = _format_words(makers)
     by_id = {repo["id"]: repo for repo in repos}
     excluded: List[Dict[str, Any]] = []
     other_kinds: Dict[str, int] = {}
     models: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    gone: Dict[Tuple[str, str], str] = {}  # the models the rule left out: their formats go with them
+
+    def of(repository: str) -> str:
+        """Whose a repository is. Two organisations of one company in the makers file (the same `who`) are one maker."""
+        organisation = repository.split("/")[0].lower()
+        return company.get(organisation, organisation)
 
     def leave_out(repo: Mapping[str, Any], why: str, base: str = "") -> None:
         excluded.append({"id": repo["id"], "created": _day(repo), "why": why, **({"of": base} if base else {})})
+        gone.setdefault((of(repo["id"]), model_name(repo["id"], makers).lower()), repo["id"])
 
     for repo in sorted(repos, key=lambda one: (one.get("createdAt") or "", one["id"])):
         organisation, name = repo["id"].split("/", 1)
-        if organisation.lower() not in listed_makers or repo.get("private") or not since <= _day(repo) <= until:
+        if organisation.lower() not in company or repo.get("private") or not since <= _day(repo) <= until:
             continue
         if repo.get("pipeline_tag") not in tags and (repo.get("pipeline_tag") or not _chat_template(repo)):
             kind = repo.get("pipeline_tag") or "no pipeline tag and no chat template"
             other_kinds[kind] = other_kinds.get(kind, 0) + 1
+            if repo.get("pipeline_tag"):  # a model of another kind: a copy of it in another format is of that kind too
+                gone.setdefault((of(repo["id"]), model_name(repo["id"], makers).lower()), repo["id"])
             continue
         if repo["id"] in skip:
             leave_out(repo, "left out by the makers file: " + skip[repo["id"]])
@@ -319,7 +345,7 @@ def releases_of(repos: Sequence[Mapping[str, Any]], makers: Mapping[str, Any], s
             leave_out(repo, "a helper model (%s)" % helper[0])
             continue
         bases = [(relation, base) for relation, base in _bases(repo) if base != repo["id"]]
-        mine = lambda base: base.split("/")[0].lower() == organisation.lower()  # noqa: E731
+        mine = lambda base: of(base) == of(repo["id"])  # noqa: E731
         derived = next(((relation, base) for relation, base in bases if relation != "finetune" and not (relation == "quantized" and mine(base))), None)
         if derived:
             kind = _RELATION.get(derived[0], derived[0])
@@ -332,7 +358,7 @@ def releases_of(repos: Sequence[Mapping[str, Any]], makers: Mapping[str, Any], s
         # A declared quantisation of an own repository is that repository's model, whatever it is called.
         origin = next((base for relation, base in bases if relation == "quantized"), "")
         model = model_name(origin or name, makers)
-        entry = models.setdefault((organisation, model.lower()), {"maker": organisation, "model": model, "repositories": []})
+        entry = models.setdefault((of(repo["id"]), model.lower()), {"model": model, "repositories": []})
         words = {found.group(0).lower() for found in formats.finditer(name)}
         entry["repositories"].append({
             "id": repo["id"], "created_at": repo.get("createdAt"), "revision": repo.get("sha"), "gated": bool(repo.get("gated")),
@@ -341,43 +367,47 @@ def releases_of(repos: Sequence[Mapping[str, Any]], makers: Mapping[str, Any], s
             "full_precision": not origin and words <= set(_FULL_PRECISION),
             **({"quantisation_of": origin} if origin else {}), **({"fine_tune_of": tuned} if tuned else {})})
 
-    # A model that has only format repositories in the window: is the model itself older than the window?
     for key in sorted(models):
         entry = models[key]
         if not all(one["format"] for one in entry["repositories"]):
             continue
-        origins = {one["quantisation_of"] for one in entry["repositories"] if one.get("quantisation_of")} | {"%s/%s" % (entry["maker"], entry["model"])}
+        # Only formats of this model are in the window. Was the model itself left out, or is it older than the window?
+        origins = {one["quantisation_of"] for one in entry["repositories"] if one.get("quantisation_of")} | {
+            "%s/%s" % (one["id"].split("/")[0], entry["model"]) for one in entry["repositories"]}
         days = [day for day in (_day(by_id[origin]) if origin in by_id else created_before(origin) for origin in sorted(origins)) if day]
-        if days and min(days) < since:
-            for one in entry["repositories"]:
-                excluded.append({"id": one["id"], "created": str(one["created_at"])[:10], "why": "a new format of a model from before the window"})
+        why = "a format of %s, which is left out" % gone[key] if key in gone else "a new format of a model from before the window" if days and min(days) < since else ""
+        if why:
+            excluded.extend({"id": one["id"], "created": str(one["created_at"])[:10], "why": why} for one in entry["repositories"])
             del models[key]
 
     for entry in models.values():
         # The repository named like the model first, then full copies before quantised ones, then the oldest.
         entry["repositories"].sort(key=lambda one: (one["id"].split("/")[1].lower() != entry["model"].lower(), one["format"], one["created_at"] or "", one["id"]))
         entry["created"] = min(str(one["created_at"])[:10] for one in entry["repositories"])
+        entry["maker"] = entry["repositories"][0]["id"].split("/")[0]
 
-    # Variants published together are one release: each within the makers file's number of days of the one before it.
+    # Variants published together are one release: within the makers file's number of days of the first of them.
     releases: List[Dict[str, Any]] = []
     families: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
-    for entry in models.values():
-        families.setdefault((entry["maker"].lower(), stem(entry["model"], makers)), []).append(entry)
+    for key, entry in models.items():
+        families.setdefault((key[0], stem(entry["model"], makers)), []).append(entry)
     for _, members in sorted(families.items()):
         members.sort(key=lambda entry: (entry["created"], entry["model"].lower()))
-        latest = ""
+        first = ""
         for entry in members:
-            if latest and (date.fromisoformat(entry["created"]) - date.fromisoformat(latest)).days <= int(makers["together_days"]):
+            if first and (date.fromisoformat(entry["created"]) - date.fromisoformat(first)).days <= int(makers["together_days"]):
                 releases[-1]["models"].append(entry)
             else:
-                releases.append({"release": "%s/%s" % (entry["maker"], entry["model"]), "maker": entry["maker"], "created": entry["created"], "models": [entry]})
-            latest = entry["created"]
+                releases.append({"created": entry["created"], "models": [entry]})
+                first = entry["created"]
+    who = {one["organisation"].lower(): one["who"] for one in makers["makers"] if one.get("who")}
     for release in releases:
         # A release is called after its most downloaded model: the one people came for, not its base model or checkpoints.
         main = max(release["models"], key=lambda entry: (sum(one["downloads"] or 0 for one in entry["repositories"]), -len(entry["model"]), entry["model"].lower()))
-        release["release"] = "%s/%s" % (release["maker"], main["model"])
+        release.update({"release": "%s/%s" % (main["maker"], main["model"]), "maker": main["maker"], **({"who": who[main["maker"].lower()]} if main["maker"].lower() in who else {})})
         for entry in release["models"]:
             del entry["maker"]
+    releases = [{key: release[key] for key in ("release", "maker", "who", "created", "models") if key in release} for release in releases]
     releases.sort(key=lambda release: (release["created"], release["release"].lower()))
     excluded.sort(key=lambda one: (one["created"], one["id"].lower()))
     return releases, excluded, other_kinds
@@ -417,15 +447,23 @@ def _card_file(repository: str) -> str:
     return "cards/%s.md" % repository.replace("/", "__")
 
 
-def read_model(hub: Any, entry: Dict[str, Any], output: Path) -> None:
-    """Save the one card that is read for a model, and settle the model's size. A gated repository is never asked for its README."""
+def read_model(hub: Any, entry: Dict[str, Any], output: Path, problems: List[str]) -> None:
+    """Save the one card that is read for a model, and settle the model's size. A gated repository is never asked for its README.
+    A README that is not there is no problem. One that the Hub refuses, cuts short or sends too large is: the count would be wrong."""
     passed: List[str] = []
     entry["card"], text = None, ""
     for one in entry["repositories"]:
         if one["gated"]:
             passed.append("%s: gated, not read" % one["id"])
             continue
-        status, _, body = hub.get("%s%s/raw/%s/README.md" % (HUB, urllib.parse.quote(one["id"], safe="/"), one["revision"] or "main"))
+        try:
+            status, _, body = hub.get("%s%s/raw/%s/README.md" % (HUB, urllib.parse.quote(one["id"], safe="/"), one["revision"] or "main"), LARGEST_CARD)
+        except Problem as problem:
+            problems.append("%s: its README could not be read: %s" % (one["id"], problem))
+            passed.append("%s: its README could not be read" % one["id"])
+            continue
+        if status not in (200, 404):
+            problems.append("%s is not gated and the Hub answered %s to its README" % (one["id"], status))
         if status != 200 or not body.strip():
             passed.append("%s: %s" % (one["id"], "no README" if status in (200, 404) else "the Hub answered %s to its README" % status))
             continue
@@ -459,27 +497,47 @@ def collect(hub: Any, makers: Mapping[str, Any], since: str, until: str, output:
     repos: List[Dict[str, Any]] = []
     for one in makers["makers"]:
         query = [("author", one["organisation"]), ("sort", "createdAt"), ("direction", "-1"), ("limit", "100")] + [("expand[]", field) for field in _LISTED]
+        seen: List[str] = []
+
+        def older(repo: Mapping[str, Any], seen: List[str] = seen) -> bool:
+            """Newest first, so the first repository from before the window ends the list. One without a date ends nothing."""
+            seen.append(repo["id"])
+            return bool(_day(repo)) and _day(repo) < since
+
         try:
-            mine = listed(hub, query, stop=lambda repo: _day(repo) < since)
+            mine = listed(hub, query, stop=older)
         except Problem as problem:
             problems.append("%s: %s" % (one["organisation"], problem))
             continue
-        mine = [repo for repo in mine if repo["id"].split("/")[0].lower() == one["organisation"].lower()]
+        if not seen:  # the Hub answers an organisation it does not know with an empty list
+            problems.append("%s: the Hub lists no model of this organisation. Is it renamed, removed or misspelled in the makers file?" % one["organisation"])
+        undated = [repo["id"] for repo in mine if not _day(repo)]
+        if undated:
+            problems.append("%s: the Hub gave no creation date for %s, so it could not be placed in or out of the window" % (one["organisation"], ", ".join(undated)))
+        mine = [repo for repo in mine if _day(repo) and repo["id"].split("/")[0].lower() == one["organisation"].lower()]
         log("%-22s %3d repositories since %s" % (one["organisation"], len(mine), since))
         repos += mine
 
     days: Dict[str, Optional[str]] = {}
 
     def created_before(repository: str) -> Optional[str]:
+        """The day a repository outside the lists was created, or None when there is none. The Hub answers 401 or 404 for a
+        repository that does not exist; any other refusal leaves the question open, which is a problem."""
         if repository not in days:
-            status, _, info = hub.json(HUB + "api/models/" + urllib.parse.quote(repository, safe="/"))
+            try:
+                status, _, info = hub.json(HUB + "api/models/" + urllib.parse.quote(repository, safe="/"))
+            except Problem as problem:
+                status, info = 0, None
+                problems.append("%s: could not be looked up: %s" % (repository, problem))
+            if status not in (0, 200, 401, 404):
+                problems.append("%s: the Hub answered %s when asked whether it exists, so a format of it may be counted as a new model" % (repository, status))
             days[repository] = _day(info) if status == 200 and info else None
         return days[repository]
 
     releases, excluded, other_kinds = releases_of(repos, makers, since, until, created_before)
     for release in releases:
         for entry in release["models"]:
-            read_model(hub, entry, output)
+            read_model(hub, entry, output, problems)
         log("%s  %-50s %s" % (release["created"], release["release"], ", ".join(
             "%s (%s)" % (entry["model"], "read" if entry["card"] else "not read") for entry in release["models"])))
 
@@ -494,7 +552,7 @@ def collect(hub: Any, makers: Mapping[str, Any], since: str, until: str, output:
         "schema_version": COLLECTION_SCHEMA, "since": since, "until": until,
         "collected_at": (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "huggingface.co, without a login", "makers_file_sha256": makers["sha256"], "makers": [one["organisation"] for one in makers["makers"]],
-        "release_rule": list(RELEASE_RULE), "releases": releases, "left_out": excluded, "other_kinds_of_model": dict(sorted(other_kinds.items())),
+        "release_rule": [line.replace("{days}", str(makers["together_days"])) for line in RELEASE_RULE], "releases": releases, "left_out": excluded, "other_kinds_of_model": dict(sorted(other_kinds.items())),
         "unlisted_makers": unlisted_makers(found, makers, since, until), "problems": problems, "requests": hub.requests}
     (output / "collection.json").write_text(written(collection) + "\n", encoding="utf-8")
     return collection
@@ -529,7 +587,9 @@ class Names:
                     raise Problem("%s: the spelling %r belongs to both %s and %s" % (path, alias, seen[key], one["id"]))
                 spellings.append((alias, one["id"]))
         spellings.sort(key=lambda pair: (-len(pair[0]), pair[0]))
-        self._spellings = [(re.compile(self._pattern(alias), 0 if self.benchmarks[benchmark].get("exact_case") else re.I), benchmark)
+        # With each spelling its longest run of letters: a text that does not hold those letters cannot hold the spelling.
+        self._spellings = [(re.compile(self._pattern(alias), 0 if self.benchmarks[benchmark].get("exact_case") else re.I), benchmark,
+                            max(re.findall(r"[^\W\d_]+", alias.translate(_SPELLED)) or [""], key=len).lower())
                            for alias, benchmark in dict.fromkeys(spellings)]
         self.ignore = {self.label(one) for one in data.get("not_benchmarks", [])}
         self.looks_like = re.compile(data.get("looks_like_a_benchmark") or r"(?!x)x", re.I)
@@ -549,9 +609,12 @@ class Names:
     def find(self, text: str) -> List[Tuple[int, int, str]]:
         """(start, end, benchmark id) of every benchmark named in the text, none overlapping another."""
         text = text.translate(_SPELLED)  # positions are those of the translated text; lines_of gives lines already translated
+        lower = text.lower()
         taken: List[Tuple[int, int, str]] = []
         starts: List[int] = []
-        for pattern, benchmark in self._spellings:
+        for pattern, benchmark, letters in self._spellings:
+            if letters not in lower:
+                continue
             for found in pattern.finditer(text):
                 at = bisect.bisect_right(starts, found.start())
                 if (at and taken[at - 1][1] > found.start()) or (at < len(taken) and taken[at][0] < found.end()):
@@ -577,9 +640,9 @@ class Names:
 
 _DATA = re.compile(r"\bdata\b|\bdatasets?\b|\bcorpus\b|\bcorpora\b", re.I)
 _TRAINING = re.compile(r"train|fine[- ]?tun|distill|calibrat", re.I)
-_EVALUATION = re.compile(r"eval|bench|result|performance|score|leaderboard|\btest(?:ing|s)?\b|comparison|highlight|capabilit", re.I)
+_EVALUATION = re.compile(r"\beval|bench|result|performance|score|leaderboard|\btest(?:ing|s)?\b|comparison|highlight|capabilit", re.I)  # not "retrieval"
 _RESULTS = re.compile(r"bench|result|performance|score|leaderboard", re.I)  # 'Results of training on our data' is about results
-_PICTURE = re.compile(r"bench|eval|result|score|performance|comparison|leaderboard", re.I)
+_PICTURE = re.compile(r"bench|(?<![a-z])eval|result|score|performance|comparison|leaderboard", re.I)
 
 
 def _front_matter(card: str) -> Tuple[str, str]:
@@ -587,13 +650,44 @@ def _front_matter(card: str) -> Tuple[str, str]:
     return (found.group(1), card[found.end():]) if found else ("", card)
 
 
+_TAG = r"<%s\b[^<>]{0,2000}>"  # a tag is short and holds no other tag: a card of nothing but "<img" costs no more than its length
+
+
 def _plain(text: str) -> str:
     """A line of a card as a reader sees it: no tags, no link targets, an image as its description."""
-    text = re.sub(r"<img\b[^>]*?\balt\s*=\s*(\"([^\"]*)\"|'([^']*)')[^>]*>", lambda found: " %s " % (found.group(2) or found.group(3) or ""), text, flags=re.I)
-    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"<img\b[^<>]{0,2000}?\balt\s*=\s*(\"([^\"<>]{0,500})\"|'([^'<>]{0,500})')[^<>]{0,2000}>", lambda found: " %s " % (found.group(2) or found.group(3) or ""), text, flags=re.I)
+    for _ in range(2):  # twice: a picture inside a link
+        text = re.sub(r"!?\[([^\[\]]{0,500})\]\([^()\s]{0,2000}(?:\s[^()]{0,200})?\)", r"\1", text)
+    text = re.sub(r"<[^<>]{0,2000}>", " ", text)
     text = re.sub(r"https?://\S+", " ", text)
     return html.unescape(text).replace("**", "").replace("__", "").replace("`", "").translate(_SPELLED)
+
+
+def _spans(text: str, opening: "re.Pattern[str]", closing: Callable[["re.Match[str]"], str], made: Callable[["re.Match[str]", str], str]) -> str:
+    """Replace everything from an opening tag to its closing tag. An opening that is never closed is left as it is, and
+    the closing tag is looked for once more at most, so a card of unclosed tags takes no longer than any other."""
+    parts, at, never = [], 0, set()
+    for found in opening.finditer(text):
+        close = closing(found)
+        if found.start() < at or close in never:
+            continue
+        end = re.compile(re.escape(close), re.I).search(text, found.end())
+        if not end:
+            never.add(close)
+            continue
+        parts += [text[at:found.start()], made(found, text[found.end():end.start()])]
+        at = end.end()
+    return "".join(parts) + text[at:]
+
+
+def _table(found: "re.Match[str]", inside: str) -> str:
+    rows = []
+    for row in re.split(_TAG % "tr", inside, flags=re.I)[1:]:
+        cells = [re.split(r"</t[dh]\s*>", cell, maxsplit=1, flags=re.I)[0]
+                 for cell in re.split(_TAG % "t[dh]", re.split(r"</tr\s*>", row, maxsplit=1, flags=re.I)[0], flags=re.I)[1:]]
+        if cells:
+            rows.append("| " + " | ".join(" ".join(cell.replace("|", "/").split()) for cell in cells) + " |")
+    return "\n\n" + "\n".join(rows) + "\n\n"
 
 
 def _heading_kind(heading: str, inside_evaluation: bool) -> str:
@@ -611,21 +705,26 @@ def _heading_kind(heading: str, inside_evaluation: bool) -> str:
 def lines_of(card: str) -> Tuple[List[Dict[str, Any]], int]:
     """A card as lines, each with the kind of section it stands in (training, evaluation or other) and whether it is a table
     row, and the number of pictures that look like results. Code blocks, comments and the metadata block are left out."""
-    text = _front_matter(card)[1]
-    text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
-    text = re.sub(r"(?ms)^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", "", text)
-    pictures = sum(1 for found in re.finditer(r"<img\b[^>]*>|!\[[^\]]*\]\([^)]*\)", text, flags=re.I) if _PICTURE.search(found.group(0)) and "shields.io" not in found.group(0))
-    text = re.sub(r"(?is)<h([1-6])\b[^>]*>(.*?)</h\1>", lambda found: "\n%s %s\n" % ("#" * int(found.group(1)), " ".join(found.group(2).split())), text)
-
-    def table(found: "re.Match[str]") -> str:
-        rows = []
-        for row in re.findall(r"(?is)<tr\b[^>]*>(.*?)</tr>", found.group(0)):
-            cells = re.findall(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>", row)
-            if cells:
-                rows.append("| " + " | ".join(" ".join(cell.replace("|", "/").split()) for cell in cells) + " |")
-        return "\n\n" + "\n".join(rows) + "\n\n"
-
-    text = re.sub(r"(?is)<table\b.*?</table>", table, text)
+    kept: List[str] = []
+    block: List[str] = []
+    fence = ""
+    for raw in _front_matter(card)[1].split("\n"):  # a code block runs from its opening line to the line that closes it
+        mark = re.match(r"[ \t]*(```|~~~)", raw)
+        if fence and mark and mark.group(1) == fence and not raw.strip().strip("`~"):
+            fence, block = "", []
+        elif fence:
+            block.append(raw)
+        elif mark:
+            fence = mark.group(1)
+        else:
+            kept.append(raw)
+    kept += block  # a block that is never closed is no block
+    text = _spans("\n".join(kept), re.compile(r"<!--"), lambda found: "-->", lambda found, inside: " ")
+    pictures = sum(1 for found in re.finditer(_TAG % "img" + r"|!\[[^\[\]]{0,500}\]\([^()]{0,2000}\)", text, flags=re.I)
+                   if _PICTURE.search(found.group(0)) and "shields.io" not in found.group(0))
+    text = _spans(text, re.compile(_TAG % "h([1-6])", re.I), lambda found: "</h%s>" % found.group(1),
+                  lambda found, inside: "\n%s %s\n" % ("#" * int(found.group(1)), " ".join(inside.split())))
+    text = _spans(text, re.compile(_TAG % "table", re.I), lambda found: "</table>", _table)
     lines: List[Dict[str, Any]] = []
     kind, shallowest, table_id, in_table = "", 0, 0, False
     raws = text.split("\n")
@@ -655,8 +754,17 @@ def lines_of(card: str) -> Tuple[List[Dict[str, Any]], int]:
     return lines, pictures
 
 
-def _cells(row: str) -> List[str]:
-    return [cell.strip() for cell in row.strip().strip("|").split("|")]
+def _cells(row: str) -> List[Tuple[str, int, int]]:
+    """The cells of a table row, each with where it begins and ends in the row. The bars at the edges make no cell."""
+    cells, at = [], 0
+    for part in row.split("|"):
+        cells.append((part.strip(), at, at + len(part)))
+        at += len(part) + 1
+    if len(cells) > 1 and not cells[0][0]:
+        cells = cells[1:]
+    if len(cells) > 1 and not cells[-1][0]:
+        cells = cells[:-1]
+    return cells
 
 
 _NUMBER = re.compile(r"^[\s~≈<>±+\-–—]*\d[\d.,]*\s*(?:%|k|m|b|pts?|x|×)?(?:\s*[±/(].*)?$", re.I)
@@ -670,41 +778,49 @@ def read_card(card: str, names: Names) -> Dict[str, Any]:
     training: Dict[str, bool] = {}
     unrecognised: Dict[str, str] = {}
     order = {"elsewhere": 0, "evaluation section": 1, "table": 2}
-    tables: Dict[int, List[Tuple[List[str], List[List[Tuple[int, int, str]]]]]] = {}
+    # The spellings are looked for once in the whole card, not line by line: no spelling runs over the end of a line.
+    text, begins, at = "\n".join(line["text"] for line in lines), [], 0
     for line in lines:
-        found = names.find(line["text"])
-        for _, end, benchmark in found:
-            version = names.new_version(line["text"], end, benchmark)
-            if version and line["kind"] != "training":
-                unrecognised.setdefault(names.label(version), version)
-            if line["kind"] == "training":
-                training[benchmark] = True
-            else:
-                where = "table" if line["table"] else "evaluation section" if line["kind"] == "evaluation" else "elsewhere"
-                if order[where] >= order.get(evaluations.get(benchmark, ""), -1):
-                    evaluations[benchmark] = where
+        begins.append(at)
+        at += len(line["text"]) + 1
+    named: Dict[int, List[int]] = {}  # for each line, where in it a benchmark's name begins
+    for start, end, benchmark in names.find(text):
+        number = bisect.bisect_right(begins, start) - 1
+        line = lines[number]
+        named.setdefault(number, []).append(start - begins[number])
+        version = names.new_version(text, end, benchmark)
+        if version and line["kind"] != "training":
+            unrecognised.setdefault(names.label(version), version)
+        if line["kind"] == "training":
+            training[benchmark] = True
+        else:
+            where = "table" if line["table"] else "evaluation section" if line["kind"] == "evaluation" else "elsewhere"
+            if order[where] >= order.get(evaluations.get(benchmark, ""), -1):
+                evaluations[benchmark] = where
+    tables: Dict[int, List[List[Tuple[str, bool]]]] = {}  # the rows of each table: every cell, and whether it names a benchmark
+    for number, line in enumerate(lines):
         if line["table"] and line["kind"] != "training":
-            cells = _cells(line["text"])
-            tables.setdefault(line["table"], []).append((cells, [names.find(cell) for cell in cells]))
+            tables.setdefault(line["table"], []).append([(cell, any(first <= start < last for start in named.get(number, ())))
+                                                         for cell, first, last in _cells(line["text"])])
     for rows in tables.values():
         if len(rows) < 2:
             continue
-        (head, head_found), body = rows[0], rows[1:]
-        in_rows = sum(1 for cells, found in body if found and found[0])
-        in_head = sum(1 for found in head_found[1:] if found)
-        numeric = sum(1 for cells, _ in body for cell in cells[1:] if _NUMBER.match(cell))
+        head, body = rows[0], rows[1:]
+        in_rows = sum(1 for cells in body if cells[0][1])
+        in_head = sum(1 for _, known in head[1:] if known)
+        numeric = sum(1 for cells in body for cell, _ in cells[1:] if _NUMBER.match(cell))
         if in_rows and in_rows >= in_head:
-            labels = [cells[0] for cells, found in body if not found[0]]
+            labels = [cells[0][0] for cells in body if not cells[0][1]]
         elif in_head:
-            labels = [cell for cell, found in zip(head[1:], head_found[1:]) if not found]
-        elif numeric >= len(body):
-            labels = [cell for cell in [cells[0] for cells, _ in body] + head[1:] if names.looks_like.search(cell)]
+            labels = [cell for cell, known in head[1:] if not known]
+        elif numeric >= len(body):  # a table of numbers that names no known benchmark: only what looks like one
+            labels = [cell for cell in [cells[0][0] for cells in body] + [cell for cell, _ in head[1:]] if names.looks_like.search(cell)]
         else:
             labels = []
         for label in labels:
-            key = names.label(label)
-            if key and key not in names.ignore and len(key) <= 48 and re.search(r"[^\W\d_]{2}", key) and not _NUMBER.match(key) and not names.find(label):
-                unrecognised.setdefault(key, " ".join(label.split()))
+            label, key = " ".join(label.split()), names.label(label)
+            if key and key not in names.ignore and len(label) <= LONGEST_LABEL and re.search(r"[^\W\d_]{2}", key) and not _NUMBER.match(key):
+                unrecognised.setdefault(key, label)
     return {"evaluations": dict(sorted(evaluations.items())), "training_data": sorted(training),
             "unrecognised": [unrecognised[key] for key in sorted(unrecognised)], "result_pictures": pictures}
 
@@ -741,7 +857,7 @@ def tally(collection: Mapping[str, Any], cards: Mapping[str, str], names: Names,
                 **({"not_read": entry.get("not_read", "not read")} if not card else {}), **read})
             if not card:
                 gated += [{"id": one["id"], "release": release["release"]} for one in entry["repositories"] if one.get("gated")]
-        releases.append({"release": release["release"], "maker": release["maker"], "created": release["created"],
+        releases.append({"release": release["release"], "maker": release["maker"], **({"who": release["who"]} if release.get("who") else {}), "created": release["created"],
                          "size_classes": sorted({entry["size_class"] for entry in models}, key=order.index), "models": models})
     read = [release for release in releases if any(entry["card"] for entry in release["models"])]
     benchmarks = []
@@ -785,9 +901,10 @@ def tally(collection: Mapping[str, Any], cards: Mapping[str, str], names: Names,
         "source": collection.get("source"), "names_file_sha256": names.sha256, "makers_file_sha256": collection.get("makers_file_sha256"),
         "what_counts": "A benchmark counts once for a release when the card of any of its models names it. In a size class it counts when the card of a "
                        "model of that class names it, so a release with models in two classes can count in both.",
-        "release_rule": list(collection.get("release_rule") or RELEASE_RULE), "blind_spots": list(BLIND_SPOTS),
+        "release_rule": list(collection.get("release_rule") or [line.replace("{days}", "the makers file's number of") for line in RELEASE_RULE]),
+        "blind_spots": list(BLIND_SPOTS),
         "size_classes": [{"id": name, "is": label} for name, label, _ in SIZE_CLASSES] + [{"id": UNKNOWN_SIZE, "is": "no size found"}],
-        "counts": {"releases": len(releases), "makers_with_a_release": len({release["maker"] for release in releases}),
+        "counts": {"releases": len(releases), "makers_with_a_release": len({(release.get("who") or release["maker"]).lower() for release in releases}),
                    "releases_by_size_class": _by_class(releases, lambda entry: True),
                    "releases_with_a_card_read": _by_class(read, lambda entry: bool(entry["card"])),
                    "releases_citing_a_benchmark": _by_class(read, lambda entry: bool(entry["evaluations"])),
@@ -799,13 +916,34 @@ def tally(collection: Mapping[str, Any], cards: Mapping[str, str], names: Names,
         "releases": releases, "gated_not_read": gated, "left_out": collection.get("left_out", []),
         "other_kinds_of_model": collection.get("other_kinds_of_model", {}), "unlisted_makers": collection.get("unlisted_makers", []),
         "problems": collection.get("problems", [])}
+    result["fit_for_the_rules"] = fit_for_the_rules(result["counts"], result["problems"])
     if definition:
         result["definition"] = against(definition, result, names)
     return result
 
 
+def fit_for_the_rules(counts: Mapping[str, Any], problems: Sequence[str]) -> Dict[str, Any]:
+    """Whether a count may be held against a definition's rules. A collection in which the Hub refused the cards has no
+    citations at all, and would otherwise read as every benchmark having gone out of use."""
+    releases, read, citing = counts["releases"], counts["releases_with_a_card_read"]["all"], counts["releases_citing_a_benchmark"]["all"]
+    why = []
+    if problems:
+        why.append("%d problem%s while collecting" % (len(problems), "" if len(problems) == 1 else "s"))
+    if read * 2 < releases:
+        why.append("a card was read for %d of %d releases, fewer than half" % (read, releases))
+    if citing < FIT_CITING:
+        why.append("%d release%s a known benchmark, fewer than %d" % (citing, " cites" if citing == 1 else "s cite", FIT_CITING))
+    return {"fit": not why, "why_not": why, "needs": "no problem while collecting, a card read for at least half of the releases, and at least "
+                                                     "%d releases that cite a known benchmark" % FIT_CITING}
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
 def against(definition: Mapping[str, Any], result: Mapping[str, Any], names: Names) -> Dict[str, Any]:
-    """The count held against an index definition: its components, what it does not hold, and what its rules say about both."""
+    """The count held against an index definition: its components, what it does not hold, and what its rules say about both.
+    The rules are applied only to a count that is fit for them; an unfit one keeps its numbers and raises no flag."""
+    fit = result.get("fit_for_the_rules", {"fit": True, "why_not": []})["fit"]
     counted = {one["id"]: one for one in result["benchmarks"]}
     empty = {"all": 0, **{name: 0 for name, _, _ in SIZE_CLASSES}, UNKNOWN_SIZE: 0}
     by_component = {component: benchmark for benchmark, spec in names.benchmarks.items() for component in spec.get("components", [])}
@@ -828,26 +966,44 @@ def against(definition: Mapping[str, Any], result: Mapping[str, Any], names: Nam
         others = [{"id": other, "name": counted[other]["name"], "evaluation": counted[other]["evaluation"]} for other, other_spec in names.benchmarks.items()
                   if other != benchmark and other_spec["family"] == family and other in counted and counted[other]["evaluation"]["all"]]
         flags = []
-        if spec["role"] == "counted":
+        if fit and spec["role"] == "counted":
             if not cited["all"]:
                 flags.append("retirement rule: no card in the window cites it")
             if trained["all"]:
                 flags.append("retirement rule: %s it in a training-data section; check what was used" % (
                     "1 release names" if trained["all"] == 1 else "%d releases name" % trained["all"]))
         more = [other for other in others if other["evaluation"]["all"] > cited["all"]]
-        if more:
+        if fit and more:
             flags.append("cards cite another version more: " + ", ".join("%s %d" % (other["name"], other["evaluation"]["all"]) for other in more))
         row.update({"benchmark_name": names.benchmarks[benchmark]["name"], "evaluation": cited, "training_data": trained, "same_family": others, "flags": flags})
         components.append(row)
     not_held = [{"id": one["id"], "name": one["name"], "family": one["family"], "evaluation": one["evaluation"], "training_data": one["training_data"]["all"],
-                 "meets_the_citation_test": max(count for key, count in one["evaluation"].items() if key != UNKNOWN_SIZE) >= ADMIT_AT}
+                 "meets_the_citation_test": fit and max(count for key, count in one["evaluation"].items() if key != UNKNOWN_SIZE) >= ADMIT_AT}
                 for one in result["benchmarks"] if one["id"] not in held and one["evaluation"]["all"]]
-    return {"index": definition["index"], "sha256": definition.get("sha256"), "admission_rules": list(definition.get("admission", [])),
-            "retirement_rule": definition.get("retirement"),
-            "what_was_applied": "Of the admission rules only the first, as: cited by at least %d releases in the window, overall or within one size class. "
-                                "Of the retirement rule: no longer cited (no release in the window), and questions in training data (named in a "
-                                "training-data section). Whether a benchmark still tells models apart, and every other admission test, needs a person." % ADMIT_AT,
-            "components": components, "not_held": not_held}
+    found = {"index": definition["index"], "sha256": definition.get("sha256"), "admission_rules": list(definition.get("admission", [])),
+             "retirement_rule": definition.get("retirement"), "rules_applied": fit,
+             "what_was_applied": "Of the admission rules only the first, as: cited by at least %d releases in the window, overall or within one size class. "
+                                 "Of the retirement rule: no longer cited (no release in the window), and questions in training data (named in a "
+                                 "training-data section). Whether a benchmark still tells models apart, and every other admission test, needs a person." % ADMIT_AT
+                                 if fit else "Nothing: this count is not fit for the definition's rules (%s). No component is flagged and no candidate is "
+                                             "starred." % "; ".join(result["fit_for_the_rules"]["why_not"]),
+             "components": components, "not_held": not_held}
+    window, counts, day = result.get("window"), result.get("counts"), str(result.get("collected_at") or "")[:10]
+    if fit and window and counts and day:
+        # The definition's own record of the count, for the next definition file. A person pastes it: no definition is ever edited.
+        short = lambda count: {key: number for key, number in count.items() if key != UNKNOWN_SIZE or number}  # noqa: E731
+        found["citation_count"] = {
+            "counted_on": "%d %s %s" % (int(day[8:]), _MONTHS[int(day[5:7]) - 1], day[:4]), "window": dict(window),
+            "releases": counts["releases"], "releases_that_cite_a_benchmark": short(counts["releases_citing_a_benchmark"]),
+            "of": "releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, %s to %s" % (window["since"], window["until"]),
+            "size_classes": "small up to 8B, medium over 8B to 20B, large over 20B, by total parameters; a release with models in two classes is in both",
+            "cited_by": {row["component"]: short(row["evaluation"]) for row in components if row["benchmark"]},
+            "counted_as": {row["component"]: row["benchmark_name"] for row in components if row["benchmark"]},
+            "named_as_training_data": {row["component"]: row["training_data"]["all"] for row in components if row["benchmark"] and row["training_data"]["all"]},
+            "note": "In how many of those releases a model card cites each component's benchmark as an evaluation, in the version counted_as names. "
+                    "Counted by scripts/benchmark_citations.py; the releases behind every number are in runtime/capability_index/citations/%s_%s/citations.json."
+                    % (window["since"], window["until"])}
+    return found
 
 
 # ------------------------------------------------------------------------------------------------------------- report
@@ -866,6 +1022,8 @@ def report(result: Mapping[str, Any], shown: int = 30) -> str:
             str(result.get("collected_at") or "")[:10], counts["releases"], counts["makers_with_a_release"], read["all"], citing["all"]),
         "Size classes by total parameters: small %s, medium %s, large %s. A release with models in two classes is in both." % tuple(
             label for _, label, _ in SIZE_CLASSES),
+        *([] if result["fit_for_the_rules"]["fit"] else ["", "NOT A COUNT TO ACT ON: %s. A count needs %s." % (
+            "; ".join(result["fit_for_the_rules"]["why_not"]), result["fit_for_the_rules"]["needs"])]),
         "", head,
         "%-36s %s" % ("Releases with a card read", _row(read)),
         "%-36s %s" % ("... that cite a known benchmark", _row(citing)),
@@ -889,6 +1047,8 @@ def report(result: Mapping[str, Any], shown: int = 30) -> str:
             label = "%s (%s)" % (row["name"], row["role"])
             lines.append("%-36s %s" % (label[:36], _row(row["evaluation"]) if row.get("evaluation") else "    -"))
             lines += ["    %s" % flag for flag in row.get("flags", [])]
+        if definition.get("citation_count"):
+            lines.append("  These counts, in the shape a definition records them, are in citations.json under definition.citation_count.")
         lines += ["", "Most cited benchmarks the definition does not hold (* meets the citation test of the admission rules; a person applies the rest)", head]
         for one in definition["not_held"][:NOT_HELD_SHOWN]:
             lines.append("%-36s %s" % (("* " if one["meets_the_citation_test"] else "  ") + one["name"][:34], _row(one["evaluation"])))
