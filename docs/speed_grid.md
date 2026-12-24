@@ -41,8 +41,14 @@ file says the model was trained for. A later call with more of either adds cells
 **Cells that cannot fit are not loaded.** Before anything starts, [context_capacity](context_capacity.md)
 estimates each cell's memory from the file's header, against the memory of the chosen cards (or of the
 machine). A cell whose lowest estimate is already too large is skipped, and so is every cell larger
-than one that ran out of memory. `--try-all` loads them anyway. For many current models the estimator
-gives no estimate and says why; then nothing is ruled out beforehand.
+than one that ran out of memory. `--try-all` loads them anyway. The report names the policy that sized
+the context cache: one cache with the full context for every layer, or, for a file whose header marks
+some layers as sliding-window (Spark-X2.6, Muse Glimmer 1.5), the two caches llama.cpp keeps for it. On
+the first GPU run of Spark-X2.6-4B that second estimate was the server's own figure for the context
+cache in all eight cells that loaded, and it rules out the one that did not. For a layout that was not
+checked against llama.cpp the estimator still gives no estimate and says why; then nothing is ruled
+out beforehand. A run folder keeps for each cell what the estimate said when the cell was loaded, so
+cells measured before a file had an estimate stay `no estimate` in its report.
 
 ## On the server with two cards
 

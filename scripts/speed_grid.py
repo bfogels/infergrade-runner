@@ -38,7 +38,7 @@ from infergrade import endpoint_performance as perf  # noqa: E402
 from infergrade import long_documents  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
-from infergrade.memory_fit import GIB, MIB, estimate_memory_fit  # noqa: E402
+from infergrade.memory_fit import GIB, MIB  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
 
 VERSION = "infergrade.speed_grid.experimental_1"
@@ -197,15 +197,12 @@ def predicted(plan: Mapping[str, Any], context: int, parallel: int) -> Dict[str,
         return {"verdict": "no_estimate", "why": "; ".join("%s: %s" % (reason["code"], reason["detail"]) for reason in plan.get("refusal_reasons") or []) or "no estimate"}
     row = next(row for row in plan["rows"] if row["sequences"] == parallel)
     sure, at_best = (row[key]["max_context_per_sequence_tokens"] or 0 for key in ("conservative", "optimistic"))
-    meta, budget = plan["model_metadata"], plan["inputs"]["memory_budget_bytes"]
-    # The estimator's own figures for exactly this cell, from the geometry the planner read and published.
-    geometry = {"layer_count": meta["layer_count"], "embedding_length": meta["attention_head_count"] * meta["attention_head_dimension"],
-                "attention_head_count": meta["attention_head_count"], "attention_head_count_kv": meta["attention_head_count_kv"],
-                "kv_element_bytes": meta["kv_element_bytes"]}
-    estimate = estimate_memory_fit(context_tokens=context * parallel, model_weights_bytes=plan["inputs"]["artifact_size_bytes"], architecture=geometry)
+    # The estimate's own figures for exactly this cell, from what the planner read and published, under the policy it names:
+    # one cache with the full context for every layer, or the two caches of a file with sliding-window layers.
+    estimate = capacity.estimate_cell(plan["model_metadata"], plan["inputs"]["artifact_size_bytes"], context, parallel)
     return {"verdict": "fits" if context <= sure else "may_fit" if context <= at_best else "does_not_fit",
-            "low_bytes": estimate["required_memory"]["estimate_range_low_bytes"], "high_bytes": estimate["required_memory"]["estimate_range_high_bytes"],
-            "kv_cache_bytes": estimate["components"]["kv_cache"]["estimate_bytes"], "budget_bytes": budget,
+            "low_bytes": estimate["estimate_range_low_bytes"], "high_bytes": estimate["estimate_range_high_bytes"],
+            "kv_cache_bytes": estimate["kv_cache_bytes"], "budget_bytes": plan["inputs"]["memory_budget_bytes"], "policy": estimate["cache_layout_policy"],
             "largest_context_sure": sure or None, "largest_context_at_best": at_best or None}
 
 
@@ -470,7 +467,7 @@ def summary_of(record: Mapping[str, Any]) -> Dict[str, Any]:
     measured = [cell for cell in cells if cell["state"] == "measured"]
     doubts = sorted({line for cell in cells for line in cell.get("not_evidence") or []})
     return {"version": VERSION, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "estimate": {
-        key: record["estimate"].get(key) for key in ("status", "estimator_version", "policy_id", "refusal_reasons", "model_metadata")},
+        key: record["estimate"].get(key) for key in ("status", "estimator_version", "policy_id", "cache_layout_policy", "refusal_reasons", "model_metadata")},
         "cells": cells, "notes": [{"cells": names, "note": line} for names, line in notes(cells)], "complete": all(cell["state"] in SETTLED + ("skipped",) for cell in cells),
         "measured": len(measured), "speed_evidence": bool(measured) and not doubts, "not_evidence": doubts}
 
@@ -485,7 +482,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
                                                     "the model on the processor" if setup["gpu_layers"] == 0 else setup["accelerator"], setup["cards"] or "-", setup["runtime"]),
              "Load      unmodified AIPerf through endpoint-performance, on a fresh server for every cell · replies of up to %d tokens · plain greedy sampling, thinking off%s" % (
                  setup["reply_tokens"], " · quick" if setup["quick"] else ""),
-             "Memory    %s: %s. Estimates are context_capacity's, from the file's header" % (setup["memory_budget_is"], gib(setup["memory_budget_bytes"])),
+             "Memory    %s: %s. Estimates are context_capacity's, from the file's header%s" % (
+                 setup["memory_budget_is"], gib(setup["memory_budget_bytes"]), " (%s)" % summary["estimate"]["cache_layout_policy"] if summary["estimate"].get("cache_layout_policy") else ""),
              "Runner    %s" % (setup["commit"] or "unknown"), ""]
     if summary["not_evidence"]:
         lines += ["NOT SPEED EVIDENCE for this machine. The path worked; the times say little:"] + ["  - %s" % line for line in summary["not_evidence"]] + [""]

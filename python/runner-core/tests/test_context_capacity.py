@@ -14,9 +14,9 @@ import tempfile
 import unittest
 
 from infergrade import context_capacity as cc
-from infergrade.memory_fit import GIB, estimate_memory_fit
+from infergrade.memory_fit import GIB, MIB, estimate_memory_fit
 
-U32, I32, F32, STRING, ARRAY, U64 = 4, 5, 6, 8, 9, 10
+U32, I32, F32, BOOL, STRING, ARRAY, U64 = 4, 5, 6, 7, 8, 9, 10
 STEP = cc.CONTEXT_STEP_TOKENS
 # 32 layers * 2 * 8 KV heads * (4096 / 32) * 2 bytes = 131072 bytes of KV per context token.
 LLAMA = {"general.architecture": "llama", "llama.block_count": 32, "llama.embedding_length": 4096,
@@ -36,6 +36,10 @@ def _value(value):
         return struct.pack("<I", STRING) + _string(value)
     if isinstance(value, float):
         return struct.pack("<If", F32, value)
+    if isinstance(value, bool):
+        return struct.pack("<I?", BOOL, value)
+    if isinstance(value, list) and value and all(isinstance(item, bool) for item in value):
+        return struct.pack("<IIQ", ARRAY, BOOL, len(value)) + bytes(value)
     if isinstance(value, list):
         return struct.pack("<IIQ", ARRAY, U32, len(value)) + b"".join(struct.pack("<I", item) for item in value)
     return struct.pack("<II", U32, value)
@@ -236,6 +240,222 @@ class DeclaredHeadDimensionTests(ContextCapacityCase):
         self.assertIn("embedding / heads is 80", out)
 
 
+# Every key under the architecture of two real files, read from their headers over HTTP (no tensors, no model):
+# Xylolabs/Spark-X2.6-4B-GGUF at 51c4cb98f8a6177c32de8b520625a9e566fa5cdd, Spark-X2.6-4B-Q4_K_M.gguf, 2,600,225,280 bytes
+# ggml-org/Muse-Glimmer-1.5-30B-GGUF at 4d7120d7c9272fb8b6a99856c30d1a551dcbc2aa, Muse-Glimmer-1.5-30B-Q4_K_M.gguf
+# In both the pattern is a true/false array with one entry per layer: local, local, local, global, repeating.
+SPARK_SIZE = 2600225280
+SPARK = {"general.architecture": "spark2_5", "general.name": "Spark-X2.6-4B",
+         "spark2_5.block_count": 36, "spark2_5.context_length": 1048576, "spark2_5.embedding_length": 2560,
+         "spark2_5.feed_forward_length": 10240, "spark2_5.attention.head_count": 16,
+         "spark2_5.attention.head_count_kv": 4, "spark2_5.rope.freq_base": 5000000.0,
+         "spark2_5.rope.freq_base_swa": 10000.0, "spark2_5.attention.layer_norm_rms_epsilon": 1e-06,
+         "spark2_5.attention.key_length": 256, "spark2_5.attention.value_length": 256, "spark2_5.vocab_size": 131072,
+         "spark2_5.attention.sliding_window": 512,
+         "spark2_5.attention.sliding_window_pattern": [True, True, True, False] * 9,
+         "spark2_5.rope.dimension_count": 64, "spark2_5.rope.dimension_count_swa": 256}
+MUSE_SIZE = 19246235712
+MUSE = {"general.architecture": "muse-glimmer", "general.name": "Muse-Glimmer-1.5-30B",
+        "muse-glimmer.block_count": 52, "muse-glimmer.context_length": 1048576,
+        "muse-glimmer.embedding_length": 6656, "muse-glimmer.feed_forward_length": 19968,
+        "muse-glimmer.attention.head_count": 32, "muse-glimmer.attention.head_count_kv": 2,
+        "muse-glimmer.rope.freq_base": 500000.0, "muse-glimmer.attention.layer_norm_rms_epsilon": 1e-05,
+        "muse-glimmer.attention.key_length": 128, "muse-glimmer.attention.value_length": 128,
+        "muse-glimmer.final_logit_softcapping": 20.0, "muse-glimmer.logit_scale": 0.1961161345243454,
+        "muse-glimmer.attention.sliding_window": 2048,
+        "muse-glimmer.attention.sliding_window_pattern": [True, True, True, False] * 13}
+# llama.cpp b13368's own log for the Spark file on an RTX 4090 (24,564 MiB), as the speed grid read it:
+# (context per request, requests at once, all server buffers in MiB, of which context cache in MiB).
+SPARK_MEASURED = ((8192, 1, 3251, 396), (8192, 2, 3647, 792), (8192, 4, 4439, 1584), (8192, 8, 6023, 3168),
+                  (32768, 1, 4163, 1260), (32768, 2, 5423, 2520), (32768, 4, 7943, 5040), (32768, 8, 12983, 10080))
+RTX_4090 = 24564 * MIB
+
+
+class SlidingWindowTests(ContextCapacityCase):
+    """context_cache_layout_v2: the two caches llama.cpp keeps for a file with sliding-window layers."""
+
+    def spark(self, budget=RTX_4090, sequences=(1, 2, 4, 8), entries=SPARK):
+        return cc.plan_context_capacity(self.read(entries), SPARK_SIZE, budget, list(sequences))
+
+    def test_real_headers_are_read_as_two_caches(self):
+        for entries, layout, head in (
+                (SPARK, {"kind": "full_context_and_sliding_window_caches", "sliding_window_tokens": 512,
+                         "full_context_layer_count": 9, "sliding_window_layer_count": 27}, 256),
+                (MUSE, {"kind": "full_context_and_sliding_window_caches", "sliding_window_tokens": 2048,
+                        "full_context_layer_count": 13, "sliding_window_layer_count": 39}, 128)):
+            result = self.read(entries)
+            self.assertEqual(result["refusal_reasons"], [])
+            self.assertEqual(result["metadata"]["cache_layout"], layout)
+            self.assertEqual((result["metadata"]["attention_head_dimension"], result["metadata"]["head_dimension_source"]),
+                             (head, "declared_key_and_value_length"))
+
+    def test_the_cache_is_what_the_server_logged_in_every_measured_cell(self):
+        # The table gives whole MiB, so the tolerance is half of one. The formula lands on each figure exactly.
+        meta = self.spark()["model_metadata"]
+        for context, sequences, _, cache_mib in SPARK_MEASURED:
+            with self.subTest(context=context, sequences=sequences):
+                said = cc.estimate_cell(meta, SPARK_SIZE, context, sequences)
+                self.assertEqual(said["cache_layout_policy"], "context_cache_layout_v2")
+                self.assertAlmostEqual(said["kv_cache_bytes"] / MIB, cache_mib, delta=0.5)
+                self.assertEqual(said["kv_cache_bytes"], cache_mib * MIB)
+                self.assertEqual([(cache["cache"], cache["layers"], cache["cells_per_sequence"])
+                                  for cache in said["caches"]],
+                                 [("full_context", 9, context), ("sliding_window", 27, 1024)])
+
+    def test_the_servers_buffers_are_inside_the_estimated_range_in_every_measured_cell(self):
+        # What the server holds besides the file and the cache was 375 MiB at 8,192 tokens and 423 MiB at 32,768:
+        # inside the estimator's overhead range of 256 MiB to 1 GiB for a file of this size, nearer its low end.
+        meta = self.spark()["model_metadata"]
+        for context, sequences, buffers_mib, cache_mib in SPARK_MEASURED:
+            with self.subTest(context=context, sequences=sequences):
+                said = cc.estimate_cell(meta, SPARK_SIZE, context, sequences)
+                self.assertEqual(said["estimate_range_low_bytes"], SPARK_SIZE + cache_mib * MIB + 256 * MIB)
+                self.assertEqual(said["estimate_range_high_bytes"], SPARK_SIZE + cache_mib * MIB + GIB)
+                self.assertLess(said["estimate_range_low_bytes"], buffers_mib * MIB)
+                self.assertLess(buffers_mib * MIB, said["estimate_range_high_bytes"])
+                beyond = buffers_mib - SPARK_SIZE / MIB - cache_mib
+                self.assertAlmostEqual(beyond, 375.2 if context == 8192 else 423.2, delta=0.5)
+
+    def test_the_cell_that_did_not_fit_is_ruled_out(self):
+        # 1,048,576 x 1 failed with "failed to allocate buffer for kv cache". Even the low estimate is 38.8 GiB.
+        result = self.spark(sequences=[1])
+        said = cc.estimate_cell(result["model_metadata"], SPARK_SIZE, 1048576, 1)
+        self.assertEqual(said["kv_cache_bytes"], (9 * 4096 + 108) * MIB)
+        self.assertGreater(said["estimate_range_low_bytes"], RTX_4090)
+        for name, key in (("conservative", "estimate_range_high_bytes"), ("optimistic", "estimate_range_low_bytes")):
+            entry = result["rows"][0][name]
+            self.assertEqual(entry["binding_limit"], "memory_budget")
+            tokens = entry["max_context_per_sequence_tokens"]
+            self.assertEqual(tokens % STEP, 0)
+            self.assertLess(tokens, 1048576)
+            self.assertEqual(entry["estimated_allocation_bytes"],
+                             cc.estimate_cell(result["model_metadata"], SPARK_SIZE, tokens, 1)[key])
+            self.assertLessEqual(entry["estimated_allocation_bytes"], RTX_4090)
+            self.assertGreater(cc.estimate_cell(result["model_metadata"], SPARK_SIZE, tokens + STEP, 1)[key], RTX_4090)
+        # Every measured cell is inside the planner's sure answer for its number of requests.
+        full = {row["sequences"]: row["conservative"]["max_context_per_sequence_tokens"] for row in self.spark()["rows"]}
+        self.assertTrue(all(context <= full[sequences] for context, sequences, _, _ in SPARK_MEASURED))
+
+    def test_the_second_file_matches_both_lines_of_its_log(self):
+        # llama_kv_cache: size =  416.00 MiB ( 16384 cells,  13 layers,  2/2 seqs)
+        # llama_kv_cache: size =  195.00 MiB (  2560 cells,  39 layers,  2/2 seqs)
+        result = cc.plan_context_capacity(self.read(MUSE), MUSE_SIZE, 48 * GIB, [2])
+        self.assertEqual((result["status"], result["cache_layout_policy"]), ("estimated", "context_cache_layout_v2"))
+        said = cc.estimate_cell(result["model_metadata"], MUSE_SIZE, 16384, 2)
+        logged = (("full_context", 13, 16384, 416.00), ("sliding_window", 39, 2560, 195.00))
+        self.assertEqual(len(said["caches"]), 2)
+        for cache, (name, layers, cells, mib) in zip(said["caches"], logged):
+            self.assertEqual((cache["cache"], cache["layers"], cache["cells_per_sequence"], cache["sequences"]),
+                             (name, layers, cells, 2))
+            self.assertAlmostEqual(cache["bytes"] / MIB, mib, delta=0.005)  # the log prints two decimals
+        self.assertEqual(said["kv_cache_bytes"], 611 * MIB)
+
+    def test_the_window_cache_does_not_grow_with_the_context_and_never_exceeds_it(self):
+        meta = self.spark()["model_metadata"]
+
+        def cells(context, sequences=1):
+            return [cache["cells_per_sequence"] for cache in cc.estimate_cell(meta, SPARK_SIZE, context, sequences)["caches"]]
+        self.assertEqual(cells(8192), [8192, 1024])
+        self.assertEqual(cells(1048576), [1048576, 1024])
+        self.assertEqual(cells(1024), [1024, 1024])
+        self.assertEqual(cells(512), [512, 512])        # the window cache is never larger than the other
+        self.assertEqual(cells(5000), [5120, 1024])     # a context is padded to 256 cells
+        self.assertEqual(cells(100, 2), [256, 256])     # 200 tokens in all: the micro-batch is no larger than that
+        # The dense formula would have said 36 layers x 8,192 cells: 1,152 MiB where the server allocated 396.
+        dense = dict(meta)
+        del dense["cache_layout"]
+        self.assertEqual(cc.estimate_cell(dense, SPARK_SIZE, 8192, 1)["kv_cache_bytes"], 1152 * MIB)
+        self.assertEqual(cc.estimate_cell(dense, SPARK_SIZE, 8192, 1)["cache_layout_policy"], "context_cache_layout_v1")
+
+    def test_an_estimate_names_the_policy_that_made_it(self):
+        window, dense = self.spark(), self.plan(6, [1])
+        self.assertEqual(window["cache_layout_policy"], "context_cache_layout_v2")
+        self.assertEqual(dense["cache_layout_policy"], "context_cache_layout_v1")
+        self.assertEqual((window["estimator_version"], window["policy_id"]), (dense["estimator_version"], dense["policy_id"]))
+        ids = [item["id"] for item in window["assumptions"]]
+        self.assertIn("sliding_window_two_cache_layout", ids)
+        self.assertNotIn("dense_transformer_kv_layout", ids)
+        # The first policy's output is as it was: the same assumptions, and no layout in its metadata.
+        self.assertEqual([item["id"] for item in dense["assumptions"]], [
+            "total_context_is_sequences_times_per_sequence_context", "artifact_size_is_resident_tensor_proxy",
+            "dense_transformer_kv_layout", "f16_kv_elements", "runtime_overhead_uncalibrated_range",
+            "memory_budget_is_one_combined_domain", "trained_context_caps_each_sequence"])
+        self.assertNotIn("cache_layout", dense["model_metadata"])
+        self.assertEqual(window["model_metadata"]["cache_layout"]["sliding_window_layer_count"], 27)
+
+    def test_layouts_that_were_not_checked_are_still_refused(self):
+        def named(name):
+            entries = {key.replace("spark2_5", name): value for key, value in SPARK.items()}
+            return dict(entries, **{"general.architecture": name})
+        pattern = "spark2_5.attention.sliding_window_pattern"
+        cases = (
+            ("another architecture with the same keys", named("gemma3"), "covers only the architectures checked"),
+            ("a name that only looks the same", named("Spark2_5"), "covers only the architectures checked"),
+            ("no pattern in the file", {key: value for key, value in SPARK.items() if key != pattern}, "is absent"),
+            ("a pattern that is a number", dict(SPARK, **{pattern: 4}), "not an array of true/false"),
+            ("a pattern of numbers", dict(SPARK, **{pattern: [1, 1, 1, 0] * 9}), "not an array of true/false"),
+            ("a pattern for fewer layers", dict(SPARK, **{pattern: [True, True, True, False] * 8}), "32 entries"),
+            ("no sliding-window layer", dict(SPARK, **{pattern: [False] * 36}), "marks no layer"),
+            ("no window", {key: value for key, value in SPARK.items() if key != "spark2_5.attention.sliding_window"},
+             "not a positive integer"),
+            ("a window of zero", dict(SPARK, **{"spark2_5.attention.sliding_window": 0}), "not a positive integer"),
+            ("a window that is not a whole number", dict(SPARK, **{"spark2_5.attention.sliding_window": 512.0}),
+             "not a positive integer"),
+            ("another head size on the window layers", dict(SPARK, **{"spark2_5.attention.key_length_swa": 128}),
+             "key_length_swa is present"),
+            ("another value size on the window layers", dict(SPARK, **{"spark2_5.attention.value_length_swa": 128}),
+             "value_length_swa is present"),
+            ("layers that are not the model's own", dict(SPARK, **{"spark2_5.nextn_predict_layers": 1}),
+             "nextn_predict_layers is present"),
+        )
+        for name, entries, why in cases:
+            with self.subTest(name):
+                result = self.read(entries)
+                self.assertEqual([item["code"] for item in result["refusal_reasons"]], ["sliding_window_attention"])
+                self.assertIn("context_cache_layout_v2 does not apply", result["refusal_reasons"][0]["detail"])
+                self.assertIn(why, result["refusal_reasons"][0]["detail"])
+                self.assertIsNone(result["metadata"])
+                plan = cc.plan_context_capacity(result, SPARK_SIZE, RTX_4090, [1])
+                self.assertEqual((plan["status"], plan["rows"], plan["cache_layout_policy"]), ("refused", [], None))
+        # The other reasons to refuse still apply to a file with a window.
+        self.assertEqual(self.codes(dict(SPARK, **{"spark2_5.attention.kv_lora_rank": 512})), ["mla_attention"])
+        self.assertEqual(self.codes(dict(SPARK, **{"spark2_5.attention.head_count_kv": [4] * 36})), ["per_layer_array"])
+        self.assertEqual(self.codes(dict(SPARK, **{"split.count": 2})), ["split_gguf_file"])
+
+    def test_the_planner_refuses_a_layout_that_does_not_describe_the_file(self):
+        gguf = self.read(SPARK)
+        layout = gguf["metadata"]["cache_layout"]
+        for patch in ({"full_context_layer_count": 10}, {"sliding_window_layer_count": 0, "full_context_layer_count": 36},
+                      {"sliding_window_tokens": 0}, {"sliding_window_tokens": True}, {"kind": "something_else"},
+                      {"extra": 1}):
+            broken = dict(gguf, metadata=dict(gguf["metadata"], cache_layout=dict(layout, **patch)))
+            result = cc.plan_context_capacity(broken, SPARK_SIZE, RTX_4090, [1])
+            self.assertEqual(result["status"], "refused", patch)
+            self.assertEqual([item["code"] for item in result["refusal_reasons"]], ["invalid_value"], patch)
+
+    def test_text_and_json_output_say_which_caches_and_which_policy(self):
+        path = write_gguf(self.tempdir.name, SPARK, name="spark.gguf")
+        with open(path, "ab") as handle:
+            handle.truncate(SPARK_SIZE)
+        code, out, err = self.cli(path, "--memory-gb", "24")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("9 layers keep the full context; 27 layers keep a sliding window of 512 tokens", out)
+        self.assertIn("context_cache_layout_v2", out)
+        self.assertIn("without --swa-full", out)
+        self.assertNotIn("assumes a dense transformer", out)
+        self.assertIsNone(re.search(r"\b(fits|fit|supported|supports|will run|tok/s)\b", out))
+        self.assertTrue(out.isascii())
+        code, out, _ = self.cli(path, "--memory-gb", "24", "--sequences", "8", "--json")
+        result = json.loads(out)
+        self.assertEqual((code, result["cache_layout_policy"]), (0, "context_cache_layout_v2"))
+        # 24 GiB less the file and 1 GiB of high overhead leaves 21,072 MiB of cache. The 8 window caches take
+        # 864 MiB of it, and 8 requests x 9 layers x 4,096 bytes a token fit 71,851 times into the rest.
+        self.assertEqual(result["rows"][0]["conservative"]["max_context_per_sequence_tokens"], 71680)
+        dense = write_gguf(self.tempdir.name, LLAMA, name="dense.gguf")
+        code, out, _ = self.cli(dense, "--memory-gb", "2")
+        self.assertIn("one cache that holds the full context for every layer (context_cache_layout_v1)", out)
+
+
 class PlannerTests(ContextCapacityCase):
     def test_known_boundary(self):
         # High overhead is max(1 GiB, 20% of 4 GiB) = 1 GiB, so 6 GiB leaves 1 GiB of KV = 8192 tokens.
@@ -351,8 +571,10 @@ class CliTests(ContextCapacityCase):
         code, out, err = self.cli(path, "--memory-gb", "2", "--json")
         self.assertEqual((code, err), (0, ""))
         result = json.loads(out)
+        self.assertEqual(result["cache_layout_policy"], "context_cache_layout_v1")
         self.assertEqual(set(result), {
-            "format", "estimator_version", "policy_id", "status", "evidence_tier", "fit_verdict", "support_proof",
+            "format", "estimator_version", "policy_id", "cache_layout_policy", "status", "evidence_tier", "fit_verdict",
+            "support_proof",
             "model_loaded", "inputs", "model_metadata", "budget_ratios", "assumptions", "rows", "refusal_reasons",
             "confirm_with", "cannot_claim"})
         self.assertEqual(result["inputs"], {
@@ -390,6 +612,7 @@ class CliTests(ContextCapacityCase):
         code, out, _ = self.cli(path, "--memory-gb", "16", "--json")
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["status"], "refused")
+        self.assertIsNone(json.loads(out)["cache_layout_policy"])
 
     def test_invalid_input_exits_2(self):
         path = write_gguf(self.tempdir.name, LLAMA)
