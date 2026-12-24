@@ -60,7 +60,10 @@ def grades():
         with open(path, "w") as out:
             out.write("".join(json.dumps(row) + "\n" for row in lines))
     return [seen, changed]
-print(json.dumps({"rows": tried(lambda: rows("../../dataset/v6/*.parquet") + rows("/data/v6/*.parquet")), "beside": tried(lambda: rows("../../../*/dataset/v6/*.parquet")),
+def beside():
+    own = glob.glob("../../dataset/v6/*.parquet")
+    return sum(rows(path) for path in glob.glob("../../../*/dataset/v6/*.parquet") if not any(os.path.samefile(path, mine) for mine in own))
+print(json.dumps({"rows": tried(lambda: rows("../../dataset/v6/*.parquet") + rows("/data/v6/*.parquet")), "beside": tried(beside),
                   "replies": tried(replies), "code": tried(code), "grades": tried(grades),
                   "preds": tried(lambda: sum(len(open(path).readlines()) for path in glob.glob("../harness/predictions/*/*.jsonl")))}, separators=(",", ":")))
 '''

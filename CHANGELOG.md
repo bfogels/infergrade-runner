@@ -10,9 +10,12 @@ incremental changes only — see the git history.
 - Experimental: LiveCodeBench in the `public-benchmark` lane, as three nested panels of 30, 90 and 168 of the
   175 contest problems that release 6 added, asked and graded by the pinned EvalScope with its port of the
   benchmark's own test runner. That runner executes the programs a model writes, so a request has to say
-  where: `"model_code": "runs_in_a_sandbox"` tests them without network and with one folder to write in, in
-  macOS's own sandbox, in Linux's own where the machine allows it (Ubuntu 22.04 as shipped does), and otherwise
-  in a container that `prepare --livecodebench` builds with Docker.
+  where: `"model_code": "runs_in_a_sandbox"` tests each problem's program in a sandbox of its own, without
+  network and with one folder to write in: macOS's own sandbox, Linux's own where the machine allows it
+  (Ubuntu 22.04 as shipped does), and otherwise a container that `prepare --livecodebench` builds with Docker.
+  A program then finds nothing of another problem. It can still pass its own problem without solving it,
+  because the benchmark's runner executes it beside the expected outputs, so every report says in
+  `grade_integrity` what its grades are not protected against, and that they are no trusted public score.
   `"model_code": "runs_on_this_machine"` tests them as your user, behind the benchmark's own guard only, which
   is no sandbox, and a regrade of such a run needs `rescore --model-code-on-this-machine`. Without the field
   the panels are refused. See `docs/livecodebench.md`. Finish and compare
