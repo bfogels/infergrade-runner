@@ -52,6 +52,9 @@ INSTANCES = "one_per_problem"  # each problem's program is tested in a sandbox o
 PROBLEMS = "not_graded.json"  # in a pass's logs: the problems whose sandbox gave nothing that could be taken, and why
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 CHOICE = "INFERGRADE_LIVECODEBENCH_SANDBOX"  # "docker" uses the container where another sandbox would be used
+# For a machine whose own sandbox is refused. Never an instruction to change the machine: Runner does not lower a
+# system's protection and does not tell anyone to. The index run puts these words into its own messages.
+OWN_WAY = "The container is the way on such a machine, or not to measure coding there"
 PREPARE = "run `infergrade public-benchmark prepare --harness evalscope --livecodebench`"
 _LABEL = "infergrade.livecodebench"
 _CPUS, _MEMORY, _PROCESSES = 2, 4 * 2**30, 512  # the benchmark's own text names 4 GB
@@ -112,7 +115,7 @@ def _own_way() -> str:
     """What to say beside a missing container on a Linux machine that refused its own sandbox."""
     if os.environ.get(CHOICE) or platform.system() != "Linux":
         return ""
-    return ". This machine refused its own sandbox (%s), so the container is the way here" % confine_linux.available()[1]
+    return ". This machine refused its own sandbox (%s). %s" % (confine_linux.available()[1], OWN_WAY)
 
 
 def folder(cache: Path) -> Path:

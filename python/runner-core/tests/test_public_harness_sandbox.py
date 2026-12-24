@@ -354,10 +354,10 @@ class PlaceTests(unittest.TestCase):
                     with self.assertRaises(lane.HarnessError) as refused:
                         sandbox.verified(self.work, self.work)
                     for words in ("prepare --harness evalscope --livecodebench", "needs Docker", "refused its own sandbox (AppArmor gives a user namespace no privileges)",
-                                  "the container is the way here"):
+                                  "The container is the way on such a machine, or not to measure coding there"):
                         self.assertIn(words, str(refused.exception))
-                    for words in ("sysctl", "sudo", "apparmor_restrict"):
-                        self.assertNotIn(words, str(refused.exception))
+                    for words in ("sysctl", "sudo", "apparmor_restrict", "kernel."):
+                        self.assertNotIn(words, str(refused.exception) + sandbox.OWN_WAY)
                     with mock.patch.object(sandbox, "_docker", side_effect=lane.HarnessError("no Docker")), self.assertRaises(lane.HarnessError) as refused:
                         (sandbox.folder(self.work) / "x").parent.mkdir(parents=True)
                         lane.write_json_atomic(str(sandbox.folder(self.work) / "ready.json"), {"image_id": "i"})
