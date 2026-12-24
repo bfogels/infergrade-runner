@@ -1537,6 +1537,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     for folder in (private, private / "dataset", private / "harness", private / "home"):
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
+    if confined:  # before anything is asked: a machine whose sandbox cannot run the harness would only find out after every reply
+        sandbox.ready(home, private)
     if panel["harness"] == "evalscope":
         _write_dataset(home, private / "dataset", panel, rows)
     work, label = private / "harness", request["model"]["label"]

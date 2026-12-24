@@ -325,11 +325,59 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual(words[:5] + words[-1:], [str(self.work / "python/bin/python3"), "-I", os.path.abspath(sandbox.confine_linux.__file__), "--level", "full", "--"])
         self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--write"], [str(work)])
         self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--read"],
-                         [str(home), str(home / "venv"), str(self.work / "python"), str(lane._resources() / "livecodebench"), str(scratch)])
+                         [str(home), str(home / "venv"), str(home / "venv/bin"), str(self.work / "python"), str(lane._resources() / "livecodebench"), str(scratch)])
         self.assertEqual((words[words.index("--max-processes") + 1], words[words.index("--tmpfs-mb") + 1]), ("512", "1024"))
         # A clean environment, a home folder in the scratch folder, and the sandbox's own short /tmp.
         self.assertEqual((place["env"]["HOME"], place["env"]["TMPDIR"], place["cwd"], place["home"], place["port"]), (str(work / "home"), "/tmp", work / "cwd", home, 8000))
         self.assertFalse({"SECRET_TOKEN", "HF_TOKEN", "SSH_AUTH_SOCK"} & set(place["env"]))
+
+    def test_every_folder_on_the_way_to_the_harness_python_is_given_to_the_sandbox(self):
+        """uv reaches its Pythons through a folder that is a link to the real one. A sandbox that was given only the real folder could not start the harness."""
+        pythons, home = self.work / "share/uv/python", self.work / "harness"
+        (pythons / "cpython-3.12.9-linux-x86_64-gnu/bin").mkdir(parents=True)
+        (pythons / "cpython-3.12.9-linux-x86_64-gnu/bin/python3.12").write_text("")
+        (pythons / "cpython-3.12-linux-x86_64-gnu").symlink_to("cpython-3.12.9-linux-x86_64-gnu")
+        (self.work / "packages/install-x/venv/bin").mkdir(parents=True)
+        home.mkdir()
+        (home / "venv").symlink_to("../packages/install-x/venv")
+        (home / "venv/bin/python").symlink_to(pythons / "cpython-3.12-linux-x86_64-gnu/bin/python3.12")
+        (home / "venv/pyvenv.cfg").write_text("home = %s\nimplementation = CPython\nuv = 0.13.13\n" % (pythons / "cpython-3.12-linux-x86_64-gnu/bin"))
+        real, venv = pythons / "cpython-3.12.9-linux-x86_64-gnu", self.work / "packages/install-x/venv"
+        self.assertEqual(sandbox._real_folders(home / "venv/bin/python"), [home, venv / "bin", pythons, real / "bin/python3.12"])
+        self.assertEqual(sandbox.interpreter_folders(home), [home, venv / "bin", pythons, real])
+        scratch, work = self.work / "ig-lcb-x", self.work / "ig-lcb-x/work"
+        work.mkdir(parents=True)
+        words = sandbox._confined("linux_confine", home, self.work, scratch, work)["before"]
+        given = [words[n + 1] for n, word in enumerate(words) if word == "--read"]
+        self.assertEqual(given, [str(home), str(venv), str(venv / "bin"), str(pythons), str(real), str(lane._resources() / "livecodebench"), str(scratch)])
+        self.assertEqual(words[0], str(real / "bin/python3.12"))
+        with mock.patch.object(sandbox.confine_linux, "SYSTEM_FOLDERS", (*sandbox.confine_linux.SYSTEM_FOLDERS, self.work.parts[1])):  # as if all of it were under /usr
+            words = sandbox._confined("linux_confine", home, self.work, scratch, work)["before"]
+            self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--read" and words[n + 1].startswith(str(self.work))], [])
+        (self.work / "ring-a").symlink_to("ring-b")
+        (self.work / "ring-b").symlink_to("ring-a")
+        with self.assertRaisesRegex(lane.HarnessError, "ring of links"):
+            sandbox._real_folders(self.work / "ring-a/python")
+
+    def test_the_sandbox_is_tried_before_anything_is_asked(self):
+        """A review's point: a sandbox that cannot run the harness was found out after the model had answered every question."""
+        panel = lane.load_panel("livecodebench-v6-30-v1")
+        asked = {"request_version": lane.REQUEST_VERSION, "panel": panel["panel_id"], "protocol": "paired_v1", "model": {"label": "m"}, "model_code": "runs_in_a_sandbox",
+                 "server": {"mode": "attach", "url": "http://127.0.0.1:%d/v1" % lane._free_port(), "model_name": "m"},
+                 "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 600000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
+        out = self.work / "out"
+        with mock.patch.object(lane, "_verified", return_value={}), mock.patch.object(lane, "read_rows", return_value=[{"question_id": name} for name in panel["item_ids"]]), \
+                mock.patch.object(lane, "readiness_problem", return_value=None), mock.patch.object(lane, "competing_benchmark", return_value=False), \
+                mock.patch.object(sandbox, "ready", side_effect=lane.HarnessError("the sandbox does not let the harness run programs")) as tried, \
+                mock.patch.object(lane, "_wait_ready") as waited, mock.patch.object(lane, "leashed") as started, mock.patch.object(sandbox, "relay") as heard:
+            with self.assertRaisesRegex(lane.HarnessError, "does not let the harness run programs"):
+                lane.run(asked, out, self.work / "cache")
+            self.assertEqual((tried.call_count, tried.call_args.args[1], waited.called, started.called, heard.called), (1, out / "private", False, False, False))
+            self.assertFalse((out / "run.json").exists())
+            # On the open machine there is no sandbox to try.
+            with mock.patch.object(lane, "_write_dataset", side_effect=lane.HarnessError("went on")), self.assertRaisesRegex(lane.HarnessError, "went on"):
+                lane.run(dict(asked, model_code="runs_on_this_machine"), self.work / "open", self.work / "cache")
+            self.assertEqual(tried.call_count, 1)
 
     def test_a_machine_without_a_sandbox_is_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"), mock.patch.object(sandbox, "SANDBOX_EXEC", str(self.work / "missing")), \
@@ -600,6 +648,21 @@ class MacosPassTests(unittest.TestCase):
         self.assertRegex((self.private / sandbox.LOG).read_text(), r"asks http://127\.0\.0\.1:\d+/v1")
         (scratch,) = self.made
         self.assertEqual((scratch.parent, scratch.exists(), (self.private / sandbox.PLACE).exists()), (Path("/private/tmp"), False, False))
+
+    def test_the_trial_before_the_first_question_starts_the_harness_python_in_the_sandbox(self):
+        sandbox.ready(self.home, self.private)
+        (scratch,) = self.made
+        self.assertEqual((scratch.exists(), (self.private / sandbox.PLACE).exists(), sandbox.programs_left(scratch / "work") if scratch.exists() else []), (False, False, []))
+        # Rules under which the runner cannot start a process, or under which nothing starts at all, are refused here and not after the last reply.
+        rules = sandbox.profile
+        for broken, said in ((lambda *given: rules(*given).replace("(allow network* (local unix-socket", "(deny network* (local unix-socket"), "does not let the harness run programs"),
+                             (lambda *given: "(version 1)\n(deny default)\n", "does not let the harness run programs")):
+            with self.subTest(said=said), mock.patch.object(sandbox, "profile", side_effect=broken), self.assertRaisesRegex(lane.HarnessError, said):
+                sandbox.ready(self.home, self.private)
+            self.assertFalse(self.made[-1].exists())
+        with mock.patch.object(sandbox, "programs_left", return_value=[]), self.assertRaisesRegex(lane.HarnessError, "leftovers could not be found"), \
+                mock.patch.object(sandbox.time, "monotonic", side_effect=[0, 100, 200, 300]):
+            sandbox.ready(self.home, self.private)
 
     def test_a_pass_whose_logs_are_links_or_whose_harness_failed_has_no_grades(self):
         note = self.top / "note.txt"

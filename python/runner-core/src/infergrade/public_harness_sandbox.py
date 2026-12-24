@@ -384,13 +384,48 @@ def profile(work: Path, port: int, readable: List[Path]) -> str:
     return (_resources() / "macos.sb").read_text(encoding="utf-8").replace("@WORK@", quoted[0]).replace("@PORT@", str(port)).replace(";; @READABLE@\n", reads)
 
 
+def _real_folders(path: Path) -> List[Path]:
+    """Every folder that holds a link on the way from `path` to what it names, and last the real path itself.
+
+    A sandbox that shows only named folders has to be given each of them, or the way breaks in the middle: uv, for one,
+    reaches its Pythons through a folder that is itself a link to the real one.
+    """
+    todo, holders = Path(os.path.abspath(path)), []
+    for _ in range(64):
+        at = Path(todo.parts[0])
+        for place, part in enumerate(todo.parts[1:], 1):
+            step = at / part
+            if step.is_symlink():
+                holders.append(at)
+                todo = Path(os.path.normpath(os.path.join(str(at), os.readlink(str(step))))).joinpath(*todo.parts[place + 1:])
+                break
+            at = step
+        else:
+            return [*holders, at]
+    raise lane.HarnessError("the harness's Python is behind a ring of links")
+
+
+def interpreter_folders(home: Path) -> List[Path]:
+    """Every folder the harness's Python needs to start, besides the harness itself: where its links lead through and where it is installed."""
+    way = _real_folders(home / "venv/bin/python")
+    found = [*way[:-1], way[-1].parents[1]]
+    with contextlib.suppress(OSError, StopIteration):  # the environment also names its Python's folder in words
+        named = next(line.split("=", 1)[1].strip() for line in (home / "venv/pyvenv.cfg").read_text(encoding="utf-8").splitlines() if line.split("=")[0].strip() == "home")
+        way = _real_folders(Path(named))
+        found += [*way[:-1], way[-1].parent]
+    return list(dict.fromkeys(folder for folder in found if folder != Path(folder.anchor)))
+
+
+def _readable(home: Path, scratch: Path) -> List[Path]:
+    """What the harness is made of, and the pass's own files."""
+    return list(dict.fromkeys([home.resolve(), (home / "venv").resolve(), *interpreter_folders(home), _resources().resolve(), scratch]))
+
+
 def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path) -> Dict[str, Any]:
     """How to start something in the sandbox: the words that come before a command, its surroundings, and the paths as seen from inside."""
     if chosen == MACOS:
         port = lane._free_port()
-        python = Path(os.path.realpath(home / "venv/bin/python"))
-        readable = [home.resolve(), (home / "venv").resolve(), python.parents[1], _resources().resolve(), scratch]
-        (scratch / "rules.sb").write_text(profile(work, port, readable), encoding="utf-8")
+        (scratch / "rules.sb").write_text(profile(work, port, _readable(home, scratch)), encoding="utf-8")
         return {"before": [SANDBOX_EXEC, "-f", str(scratch / "rules.sb")], "env": lane.harness_env(home, work / "home", {"TMPDIR": str(work / "tmp")}),
                 "cwd": work / "cwd", "home": home, "dataset": scratch / "dataset", "work": work, "replies": scratch / "replies.json",
                 "launcher": _resources() / "replay_and_grade.py", "port": port}
@@ -398,7 +433,7 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path)
         # Everything the harness is made of that is no system folder. Inside, the folders are where they are outside, the
         # network is the sandbox's own loopback, and /tmp is its own and short enough for the runner's socket files.
         python = Path(os.path.realpath(home / "venv/bin/python"))
-        readable = [home.resolve(), (home / "venv").resolve(), python.parents[1], _resources().resolve(), scratch]
+        readable = [folder for folder in _readable(home, scratch) if folder.parts[1] not in confine_linux.SYSTEM_FOLDERS]  # those are there already
         before = confine_linux.command_prefix(write=[work], read=readable, level="full", max_processes=_PROCESSES, tmpfs_mb=1024, python=str(python))
         return {"before": before, "env": lane.harness_env(home, work / "home", {"TMPDIR": "/tmp"}), "cwd": work / "cwd", "home": home, "dataset": scratch / "dataset",
                 "work": work, "replies": scratch / "replies.json", "launcher": _resources() / "replay_and_grade.py", "port": _PORT}
@@ -455,6 +490,56 @@ def _outlived(work: Path, seconds: float = 5.0) -> List[int]:
         if not left or time.monotonic() > until:
             return left
         time.sleep(0.25)
+
+
+def _pass_folder(chosen: str, private: Path) -> Any:
+    """(a new folder for one pass, the one folder in it that the sandbox may write in). `clean` removes it."""
+    # macOS limits the path of the socket that the runner's processes talk over to 104 bytes, so the folder's name is short.
+    scratch = Path(tempfile.mkdtemp(prefix="ig-lcb-", dir="/private/tmp" if chosen == MACOS else str(private.resolve()))).resolve()
+    lane.write_json_atomic(str(private / PLACE), {"scratch": str(scratch)})
+    for name in ("dataset", "work", "work/home", "work/tmp", "work/cwd"):
+        (scratch / name).mkdir(mode=0o700)
+    (scratch / "replies.json").write_text("{}", encoding="utf-8")
+    return scratch, scratch / "work"
+
+
+def _try(place: Mapping[str, Any]) -> None:
+    """Start the harness's own Python in the sandbox the way the benchmark's runner starts a program. Refuses a sandbox in which that fails."""
+    try:
+        able = subprocess.run([*place["before"], str(place["home"] / "venv/bin/python"), "-I", "-c", _CANARY], env=place["env"], cwd=str(place["cwd"]),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise lane.HarnessError("the sandbox could not be started (%s)" % type(error).__name__) from None
+    if able.returncode:
+        raise lane.HarnessError("the sandbox does not let the harness run programs, so nothing can be graded in it: %s" % (able.stderr.strip() or able.stdout.strip())[-400:])
+
+
+def ready(home: Path, private: Path) -> None:
+    """Try the sandbox before the first question is asked, so that a machine on which no program could be tested costs no model time.
+
+    The harness's own Python is started inside as in a pass. On macOS a process is also started under a pass's rules
+    and looked for, because a pass's grades are only read when that search can be trusted.
+    """
+    chosen = kind()
+    clean(private, chosen)
+    scratch, work = _pass_folder(chosen, private)
+    try:
+        place = _confined(chosen, home, private, scratch, work)
+        _try(place)
+        if chosen == MACOS:
+            waits = subprocess.Popen([*place["before"], "/bin/sleep", "30"], env=place["env"], cwd=str(place["cwd"]), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                until = time.monotonic() + 10
+                while programs_left(work) != [waits.pid]:
+                    if time.monotonic() > until or waits.poll() is not None:
+                        raise lane.HarnessError("this Mac does not say which processes are under a sandbox's rules, so a pass's leftovers could not be found")
+                    time.sleep(0.1)
+            finally:
+                waits.kill()  # the one process started here, by its own handle
+                waits.wait()
+    finally:
+        clean(private, chosen)
 
 
 class _NotPlain(Exception):
@@ -522,25 +607,14 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
     chosen = kind()
     clean(private, chosen)
     shutil.rmtree(str(target), ignore_errors=True)
-    # macOS limits the path of the socket that the runner's processes talk over to 104 bytes, so the folder's name is short.
-    scratch = Path(tempfile.mkdtemp(prefix="ig-lcb-", dir="/private/tmp" if chosen == MACOS else str(private.resolve()))).resolve()
-    lane.write_json_atomic(str(private / PLACE), {"scratch": str(scratch)})
+    scratch, work = _pass_folder(chosen, private)
     try:
-        work = scratch / "work"
-        for name in ("dataset", "work", "work/home", "work/tmp", "work/cwd"):
-            (scratch / name).mkdir(mode=0o700)
         lane._write_dataset(home, scratch / "dataset", panel, [])
         answers = kept_answers(private / REPLIES)
         (scratch / "replies.json").write_text(json.dumps({said: answers[said]["response"] for said in panel["sent_sha256"] if said in answers}, ensure_ascii=False), encoding="utf-8")
         place = _confined(chosen, home, private, scratch, work)
         python = str(place["home"] / "venv/bin/python")
-        try:
-            able = subprocess.run([*place["before"], python, "-I", "-c", _CANARY], env=place["env"], cwd=str(place["cwd"]), stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, timeout=300)
-        except (OSError, subprocess.SubprocessError) as error:
-            raise lane.HarnessError("the sandbox could not be started (%s)" % type(error).__name__) from None
-        if able.returncode:
-            raise lane.HarnessError("the sandbox does not let the harness run programs, so nothing was graded: %s" % (able.stderr.strip() or able.stdout.strip())[-400:])
+        _try(place)
         command = lane.harness_command(place["home"], request, panel, "http://127.0.0.1:%d/v1" % place["port"], place["dataset"], place["work"] / "harness")
         with lane.leashed([*place["before"], python, "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command],
                           place["env"], private / LOG, place["cwd"]) as process:
