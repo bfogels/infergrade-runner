@@ -64,7 +64,7 @@ models of similar size. `plan` prints a rough guess, and the quick tier replaces
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
 | Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384. See below. `--reply-limit ifbench=32768` changes one |
 | Context | The reply limit plus 8,192 tokens for the question, for each question in progress |
-| At once | `--slots`: 4 questions at a time on NVIDIA cards, 1 elsewhere. The harness's own option, nothing else changes |
+| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
 | Time | `--hours`: at most 12 for one component. A run that reaches it has no score |
 

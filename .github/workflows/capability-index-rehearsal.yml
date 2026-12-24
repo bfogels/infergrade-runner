@@ -1,0 +1,70 @@
+name: Capability Index Rehearsal
+
+# Runs the capability index command from a clean checkout on a Linux CPU: real downloads, the real
+# harnesses, a real small model with very short replies and two questions at once. Proves that the
+# command works on Linux from start to report. It proves nothing about GPUs, speed or scores.
+on:
+  workflow_dispatch:
+  push:
+    branches: [develop-claude]
+    paths:
+      - ".github/workflows/capability-index-rehearsal.yml"
+      - "scripts/capability_index.py"
+      - "scripts/server_packet_a.py"
+      - "python/runner-core/src/infergrade/public_harness*.py"
+      - "runtime/public_harness/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    name: Quick tier on a CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Plan
+        run: python3 scripts/capability_index.py plan --model lfm3-1.7b --tier standard
+      - name: Stop the run in the middle of the first component
+        run: |
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
+            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index" &
+          run=$!
+          for _ in $(seq 1500); do
+            if [ -f "$RUNNER_TEMP/index/runs/ifbench/run.json" ] || ! kill -0 "$run"; then break; fi
+            sleep 1
+          done
+          sleep 60
+          kill -TERM "$run"
+          code=0; wait "$run" || code=$?
+          echo "exit $code"
+          sleep 5
+          if pgrep llama-server; then echo "a server was left running"; exit 1; fi
+      - name: The same command finishes it
+        run: |
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
+            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index"
+          jq -e '.index.complete == true and (.components | length) == 3 and all(.components[]; .state == "complete" and .regrade == "matches")' \
+            "$RUNNER_TEMP/index/index-report.json"
+      - name: The report can be written again
+        run: python3 scripts/capability_index.py report --output "$RUNNER_TEMP/index"
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: capability-index-rehearsal
+          path: |
+            ${{ runner.temp }}/index/index-report.txt
+            ${{ runner.temp }}/index/index-report.json
+            ${{ runner.temp }}/index/index-run.json
+          retention-days: 14

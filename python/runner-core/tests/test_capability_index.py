@@ -75,6 +75,12 @@ class PlanTests(unittest.TestCase):
         greedy = {**model, "sampler": {"settings": {"temperature": 0.0}, "source": model["sampler"]["source"]}}
         self.assertNotIn("seed", index.request_for("ifbench", "ifbench-30-v1", greedy, FOUND, "metal", 1, 1, 16384, 1))
 
+    def test_a_large_file_is_asked_fewer_questions_at_once(self):
+        self.assertEqual(index.default_slots("cuda", index.MODELS["spark-x2.6-4b"]), 4)
+        self.assertEqual(index.default_slots("cuda", index.MODELS["ornith-1.5-35b-a3b"]), 2)
+        self.assertEqual(index.default_slots("metal", index.MODELS["spark-x2.6-4b"]), 1)
+        self.assertEqual(index.default_slots("cuda", {"path": "/no/such/file.gguf"}), 4)
+
     def test_every_listed_model_has_a_pinned_file_and_a_quoted_sampler(self):
         for name, model in index.MODELS.items():
             self.assertRegex(model["sha256"], r"^[0-9a-f]{64}$")

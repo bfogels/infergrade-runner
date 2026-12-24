@@ -255,6 +255,9 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
         try:
             report = packet.on_gpus(cards, lambda: lane.run(request, folder, cache, resume=record is not None, say=lambda line: say("   " + line)))
         except lane.HarnessError as error:
+            if str(error).startswith("interrupted"):  # stopped while the model was loading
+                note["outcome"] = "interrupted"
+                return note
             note["problem"] = str(error)
             if "not started:" in str(error):  # something else began in the moment between the two looks
                 say("   %s; trying again" % error)
@@ -430,15 +433,24 @@ def reply_limits(args: argparse.Namespace) -> Dict[str, int]:
     limits = {name: spec["reply"] for name, spec in COMPONENTS.items()}
     for entry in args.reply_limit or []:
         name, _, value = entry.partition("=")
-        if name not in limits or not value.isdigit() or not 256 <= int(value) <= 65536:
+        if name not in limits or not value.isdigit() or not 64 <= int(value) <= 65536:
             raise IndexError_("--reply-limit takes COMPONENT=TOKENS, for example ifbench=32768")
         limits[name] = int(value)
     return limits
 
 
+def default_slots(kind: str, model: Mapping[str, Any]) -> int:
+    """Questions at once when --slots is not given. Each one needs its own context, which costs memory beside the weights:
+    a file of 16 GB or more leaves room for two on two 24 GB cards. Apple's GPUs gain nothing from more than one."""
+    if kind != "cuda":
+        return 1
+    size = model.get("bytes") or (Path(model["path"]).expanduser().stat().st_size if model.get("path") and Path(model["path"]).expanduser().is_file() else 0)
+    return 2 if size >= 16e9 else 4
+
+
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model), reply_limits(args), accelerator()
-    slots = args.slots or (4 if kind == "cuda" else 1)
+    slots = args.slots or default_slots(kind, model)
     print("%s, tier %s, on %s, %d question%s at once" % (model["label"], args.tier, kind, slots, "" if slots == 1 else "s"))
     print("%-10s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
     total = 0
@@ -459,7 +471,7 @@ def run(args: argparse.Namespace) -> int:
         print(text, flush=True)
 
     model, limits, kind, panels = load_model(args.model), reply_limits(args), accelerator(), chosen(args)
-    slots = args.slots or (4 if kind == "cuda" else 1)
+    slots = args.slots or default_slots(kind, model)
     cards = (args.cards or model["cards"]) if kind == "cuda" else None
     output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
     files = Path(args.files).resolve() if args.files else output.parent / "files"
@@ -483,13 +495,14 @@ def run(args: argparse.Namespace) -> int:
             raise IndexError_("%s holds a run with another setup. Choose another --output, or the same options as before" % output)
         setup["panels"] = {**before["panels"], **panels}
         setup["reply_limits"] = {**before["reply_limits"], **setup["reply_limits"]}
-    notes: Dict[str, Dict[str, Any]] = {}
-    write_json_atomic(str(saved), {"version": VERSION, "setup": setup})
+    notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
+    write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
     started = time.monotonic()
     for number, (component, panel) in enumerate(panels.items(), 1):
         say("[%d of %d] %s, %s" % (number, len(panels), COMPONENTS[component]["name"], panel))
         request = request_for(component, panel, model, found, kind, slots, args.seed, limits[component], args.hours)
         notes[component] = run_component(output / "runs" / component, request, cards, say)
+        write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
         one = next(item for item in summary["components"] if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
@@ -508,7 +521,8 @@ def report(args: argparse.Namespace) -> int:
     saved = output / "index-run.json"
     if not saved.is_file():
         raise IndexError_("there is no index run in %s" % output)
-    print(text_report(write_report(output, json.loads(saved.read_text(encoding="utf-8"))["setup"], {})))
+    run_record = json.loads(saved.read_text(encoding="utf-8"))
+    print(text_report(write_report(output, run_record["setup"], run_record.get("notes", {}))))
     return 0
 
 
@@ -520,7 +534,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         sub.add_argument("--model", required=True, help="One of: %s. Or a model JSON file." % ", ".join(sorted(MODELS)))
         sub.add_argument("--tier", choices=sorted(TIERS), default="quick")
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
-        sub.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default: 4 on NVIDIA cards, otherwise 1.")
+        sub.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default on NVIDIA cards: 4, or 2 for a file of 16 GB or more. Otherwise 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="Another reply limit for one component.")
         if name == "run":
             sub.add_argument("--output", help="Folder of this run. Default: index-runs/<model>-<tier>")
