@@ -67,11 +67,12 @@ def observed(items: Items, metrics: Sequence[str], continuous: Collection[str], 
     seconds, tokens = (spread([measured(item, name) for item in items]) for name in ("seconds", "output_tokens"))
     result: Dict[str, Any] = {
         "observed_version": OBSERVED_VERSION, **token_limit(limit, many_replies), "scheduled": len(items),
-        "finished": sum(map(finished, items)), "cut_off": sum(item["hit_token_cap"] for item in items),
-        "empty": sum(item["empty_answer"] for item in items),
-        "only_thinking": sum(item["empty_answer"] and item["reasoning_characters"] > 0 for item in items),
+        # An item without a saved reply has none of these marks, and is in none of the counts.
+        "finished": sum(map(finished, items)), "cut_off": sum(bool(item.get("hit_token_cap")) for item in items),
+        "empty": sum(bool(item.get("empty_answer")) for item in items),
+        "only_thinking": sum(bool(item.get("empty_answer")) and item.get("reasoning_characters", 0) > 0 for item in items),
         # Cut off, or with thinking in the visible text: the reply may not hold a final answer.
-        "uncertain": sum(item["inline_think_tag"] or (item["hit_token_cap"] and not item["empty_answer"]) for item in items),
+        "uncertain": sum(bool(item.get("inline_think_tag") or (item.get("hit_token_cap") and not item.get("empty_answer"))) for item in items),
         "seconds": seconds, "output_tokens": tokens, "timing": TIMING + ". Uses " + multi_timing if multi_timing else TIMING, "curves": None if many_replies else CURVES, "metrics": {}}
     for metric in metrics:
         if metric in continuous:

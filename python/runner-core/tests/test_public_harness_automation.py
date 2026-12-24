@@ -135,23 +135,29 @@ class TaskTests(unittest.TestCase):
 
     def test_every_ending_is_named_and_a_servers_failure_leaves_no_outcome(self):
         endless = tuple(("api_search", {"query": "more"}) for _ in range(automation.TURNS))
-        for change, ended, status, why in (
-                ({}, "stop", "graded", None),
+        context = "a_task_did_not_fit_the_context"
+        for change, ended, status, why, caveat in (
+                ({}, "stop", "graded", None, None),
                 # The benchmark's own budget of 50 replies. It grades the task as it stands, and its closing reply is not in its count.
-                ({"calls": endless, "last": None, "endings": ["tool_calls"] * 49}, "turn_limit", "graded", None),
-                # llama-server's refusal of a request that is longer than its context, as the benchmark records it.
-                ({"last": None, "error": OVERFLOW}, "context", "ungraded", "a_task_did_not_fit_the_context"),
+                ({"calls": endless, "last": None, "endings": ["tool_calls"] * 49}, "turn_limit", "graded", None, None),
+                # llama-server's refusal of a request that is longer than its context, as the benchmark records it. The benchmark graded the
+                # state that the task had reached, and that grade stands with a caveat.
+                ({"last": None, "error": OVERFLOW}, "context", "graded", None, context),
                 # A harness that recognises the refusal stops the task without an error. Then the task holds fewer replies than its budget.
-                ({"last": None}, "context", "ungraded", "a_task_did_not_fit_the_context"),
-                ({"last": None, "error": "ModelError() -> APIConnectionError('Connection error.')"}, "error", "ungraded", "the_server_kept_failing_on_one_reply"),
-                ({"last": None, "error": "ModelError() -> InternalServerError('Error code: 500 - busy')"}, "error", "ungraded", "the_server_kept_failing_on_one_reply")):
+                ({"last": None}, "context", "graded", None, context),
+                ({"last": None, "error": "ModelError() -> APIConnectionError('Connection error.')"}, "error", "ungraded", "the_server_kept_failing_on_one_reply", None),
+                ({"last": None, "error": "ModelError() -> InternalServerError('Error code: 500 - busy')"}, "error", "ungraded", "the_server_kept_failing_on_one_reply", None)):
             task = saved("sales.a", **change)
             item = self.ingest(task, saved("marketing.a"))[0]
-            self.assertEqual((item["finish_reason"], item["status"], item["no_outcome"], item["model_reply"]), (ended, status, why, why is None), change)
-            self.assertEqual(item["hit_token_cap"], ended == "turn_limit")
+            self.assertEqual((item["finish_reason"], item["status"], item["no_outcome"], item["model_reply"], item["caveat"]), (ended, status, why, why is None, caveat), change)
+            self.assertEqual(item["scores"], {"pass_rate": 0.0, "partial_credit": 0.5} if status == "graded" else None, "the benchmark's own grade of the state as it stood")
+            self.assertEqual(item["hit_token_cap"], ended in ("turn_limit", "context"), "more room could have let the task go on")
             items = lane.ingest(self.work, "m", self.panel, [], CAP)
+            # Only a server's failure ends the run by its own name. Every other task without a grade is left to the lane's rule for such items.
             self.assertEqual((automation.no_outcome(items), automation.log_problem(self.work, items, True), automation.log_problem(self.work, items, False)), (why,) * 3)
-            self.assertEqual(lane.summarize(items, automation.METRICS)["tasks"]["ended"], {ended: 1, "stop": 1} if ended != "stop" else {"stop": 2})
+            summary = lane.summarize(items, automation.METRICS)
+            self.assertEqual(summary["tasks"]["ended"], {ended: 1, "stop": 1} if ended != "stop" else {"stop": 2})
+            self.assertEqual(summary["tasks"].get("graded_where_the_context_ended"), 1 if caveat else None, "named only where there is one")
 
     def test_an_empty_or_unreadable_reply_is_the_models_failure_and_the_benchmarks_grade_stands(self):
         empty = "EmptyModelResponseError('Model returned no content, reasoning, and did not call any tools')"
@@ -179,7 +185,8 @@ class TaskTests(unittest.TestCase):
         for change, logged in (({"endings": ["tool_calls", "length"], "usage": {"input_tokens": 20, "output_tokens": 47}}, [(100, 7), (200, 40), (300, 7)]),
                                ({}, [(100, 7), (200, 7), (32761, 7)])):
             item = self.ingest(saved("sales.a", **change), logged=logged)[0]
-            self.assertEqual((item["replies_cut_by_the_context"], item["status"], item["no_outcome"], item["hit_token_cap"]), (1, "ungraded", "a_task_did_not_fit_the_context", True))
+            self.assertEqual((item["replies_cut_by_the_context"], item["status"], item["no_outcome"], item["caveat"], item["hit_token_cap"]),
+                             (1, "graded", None, "a_task_did_not_fit_the_context", True), "the benchmark went on and graded the task: its grade stands, with the caveat")
         # A reply longer than its limit means that the limit was ignored.
         item = self.ingest(saved("sales.a"), logged=[(100, 7), (200, 7), (300, CAP + 1)])[0]
         self.assertEqual((item["status"], item["no_outcome"]), ("ungraded", "a_task_ended_in_no_known_way"))

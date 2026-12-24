@@ -64,9 +64,13 @@ for i, row in enumerate(rows):
         "messages": [{"role": "user", "content": row["prompt"]}, {"role": "assistant", "content": content}]}, ensure_ascii=False) + "\n")
 if Path(sys.argv[0]).with_name("fail").exists(): sys.exit(1)
 saved = {p["index"]: p for p in map(json.loads, files[0].read_text().strip("\n").split("\n"))}
+marker = Path(sys.argv[0]).with_name("ungraded")  # the places of replies that the grader could not grade
+ungraded = json.loads(marker.read_text()) if marker.exists() else []
 files[1].write_text("".join(json.dumps({"index": i, "messages": saved[i]["messages"], "sample_score": {"sample_metadata": row, "score": {
-    "status": "success", "value": {"prompt_level_loose": float(i %% 3 == 0), "prompt_level_strict": float(i %% 5 == 0)}}}}) + "\n"
+    "status": "failed" if i in ungraded else "success", "value": {"prompt_level_loose": float(i %% 3 == 0), "prompt_level_strict": float(i %% 5 == 0)}}}}) + "\n"
     for i, row in enumerate(rows)))
+if Path(sys.argv[0]).with_name("twice").exists():  # one reply is in the log twice
+    with files[0].open("a") as f: f.write(json.dumps(saved[0], ensure_ascii=False) + "\n")
 '''
 
 
@@ -625,6 +629,117 @@ class RunTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "complete run"):
             lane.rescore(self.out, self.work / "cache")
 
+    def test_one_reply_without_a_grade_counts_as_not_right_and_the_run_keeps_its_score(self):
+        (self.home / "venv/bin/ungraded").write_text("[1]")  # the second of the four replies
+        report = self.run_lane(make_request(self.work))
+        summary = report["summary"]
+        self.assertEqual((report["state"], report["attempts"][-1]["outcome"], summary["graded"], summary["ungraded"]), ("complete", "finished", 3, 1))
+        self.assertEqual((summary["scores"]["prompt_level_loose"]["passed"], summary["scores"]["prompt_level_loose"]["rate"]), (2, 0.5), "over all four, the one without a grade as not right")
+        lost = summary["without_a_grade"]
+        self.assertEqual((lost["items"], lost["share"], lost["kinds"], lost["counted_as_not_right"], lost["limit"]["items"]), (1, 0.25, {"reply_not_graded": 1}, True, 1))
+        self.assertEqual(lost["scores_if_all_were_right"], {"prompt_level_loose": {"passed": 3, "rate": 0.75}, "prompt_level_strict": {"passed": 2, "rate": 0.5}})
+        (caveat,) = report["caveats"]
+        self.assertEqual((caveat["caveat"], caveat["items"], caveat["of"]), ("items_without_a_grade", 1, 4))
+        self.assertEqual(caveat["words"], "1 of 4 items have no grade and count as not right (1 whose reply the harness gave no grade). With all of them right, "
+                                          "prompt_level_loose would be 75.0% in place of 50.0%; prompt_level_strict would be 50.0% in place of 25.0%")
+        self.assertNotIn("no_score", report)
+        self.assertEqual((report["observed"]["scheduled"], report["observed"]["finished"], report["observed"]["metrics"]["prompt_level_loose"]["correct"]), (4, 3, 2))
+        # The regrade compares what the run graded. The reply without a grade has none to compare, even where the regrade can grade it,
+        # and the regrade says how many there were.
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] or {"prompt_level_loose": 1.0, "prompt_level_strict": 1.0} for item in report["items"]]), \
+                mock.patch.object(lane, "_authors_grades", return_value={name: [(item["scores"] or {name: 1.0})[name] for item in report["items"]] for name in lane.METRICS["ifbench"]}):
+            again = lane.rescore(self.out, self.work / "cache")
+        self.assertEqual((again["harness_regrade_identical"], again["authors_scorer_identical"], again["without_a_grade"]), (True, True, {"items": 1, "graded_by_the_regrade": 1}))
+        self.assertEqual(again["metrics"]["prompt_level_loose"], {"run": 2, "harness_regrade_mismatches": [], "authors_scorer": 2, "authors_scorer_mismatches": []})
+        # An edit of the caveat is an edit of the report.
+        (self.out / "report.json").write_text(json.dumps({**report, "caveats": []}))
+        with self.assertRaises(lane.RescoreError) as refused:
+            lane.rescore(self.out, self.work / "cache")
+        self.assertEqual(refused.exception.kind, lane.REGRADE_CONTRADICTED)
+        with self.assertRaisesRegex(lane.HarnessError, "already complete"):
+            self.run_lane(make_request(self.work), resume=True)
+
+    def test_too_many_replies_without_a_grade_leave_no_score_and_say_why(self):
+        """On one rented machine the grader could not load its language data and graded no IFBench reply at all. That is no 0%."""
+        for places, kinds in (([1, 2], 2), ([0, 1, 2, 3], 4)):
+            with self.subTest(places=places):
+                (self.home / "venv/bin/ungraded").write_text(json.dumps(places))
+                report = self.run_lane(make_request(self.work))
+                summary = report["summary"]
+                self.assertEqual((report["state"], report["attempts"][-1]["outcome"], summary["scores"], "observed" in report and report["observed"]),
+                                 ("incomplete", lane.TOO_MANY_WITHOUT_A_GRADE, None, None))
+                self.assertEqual((summary["without_a_grade"]["items"], summary["without_a_grade"]["counted_as_not_right"], summary["without_a_grade"]["scores_if_all_were_right"]), (kinds, False, None))
+                self.assertEqual(report["no_score"], {"reason": lane.TOO_MANY_WITHOUT_A_GRADE, "words": "%d of 4 items have no grade (%d whose reply the harness gave no grade), and a score "
+                                                      "can stand beside at most 1 here. Nothing was scored: this is not a score of 0%%" % (kinds, kinds)})
+                self.assertNotIn("caveats", report)
+                with self.assertRaisesRegex(lane.HarnessError, "only a complete run"):
+                    lane.rescore(self.out, self.work / "cache")
+                # Such a run can be continued: once the grader works, the same replies are graded.
+                (self.home / "venv/bin/ungraded").unlink()
+                again = self.run_lane(make_request(self.work), resume=True)
+                self.assertEqual((again["state"], again["summary"]["graded"], "without_a_grade" in again["summary"], "no_score" in again), ("complete", 4, False, False))
+                shutil.rmtree(self.out)
+
+    def test_a_reply_that_was_recorded_twice_leaves_no_score_whatever_else_was_graded(self):
+        (self.home / "venv/bin/twice").write_text("")
+        report = self.run_lane(make_request(self.work))
+        self.assertEqual((report["state"], report["attempts"][-1]["outcome"], report["summary"]["scores"], report["summary"]["duplicated"]), ("incomplete", lane.RECORDED_TWICE, None, 1))
+        self.assertEqual(report["no_score"], {"reason": lane.RECORDED_TWICE, "words": "1 of 4 items were recorded twice, and a question that is graded twice is a wrong count"})
+
+    def test_a_regrade_says_whether_the_report_contradicts_its_files_or_the_regrade_could_not_run(self):
+        report = self.run_lane(make_request(self.work))
+        cache, note = self.work / "cache", self.out / lane.REGRADE_FAILED
+        grades = {"_regrade_evalscope": [item["scores"] for item in report["items"]], "_authors_grades": {name: [item["scores"][name] for item in report["items"]] for name in lane.METRICS["ifbench"]}}
+
+        def kind_of(**patched):
+            """The kind of the regrade's failure, which is also what it leaves in the folder for commands that ask no harness."""
+            with contextlib.ExitStack() as stack:
+                for name, value in {**grades, **patched}.items():
+                    stack.enter_context(mock.patch.object(lane, name, **({"side_effect": value} if isinstance(value, Exception) or callable(value) else {"return_value": value})))
+                with self.assertRaises(lane.RescoreError) as refused:
+                    lane.rescore(self.out, cache)
+            left = lane.failed_regrade(self.out, lane._load(self.out / "report.json"))
+            self.assertEqual((left["kind"], left["reason"]), (refused.exception.kind, str(refused.exception)))
+            return refused.exception.kind, str(refused.exception)
+
+        # It could not be done here. Nothing says that the score is wrong.
+        for patched, words in (({"verify_prepared": lane.HarnessError("the harness is not prepared; run `infergrade public-benchmark prepare` first")}, "not prepared"),
+                               ({"verify_prepared": {"package": "evalscope", "version": "another"}}, "not the one that produced this run"),
+                               ({"_regrade_evalscope": lane.HarnessError("the harness could not regrade the saved replies: it was not done within 900 seconds, and was stopped")}, "900 seconds"),
+                               ({"_authors_grades": lane.HarnessError("the authors' scorer failed: no module")}, "authors' scorer failed"),
+                               ({"load_panel": {**self.panel, "item_ids": ["1", "2", "3"]}}, "panel changed")):
+            kind, said = kind_of(**patched)
+            self.assertEqual((kind, words in said), (lane.REGRADE_NOT_RUN, True), said)
+        self.assertFalse((self.out / "rescore.json").exists())
+        # A regrade that ends with grades takes the note away.
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=grades["_regrade_evalscope"]), mock.patch.object(lane, "_authors_grades", return_value=grades["_authors_grades"]):
+            self.assertTrue(lane.rescore(self.out, cache)["harness_regrade_identical"])
+        self.assertFalse(note.exists())
+        self.assertIsNone(lane.failed_regrade(self.out, report))
+        # The report is not what its saved files say: the score is in doubt.
+        edited = copy.deepcopy(report)
+        edited["items"][0]["seconds"] = 0.01
+        (self.out / "report.json").write_text(json.dumps(edited))
+        self.assertEqual(kind_of(), (lane.REGRADE_CONTRADICTED, "the report does not say what its saved logs say, so it was edited"))
+        self.assertIsNone(lane.failed_regrade(self.out, report), "a note is about one report and no other")
+        # The same difference in a report that another version of the lane made proves nothing: this version reads the logs its own way.
+        with mock.patch.object(lane, "_made_by_this_code", return_value=False):
+            kind, said = kind_of()
+        self.assertEqual((kind, "another version made the run" in said), (lane.REGRADE_NOT_RUN, True))
+        (self.out / "report.json").write_text(json.dumps(report))
+        self.assertTrue(lane._made_by_this_code(report["identity"], self.panel))
+        self.assertFalse(lane._made_by_this_code({**report["identity"], "runner": {"version": "x", "lane_sha256": "0" * 64}}, self.panel))
+        for patched in ({"_regrade_evalscope": lane.RescoreError("regrading changed the saved replies", lane.REGRADE_CONTRADICTED)},
+                        {"_record_problem": "run.json holds other settings"}, {"_saved_log_problem": "server_log_does_not_account_for_every_reply"}):
+            self.assertEqual(kind_of(**patched)[0], lane.REGRADE_CONTRADICTED, patched)
+        log = self.out / "private/harness/reviews/stand-in/ifbench_default.jsonl"
+        log.write_text(log.read_text().replace("1.0", "0.0"))
+        self.assertEqual(kind_of(), (lane.REGRADE_CONTRADICTED, "saved log changed since the run: harness/reviews/stand-in/ifbench_default.jsonl"))
+        # A folder without a readable report gets no note, and still says which kind it was.
+        with self.assertRaises(lane.RescoreError) as refused:
+            lane.rescore(self.work / "nothing", cache)
+        self.assertEqual((refused.exception.kind, (self.work / "nothing" / lane.REGRADE_FAILED).exists()), (lane.REGRADE_NOT_RUN, False))
+
     def test_regrading_refuses_lengths_times_and_endings_the_logs_do_not_show(self):
         """Once approved: every time divided by three, the cut-off marks removed and the summary worked out again."""
         self.run_lane(make_request(self.work, finish="length", tokens=256))
@@ -1064,6 +1179,96 @@ class CutOffTests(unittest.TestCase):
         self.assertEqual((seen["finished"], seen["cut_off"], seen["metrics"]["correct"]["correct_and_finished"]), (2, 0, 2))
         # The curve counts replies that finished in fewer tokens, so its last point leaves these two out.
         self.assertEqual(seen["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": self.CAP, "items": 0, "share": 0.0})
+
+
+class WithoutAGradeTests(unittest.TestCase):
+    """A few scheduled items without a grade count as not right and leave the score standing. More than a few leave none."""
+
+    def items(self, right, wrong, ungraded=0, missing=0, duplicated=0, metric="correct"):
+        made = [lane._item("r%d" % n, "A", "stop", 10, 5, 1.0, None, {metric: 1.0}, (metric,), 64) for n in range(right)]
+        made += [lane._item("w%d" % n, "B", "stop", 10, 5, 1.0, None, {metric: 0.0}, (metric,), 64) for n in range(wrong)]
+        made += [lane._item("u%d" % n, "C", "stop", 10, 5, 1.0, None, None, (metric,), 64) for n in range(ungraded)]
+        made += [{"item_id": "m%d" % n, "status": "missing", "scores": None} for n in range(missing)]
+        return made + [{"item_id": "d%d" % n, "status": "duplicated", "scores": None} for n in range(duplicated)]
+
+    def score(self, *counts, **more):
+        summary = lane.summarize(self.items(*counts, **more), ("correct",))
+        return summary["scores"] and summary["scores"]["correct"]["rate"], summary.get("without_a_grade")
+
+    def test_one_item_in_twenty_may_have_no_grade(self):
+        # 300 questions, half of them right: the interval is 5.6 points to each side, so one in twenty decides. 15 is the most.
+        rate, lost = self.score(150, 135, 10, 5)
+        self.assertEqual((rate, lost["items"], lost["share"], lost["kinds"], lost["counted_as_not_right"]), (0.5, 15, 0.05, {"no_reply_saved": 5, "reply_not_graded": 10}, True))
+        self.assertEqual((lost["limit"]["items"], lost["limit"]["share"], round(lost["limit"]["half_interval"], 4)), (15, 0.05, 0.0562))
+        self.assertEqual(lost["scores_if_all_were_right"], {"correct": {"passed": 165, "rate": 0.55}}, "the upper bound")
+        rate, lost = self.score(150, 134, 16)
+        self.assertEqual((rate, lost["items"], lost["counted_as_not_right"], lost["scores_if_all_were_right"], lost["limit"]["items"]), (None, 16, False, None, 15))
+        self.assertEqual(self.score(150, 150), (0.5, None), "a run in which every item has a grade says nothing about it")
+        self.assertNotIn("without_a_grade", lane.summarize(self.items(150, 150), ("correct",)))
+
+    def test_and_never_more_than_half_the_width_of_the_scores_own_interval(self):
+        # Nothing right among 300: the interval reaches 1.26 points up, so half of it is 0.63 points, which is 1.9 questions.
+        rate, lost = self.score(0, 299, 1)
+        self.assertEqual((rate, lost["counted_as_not_right"], lost["limit"]["items"], lost["scores_if_all_were_right"]["correct"]["passed"]), (0.0, True, 1, 1))
+        rate, lost = self.score(0, 298, 2)
+        self.assertEqual((rate, lost["counted_as_not_right"], lost["limit"]["items"]), (None, False, 1))
+        # Everything else right: 299 of 300 with one reply that could not be graded keeps its score, and the bound says 100%.
+        rate, lost = self.score(299, 0, 1)
+        self.assertEqual((rate, lost["counted_as_not_right"], lost["scores_if_all_were_right"]["correct"]["rate"]), (299 / 300, True, 1.0))
+
+    def test_a_panel_of_fewer_than_twenty_may_have_one(self):
+        for size in (12, 6):
+            rate, lost = self.score(size // 2, size // 2 - 1, 1)
+            self.assertEqual((rate, lost["counted_as_not_right"], lost["limit"]["items"]), (0.5, True, 1), size)
+            self.assertEqual(self.score(size // 2, size // 2 - 2, 2)[0], None, size)
+        self.assertEqual(self.score(0, 0, 1)[0], None, "a panel of one item that has no grade has no score")
+
+    def test_an_item_that_was_recorded_twice_leaves_no_score_however_few(self):
+        rate, lost = self.score(150, 149, duplicated=1)
+        self.assertEqual((rate, lost), (None, None))
+        rate, lost = self.score(150, 148, 1, duplicated=1)
+        self.assertEqual((rate, lost["items"], lost["counted_as_not_right"]), (None, 1, False))
+        self.assertEqual(lane.no_score(lane.summarize(self.items(150, 148, 1, duplicated=1), ("correct",)), lane.RECORDED_TWICE)["reason"], lane.RECORDED_TWICE)
+
+    def test_every_answer_without_a_grade_is_no_score_and_not_zero_percent(self):
+        summary = lane.summarize(self.items(0, 0, 400), ("correct",))
+        self.assertEqual((summary["scores"], summary["graded"], summary["without_a_grade"]["limit"]), (None, 0, {"items": 20, "share": 0.05, "half_interval": None}))
+        self.assertEqual(lane.no_score(summary, lane.TOO_MANY_WITHOUT_A_GRADE)["words"], "400 of 400 items have no grade (400 whose reply the harness gave no grade), and a score can stand "
+                                                                                       "beside at most 20 here. Nothing was scored: this is not a score of 0%")
+        self.assertEqual(lane.caveats(summary), [], "a caveat stands beside a score, and here is none")
+
+    def test_the_kinds_are_named(self):
+        cap = 64
+        items = [lane._item("a", "A", "stop", 10, 5, 1.0, None, {"correct": 1.0}, ("correct",), cap) for _ in range(96)]
+        items += [lane._item("b", "A", "stop", 10, 5, 1.0, None, None, ("correct",), cap),                # a reply, and no grade for it
+                  lane._item("c", "A", "model_length", None, None, None, None, {"correct": 1.0}, ("correct",), cap),  # a server error saved as a reply
+                  lane._item("d", "A", "stop", 10, cap + 1, 1.0, None, {"correct": 1.0}, ("correct",), cap),  # a reply longer than its limit
+                  {"item_id": "e", "status": "missing", "scores": None}]
+        lost = lane.summarize(items, ("correct",))["without_a_grade"]
+        self.assertEqual((lost["kinds"], lost["counted_as_not_right"]), ({"no_reply_saved": 1, "no_usable_reply": 2, "reply_not_graded": 1}, True))
+        (caveat,) = lane.caveats(lane.summarize(items, ("correct",)))
+        self.assertIn("(1 without a saved reply, 2 whose saved reply is no finished reply of the model, 1 whose reply the harness gave no grade)", caveat["words"])
+        # The lengths and times of a report read such items too.
+        seen = public_harness_evidence.observed(items, ("correct",), (), cap)
+        self.assertEqual((seen["scheduled"], seen["finished"], seen["cut_off"], seen["metrics"]["correct"]["correct"]), (100, 96, 1, 96))
+
+    def test_a_score_that_is_a_fraction_counts_them_as_zero_and_has_the_share_alone_as_its_limit(self):
+        items = self.items(95, 0, 5, metric="mrcr_score")
+        for item in items[:95]:
+            item["scores"] = {"mrcr_score": 0.5}
+        summary = lane.summarize(items, ("mrcr_score",))
+        self.assertEqual((summary["scores"], summary["without_a_grade"]["limit"], summary["without_a_grade"]["scores_if_all_were_right"]),
+                         ({"mrcr_score": {"mean": 0.475}}, {"items": 5, "share": 0.05, "half_interval": None}, {"mrcr_score": {"mean": 0.525}}))
+        items.append({"item_id": "x", "status": "missing", "scores": None})
+        self.assertIsNone(lane.summarize(items, ("mrcr_score",))["scores"])
+
+    def test_scicode_still_needs_a_grade_for_every_problem(self):
+        problems = self.items(64, 0, 1, metric="main_problem")
+        for problem in problems[:64]:
+            problem["scores"]["subproblems"] = 4
+        lost = lane.without_a_grade(problems, ("subproblems", "main_problem"))
+        self.assertEqual((lost["counted_as_not_right"], lost["limit"]["items"]), (False, 0))
+        self.assertIn("this score needs a grade for every item", lane.no_score({"scheduled": 65, "duplicated": 0, "without_a_grade": lost}, lane.TOO_MANY_WITHOUT_A_GRADE)["words"])
 
 
 class AccountingTests(unittest.TestCase):

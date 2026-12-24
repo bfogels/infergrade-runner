@@ -14,6 +14,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -36,11 +37,16 @@ PREPARE = "run `infergrade public-benchmark prepare --harness %s`" % HARNESS
 # opens its API descriptions and its search index without naming an encoding, and they hold characters beyond ASCII. Left to
 # the locale, the index would have other bytes on another machine, and so would the search results that the model reads.
 ISOLATED = ("-I", "-X", "utf8")
-# Why a saved task has no outcome, most telling first. The harness holds such a task as finished, grades it as it stands and would
-# not ask it again, so the first one ends the run under its name. The first two are a server's failure, not a model's.
+# What can be wrong with a saved task, most telling first. The harness holds every saved task as finished and grades it as it stands.
+# - The first is a caveat on a grade that stands: the benchmark graded the state that the task had reached when the context ended it.
+# - The second is a server's failure and not the model's. It leaves the whole run without a score, and the same command continues
+#   the run from that task (`ask_again`).
+# - After the last three the task has no grade that the lane can use. It counts as not passed while there are few of them, by the
+#   lane's rule for items without a grade (`public_harness.without_a_grade`).
 NO_OUTCOME = (
     "a_task_did_not_fit_the_context", "the_server_kept_failing_on_one_reply", "server_log_does_not_account_for_every_reply",
     "a_task_ended_in_no_known_way", "the_harness_gave_a_task_no_single_grade")
+OUTGREW_THE_CONTEXT, SERVER_FAILED = NO_OUTCOME[:2]
 _CONTEXT = re.compile(r"context (size|length)|exceed_context_size|prompt_too_long")
 # Errors that are the model's own and not a server's. A reply with no words, no call and no thinking, which the benchmark refuses.
 # And llama-server's answer when its chat parser cannot read a finished reply, such as a broken tool call. The benchmark ends the
@@ -293,6 +299,7 @@ def _accounted(work: Path, order: List[Dict[str, Any]]) -> Dict[int, List[Tuple[
     belong to its tasks in order, as many to each as it had replies. This holds only if their lengths add up to what the
     benchmark counted for the task. From the first task where they do not, nothing of that attempt is taken.
     A task that was under way when an attempt was stopped left generations behind and was not saved. They come last and are left over.
+    So do those of tasks that a later attempt asked again (`ask_again`): an attempt's tasks end where the next one's begin.
     """
     record, log = work.parent.parent / "run.json", work.parent / "server.log"
     if not record.is_file() or not log.is_file():
@@ -302,7 +309,8 @@ def _accounted(work: Path, order: List[Dict[str, Any]]) -> Dict[int, List[Tuple[
     for number, attempt in enumerate(attempts):
         later = attempts[number + 1] if number + 1 < len(attempts) else {"server_log_start": len(data), "items_already_answered": len(order)}
         logged, place = generations(data[attempt["server_log_start"]:later["server_log_start"]]), 0
-        for position in range(attempt["items_already_answered"], min(later["items_already_answered"], len(order))):
+        end = min([one["items_already_answered"] for one in attempts[number + 1:]] + [len(order)])  # a later attempt can begin before this one did
+        for position in range(attempt["items_already_answered"], end):
             task = order[position]
             count, counted = task["model_calls"], task["counted"]
             taken = logged[place:place + count] if type(count) is int and count >= task["replies"] else []
@@ -345,14 +353,16 @@ def _outcome(found: Mapping[str, Any], logged: Optional[List[Tuple[Optional[int]
     known = all(ending in ("stop", "length", "tool_calls", None) and 0 < made <= token_cap for ending, made in zip(endings, lengths))
     single = (review is None or grade.get("status") == "success") and metrics.get("task_completed_correctly") in (0.0, 1.0) and type(metrics.get("partial_credit")) in (int, float) \
         and 0 <= metrics["partial_credit"] <= 1 and (metrics["task_completed_correctly"] == 1) == (metrics["partial_credit"] == 1) and found["graded_an_end_state"]
-    missing = (ended == "context" or full > 0, ended == "error", logged is None, ended == "unfinished" or not known, not single)
+    # The context ended the task, or one of its replies. The benchmark graded the state that the task had reached, and that grade stands.
+    outgrew = ended == "context" or full > 0
+    missing = (False, ended == "error", logged is None, ended == "unfinished" or not known, not single)
     why = next((name for name, holds in zip(NO_OUTCOME, missing) if holds), None)
     graded = why is None and review is not None
     seconds = _total([found["model_seconds"]])
     return {
         "item_id": item, "stratum": panel["strata"][index], "status": "graded" if graded else "ungraded", "model_reply": why is None,
         "scores": {PASS: float(metrics["task_completed_correctly"]), PARTIAL: float(metrics["partial_credit"])} if graded else None,
-        "finish_reason": ended, "hit_token_cap": cut > 0 or full > 0 or ended == "turn_limit",
+        "finish_reason": ended, "hit_token_cap": cut > 0 or full > 0 or ended in ("turn_limit", "context"),
         # From the server's log, and null where it does not show them. What the benchmark itself counted is below.
         "input_tokens": _total(read), "output_tokens": _total(lengths),
         "seconds": None if seconds is None or type(found["tool_seconds"]) not in (int, float) else round(seconds + found["tool_seconds"], 3),
@@ -365,6 +375,7 @@ def _outcome(found: Mapping[str, Any], logged: Optional[List[Tuple[Optional[int]
         "checks": found["checks"],  # how many of the task's checks counted and passed. The benchmark leaves out a check that already held before the task began
         "counted_by_the_benchmark": {name: found["counted"][name] for name in ("replies", "input_tokens", "output_tokens")},
         "no_outcome": why,  # why it is not graded, by name. Null for a graded task and for one whose grade is still to come
+        "caveat": OUTGREW_THE_CONTEXT if outgrew and why is None else None,  # what a reader has to know beside a grade that stands
         "reply_sha256": found["said_sha256"]}
 
 
@@ -407,14 +418,54 @@ def ingest(work: Path, panel: Mapping[str, Any], token_cap: int) -> List[Dict[st
 
 
 def no_outcome(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """Why these tasks can never give a score. The harness holds each as finished and would not ask it again, so the run ends there."""
+    """The most telling reason among the tasks that have no grade, or None."""
     found = {item.get("no_outcome") for item in items}
     return next((name for name in NO_OUTCOME if name in found), None)
 
 
 def log_problem(logs: Path, items: List[Mapping[str, Any]], finished: bool) -> Optional[str]:
-    """Why a run that ended has no score: a task without an outcome, by its name."""
-    return no_outcome(items)
+    """Why a run that ended has no score whatever its other tasks did: a server's failure ended a task. The same command continues it.
+
+    Every other task without a grade is left to the lane's rule for items without a grade.
+    """
+    return SERVER_FAILED if any(item.get("no_outcome") == SERVER_FAILED for item in items) else None
+
+
+def ask_again(work: Path, panel: Mapping[str, Any], token_cap: int) -> int:
+    """Before a continued run starts: forget what the harness saved from the first task that a server's failure ended, so that it is asked again.
+
+    The harness holds every saved task as finished, so a continued run would never ask such a task again and would end as before.
+    Every task that was asked after it is forgotten too, because the server's log can only be told apart for a start of the asking
+    order: what the dropped tasks generated then lies at the end of their attempt's part of the log and is left over, as for a
+    task that was under way when a run was stopped. Only the lines of those tasks are taken out of the harness's own files, and
+    every other line stays as the harness wrote it. Returns how many saved tasks were forgotten.
+    """
+    try:
+        items = ingest(work, panel, token_cap)
+    except ValueError:
+        return 0  # not the pinned tasks. The run reads them again and refuses with the reason
+    failed = [(index % len(DOMAINS), index // len(DOMAINS)) for index, item in enumerate(items) if item.get("no_outcome") == SERVER_FAILED]
+    if not failed:
+        return 0
+    first, forgotten = min(failed), 0  # in the order in which the tasks are asked
+    for kind in ("predictions", "reviews"):
+        for path in _files(work, kind):
+            domain, kept = DOMAINS.index(path.stem[len(BENCHMARK) + 1:]), []
+            lines = path.read_bytes().split(b"\n")
+            for line in lines:
+                try:
+                    place = (domain, json.loads(line.decode("utf-8", errors="replace"))["index"])
+                except (ValueError, LookupError, TypeError):
+                    place = None  # no saved task: left as it is
+                if place is None or place < first:
+                    kept.append(line)
+                else:
+                    forgotten += kind == "predictions"
+            if len(kept) < len(lines):
+                partial = path.with_name(path.name + ".partial")
+                partial.write_bytes(b"\n".join(kept))
+                os.replace(partial, path)
+    return forgotten
 
 
 def owns(items: Sequence[Mapping[str, Any]]) -> bool:
@@ -437,6 +488,9 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             **{name: sum(item[name] for item in done) for name in ("replies", "tool_calls", "tool_calls_not_json", "replies_cut_off", "replies_cut_by_the_context")},
             "largest_request_tokens": max((item["largest_request_tokens"] for item in done), default=None) if all(item["largest_request_tokens"] for item in done) else None,
             "without_an_outcome": dict(sorted(Counter(item["no_outcome"] for item in done if item["no_outcome"]).items())),
+            # Only where there is one, so that a report without such a task keeps its exact fields.
+            **({"graded_where_the_context_ended": sum(item.get("caveat") == OUTGREW_THE_CONTEXT for item in graded)}
+               if any(item.get("caveat") == OUTGREW_THE_CONTEXT for item in graded) else {}),
             # A task that ended at an error of the model's own keeps the grade the benchmark gave to what was done until then.
             "graded_after_an_error_of_the_model": sum(item["finish_reason"] in ("empty_reply", "unreadable_reply") for item in graded),
             "with_some_credit": sum(item["scores"][PARTIAL] > 0 for item in graded),
@@ -446,6 +500,16 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
                                    "passed": int(sum(item["scores"][PASS] for item in graded if item["stratum"] == name)),
                                    PARTIAL: (lambda values: math.fsum(values) / len(values) if values else None)([item["scores"][PARTIAL] for item in graded if item["stratum"] == name])}
                             for name in sorted({item["stratum"] for item in items})}}}
+
+
+def caveats(summary: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """What a reader has to know beside this benchmark's scores, from the summary alone: a name for programs, the count and a sentence."""
+    count = (summary.get("tasks") or {}).get("graded_where_the_context_ended")
+    if not count:
+        return []
+    return [{"caveat": "tasks_graded_where_the_context_ended", "items": count, "of": summary["scheduled"],
+             "words": "%d of %d tasks outgrew the server's context: a request was refused as too long, or a reply ended where the context did. The benchmark graded "
+                      "each on the state it had reached, and that grade is kept. With more context such a task could have gone on" % (count, summary["scheduled"])}]
 
 
 # Offline regrading ---------------------------------------------------------------------------
