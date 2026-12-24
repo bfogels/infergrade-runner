@@ -1650,6 +1650,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
     report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
+    if panel["benchmark"] in tau2.BENCHMARKS:  # the floor under a tau2 score, beside it
+        report.update(tau2.report_fields(panel))
     if container:
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said

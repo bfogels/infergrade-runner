@@ -173,6 +173,11 @@ def environment(base: str, folder: Path) -> Dict[str, str]:
     return {"%s_BASE_URL" % PROVIDER.upper(): base, "%s_API_KEY" % PROVIDER.upper(): "none", "TMPDIR": str(folder / "tmp")}
 
 
+def report_fields(panel: Mapping[str, Any]) -> Dict[str, Any]:
+    """What a report says beside its score: how many of the panel's tasks the harness passes when nothing is done at all."""
+    return {"passes_when_nothing_is_done": panel["passes_when_nothing_is_done"]}
+
+
 def server_problem(panel: Mapping[str, Any], seen: Mapping[str, Any]) -> Optional[str]:
     context = seen.get("context_tokens_per_slot")
     if context is not None and context < panel["min_context_tokens"]:
@@ -198,6 +203,16 @@ class Customer:
             raise lane.HarnessError(str(error)) from None
 
 
+_PORT_TAKEN = ("another program is using port %d, which this run's customer needs: Inspect keeps the customer's address in its log, so a continued "
+               "run has to start the customer on the port of the first start. Free the port and continue, or start again in a new folder")
+
+
+def _taken(port: int) -> bool:
+    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
+        return True
+    return False
+
+
 @contextlib.contextmanager
 def customer(request: Mapping[str, Any], panel: Mapping[str, Any], port: int, private: Path, attempt: Dict[str, Any],
              wait: Callable[[str, Any], None]) -> Iterator[Customer]:
@@ -208,25 +223,29 @@ def customer(request: Mapping[str, Any], panel: Mapping[str, Any], port: int, pr
     """
     log, base = private / "customer.log", "http://127.0.0.1:%d/v1" % port
     start = log.stat().st_size if log.is_file() else 0
-    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
-        raise lane.HarnessError("port %d, which this run's customer must reuse, is taken; try again later" % port)
-    with lane.leashed(server_command(request, port), lane._base_env({"HOME": str(private / "home")}), log, private) as process:
-        try:
-            wait(base[:-3] + "/health", process)
-        except lane.HarnessError as error:
-            raise lane.HarnessError("the customer's server: %s" % str(error).replace("private/server.log", "private/customer.log")) from None
-        seen = lane.observe_server(base, {"server": {}}, log, start)
-        attempt["customer"] = {"server": seen, "server_log_start": start}
-        wanted = request["customer"]["context_tokens"]
-        if seen["context_tokens_per_slot"] != wanted or seen["slots"] != 1 or not seen["chat_template_sha256"]:
-            raise lane.HarnessError("the customer's server did not confirm its context of %d tokens, one slot and a chat template" % wanted)
-        if seen["gpu_layers_offloaded"]:
-            raise lane.HarnessError("the customer's server put layers on the GPU")
-        try:
-            yield Customer(process, base, private, panel, request["limits"]["output_tokens_per_item"])
-        finally:
-            attempt["customer"]["server_logged"] = lane._without_lengths(lane._server_evidence(log, start))
-            shutil.rmtree(str(private / "tmp"), ignore_errors=True)  # the harness has ended by now, and what it unpacked is of no use to anyone
+    try:
+        if _taken(port):
+            raise lane.HarnessError(_PORT_TAKEN % port)
+        with lane.leashed(server_command(request, port), lane._base_env({"HOME": str(private / "home")}), log, private) as process:
+            try:
+                wait(base[:-3] + "/health", process)
+            except lane.HarnessError as error:
+                if process.poll() is not None and _taken(port):  # another program took it between the look and the start
+                    raise lane.HarnessError(_PORT_TAKEN % port) from None
+                raise lane.HarnessError("the customer's server: %s" % str(error).replace("private/server.log", "private/customer.log")) from None
+            seen = lane.observe_server(base, {"server": {}}, log, start)
+            attempt["customer"] = {"server": seen, "server_log_start": start}
+            wanted = request["customer"]["context_tokens"]
+            if seen["context_tokens_per_slot"] != wanted or seen["slots"] != 1 or not seen["chat_template_sha256"]:
+                raise lane.HarnessError("the customer's server did not confirm its context of %d tokens, one slot and a chat template" % wanted)
+            if seen["gpu_layers_offloaded"]:
+                raise lane.HarnessError("the customer's server put layers on the GPU")
+            try:
+                yield Customer(process, base, private, panel, request["limits"]["output_tokens_per_item"])
+            finally:
+                attempt["customer"]["server_logged"] = lane._without_lengths(lane._server_evidence(log, start))
+    finally:
+        shutil.rmtree(str(private / "tmp"), ignore_errors=True)  # the harness has ended by now, and what it unpacked is of no use to anyone
 
 
 # The harness's command and log ---------------------------------------------------------------

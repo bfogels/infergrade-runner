@@ -3,12 +3,14 @@
 The second half needs the prepared harness, as in test_public_harness_real.py. No model runs: one stand-in server
 plays scripted tool calls as the agent and another plays the customer, so no score here says anything about a model.
 """
+import contextlib
 import copy
 import hashlib
 import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -595,6 +597,74 @@ class RequestTests(unittest.TestCase):
         # Every sampler that a model file could bring is named and off, so that a temperature of 0 is all there is.
         self.assertEqual((value["--temp"], value["--repeat-penalty"], value["--presence-penalty"], value["--frequency-penalty"], value["--dry-multiplier"], value["--samplers"]),
                          ("0", "1.0", "0.0", "0.0", "0.0", "temperature"))
+        self.assertEqual((value["--mirostat"], value["--xtc-probability"], value["--repeat-last-n"]), ("0", "0.0", "64"))
+        # They are the ones whose values the lane then looks for in the customer's own log.
+        named = {"repeat_penalty": "--repeat-penalty", "frequency_penalty": "--frequency-penalty", "presence_penalty": "--presence-penalty", "dry_multiplier": "--dry-multiplier",
+                 "xtc_probability": "--xtc-probability", "mirostat": "--mirostat", "repeat_last_n": "--repeat-last-n"}
+        self.assertEqual({name: float(value[named[name]]) for name in lane.NEUTRAL}, {name: float(off) for name, off in lane.NEUTRAL.items()})
+        self.assertEqual((value["--cache-ram"], value["--fit"], value["--host"], "--jinja" in words), ("0", "off", "127.0.0.1", True))
+
+    def started(self, seen=None, exits=False, port=None, **observed):
+        """Start the customer with a stand-in for the process and for what its server says of itself. Returns what the run then holds."""
+        said = {"build": "b1", "served_model_sha256": "1" * 64, "context_tokens_per_slot": 16384, "slots": 1, "chat_template_sha256": "2" * 64,
+                "gpu_layers_offloaded": 0, "gpu_layers_total": 10, "thinking_switch": True, "prompt_without_switch": "same_as_off", **observed}
+        process = mock.Mock(poll=mock.Mock(return_value=1 if exits else None))
+        attempt, private, commands = {}, self.work / "private", []
+
+        @contextlib.contextmanager
+        def leashed(command, env, log, cwd):
+            commands.append((command, env, log, cwd))
+            yield process
+
+        def wait(url, server):
+            if exits:
+                raise lane.HarnessError("the server exited while loading the model; see private/server.log")
+
+        private.mkdir(exist_ok=True)
+        (private / "tmp").mkdir(exist_ok=True)
+        port = port or lane._free_port()
+        with mock.patch.object(lane, "leashed", leashed), mock.patch.object(lane, "observe_server", return_value=said) as looked, \
+                tau2.customer(self.request, lane.load_panel(PANELS[0]), port, private, attempt, wait) as running:
+            held = (running.environment, running.problem.__self__.process is process, dict(attempt["customer"]), (private / "tmp").is_dir())
+            self.assertEqual(looked.call_args.args[0], "http://127.0.0.1:%d/v1" % port)
+        return held, attempt, commands, private, port
+
+    def test_the_customers_server_has_to_be_what_was_asked_for_before_the_harness_starts(self):
+        (environment, same, during, folder), attempt, commands, private, port = self.started()
+        self.assertEqual(environment, {"CUSTOMER_BASE_URL": "http://127.0.0.1:%d/v1" % port, "CUSTOMER_API_KEY": "none", "TMPDIR": str(private / "tmp")})
+        self.assertEqual((same, folder, during["server"]["context_tokens_per_slot"], during["server_log_start"], "server_logged" in during), (True, True, 16384, 0, False))
+        (command, env, log, cwd), = commands
+        self.assertEqual((command, log, cwd, env.get("HOME")), (tau2.server_command(self.request, port), private / "customer.log", private, str(private / "home")))
+        # When the harness has ended: what the customer's log says of this start, and nothing left of the harness's temporary files.
+        self.assertEqual((attempt["customer"]["server_logged"]["generations"], (private / "tmp").exists()), (0, False))
+        for observed, wanted in (({"gpu_layers_offloaded": 3}, "put layers on the GPU"), ({"context_tokens_per_slot": 8192}, "did not confirm its context of 16384 tokens"),
+                                 ({"context_tokens_per_slot": None}, "did not confirm"), ({"slots": 2}, "did not confirm"), ({"slots": None}, "did not confirm"),
+                                 ({"chat_template_sha256": None}, "one slot and a chat template")):
+            with self.assertRaisesRegex(lane.HarnessError, wanted, msg=observed):
+                self.started(**observed)
+            self.assertFalse((private / "tmp").exists(), "nothing stays behind when the customer cannot be used")
+        with self.assertRaisesRegex(lane.HarnessError, "^the customer's server: the server exited while loading the model; see private/customer.log$"):
+            self.started(exits=True)
+
+    def test_a_taken_port_is_named_as_what_a_continued_run_cannot_do_without(self):
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen(1)
+            port = other.getsockname()[1]
+            with mock.patch.object(lane, "leashed") as leashed, self.assertRaisesRegex(lane.HarnessError, "another program is using port %d, which this run's customer needs.*Free the port and continue, or start again in a new folder" % port):
+                self.started(port=port)
+            leashed.assert_not_called()
+            # Taken between the look and the start: the customer's server then ends at once, and the reason is the same.
+            with mock.patch.object(tau2, "_taken", side_effect=[False, True]), self.assertRaisesRegex(lane.HarnessError, "another program is using port %d" % port):
+                self.started(port=port, exits=True)
+        self.assertFalse(tau2._taken(port))
+
+    def test_a_customer_whose_server_is_gone_ends_the_run(self):
+        private = self.work / "private"
+        private.mkdir()
+        gone, there = (tau2.Customer(mock.Mock(poll=mock.Mock(return_value=code)), "http://127.0.0.1:1/v1", private, lane.load_panel(PANELS[0]), CAP) for code in (-9, None))
+        with mock.patch.object(tau2, "_python", [Path(sys.executable)]):
+            self.assertEqual((gone.problem(), there.problem()), ("customer_server_exited", None))
 
     def test_a_runs_identity_covers_the_customer_its_servers_arguments_and_its_port(self):
         panel = lane.load_panel(PANELS[0])
@@ -676,6 +746,7 @@ class RequestTests(unittest.TestCase):
             self.assertEqual((len(panel["strata"]), len(panel["item_sha256"]), len(set(panel["item_sha256"])), set(panel["strata"]) <= set(tau2.STRATA)), (count, count, count, True))
             self.assertEqual((panel["strata"], panel["item_sha256"], panel["agent_sha256"]), (whole["strata"][:count], whole["item_sha256"][:count], whole["agent_sha256"]))
         self.assertNotIn("left_out", whole, "the harness passes every task's own solution")
+        self.assertEqual([tau2.report_fields(panel) for panel in (small, middle, whole)], [{"passes_when_nothing_is_done": floor} for floor in (0, 3, 7)], "a report says it beside the score")
         self.assertEqual([(panel["strata"].count("database_stays"), panel["passes_when_nothing_is_done"]) for panel in (small, middle, whole)], [(1, 0), (5, 3), (11, 7)])
         self.assertEqual(whole["dataset"]["rows"], 114)
 
@@ -768,6 +839,7 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("complete", "finished"))
         self.assertEqual(report["summary"]["scores"]["correct"]["passed"], 12, [item for item in report["items"] if item["scores"] != {"correct": 1.0}])
         self.assertNotIn("diagnostic", report)
+        self.assertEqual((report["passes_when_nothing_is_done"], lane._load(self.work / "out/report.json")["passes_when_nothing_is_done"]), (0, 0), "the panel's floor is in the report")
         shown = report["summary"]["conversations"]
         self.assertEqual((shown["ended"], shown["replies_dropped"], shown["passed_without_a_tool_call"], shown["without_known_time"]), ({"stop": 12}, 0, 0, 0))
         self.assertEqual(shown["by_category"], {"database_changes": {"scheduled": 11, "graded": 11, "passed": 11}, "database_stays": {"scheduled": 1, "graded": 1, "passed": 1}})
