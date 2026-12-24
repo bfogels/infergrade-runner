@@ -166,7 +166,8 @@ class ConversationTests(unittest.TestCase):
         for scores in ({}, {"retail_scorer": {"value": "N", "explanation": ""}}, {"retail_scorer": {"value": 1, "explanation": ""}}, {"other": {"value": "C"}},
                        {"retail_scorer": {"value": "C"}, "other": {"value": "C"}}):
             item = self.ingest(talk("7", scores=scores))[0]
-            self.assertEqual((item["status"], item["scores"]), ("ungraded", None), scores)
+            self.assertEqual((item["status"], item["scores"], item["no_outcome"]), ("ungraded", None, "the_harness_gave_a_conversation_no_single_grade"), scores)
+            self.assertTrue(item["model_reply"], "the model did reply")
 
     def test_every_ending_is_named_and_only_a_known_one_counts(self):
         for last, wanted in (("Bye. ###STOP###", "stop"), ("###TRANSFER###", "transfer"), ("I do not know. ###OUT-OF-SCOPE###", "out_of_scope")):
@@ -179,9 +180,10 @@ class ConversationTests(unittest.TestCase):
         # The harness's own 100 rounds, used up without a closing word.
         endless = self.ingest(talk("7", rounds=(("And then?", [], "Then nothing."),) * tau2.ROUNDS, last=None, score="I", why="The retail database does not match"))[0]
         self.assertEqual((endless["finish_reason"], endless["status"], endless["rounds"], endless["hit_token_cap"]), ("message_limit", "graded", 100, True))
-        for change, wanted in (({"last": None}, "unfinished"), ({"error": {"message": "boom"}}, "error"), ({"limit": "time"}, "stop"), ({"limit": "token"}, "stop")):
+        unknown = "a_conversation_ended_without_a_closing_word_or_a_known_limit"
+        for change, wanted, why in (({"last": None}, "unfinished", unknown), ({"error": {"message": "boom"}}, "error", None), ({"limit": "time"}, "stop", unknown), ({"limit": "token"}, "stop", unknown)):
             item = self.ingest(talk("7", **change), self.good[1])[0]
-            self.assertEqual((item["status"], item["scores"], item["model_reply"], item["finish_reason"]), ("ungraded", None, False, wanted), change)
+            self.assertEqual((item["status"], item["scores"], item["model_reply"], item["finish_reason"], item["no_outcome"]), ("ungraded", None, False, wanted, why), change)
         # A conversation that ended in an error is asked again by a retry, so a log that holds nothing else holds nothing finished.
         self.assertEqual([item["status"] for item in self.ingest(talk("7", error={"message": "boom"}))], ["missing", "missing"])
 
@@ -224,6 +226,16 @@ class ConversationTests(unittest.TestCase):
         sample["events"].insert(place, {**copy.deepcopy(asked), "error": "busy", "retries": 2, "output": {"choices": []}})
         again = self.ingest(sample, self.good[1])[0]
         self.assertEqual((again["status"], again["customer"]["failed_attempts"], again["customer"]["gave_up"], again["failed_attempts"]), ("graded", 3, False, 0))
+
+    def test_the_most_telling_reason_names_a_run_without_a_score(self):
+        self.assertEqual(len(set(tau2.NO_OUTCOME)), 9)
+        names = list(tau2.NO_OUTCOME)
+        for place, name in enumerate(names):  # earlier names win, whatever the order of the conversations
+            items = [{"no_outcome": later} for later in reversed(names[place:])] + [{"no_outcome": None}, {"item_id": "x", "status": "missing", "scores": None}]
+            self.assertEqual((tau2.no_outcome(items), tau2.failure(items)), (name, name if place < 4 else None))
+        self.assertIsNone(tau2.no_outcome([{"no_outcome": None}]))
+        graded = self.ingest(*self.good)
+        self.assertEqual(([item["no_outcome"] for item in graded], lane.summarize(graded, ("correct",))["conversations"]["without_an_outcome"]), ([None, None], {}))
 
     def test_a_failed_request_that_the_log_holds_no_request_for_is_counted_like_any_other(self):
         # Inspect logs such an event when a request fails before it is sent. It names nobody's instructions, so there is nothing to check it against.
@@ -279,10 +291,14 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual((cut["status"], cut["replies_cut_off"], cut["hit_token_cap"], cut["reply_tokens"]), ("graded", 1, True, [7, CAP, 7, 7]))
         whole = self.ingest(change(talk("7"), False, 1, output_tokens=CAP))[0]
         self.assertEqual((whole["replies_cut_off"], whole["hit_token_cap"]), (0, False), "a reply that ended by itself at exactly the limit is whole")
-        for customer, output in ((False, {"output_tokens": CAP + 1}), (False, {"output_tokens": None}), (False, {"stop_reason": "content_filter"}),
-                                 (True, {"output_tokens": tau2.REPLY_LIMIT + 1}), (True, {"output_tokens": 0}), (True, {"stop_reason": "tool_calls"})):
-            item = self.ingest(change(talk("7"), customer, 0, **output))[0]
-            self.assertEqual((item["status"], item["scores"]), ("ungraded", None), (customer, output))
+        for customer, output in ((False, {"output_tokens": CAP + 1}), (False, {"output_tokens": None}), (False, {"stop_reason": "content_filter"}), (False, {"stop_reason": "unknown"}),
+                                 (True, {"output_tokens": tau2.REPLY_LIMIT + 1}), (True, {"output_tokens": 0}), (True, {"stop_reason": "tool_calls"}), (True, {"stop_reason": "unknown"})):
+            items = self.ingest(change(talk("7"), customer, 0, **output), self.good[1])
+            why = "a_reply_of_the_%s_has_no_known_ending_or_length" % ("customer" if customer else "agent")
+            self.assertEqual((items[0]["status"], items[0]["scores"], items[0]["no_outcome"]), ("ungraded", None, why), (customer, output))
+            # Each has a name that ends the run: the harness holds the conversation as finished and would never ask it again.
+            self.assertEqual((tau2.no_outcome(items), tau2.failure(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (why, None, why, why))
+            self.assertEqual(lane.summarize(items, ("correct",))["conversations"]["without_an_outcome"], {why: 1})
         rambling = self.ingest(change(talk("7"), True, 0, stop_reason="max_tokens", output_tokens=tau2.REPLY_LIMIT))[0]
         self.assertEqual((rambling["status"], rambling["customer"]["replies_cut_off"], rambling["replies_cut_off"], rambling["hit_token_cap"]), ("graded", 1, 0, False))
         unknown = self.ingest(change(talk("7"), False, 2, input_tokens=None))[0]

@@ -47,6 +47,14 @@ _ANSWERED = ("stop", "max_tokens", "tool_calls")
 # How the scorer's explanation of a failure starts, and the word a report uses for it.
 _REASONS = {"The retail database does not match": "database", "The agent did not communicate": "information"}
 _CONTEXT = re.compile(r"context (size|length)")
+# Why a saved conversation has no outcome, most telling first. The harness holds such a conversation as finished and a continued
+# run would not ask it again, so the first one ends the run under its name. The first four are a server's failure, not a model's.
+NO_OUTCOME = (
+    "a_conversation_did_not_fit_the_context", "a_conversation_did_not_fit_the_customers_context",
+    "the_server_kept_failing_on_one_reply", "the_customers_server_kept_failing_on_one_reply",
+    "the_customer_ended_a_conversation_before_the_agent_replied", "a_conversation_ended_without_a_closing_word_or_a_known_limit",
+    "a_reply_of_the_agent_has_no_known_ending_or_length", "a_reply_of_the_customer_has_no_known_ending_or_length",
+    "the_harness_gave_a_conversation_no_single_grade")
 # Runs in the harness's own environment: Inspect compresses its log with Zstandard, which Python reads by itself only
 # from 3.14 on. Prints one line per log, then one per conversation that the caller does not know yet, without the
 # shop's database, which Inspect saves several times with every conversation. As in Inspect's own reader, the last
@@ -488,13 +496,19 @@ def conversation(found: Mapping[str, Any], panel: Mapping[str, Any], index: int,
     limit = "turn" in found["limits"]
     # Without the customer's closing word and without the lane's limit, the harness's own 100 rounds are used up. Each asks the customer once.
     ended = "error" if found["error"] else found["ended"] or ("turn_limit" if limit else "message_limit" if len(words) + asked["failed_attempts"] >= ROUNDS else "unfinished")
-    failed = bool(agent["gave_up"] or asked["gave_up"])
-    # An outcome needs a reply of the model under test, a known ending, and no request that a server refused for good.
-    real = ended in _ENDED and bool(replies) and not failed and set(found["limits"]) <= {"turn"} and all(
-        reply["stop"] in _ANSWERED and type(count) is int and 0 < count <= token_cap for reply, count in zip(replies, tokens)) and all(
-        reply["stop"] in _ANSWERED[:2] and type(count) is int and 0 < count <= REPLY_LIMIT for reply, count in zip(words, heard))
     score = found["scores"].get(scorer) or [None, ""]
-    graded = real and len(found["scores"]) == 1 and score[0] in inspect_log.GRADES and score[0] != "N"
+    # An outcome needs a reply of the model under test, a known ending, no request that a server refused for good, replies of both
+    # sides that ended in a known way with a known length, and one grade. Whatever is missing has a name, in the order of NO_OUTCOME.
+    # A conversation that ended in an error has none: it is asked again.
+    missing = (agent["did_not_fit"], asked["did_not_fit"], agent["gave_up"], asked["gave_up"], ended in _ENDED and not replies,
+               ended not in _ENDED or not set(found["limits"]) <= {"turn"},
+               not all(reply["stop"] in _ANSWERED and type(count) is int and 0 < count <= token_cap for reply, count in zip(replies, tokens)),
+               # The customer only talks: a reply of its that is a tool call is no message.
+               not all(reply["stop"] in _ANSWERED[:2] and type(count) is int and 0 < count <= REPLY_LIMIT for reply, count in zip(words, heard)),
+               len(found["scores"]) != 1 or score[0] not in ("C", "I"))
+    why = None if found["error"] else next((name for name, holds in zip(NO_OUTCOME, missing) if holds), None)
+    graded = not found["error"] and why is None
+    real = graded or why == NO_OUTCOME[-1]
     # The server's finish reason decides: a reply that ended by itself at exactly the limit is whole.
     cut = sum(reply["stop"] == "max_tokens" or (count or 0) > token_cap for reply, count in zip(replies, tokens))
     read, response_seconds = [reply["input_tokens"] for reply in replies], _total([reply["seconds"] for reply in replies])
@@ -519,6 +533,7 @@ def conversation(found: Mapping[str, Any], panel: Mapping[str, Any], index: int,
         "grading_note": next((note for start, note in _REASONS.items() if score[1].startswith(start)), None) if graded else None,
         # Requests that failed and were sent again, and those that failed for good: after those the harness goes on as if nothing had been asked.
         "failed_attempts": agent["failed_attempts"], "gave_up": agent["gave_up"] > 0, "did_not_fit": agent["did_not_fit"] > 0,
+        "no_outcome": why,  # why it is not graded, by name. Null for a graded one, and for one that ended in an error and is asked again
         "customer": {
             "replies": len(words), "reply_tokens": heard, "input_tokens": _total(listened), "output_tokens": _total(heard),
             "largest_request_tokens": max(listened) if _total(listened) is not None else None,
@@ -555,31 +570,23 @@ def failure(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
 
     The harness catches every error inside a conversation and goes on, so a request that a server refused becomes a turn that never
     happened, and the conversation is graded all the same. The line is drawn at the request: if a request to either model failed for good,
-    the conversation has no outcome. A reply that the server could not parse counts as the server's, as it does for BFCL. Everything else the
-    harness swallows, such as an error inside a tool, stays the model's: the dropped replies are counted and the grade stands.
+    the conversation has no outcome. Everything else the harness swallows, such as an error inside a tool, stays the model's: the dropped
+    replies are counted and the grade stands.
     A conversation that itself ended in an error says nothing here: a stopped run leaves one behind, and a retry asks it again.
     """
-    done = [item for item in items if "replies" in item and item["finish_reason"] != "error"]
-    if any(item["did_not_fit"] for item in done):
-        return "a_conversation_did_not_fit_the_context"
-    if any(item["customer"]["did_not_fit"] for item in done):
-        return "a_conversation_did_not_fit_the_customers_context"
-    if any(item["gave_up"] for item in done):
-        return "the_server_kept_failing_on_one_reply"
-    if any(item["customer"]["gave_up"] for item in done):
-        return "the_customers_server_kept_failing_on_one_reply"
-    return None
+    reason = no_outcome(items)
+    return reason if reason in NO_OUTCOME[:4] else None
 
 
 def no_outcome(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
     """Why these conversations can never give a score. The harness holds each as finished and would not ask it again, so the run ends there.
 
-    Beside a server's failure: a customer that said its closing word before the agent was asked at all. Nothing of the model
-    was measured, and the harness would pass such a conversation whenever the task needs no change.
+    Beside a server's failure: a customer that said its closing word before the agent was asked at all, where nothing of the model
+    was measured and the harness would pass the conversation whenever the task needs no change. And whatever else leaves a
+    conversation without a grade that can be trusted, so that no run ends without a score and without a reason.
     """
-    if any(item.get("finish_reason") in _ENDED and not item["replies"] and not item["customer"]["gave_up"] for item in items):
-        return failure(items) or "the_customer_ended_a_conversation_before_the_agent_replied"
-    return failure(items)
+    found = {item.get("no_outcome") for item in items}
+    return next((name for name in NO_OUTCOME if name in found), None)
 
 
 def log_problem(logs: Path, items: List[Mapping[str, Any]], finished: bool) -> Optional[str]:
@@ -622,6 +629,7 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             **{name: sum(item[name] for item in done) for name in ("rounds", "replies", "tool_calls", "refused_tool_calls", "replies_cut_off", "replies_dropped", "failed_attempts")},
             # A server's failure, not the model's. Any of these leaves the run without a score.
             "with_a_request_that_failed_for_good": {"agent": sum(item["gave_up"] for item in done), "customer": sum(item["customer"]["gave_up"] for item in done)},
+            "without_an_outcome": dict(sorted(Counter(item["no_outcome"] for item in done if item["no_outcome"]).items())),
             "failed_because_of": dict(sorted(Counter(item["grading_note"] for item in done if item["grading_note"]).items())),
             # In this benchmark every task begins with looking the customer up, so a pass without any call was not earned by the agent.
             "passed_without_a_tool_call": sum(not item["tool_calls"] for item in passed),
