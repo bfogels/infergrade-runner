@@ -252,9 +252,10 @@ def _about(folder: Path, files: Mapping[str, Mapping[str, Any]]) -> Dict[str, Op
     return about
 
 
-def check_generations(attempts: Sequence[Mapping[str, Any]], items: Sequence[Mapping[str, Any]], *, many_replies: bool) -> None:
-    """Require server coverage even on resume. An interrupted attempt can lose one reply before saving it."""
-    problem = evidence.generation_problem(attempts, items, many_replies=many_replies)
+def check_generations(attempts: Sequence[Mapping[str, Any]], items: Sequence[Mapping[str, Any]], *, many_replies: bool, most_replies_per_item: Optional[int] = None) -> None:
+    """Require server coverage even on resume. An interrupted attempt can lose one reply before saving it, and where an item is many
+    replies all of the item that was under way: at most `most_replies_per_item`, where the run's settings name it."""
+    problem = evidence.generation_problem(attempts, items, many_replies=many_replies, most_replies_per_item=most_replies_per_item)
     if problem:
         raise RuleError(problem)
 
@@ -280,7 +281,8 @@ def _read_run(folder: Path, name: str, files: Mapping[str, Mapping[str, Any]]) -
     benchmark = lane.load_panel(identity["panel_id"])["benchmark"]
     metric = lane.METRICS[benchmark][0]  # the benchmark's own primary score
     scores = [item["scores"][metric] for item in items]
-    check_generations(report["attempts"], items, many_replies=benchmark in getattr(lane, "MANY_REPLIES", ()))
+    # AutomationBench's settings name the most replies that one task can have. Elsewhere the longest item of the run stands in for it.
+    check_generations(report["attempts"], items, many_replies=benchmark in getattr(lane, "MANY_REPLIES", ()), most_replies_per_item=(identity.get("harness") or {}).get("turns"))
     continuous = metric in lane._CONTINUOUS
     return Run(
         folder=name, seed=pair._seed(report), setup=setup["setup"], family=setup["family"], checkpoint=setup["checkpoint"], strong=setup["strong"], benchmark=benchmark, panel=identity["panel_id"],
