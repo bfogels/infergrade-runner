@@ -9,6 +9,7 @@ operator switches a job type on.
 |---|---|
 | `public-benchmark` | One pinned panel, as in the [public benchmark lane](public_harness_lane.md) |
 | `endpoint-performance` | A timed load, as in [endpoint performance](endpoint_performance.md) |
+| `capability-index` | One run of the capability index for one model file: the benchmarks of one tier. See [The capability index](#the-capability-index) |
 
 ```bash
 infergrade public-benchmark prepare
@@ -18,7 +19,8 @@ infergrade experimental-worker --setups setups.json
 ```
 
 `experimental-setup` gives one model and server a name. It reads both files, records their
-SHA-256 and adds the setup to the file, which looks like this:
+SHA-256 and adds the setup to the file, which looks like this (a setup for the capability index holds
+[one entry more](#the-capability-index)):
 
 ```json
 {"setups": {"small-q4": {
@@ -57,6 +59,8 @@ claim, also after a restart, it offers the Hub only:
 - setups whose server Runner starts itself and whose two files are there. A server that somebody else runs is
   not offered.
 - speed jobs if aiperf and evalscope are prepared, and questions if evalscope is prepared.
+- the capability index if a usable setup allows it and this copy of Runner carries its run. Nothing has to be
+  prepared for it: its run prepares what it asks.
 
 With nothing to offer it does not start. A job that was claimed before and is not possible any more goes back
 to the queue and does not fail. A finished result is still sent. Questions that need another benchmark, such
@@ -83,12 +87,14 @@ address, a command or an unknown field is refused by the Hub and again by this R
 The SciCode panels run code that the model wrote, in a closed container on this machine. The Hub
 can ask for them only if you prepared them here with `--scicode`; see
 [SciCode](public_harness_lane.md#scicode).
-The worker never installs anything. If a benchmark is not prepared, the job fails and
-says so. Examples that both sides must accept and refuse:
-`python/runner-core/tests/experimental_jobs_v1.examples.json`.
+For a panel or a timed load the worker never installs anything. If a benchmark is not prepared, the job fails and
+says so. The capability index is the exception, and only for a setup that allows it: its run fetches and
+installs what it asks. Examples that both sides must accept and refuse:
+`python/runner-core/tests/experimental_jobs_v1.examples.json`. The Hub keeps a copy, and the two must be the same
+byte for byte.
 
-Only the `paired_v1` protocol can be queued. `reference_v1` and `default_v1` need a sampler
-quoted from a model card, which this job format cannot carry yet.
+A panel can be queued under the `paired_v1` protocol only. `reference_v1` and `default_v1` need a sampler
+quoted from a model card. Only a capability index job carries one, and it runs under `reference_v1` alone.
 
 ## No job runs twice
 
@@ -98,7 +104,7 @@ confirms the job, the claim and the digest of the exact report.
 
 | What happens | Then |
 |---|---|
-| Ctrl-C, also while the model loads | The job goes back to the queue and the worker stops. A panel continues where it stopped. A timed run starts over. |
+| Ctrl-C, also while the model loads | The job goes back to the queue and the worker stops. A panel or an index run continues where it stopped. A timed run starts over. |
 | The Runner is killed or loses power | Start it again with the same `--state` folder: it picks up the same job and does not repeat what it finished. |
 | The Hub cannot be reached or is overloaded | The worker keeps trying. A saved result or failure is sent again later. |
 | You cancel the job in the Hub | The run stops within about 15 seconds, and nothing is sent. |
@@ -120,9 +126,96 @@ If the pairing expires or is revoked, finished results stay in that folder, but 
 pairing counts as a new machine and cannot send them. The Hub accepts jobs for a machine
 only after its worker has been started once.
 
+## The capability index
+
+A `capability-index` job asks for one run of the [capability index](capability_index_run.md): the benchmarks
+of one tier, for the model file of one setup, under `reference_v1` (thinking on, the sampler from the model's
+card). The worker calls `scripts/capability_index.py run` for it and sends back the report that the run wrote.
+
+```json
+{"job_version": 1, "type": "capability-index", "setup": "small-q4",
+ "index": "capability-index-v1.0-candidate.4", "tier": "quick", "protocol": "reference_v1",
+ "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+             "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"},
+ "limits": {"component_wall_seconds": 43200}}
+```
+
+**What the setups file needs.** A setup runs the index only if it says so, with a third entry beside `model`
+and `server`:
+
+```json
+{"setups": {"small-q4": {
+  "model": {"label": "my-model-q4", "path": "/models/m.gguf", "sha256": "<sha256>"},
+  "server": {"mode": "managed", "binary": "/path/llama-server", "binary_sha256": "<sha256>",
+             "context_tokens": 8192, "gpu_layers": 99},
+  "capability_index": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+                                   "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}}}}
+```
+
+`experimental-setup` writes it with `--capability-index`, and the sampler with `--sampler
+temperature=0.6,top_p=0.95,top_k=20 --sampler-source <link>`. The sampler is optional: `"capability_index": {}`
+allows the index with whatever sampler a job quotes, within the lane's rule for one (a temperature, only
+settings a model card can name, at most three decimals, a Hugging Face link at a fixed revision). If the setup
+names a sampler, a job that quotes another one fails and nothing runs. The entry may hold nothing else, and only
+a setup whose server Runner starts itself may have it, because the run needs the model file. The worker names
+`capability-index` to the Hub only if some setup has the entry. `experimental-setup --check` then lists the job
+type too.
+
+**What a setup means for this job.** The model file, its label and its SHA-256, which the run checks before it
+asks anything. The server is not the setup's: the run starts the llama-server that the index pins, which it
+fetches once, with the context each benchmark needs. The setup's server program, context size and GPU layers are
+not used. The cards are the worker's, as [above](#which-gpus-the-worker-uses), handed to the run by their
+numbers: the saved selection, or the cards an explicit `CUDA_VISIBLE_DEVICES` names by number or full UUID, or
+all cards without either. The run's own default of one card does not apply. The seed is 1 and the number of
+questions at once is the run's own choice.
+
+**What runs.** The benchmarks of the job's tier in the index's own order, with the index's own reply limits, and
+`component_wall_seconds` as the most time for one benchmark (the run's `--hours`). Nothing that runs only on
+request: no Terminal-Bench, no BFCL multi-turn. As in a run started by hand, SciCode is left out where Docker is
+not running, and tau2 retail where memory is too little for the second model. The report then names what was not
+measured, and its index is an estimate. SciCode runs code that the model wrote, in a closed container on this
+machine. Allowing the index for a setup allows that too.
+
+**Which index.** The run asks the index that this copy of Runner defines as its current one, today
+`capability-index-v1.0-candidate.4`. A job that names another index is accepted as a job if Runner still has
+that index's definition file, and then fails with the reason that the run asks no other index. A job for an
+index or a tier without a definition here is refused like any job outside the vocabulary.
+
+**Only from a source checkout.** The run is `scripts/capability_index.py`, with the definitions in
+`runtime/capability_index/`. An installed Runner and the desktop app carry neither. They do not name the job type
+to the Hub, and a job that reaches them anyway fails with "this copy of Runner does not carry the capability
+index run".
+
+**It fetches and installs.** On first use the run installs the benchmark tools (about 1.2 GB, into the harness
+cache, with a Python 3.11 to 3.13 found on the PATH) and fetches MRCR's conversations, SciCode's test data and
+container, the pinned server (0.8 GB) and the model that plays the customer in tau2 retail (2.6 GB). The server
+and the customer model go to `capability_index_files` in the worker's state folder, once for all jobs. Each job's
+run is in `<job id>/index` in the state folder, with its questions, replies and logs, the text report and the
+page. They stay there.
+
+| What happens | Then |
+|---|---|
+| The run is stopped, or the job is cancelled in the Hub | As for a panel. The same job, claimed again, continues in its folder, and no finished benchmark is asked again. |
+| The machine stays busy with another benchmark or model server for 30 minutes | The job goes back to the queue with what it has measured. This does not count as an attempt. |
+| The run cannot start: no Python for the benchmark tools, the model file is gone or is not the one the setup names, the pinned server cannot be fetched | The job fails. The Hub gets a short fixed reason, and the run's own sentence is in this worker's output. |
+| The run asks no question at all, for example because the server exits while it loads the model | The job fails in the same way, and no report is sent. |
+| The run ends without a whole index: a benchmark ran out of its time, could not be prepared or was left out | The report is sent. It says what is missing, and whether the index is partial or an estimate. |
+
 ## What is sent back
 
-The lane's own report: the model label, digests of the model and server files, context
+For a capability index, `index-report.json` as the run wrote it, and nothing else of the run's folder. It holds
+the index with its interval and what was not measured, and for each benchmark its panel, score, interval,
+counts, timings and remarks. It names the model by its label, the name of its file without the folder, and its
+SHA-256. It holds the sampler, the pinned server's name and SHA-256, the label and SHA-256 of the model that
+played the customer, the tier, the seed, the cards by number, the time limit and Runner's commit. It describes the machine: system, processor, the cards' names, memory and driver,
+the number of processor cores and the Python version. It holds no question and no reply. A benchmark that could
+not be prepared or asked is in it with the reason that the program gave, and such a sentence can name a folder.
+Before the report is sent, the names of the home folder, the worker's state folder, Runner's checkout, the harness
+cache and the model's folder are taken out of every sentence. What was sent is `result.json` in the job's folder.
+The text report and the page end with a line that says the report stays on this machine. That line is from before
+a job could send one, and it is true of those two files.
+
+For the other job types, the lane's own report: the model label, digests of the model and server files, context
 size and GPU layers, all settings, counts, timings, item ids and a memory summary. For an
 attached server it includes its loopback address. It holds no questions, replies or file
 paths. Reports must be marked experimental and not publishable, or the Hub refuses them.
