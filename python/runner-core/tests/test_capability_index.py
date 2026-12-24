@@ -22,14 +22,16 @@ from infergrade import public_harness_documents as documents  # noqa: E402
 FOUND = {"server": "/s", "server_sha256": "1" * 64, "model": "/m.gguf", "model_sha256": "2" * 64}
 
 
-def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1, wall=100.0):
+def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1, wall=100.0, thinking_left=0, unread=0, thought=None):
     """A report as the lane writes it, for `passed` right answers among replies of the given lengths."""
-    items = [{"item_id": str(number), "status": "graded", "output_tokens": length, "hit_token_cap": length >= limit,
+    items = [{"item_id": str(number), "status": "graded", "output_tokens": length, "hit_token_cap": length >= limit, "inline_think_tag": number < thinking_left,
+              "grading_note": "invalid_response_format" if number >= len(tokens) - unread else None,
               "scores": {metric: 1.0 if number < passed else 0.0}} for number, length in enumerate(tokens)]
     total = len(lane.load_panel(panel)["item_ids"])
     return {"state": state, "identity": {"panel_id": panel, "limits": {"output_tokens_per_item": limit}, **({"concurrency": slots} if slots > 1 else {})},
             "thinking": {"verdict": "thinking_seen"}, "attempts": [{"outcome": "finished", "wall_seconds": wall}], "items": items,
             "summary": {"hit_token_cap": sum(item["hit_token_cap"] for item in items), "output_tokens": sum(tokens), "generation_seconds": wall,
+                        "empty_answers": 0, "items_with_reasoning": len(items) if thought is None else thought,
                         "scores": {metric: {"passed": passed, "rate": passed / total, "wilson_95": index.wilson(passed, total)}} if state == "complete" else None}}
 
 
@@ -70,6 +72,8 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(checked["server"]["context_tokens"], 16384 + index.PROMPT_ROOM)
             self.assertEqual(request.get("concurrency"), None if slots == 1 else 4)
             self.assertIsNone(documents.with_load(checked, lane.load_panel("ifbench-100-v1"))[1])
+        # llama-server rounds a slot's context up to a multiple of 256, and the lane refuses a server that reports another figure.
+        self.assertEqual([index.context_for(reply) for reply in (64, 1024, 8192, 16384, 32768, 5000)], [9216, 9216, 16384, 24576, 40960, 13312])
         self.assertEqual(index.request_for("mmlu_pro", "mmlu-pro-28-v1", model, FOUND, "cpu", 1, 1, 8192, 1)["server"]["gpu_layers"], 0)
         # A sampler that draws nothing takes no seed.
         greedy = {**model, "sampler": {"settings": {"temperature": 0.0}, "source": model["sampler"]["source"]}}
@@ -114,15 +118,19 @@ class ReportTests(unittest.TestCase):
             self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 21, [300] * 28, 8192))
             self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 46, 16384))
             summary = index.write_report(folder, self.setup(), {name: {"regrade": "matches"} for name in index.COMPONENTS})
-            self.assertEqual(summary["index"]["value"], round(100 * (15 / 30 + 21 / 28 + 23 / 46) / 3, 1))
-            self.assertEqual(summary["index"]["weight_covered_percent"], 37.5)
+            # Two categories of equal weight: instructions is IFBench alone, reasoning is the mean of the other two.
+            self.assertEqual(summary["index"]["value"], round((50.0 + (75.0 + 50.0) / 2) / 2, 1))
+            self.assertEqual(summary["index"]["categories_measured"], 2)
             self.assertTrue(summary["index"]["complete"])
             low, high = summary["index"]["interval"]
             self.assertTrue(low < summary["index"]["value"] < high)
-            self.assertEqual(summary["index"]["categories"], {"context_and_instructions": 50.0, "reasoning_and_knowledge": 62.5})
+            self.assertEqual({name: one["value"] for name, one in summary["index"]["categories"].items()},
+                             {"context_and_instructions": 50.0, "reasoning_and_knowledge": 62.5})
             text = (folder / "index-report.txt").read_text()
-            self.assertIn("INDEX     58.3", text)
-            self.assertIn("37.5% of the draft index's weight", text)
+            self.assertIn("INDEX     56.2", text)
+            self.assertIn("Mean of 2 of the draft index's 4 categories", text)
+            self.assertIn("not measured (Terminal-Bench, SciCode)", text)
+            self.assertNotIn("Read before using a score", text)
 
     def test_a_component_without_a_score_is_named_and_never_counted_as_zero(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -137,6 +145,30 @@ class ReportTests(unittest.TestCase):
             self.assertIn("PARTIAL: missing mmlu_pro, bbeh_mini", text)
             self.assertIn("10 of 28 answered", text)
             self.assertIn("refused: the model does not fit", text)
+
+    def test_what_makes_a_score_doubtful_is_said_and_thinking_inside_answers_takes_it_out_of_the_index(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            # IFBench: 3 of 30 replies with thinking text in the answer. MMLU-Pro: at the floor, 4 unread, a failed regrade.
+            # BBEH mini: 8 of 46 cut off, and no reply shows thinking.
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=3))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 4, [300] * 28, 8192, unread=4))
+            self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 38 + [16384] * 8, 16384, thought=0))
+            summary = index.write_report(folder, self.setup(), {"mmlu_pro": {"regrade": "differs"}, "ifbench": {"regrade": "matches"}, "bbeh_mini": {"regrade": "matches"}})
+            by_name = {one["component"]: one for one in summary["components"]}
+            self.assertFalse(by_name["ifbench"]["counted"])
+            self.assertEqual(summary["index"]["components_missing"], ["ifbench"])
+            self.assertEqual(summary["index"]["value"], round((100 * 4 / 28 + 50.0) / 2, 1))
+            text = (folder / "index-report.txt").read_text()
+            for words in ("NOT COUNTED: 3 replies hold thinking text inside the answer", "the offline regrade differs",
+                          "not clearly above guessing, which scores 11.2%", "could not read an answer in 4 replies",
+                          "8 of 46 replies were cut off at 16,384 tokens", "no reply shows any thinking"):
+                self.assertIn(words, text)
+            # One such reply among 300 questions leaves the score in, with a remark.
+            self.write(folder / "one", "ifbench", lane_report("ifbench-300-v1", "prompt_level_loose", 150, [500] * 300, 16384, thinking_left=1))
+            one = index.component_result("ifbench", "ifbench-300-v1", folder / "one" / "runs" / "ifbench", {})
+            self.assertTrue(one["counted"])
+            self.assertIn("can be off by that many questions", one["remarks"][0])
 
     def test_the_report_shows_what_a_smaller_reply_limit_would_have_kept(self):
         with tempfile.TemporaryDirectory() as temporary:

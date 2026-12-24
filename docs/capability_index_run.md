@@ -63,7 +63,7 @@ models of similar size. `plan` prints a rough guess, and the quick tier replaces
 |---|---|
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
 | Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384. See below. `--reply-limit ifbench=32768` changes one |
-| Context | The reply limit plus 8,192 tokens for the question, for each question in progress |
+| Context | The reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress |
 | At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
 | Time | `--hours`: at most 12 for one component. A run that reaches it has no score |
@@ -107,28 +107,45 @@ to the server.
 The layout, with made-up numbers:
 
 ```
-INDEX     58.3   (95% interval 49.1 to 67.5)   all components of this run
-          Weighted mean of the components below. They carry 37.5% of the draft index's weight;
-          coding, tool use and long-context recall are not in this run.
+INDEX     56.2   (95% interval 46.9 to 65.5)   all components of this run
+          Mean of 2 of the draft index's 4 categories, each the mean of its components:
+            Reasoning and knowledge     62.5   from MMLU-Pro, BBEH mini
+            Context and instructions    50.0   from IFBench   (not in this run: MRCR)
+            Coding                         -   not measured (Terminal-Bench, SciCode)
+            Tool use                       -   not measured (no component yet)
+          Compare it only with an index from the same tier and the same components.
 
 component  panel               score    95% interval questions  cut off   med.tok     time    tok/s  state
-IFBench    ifbench-100-v1      55.0%    45.2 to 64.4       100       11      6212   41 min    512.3  ok
+IFBench    ifbench-100-v1      50.0%    40.4 to 59.6       100       11      6212   41 min    512.3  ok
 ...
+Read before using a score:
+  BBEH mini  14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score
+
 Would a smaller reply limit have changed the score? Replies that passed and ended within N tokens:
-  IFBench    1024: 3  2048: 9  4096: 21  8192: 44  16384: 55   (limit used: 16,384, cut off there: 11, of which passed: 0)
+  IFBench    1024: 3  2048: 9  4096: 21  8192: 44  16384: 50   (limit used: 16,384, cut off there: 11, of which passed: 0)
 ```
 
-- **The index number** is the mean of the scored components, weighted as in the
-  [draft index](index_components.md) (12.5 points each). Three text components cover 37.5% of that draft's weight.
-  Terminal-Bench, SciCode, MRCR and a tool-use component are not in this run yet, so this is a candidate for the
-  text half and says nothing about coding or tool use.
+- **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
+  category the mean of its components that have a score. The draft has four categories of equal weight. This run
+  measures two of them, and one of those only by IFBench. Terminal-Bench, SciCode, MRCR and a tool-use
+  component are not in it yet, so the number says nothing about coding or tool use. Compare two index numbers
+  only when both come from the same tier and the same components.
 - **A component without a score is named, never counted as zero.** The index is then marked `PARTIAL`.
 - **The interval** covers the choice of questions only. With one seed it says nothing about the noise between two
   runs, which was 5 of 28 grades on the short MMLU-Pro panel in earlier runs.
 - **`state`** is `ok` when the run finished and the offline regrade gave the same grades. Otherwise it says why
   there is no score.
-- A score belongs to this model file, this reply limit and this number of seeds. Compare two models only on the
-  same tier and limits.
+- **"Read before using a score"** lists what makes a score doubtful in this run:
+  - thinking text left inside answers. EvalScope then grades it as part of the answer. Above 1% of the replies the
+    component is shown but not counted in the index;
+  - more than 10% of replies cut off at the reply limit;
+  - a score that is not clearly above guessing. Guessing scores 11.2% on MMLU-Pro and 8.4% on BBEH mini;
+  - replies in which the harness could not read an answer. Inspect's MMLU-Pro reader wants a last line of the
+    form `ANSWER: B` and counts anything else as wrong, also a right answer in bold or in a box;
+  - no thinking in any reply although it was switched on.
+- A score belongs to this model file, this sampler, this reply limit and this one draw. It is not comparable with
+  published numbers: IFBench's authors run at temperature 0, and Inspect's MMLU-Pro asks without worked examples
+  and reads answers differently from the benchmark's authors.
 
 ## Stopping and continuing
 
