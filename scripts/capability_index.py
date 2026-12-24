@@ -1299,8 +1299,10 @@ def compare(args: argparse.Namespace) -> int:
     summaries = [read_run(folder) for folder in folders]
     first = summaries[0]["setup"]
     # Every run against every other, so that the order in which they are named decides nothing.
-    for one, other in itertools.combinations([summary["setup"] for summary in summaries], 2):
+    for (here, one), (there, other) in itertools.combinations([(folder, summary["setup"]) for folder, summary in zip(folders, summaries)], 2):
         both, differ = (one["model"]["label"], other["model"]["label"]), None
+        if both[0] == both[1]:  # two runs of one model: their folders tell them apart
+            both = (here.name, there.name)
         if one.get("protocol") != other.get("protocol") or one.get("tier") != other.get("tier"):
             differ = "tier or mode"
         # A component that both runs have must be the same measurement. One that a run lacks is shown as missing and not compared.

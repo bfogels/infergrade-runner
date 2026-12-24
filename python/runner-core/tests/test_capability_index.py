@@ -961,6 +961,10 @@ class ReportTests(unittest.TestCase):
             for words in ("only-instructions", "only-knowledge", "IFBench", "MMLU-Pro", "80.0%"):
                 self.assertIn(words, page)
             self.assertEqual(json.loads((root / "pairs.json").read_text())["pairs"], [])
+            # Nor are the rows put in the order of the indexes that are not shown: they stay as they were named.
+            code, said = self.compared(knowledge, instructions, "--html", root / "page.html")
+            self.assertLess(said.index("only-knowledge"), said.index("only-instructions"))
+            self.assertLess((root / "page.html").read_text().index(">only-knowledge<"), (root / "page.html").read_text().index(">only-instructions<"))
             # A mark in the table always has its meaning beside it, also when the runs count different sets.
             panel = index.TIERS["quick"]["bfcl_single"]
             runs = []
@@ -1076,6 +1080,9 @@ class ReportTests(unittest.TestCase):
                 code, said = self.compared(*order)
                 self.assertEqual(code, 2, order)
                 self.assertRegex(said, "(both and short|short and both) differ in their reply limits for MMLU-Pro, so their scores cannot be set side by side")
+            # Two runs of one model are named by their folders.
+            again = made("again", ("ifbench", "mmlu_pro"), reply_limits={"mmlu_pro": 2048}, model={"label": "both"})
+            self.assertIn("both and again differ in their reply limits for MMLU-Pro", self.compared(both, again)[1])
             # Another tier, another mode, another panel for the same component: each is another measurement.
             for other, words in ((made("standard", ("ifbench",), tier="standard", panels={"ifbench": "ifbench-100-v1"}), "tier or mode"),
                                  (made("mode", ("ifbench",), protocol="another_v1"), "tier or mode"),
