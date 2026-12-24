@@ -952,6 +952,17 @@ class ReportTests(unittest.TestCase):
             index.write_report(folder / "none", self.setup(components=("mmlu_pro",)), {})
             self.assertNotIn("Would a smaller reply limit", (folder / "none" / "index-report.txt").read_text())
 
+    def test_the_rehearsal_names_what_it_asks_and_asks_no_conversations_on_a_processor(self):
+        import re
+        workflow = (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text()
+        runs = re.findall(r"capability_index\.py run ((?:[^\n]*\\\n)*[^\n]*)", workflow)
+        self.assertEqual(len(runs), 5)
+        for words in runs:  # a run without --components would ask the whole tier, tau2 retail and MRCR with it
+            named = re.search(r"--components (\S+)", words)
+            self.assertIsNotNone(named, words)
+            self.assertFalse({"tau2_retail", "mrcr"} & set(named.group(1).split(",")), words)
+            self.assertTrue(set(named.group(1).split(",")) <= set(index.COMPONENTS), words)
+
     def test_the_rehearsals_terminal_bench_check_passes_in_both_states_it_names(self):
         import shutil
         import subprocess

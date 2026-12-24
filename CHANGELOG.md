@@ -14,6 +14,10 @@ incremental changes only — see the git history.
   it does not tell small and large models apart. An index that lacks a category is marked `*` as an estimate, with
   what was not measured and why, and the report page draws the benchmarks as a spider chart. See
   `docs/capability_index_run.md`.
+- Experimental: the capability index run's definition `candidate.4` counts tool use, with tau2-bench retail
+  conversations in which a fixed small model on the processor plays the customer. Its quick tier asks 23 BBEH
+  questions in place of 46, MMLU-Pro's floor is named for each panel, and reports carry the format name
+  `infergrade.capability_index_run.candidate_2`.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
   works from Home. The app removes or replaces a saved connection only after you say yes,

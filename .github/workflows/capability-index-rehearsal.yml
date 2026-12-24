@@ -4,6 +4,8 @@ name: Capability Index Rehearsal
 # harnesses, a real small model with very short replies and two questions at once. Proves that the
 # command works on Linux from start to report. It proves nothing about GPUs, speed or scores.
 # MRCR is left out: its conversations of 16K to 32K tokens take hours to read on a CPU.
+# tau2 retail is left out too: each reply of a conversation reads the conversation again, and a second model plays the
+# customer on the same processors. Every `run` here names its components, so that a tier's new component never comes in unasked.
 on:
   workflow_dispatch:
   push:

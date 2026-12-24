@@ -15,7 +15,7 @@ python3 scripts/capability_index.py compare index-runs/model-a-quick index-runs/
 
 Questions, prompts, answer reading and grading are the pinned public harnesses' own: EvalScope 1.16.0 for IFBench
 and [MRCR](mrcr.md), Inspect 0.3.298 with inspect-evals 0.30.0 for MMLU-Pro, BBEH mini,
-[SciCode](public_harness_lane.md#scicode) and [BFCL single-turn](bfcl_single_turn.md). The command starts the pinned llama-server,
+[SciCode](public_harness_lane.md#scicode), [tau2 retail](tau2.md) and [BFCL single-turn](bfcl_single_turn.md). The command starts the pinned llama-server,
 hands each panel to the [public benchmark lane](public_harness_lane.md), has every finished panel graded again
 offline, and adds up what the lane reports. It holds no prompt, parser or scorer.
 
@@ -34,8 +34,8 @@ the pinned server work there.
 )
 ```
 
-The first call fetches about 1.2 GB of benchmark tools, 0.2 GB of MRCR conversations, the pinned server (0.8 GB)
-and the model. Then it works through the components, the quickest first and BBEH mini last, writes the report
+The first call fetches about 1.2 GB of benchmark tools, 0.2 GB of MRCR conversations, the pinned server (0.8 GB),
+the model, and the model that plays the customer in tau2 retail (2.6 GB). Then it works through the components, the quickest first and BBEH mini last, writes the report
 anew after each, and prints it at the end. Results are in `~/infergrade-4090/index-runs/<model>-<tier>/`:
 `index-report.txt` to read in the terminal, `index-report.html` as one page with charts that opens anywhere without a
 network, and `index-report.json` for programs. Questions, replies and logs stay in
@@ -72,7 +72,8 @@ python3 runner-index/scripts/capability_index.py run --model minicpm5-15b-a2.5b 
 ```
 
 Each such run keeps its harnesses in its own folder, about 1.2 GB more, because one folder serves one run at a
-time. Scores are not affected. Times and tokens per second are no timing evidence, since the two runs share the
+time. For tau2 retail each run starts a customer of its own on the processor, and the memory check leaves room for
+both. Two runs with conversations side by side have not been tried yet. Scores are not affected. Times and tokens per second are no timing evidence, since the two runs share the
 processor and the disk, and the report says so. Without `--share-machine` a run waits up to 30 minutes for the
 machine to be free and then ends; the same command continues it later. Terminal-Bench never runs beside another run. A model that needs both
 cards runs alone.
@@ -87,6 +88,13 @@ panel each tier asks. The run reads it and holds no list of its own. `describe` 
 python3 scripts/capability_index.py describe
 ```
 
+The current definition is `capability-index-v1.0-candidate.4`. Against `candidate.3` it counts tool use, with
+[tau2 retail](#tool-use), and names the small model that plays the customer there; its quick tier asks 23 BBEH
+questions, one of each task, in place of 46; and it names MMLU-Pro's floor for each panel. `candidate.3`'s file is
+still there, unchanged, for the reports that name it. A folder that was begun under it is still reported and
+compared, by today's definition. It is not continued where its tier now names another panel: the quick tier's
+BBEH questions are such a case.
+
 Benchmarks age: models reach the top of them, or learn their questions. So a benchmark can be replaced without
 touching the rest. A change is a new file with a new index name, never an edit, and every report carries the name
 and the file's sha256. The file also states when a benchmark is taken in (cited in current model cards, room at both
@@ -98,30 +106,34 @@ and the new number can be set side by side.
 
 A tier is a time budget. Every panel is fixed, and each is a draw from the same benchmark by a hash or by even
 shares per task, never by what a model answered. The standard panels are parts of the full ones. Of the quick
-panels, MRCR's and BFCL single-turn's are the start of the standard ones, IFBench's and BBEH mini's lie inside
-the full panels, and MMLU-Pro's and SciCode's are draws of their own.
+panels, MRCR's, tau2 retail's and BFCL single-turn's are the start of the standard ones, IFBench's and BBEH
+mini's lie inside the full panels, and MMLU-Pro's and SciCode's are draws of their own.
 
-| Tier | IFBench | MMLU-Pro | BBEH mini | MRCR | SciCode | BFCL single-turn | Interval of one score, about | What it is for |
-|---|---|---|---|---|---|---|---|---|
-| `quick` | 30 | 28 | 46 | 24 | 6 problems, 23 steps | 40 | ±15 to 20 points | Does it run, how long are the replies, how fast is it. Not for comparing models |
-| `standard` | 100 | 200 | 115 | 48 | 20 problems, 83 steps | 120 | ±7 to 13 points | A usable first number |
-| `full` | 300 | 1,000 | 460 | 98 | 59 problems, 268 steps | 359 | ±3 to 9 points | The complete planned panels |
+| Tier | IFBench | MMLU-Pro | BBEH mini | MRCR | SciCode | tau2 retail | BFCL single-turn | Interval of one score, about | What it is for |
+|---|---|---|---|---|---|---|---|---|---|
+| `quick` | 30 | 28 | 23 | 24 | 6 problems, 23 steps | 12 conversations | 40 | ±15 to 25 points | Does it run, how long are the replies, how fast is it. Not for comparing models |
+| `standard` | 100 | 200 | 115 | 48 | 20 problems, 83 steps | 36 conversations | 120 | ±7 to 15 points | A usable first number |
+| `full` | 300 | 1,000 | 460 | 98 | 59 problems, 268 steps | 114 conversations | 359 | ±3 to 9 points | The complete planned panels |
 
-**What a run in hours gives up.** The tiers ask 191, 666 and 2,485 questions. That is a sample of each
-benchmark, not the benchmark: MMLU-Pro alone has over 12,000 questions. For a small model the plan is about
-1.3, 3.9 and 14 million tokens, which is 0.7, 2 and 8 hours at 500 tokens a second and five times that at 100.
+**What a run in hours gives up.** The tiers ask 180, 702 and 2,599 questions, a conversation counted as one. That
+is a sample of each benchmark, not the benchmark: MMLU-Pro alone has over 12,000 questions. For a small model the
+plan is about 1.1, 4.3 and 15.6 million tokens, which is 0.6, 2.4 and 8.7 hours at 500 tokens a second and five
+times that at 100. tau2 retail will take longer than its tokens say: every reply of a conversation reads the
+conversation again, and the customer answers on the processor. No complete run has measured that yet.
 Asking every question of every benchmark, and the agent benchmarks that public indexes add, would take one
 consumer card days to weeks. The price of the sample is the interval in the table. Every score is printed with
 its interval, and a difference between two models that lies inside it is not a finding.
 
 The mid-sized panels `ifbench-100-v1` and `bbeh-mini-115-v1` are chosen from the complete ones by a hash of each
-item's id, BBEH with five questions in each of its 23 tasks (`scripts/capability_index_panels.py`).
+item's id, BBEH with five questions in each of its 23 tasks (`scripts/capability_index_panels.py`). The quick
+tier's `bbeh-mini-23-v1` is one question of each task, chosen the same way.
 `mmlu-pro-compare-200-v1` is the first 200 of the fixed order of `mmlu-pro-compare-1000-v1`. MRCR is OpenAI's
 set with 8 needles in conversations of 16,385 to 32,768 tokens, 98 in all, in a fixed hash order; the smaller
 tiers take its first 24 and 48. SciCode's standard tier is the first 20 of the 59 problems of `scicode-59-v1`,
 which are in a hash order too; the quick tier's 6 problems are not among them. BFCL single-turn takes the first
 4, 12 or 40 items of each of its ten categories in one hash order, so each tier's panel is the start of the next.
-Two categories have fewer than 40 items, which makes the largest panel 359.
+Two categories have fewer than 40 items, which makes the largest panel 359. tau2 retail's 114 tasks are in one
+hash order, and the smaller tiers take the first 12 and 36.
 
 **SciCode needs Docker**, because the model's code is tested in a container without network. Where Docker is
 not running, the command says so, leaves SciCode out, and the report shows coding as not measured. Its first
@@ -137,9 +149,10 @@ models of similar size. `plan` prints a rough guess, and the quick tier replaces
 | | |
 |---|---|
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
-| Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384, MRCR 8,192, SciCode 16,384 for each step, BFCL single-turn 8,192. See below. `--reply-limit ifbench=32768` changes one |
-| Context | The reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress. BFCL single-turn: at least 16,384, which its panels ask for. MRCR: the reply limit plus 1.2 times its longest conversation, about 47,000 tokens. SciCode: 49,152, for a whole problem with all its steps |
-| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes. MRCR's long conversations, SciCode's problems and BFCL's requests are always asked one at a time |
+| Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384, MRCR 8,192, SciCode 16,384 for each step, tau2 retail 8,192 for each reply of a conversation, BFCL single-turn 8,192. See below. `--reply-limit ifbench=32768` changes one |
+| Context | The reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress. BFCL single-turn: at least 16,384, which its panels ask for. MRCR: the reply limit plus 1.2 times its longest conversation, about 47,000 tokens. SciCode: 49,152, for a whole problem with all its steps. tau2 retail: 32,768, which its panels need for a whole conversation |
+| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes. MRCR's long conversations, SciCode's problems, tau2 retail's conversations and BFCL's requests are always asked one at a time |
+| Customer | For tau2 retail only: `spark-x2.6-4b` at Q4_K_M, the same for every model under test, on the processor with 4 threads and a context of 16,384 tokens. See [Tool use](#tool-use) |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
 | Time | `--hours`: at most 12 for one component. A run that reaches it has no score |
 
@@ -164,7 +177,7 @@ thinking on, on the quick panels:
 
 | Panel | What the limit did |
 |---|---|
-| BBEH mini, 46 questions, at 16,384 | 32 replies cut off. Of the 14 that ended, 5 were right, and 4 of those 5 needed more than 8,192 tokens |
+| BBEH mini, the 46 questions of the quick tier until `candidate.3`, at 16,384 | 32 replies cut off. Of the 14 that ended, 5 were right, and 4 of those 5 needed more than 8,192 tokens |
 | SciCode, 23 steps, at 8,192 and at 16,384 | At 8,192: 12 steps cut off, 6 passed. At 16,384: 3 cut off, 9 passed, in 42 minutes instead of 32 |
 | MRCR, 24 conversations, at 8,192 | 9 cut off. The 15 replies that ended scored 0.10 on average, below the 0.19 of repeating a wrong answer |
 
@@ -198,13 +211,70 @@ or none. It needs Linux on x86_64 with Docker, and about 30 GB of free disk for 
 
 ## Tool use
 
-**No tool-use benchmark is counted yet, so the index has three categories.** Every tier asks BFCL single-turn
-and shows its score beside the index. Until `candidate.2` it was counted. It is not any more, because it does not
-tell models apart: on the benchmark's own leaderboard (April 2026) a 1.7B model has 83% of the classic single
-requests and the best model 91%, and our quick panel gave a 1.7B model 82.5%. Model cards of 2026 cite τ²-bench,
-or BFCL as a whole with its multi-turn and agentic parts, and not single requests alone.
+**Tool use is counted with tau2 retail**, since `candidate.4`. [tau2-bench retail](tau2.md) is whole customer
+service conversations in a simulated online shop. The model under test is the agent: it has the shop's policy,
+15 tools, and a customer who wants an order cancelled, changed, returned or exchanged. The harness writes both
+sides' instructions, runs the shop and grades. One conversation is one question. It passes when the shop's
+database ends as the task's own solution leaves it, and the agent said what it had to say.
 
-[BFCL single-turn](bfcl_single_turn.md) is one request with tools on offer and one reply. The harness
+The tiers ask the first 12, 36 or all 114 tasks of one hash order. Conversations are asked one at a time, each
+reply of the model may have 8,192 tokens, the model's context is 32,768 tokens, and the lane ends a conversation
+after 200 replies of both sides together.
+
+**The customer is a second model.** tau2-bench needs one, and a score depends on it, so the index names one
+customer for every model under test: `spark-x2.6-4b` at Q4_K_M (2.6 GB, Apache-2.0), with thinking off, answering
+greedily, with a context of 16,384 tokens. It runs on the processor with 4 threads and takes about 5 GB of
+ordinary memory, so that all graphics memory stays with the model under test and a model that only just fits can
+still be measured. It writes a few sentences a turn, which a processor can do. The run fetches its file with the
+model's, records it in the run's setup, and the report's Setup line names it. All of this is the definition's
+`customer` block, with the reason.
+
+**What a score says, and what it does not.**
+
+- **It compares only between runs with the same customer.** `compare` refuses two runs whose customer file,
+  context or threads differ, and a folder is not continued with another customer.
+- **It does not compare with published tau2 numbers.** Those use a strong API model as the customer, grade
+  several tries of each task, and run the benchmark authors' own code.
+- **The grader makes mistakes.** An independent audit (arXiv 2607.02577) found it disagreeing with experts on 11
+  of 112 conversations: 8 wrongly failed, 3 wrongly passed. We have not repeated that audit.
+- **Some tasks pass when nothing is done:** none of the quick tier's 12, 3 of the standard tier's 36, 7 of all
+  114. Their share of a panel is its floor, read from the panel file, and the report says when a score is not
+  clearly above it.
+- **Only the end counts.** An agent that breaks the shop's policy on the way passes if the database comes out
+  right, and a customer that gives a wrong detail or stops early makes a right agent fail.
+- **The report says what it saw:** who played the customer; conversations that the limit of turns or messages
+  ended, which are graded as they stood; passes without any tool call; replies of the customer cut off at its own
+  1,024 tokens; replies that the harness threw away with their turn after an error inside it; and conversations
+  in which a reply of the model was cut off. Nothing is said per reply, so there is no reply-limit line.
+- **Tokens and tokens per second are the model's alone.** The customer's are kept apart. The time is the whole
+  conversation's, with the customer's replies and the tools.
+
+**Where it is left out.** The customer needs memory beside the model: about 5 GB for itself and 4 GB for the
+system, and on a Mac or a processor, where the model under test is in the same memory, 1.2 times the model's file
+on top. A 16 GB Mac with a 9 GB model has too little; a machine with NVIDIA cards needs 9 GB of ordinary memory
+whatever the model's size, and 14 GB when two runs share it. Where memory is too little the command says so,
+leaves tau2 retail out, and the report shows tool use as not measured with that reason, as it does for coding
+without Docker. Asked for by name with `--components`, it is refused in a sentence. `plan` makes the same check.
+
+**A run that a server ended has no score.** A conversation that grew longer than the model's or the customer's
+context, a server that failed on one reply every time it was asked, and a customer that ended a conversation
+before the model was asked anything leave the conversation without an outcome. The harness holds it as finished,
+so the lane cannot continue such a run. The report says which of these it was, and the command does not load
+both models again for it: remove `runs/tau2_retail` in the run's folder to ask it again from the start. A
+customer's server that went away is different: the same command continues.
+
+**Not verified yet:** no complete run with real models, and so no regrade of one, no time for a conversation on
+a GPU, and no word on how well this customer plays its part across many tasks. One real conversation with a
+small agent ran to its end and regraded to the same grade.
+
+### BFCL single-turn, a diagnostic in every tier
+
+Every tier also asks [BFCL single-turn](bfcl_single_turn.md) and shows its score beside the index. Until
+`candidate.2` it was counted. It is not any more, because it does not tell models apart: on the benchmark's own
+leaderboard (April 2026) a 1.7B model has 83% of the classic single requests and the best model 91%, and our
+quick panel gave a 1.7B model 82.5%.
+
+It is one request with tools on offer and one reply. The harness
 offers the tools through the server's own tool-calling interface and compares the model's calls with the
 benchmark's answer key, with its copy of the authors' matcher. There are ten categories: one call, a choice
 among several tools, several calls at once, their live-data versions, and two in which no tool fits. The quick
@@ -263,23 +333,27 @@ to the server.
 The layout, with made-up numbers:
 
 ```
-INDEX     62.1*  (95% interval 56.2 to 68.3)   all counted components of this tier
-          * Estimated: the mean of what was measured stands in for the whole. Not measured: Tool use (no counted benchmark yet)
+Setup     tier standard · thinking on, the makers' sampler · seed 1 · 4 at once · cards 0 · llama-cpp-b13368-linux-x86_64-cuda · customer spark-x2.6-4b-q4_k_m
+
+INDEX     60.4   (95% interval 54.5 to 66.4)   all counted components of this tier
           Shown beside the index and never counted: BFCL single-turn 82.5%
-          Mean of 3 of the draft index's 4 categories, each the mean of its components:
+          Mean of 4 of the draft index's 4 categories, each the mean of its components:
             Reasoning and knowledge     62.4   from MMLU-Pro, BBEH mini
             Context and instructions    49.1   from IFBench, MRCR
             Coding                      74.7   from SciCode   (not in this run: Terminal-Bench)
-            Tool use                       -   not measured (no counted benchmark yet). Diagnostic only, not counted: BFCL single-turn 82.5%
+            Tool use                    55.6   from tau2 retail
           Compare it only with an index from the same tier and the same components.
 
 component        panel                        score    95% interval questions  cut off   med.tok     time    tok/s  state
 IFBench          ifbench-100-v1               50.0%    40.4 to 59.6       100       11      3000   41 min    191.1  ok
 ...
+tau2 retail      tau2-retail-36-v1            55.6%    39.6 to 70.5        36        0        28    1.5 h      0.2  ok
 BFCL single-turn bfcl-single-turn-120-v1      82.5%    74.7 to 88.3       120        0       420   10 min     84.0  diagnostic, not counted
 
 Read before using a score:
   BBEH mini        14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 101 that ended on their own, 63 passed
+  tau2 retail      the customer was played by spark-x2.6-4b-q4_k_m on the processor. A score depends on the customer, so compare it only with runs that had the same one, and not with published numbers, whose customer is a larger model
+  tau2 retail      1 conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood
   BFCL single-turn a diagnostic, shown and never counted in the index: it does not tell models apart. ...
 
 Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens
@@ -289,19 +363,26 @@ Would a smaller reply limit have changed the score? Points earned by replies tha
 This report is experimental and stays on this machine: nothing uploads it.
 ```
 
+A run without a counted benchmark of its tier, here on a machine without Docker, reads:
+
+```
+INDEX     55.7*  (95% interval 49.7 to 61.3)   5 of the tier's 6 counted components. Not in this run: SciCode
+          * Estimated: the mean of what was measured stands in for the whole. Not measured: Coding (Docker is not running here)
+```
+
 - **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
   category the mean of its counted components. The draft has four categories of equal weight:
   reasoning and knowledge (MMLU-Pro, BBEH mini), context and instructions (IFBench, MRCR), coding (SciCode where
-  Docker runs, and Terminal-Bench on request) and tool use. Tool use has no counted benchmark yet: BFCL
-  single-turn is asked and shown beside the index (see [Tool use](#tool-use)). Without Terminal-Bench the number
+  Docker runs, and Terminal-Bench on request) and tool use (tau2 retail, where there is memory for its customer;
+  see [Tool use](#tool-use)). BFCL single-turn is asked and shown beside the index. Without Terminal-Bench the number
   says nothing about agentic coding.
-- **An asterisk marks an estimated index.** The index is meant to cover four categories. Where one could not be
-  measured (Docker is not running, a model did not fit, a component was left out, or tool use, which has no
-  counted benchmark yet), the number is the mean of the categories that were measured and carries `*`, and the line
-  below it names what is missing and why. It stands in for the whole only if the model is about as good at what
-  was not measured. Because tool use has no counted benchmark, every index of this version is an estimate.
+- **An asterisk marks an estimated index.** The index is meant to cover its four categories with every counted
+  benchmark of the tier. Where one could not be measured (Docker is not running, there is no memory for the
+  customer, a model did not fit, a component was left out), the number is the mean of what was measured and
+  carries `*`, and the line below it names what is missing and why. It stands in for the whole only if the model
+  is about as good at what was not measured. A run with all six counted benchmarks of its tier has no asterisk.
 - **The words after the interval say what the index holds,** and count only counted components: "all counted
-  components of this tier", or "4 of the tier's 5 counted components. Not in this run: SciCode", with
+  components of this tier", or "5 of the tier's 6 counted components. Not in this run: SciCode", with
   Terminal-Bench named apart when it was asked for. Diagnostics have lines of their own: what is shown beside the
   index, a diagnostic that did not finish, a diagnostic of the tier that is not in the run.
 - **A component without a score is named, never counted as zero.** The text report then says `PARTIAL: missing`
@@ -337,11 +418,10 @@ This report is experimental and stays on this machine: nothing uploads it.
   - thinking text left inside answers. EvalScope then grades it as part of the answer. Above 1% of the replies the
     component is shown but not counted in the index: on the 30 questions of the quick tier that is one reply;
   - more than 10% of replies cut off at the reply limit;
-  - a score that is not clearly above guessing. Guessing scores 8.4% on BBEH mini, and repeating any one of
-    MRCR's eight answers scores about 19%. For MMLU-Pro the report uses 11.2%, which is what guessing scores on
-    the 1,000 questions of the full tier. On the standard tier's 200 it is 11.6% and on the quick tier's 28 it is
-    12.9%, because the panels differ in how many choices their questions have; the report does not tell them
-    apart yet;
+  - a score that is not clearly above its floor. Guessing scores 8.4% on BBEH mini, and on MMLU-Pro 12.9%, 11.6%
+    and 11.2% on the panels of the quick, standard and full tier, which differ in how many choices their
+    questions have. Repeating any one of MRCR's eight answers scores about 19%, and doing nothing at all passes
+    3 of tau2 retail's 36 and 7 of its 114 conversations;
   - replies in which the harness could not read an answer. Inspect's MMLU-Pro reader wants a last line of the
     form `ANSWER: B` and counts anything else as wrong, also a right answer in bold or in a box;
   - SciCode steps that passed although their code can end the program before the tests run, and steps stopped
@@ -350,6 +430,13 @@ This report is experimental and stays on this machine: nothing uploads it.
 - A score belongs to this model file, this sampler, this reply limit and this one draw. It is not comparable with
   published numbers: IFBench's authors run at temperature 0, and Inspect's MMLU-Pro asks without worked examples
   and reads answers differently from the benchmark's authors.
+- **The report's format has a name,** `version` in `index-report.json`: now
+  `infergrade.capability_index_run.candidate_2`. Any change to what a number in the report means, or to the
+  report's shape, gets a new name, so that a reader made for the old rule can say "newer format". A new index
+  definition alone does not: the report names its definition and that file's sha256. `candidate_2` came with the
+  index's interval being put together from the rows' intervals, Student's t for MRCR and SciCode, the new shape
+  of a pair's difference, the customer in the setup and what a row of conversations carries. `report` and
+  `compare` read the run folders again, so a folder reported under an older name is still read.
 - **A report is experimental and stays on this machine.** `index-report.json` says so at its top
   (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. Nothing
   uploads a report.
@@ -405,8 +492,9 @@ running, the command waits up to 30 minutes for it to end, and then ends itself.
 
 To change the setup (model file, label, sampler, seed, slots, cards, tier, server, reply limits, `--hours` or the
 most turns of a Terminal-Bench task), choose another `--output`: one folder holds one setup, and the command
-refuses to mix two. It also refuses a folder whose tier now names another panel for a component, and a saved run
-that asked another panel than the run does is shown as a problem of that component, with no score.
+refuses to mix two. It also refuses a folder whose tier now names another panel for a component or whose
+customer model is another one, and a saved run that asked another panel than the run does is shown as a problem
+of that component, with no score. A tau2 retail run that a server ended [cannot be continued](#tool-use).
 
 The command ends with 0 when the index is complete, with 2 when it is not or when the command refuses, and with 3
 when it was stopped. A
@@ -431,13 +519,14 @@ Start it inside tmux: a lost terminal stops the runs in order too.
 
 ## Not here yet
 
-- A tool-use benchmark that can be counted. BFCL single-turn does not tell models apart, and BFCL multi-turn's
-  checker can fail good conversations, so both are diagnostics. τ²-bench, which the pinned harness ships, is the
-  candidate under test.
+- A complete run of tau2 retail with real models. The lane's parts are tested with stand-in servers and one real
+  conversation; how long a conversation takes on a GPU and how the customer holds up over a whole panel are not
+  known yet.
+- A second tool-use domain. tau2-bench's telecom tasks are graded by code too, but their customer has tools of
+  its own, which the lane does not handle.
+- LiveCodeBench.
 - Terminal-Bench inside a tier, and more than one trial per task.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
   component then has no score and the index is marked `PARTIAL`.
 - More than one seed, to narrow the intervals.
-- A floor for each MMLU-Pro panel. The run can take one from the definition (`floor_by_panel`); the current
-  definition names one floor, that of the full panel.
 - Sending the report to the Hub.
