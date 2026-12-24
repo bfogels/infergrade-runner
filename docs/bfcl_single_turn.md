@@ -8,8 +8,10 @@ unchanged. It is the same pinned `inspect_evals/bfcl` task that runs
 [BFCL multi-turn](bfcl_multi_turn.md). The harness asks, and grades with the benchmark's
 AST checker. Runner writes no prompt, parses no reply and grades nothing.
 
-**It is counted.** Unlike BFCL multi-turn it is no diagnostic: its reports carry no
-`diagnostic` mark, and `public_harness.headline_reports` accepts them. The harness authors
+**The lane treats it as a measurement.** Unlike BFCL multi-turn it is no diagnostic there: its
+reports carry no `diagnostic` mark, and `public_harness.headline_reports` accepts them. The
+[capability index run](capability_index_run.md#tool-use) still shows it beside the index and
+does not count it, because small and large models score too close together on it. The harness authors
 write that they went through 100 single-turn samples and found the grades normal. What we
 found without any model is [below](#what-we-know-about-the-checker-without-any-model).
 

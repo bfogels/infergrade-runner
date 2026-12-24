@@ -365,7 +365,8 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual((other["state"], other["score"], other["counted"]), ("incomplete", None, False))
                 __import__("shutil").rmtree(folder / "x")
 
-    def test_single_requests_with_tools_are_the_counted_tool_use_component(self):
+    def test_single_requests_with_tools_are_shown_beside_the_index_and_not_counted(self):
+        # Since candidate.3. The lane measures it like any benchmark; the index leaves it out because it does not tell models apart.
         for tier, floor in (("quick", 0.2), ("standard", 0.2), ("full", 80 / 359)):  # what a model scores that never calls a tool
             panel = index.TIERS[tier]["bfcl_single"]
             self.assertNotIn(lane.load_panel(panel)["benchmark"], lane.DIAGNOSTIC)
@@ -381,10 +382,13 @@ class ReportTests(unittest.TestCase):
             self.write(folder, "bfcl_single", lane_report(panel, "correct", 30, [700] * 40, 8192))
             summary = index.write_report(folder, self.setup(components=("ifbench", "bfcl_single")), {})
             tools = next(one for one in summary["components"] if one["component"] == "bfcl_single")
-            self.assertEqual((tools["score"], tools["counted"], tools["diagnostic"], tools["floor"], tools["passed_within"]["1024"]), (0.75, True, False, 0.2, 30.0))
-            self.assertEqual((summary["index"]["value"], summary["index"]["categories"]["tool_use"]["value"]), (62.5, 75.0))
+            self.assertEqual((tools["score"], tools["counted"], tools["diagnostic"], tools["floor"], tools["passed_within"]["1024"]), (0.75, False, True, 0.2, 30.0))
+            self.assertEqual((summary["index"]["value"], summary["index"]["complete"], summary["index"]["diagnostics"]), (50.0, True, ["bfcl_single"]))
+            self.assertNotIn("tool_use", summary["index"]["categories"])
             text = (folder / "index-report.txt").read_text()
-            self.assertIn("Tool use                    75.0   from BFCL single-turn", text)
+            self.assertIn("Tool use                       -   not measured (no counted benchmark yet). Diagnostic only, not counted: BFCL single-turn 75.0%", text)
+            self.assertIn("a diagnostic, shown and never counted in the index: it does not tell models apart", text)
+            self.assertIn("not measured: no counted benchmark yet. Diagnostic, not counted: BFCL single-turn 75.0%", (folder / "index-report.html").read_text())
             self.assertNotIn("never calling a tool", text)
             # At the floor, the report says what the floor is: two of the ten categories want no call.
             self.write(folder / "low", "bfcl_single", lane_report(panel, "correct", 9, [700] * 40, 8192))
@@ -399,13 +403,15 @@ class ReportTests(unittest.TestCase):
             text = (folder / "cut" / "index-report.txt").read_text()
             self.assertIn("2 replies were cut off before any call and still pass, because their requests want no call. Without them the score is 50.0%", text)
             self.assertIn("5 requests failed at the server and were asked again", text)
-            # The counted component ran and has no score: the category says that, beside any diagnostic.
+            # A counted component that ran and has no score: the category says that, beside any diagnostic. No category has
+            # both today, so this one is counted for the length of the case.
             self.write(folder / "none", "bfcl_single", lane_report(panel, "correct", 22, [700] * 20, 8192, state="incomplete"))
             self.write(folder / "none", "bfcl", lane_report(index.ON_REQUEST["bfcl"], "correct", 10, [9000] * 40, 8192))
             self.write(folder / "none", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
             setup = self.setup(components=("ifbench", "bfcl_single"))
             setup["panels"]["bfcl"] = index.ON_REQUEST["bfcl"]
-            index.write_report(folder / "none", setup, {})
+            with mock.patch.dict(index.COMPONENTS["bfcl_single"], {"diagnostic": False}):
+                index.write_report(folder / "none", setup, {})
             self.assertIn("not measured (no counted score: BFCL single-turn). Diagnostic only, not counted: BFCL multi-turn 25.0%", (folder / "none" / "index-report.txt").read_text())
             self.assertIn("no counted score: BFCL single-turn. Diagnostic, not counted: BFCL multi-turn 25.0%", (folder / "none" / "index-report.html").read_text())
 
@@ -429,7 +435,7 @@ class ReportTests(unittest.TestCase):
                              (50.0, True, [], ["bfcl"]))
             self.assertNotIn("tool_use", summary["index"]["categories"])
             text = (folder / "index-report.txt").read_text()
-            self.assertIn("Tool use                       -   not measured (BFCL single-turn). Diagnostic only, not counted: BFCL multi-turn 75.0%", text)
+            self.assertIn("Tool use                       -   not measured (no counted benchmark yet). Diagnostic only, not counted: BFCL multi-turn 75.0%", text)
             self.assertIn("1 of the tier's 6 components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode, BFCL single-turn", text)
             self.assertIn("diagnostic, not counted", text)
             self.assertIn("a diagnostic, shown and never counted in the index", text)

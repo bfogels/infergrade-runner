@@ -3,8 +3,8 @@
 Whole conversations in which a model has to use tools. The panel `bfcl-multi-turn-40-v1`
 runs in the [public benchmark lane](public_harness_lane.md) with Inspect 0.3.298 and
 inspect-evals 0.30.0, unchanged. The harness asks, runs the benchmark's simulated tools
-and grades. Single requests, where no tool is run, are a benchmark of their own that is
-counted: [BFCL single-turn](bfcl_single_turn.md).
+and grades. Single requests, where no tool is run, are a benchmark of their
+own: [BFCL single-turn](bfcl_single_turn.md).
 
 **It has weight 0.** The harness authors say their checker may fail good conversations,
 and we found cases ourselves (below). Every report, regrade and comparison carries

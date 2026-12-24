@@ -13,6 +13,7 @@ from typing import Any, List, Mapping, Optional
 CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
               "coding": "Coding", "tool_use": "Tool use"}
 
+NO_COUNTED = {"tool_use": ["no counted benchmark yet"]}  # the same words as the text report (NOT_IN_THIS_RUN there)
 STYLE = """
 .viz-root { color-scheme: light; --plane:#f9f9f9; --surface:#ffffff; --ink:#191919; --ink-2:#666666; --grid:#e7e7e7; --axis:#c2c2c2;
   --series:#257de0; --wash:#cce3fd; --ring:rgba(11,11,11,0.10); }
@@ -147,7 +148,7 @@ def page(summary: Mapping[str, Any]) -> str:
         out.append('<div class="tile"><div class="label">%s</div><div class="value">%s</div><div class="label">%s</div></div>' % (
             escape(label), "%.1f" % found["value"] if found else "-",
             escape(", ".join(parts)) if found else escape(
-                ("no counted score: %s" % ", ".join(here) if here else "not measured") + (". Diagnostic, not counted: " + ", ".join(beside) if beside else ""))))
+                ("no counted score: %s" % ", ".join(here) if here else "not measured" + "".join(": " + why for why in NO_COUNTED.get(name, []))) + (". Diagnostic, not counted: " + ", ".join(beside) if beside else ""))))
     out.append("</div></div>")
     out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components. Compare it only with an index '
                "from the same tier and the same components.%s</p></section>" % (

@@ -157,7 +157,13 @@ or none. It needs Linux on x86_64 with Docker, and about 30 GB of free disk for 
 
 ## Tool use
 
-Every tier asks [BFCL single-turn](bfcl_single_turn.md): one request with tools on offer, one reply. The harness
+**No tool-use benchmark is counted yet, so the index has three categories.** Every tier asks BFCL single-turn
+and shows its score beside the index. Until `candidate.2` it was counted. It is not any more, because it does not
+tell models apart: on the benchmark's own leaderboard (April 2026) a 1.7B model has 83% of the classic single
+requests and the best model 91%, and our quick panel gave a 1.7B model 82.5%. Model cards of 2026 cite τ²-bench,
+or BFCL as a whole with its multi-turn and agentic parts, and not single requests alone.
+
+[BFCL single-turn](bfcl_single_turn.md) is one request with tools on offer and one reply. The harness
 offers the tools through the server's own tool-calling interface and compares the model's calls with the
 benchmark's answer key, with its copy of the authors' matcher. There are ten categories: one call, a choice
 among several tools, several calls at once, their live-data versions, and two in which no tool fits. The quick
@@ -220,8 +226,8 @@ INDEX     61.7   (95% interval 54.4 to 69.0)   all components of this run
           Mean of 3 of the draft index's 4 categories, each the mean of its components:
             Reasoning and knowledge     62.5   from MMLU-Pro, BBEH mini
             Context and instructions    50.0   from IFBench, MRCR
-            Coding                         -   not measured (SciCode, Terminal-Bench)
-            Tool use                    72.5   from BFCL single-turn
+            Coding                      72.5   from SciCode   (not in this run: Terminal-Bench)
+            Tool use                       -   not measured (no counted benchmark yet). Diagnostic only, not counted: BFCL single-turn 82.5%
           Compare it only with an index from the same tier and the same components.
 
 component        panel                        score    95% interval questions  cut off   med.tok     time    tok/s  state
@@ -239,9 +245,9 @@ Would a smaller reply limit have changed the score? Points earned by replies tha
 - **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
   category the mean of its components that have a score. The draft has four categories of equal weight:
   reasoning and knowledge (MMLU-Pro, BBEH mini), context and instructions (IFBench, MRCR), coding (SciCode where
-  Docker runs, and Terminal-Bench on request) and tool use. For tool use this command asks BFCL single-turn; the
-  draft's own file names no tool-use component yet. Tool use is single requests only, and without Terminal-Bench
-  the number says nothing about agentic coding.
+  Docker runs, and Terminal-Bench on request) and tool use. Tool use has no counted benchmark yet: BFCL
+  single-turn is asked and shown beside the index (see [Tool use](#tool-use)). Without Terminal-Bench the number
+  says nothing about agentic coding.
 - **SciCode's score is the share of steps passed,** with the scientists' background text on, as in the lane. Whole
   problems are the sample, so its interval is wide: 6 problems say almost nothing. Compare two index numbers
   only when both come from the same tier and the same components.
@@ -314,8 +320,9 @@ it inside tmux: a lost terminal stops the runs in order too.
 
 ## Not here yet
 
-- Tool use over several turns that can be counted. BFCL multi-turn runs as a diagnostic only, and the counted
-  component is single requests.
+- A tool-use benchmark that can be counted. BFCL single-turn does not tell models apart, and BFCL multi-turn's
+  checker can fail good conversations, so both are diagnostics. τ²-bench, which the pinned harness ships, is the
+  candidate under test.
 - Terminal-Bench inside a tier, and more than one trial per task.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
   component then has no score and the index is marked `PARTIAL`.

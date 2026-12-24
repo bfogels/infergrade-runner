@@ -96,7 +96,7 @@ jobs:
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --components bfcl_single \
             --reply-limit bfcl_single=384 --output "$RUNNER_TEMP/index"
-          jq -e '(.components | length) == 1 and .components[0].state == "complete" and .components[0].counted == true
+          jq -e '(.components | length) == 1 and .components[0].state == "complete" and .components[0].diagnostic == true
                  and .components[0].regrade == "matches" and .components[0].questions == 40 and .components[0].floor == 0.2' \
             "$RUNNER_TEMP/index/index-report.json"
       - name: Keep the reports

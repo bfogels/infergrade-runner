@@ -10,7 +10,8 @@ incremental changes only — see the git history.
 - Experimental, from a source checkout only: `scripts/capability_index.py run --model … --tier quick|standard|full`
   asks one model file IFBench, MMLU-Pro, BBEH mini, MRCR, SciCode and BFCL single-turn with the pinned public
   harnesses and writes one report with an index number, each score's interval, cut-off replies and time. Panels of
-  single questions can be asked several at once. See `docs/capability_index_run.md`.
+  single questions can be asked several at once. BFCL single-turn is shown beside the index and not counted, as
+  it does not tell small and large models apart. See `docs/capability_index_run.md`.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
   works from Home. The app removes or replaces a saved connection only after you say yes,
@@ -51,7 +52,7 @@ incremental changes only — see the git history.
 - SciCode in `public-benchmark` no longer sends a model its earlier thinking again with every step
   (the harness's own `--reasoning-history none`). Problems of many steps then fit the context with
   thinking on. SciCode runs made before this cannot be continued by this version.
-- Adds BFCL single-turn to `public-benchmark` as a counted benchmark: three nested panels of 40, 120 and
+- Adds BFCL single-turn to `public-benchmark` as a benchmark of its own: three nested panels of 40, 120 and
   359 single requests with tools from ten categories, asked and graded by the same unmodified harness as
   BFCL multi-turn. Items for which the harness marks the benchmark's own answer wrong are left out. Run
   `public-benchmark prepare --harness inspect` again, as the Inspect folder holds new pinned files. A run's

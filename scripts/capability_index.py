@@ -44,7 +44,7 @@ from infergrade.atomic_json import write_json_atomic  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
 
 VERSION = "infergrade.capability_index_run.candidate_1"
-INDEX = "capability-index-v1.0-candidate.2"  # .2 counts tool use: BFCL single-turn
+INDEX = "capability-index-v1.0-candidate.3"  # .3 no longer counts BFCL single-turn: it does not tell models apart
 HF = "https://huggingface.co/"
 
 # What is asked ---------------------------------------------------------------------------------------
@@ -81,12 +81,16 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
     # harness's copy of the authors' matcher. Ten categories, the same number of items from each where there are enough.
     # In two of them the right reply calls no tool, so a model that never calls one scores their share of the panel. That
     # share is the floor here, read from the panel (docs/bfcl_single_turn.md). Asked one at a time, as the lane requires.
-    "bfcl_single": {"name": "BFCL single-turn", "category": "tool_use", "metric": "correct", "one_at_a_time": True,
+    # A diagnostic since candidate.3: the benchmark's own list (April 2026) has a 1.7B model at 83% of the classic single
+    # requests and the best model at 91%, so a counted score would add noise to the index and no difference between models.
+    "bfcl_single": {"name": "BFCL single-turn", "category": "tool_use", "metric": "correct", "one_at_a_time": True, "diagnostic": True,
+                    "why_diagnostic": "it does not tell models apart. On the benchmark's own list a 1.7B model has 83% of the classic single requests and the best model 91%",
                     "harness": "inspect", "reply": 8192, "tokens_guess": 800, "floor": 0.2, "floor_strata": ("irrelevance", "live_irrelevance")},
     # BFCL multi-turn: whole conversations with tools. A diagnostic: its checker can fail good conversations, so the lane
     # gives it weight 0 everywhere (docs/bfcl_multi_turn.md). Only on request (--tool-use-diagnostic), shown beside the
     # index and never counted in it. About 400 replies that each read the whole conversation again.
     "bfcl": {"name": "BFCL multi-turn", "category": "tool_use", "metric": "correct", "diagnostic": True, "one_at_a_time": True, "no_limit_curve": True,
+             "why_diagnostic": "its checker can fail good conversations",
              "harness": "inspect", "reply": 8192, "context": 49152, "replies_per_item": 40, "tokens_guess": 15000, "floor": 0.0},
 }
 ON_REQUEST = {"bfcl": "bfcl-multi-turn-40-v1"}  # in no tier
@@ -97,7 +101,7 @@ TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's se
 # The draft's four categories weigh the same, and so do the benchmarks within one.
 CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
               "coding": "Coding", "tool_use": "Tool use"}
-NOT_IN_THIS_RUN: Dict[str, List[str]] = {}  # a category for which no component exists yet, and why
+NOT_IN_THIS_RUN: Dict[str, List[str]] = {"tool_use": ["no counted benchmark yet"]}  # a category for which no component exists yet, and why
 THINKING_LEFT = 0.01  # above this share of replies with thinking text inside the answer, a score is not counted
 CUT_OFF_MUCH = 0.10  # above this share of cut-off replies, the reply limit may decide the score
 # A tier is a time budget. Each panel is fixed, and the smaller ones are parts of the complete ones.
@@ -661,7 +665,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     """What a reader has to know before trusting or comparing this score. Each line is a fact of this run."""
     said, questions = [], one["questions"]
     if one.get("diagnostic"):
-        said.append("a diagnostic, shown and never counted in the index: its checker can fail good conversations")
+        said.append("a diagnostic, shown and never counted in the index: %s" % COMPONENTS[one["component"]]["why_diagnostic"])
     if one["thinking_in_answers"] > THINKING_LEFT * questions:
         said.append("NOT COUNTED: %d replies hold thinking text inside the answer, %s" % (
             one["thinking_in_answers"], "so the server did not keep thinking apart from the reply" if one["component"] in ("bfcl", "bfcl_single")
@@ -928,8 +932,10 @@ def plan(args: argparse.Namespace) -> int:
         print("%-16s %-26s %9d %11s %s" % (COMPONENTS[component]["name"], panel, count, format(limits[component], ","), format(guess, ",")))
     print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
     print("that is %.1f hours. The quick tier measures the real figure and its report projects the other tiers." % (total / 500 / 3600))
-    if "bfcl" in chosen(args):
-        print("BFCL multi-turn is a diagnostic: shown beside the index, never counted. Each of its replies reads the whole conversation again.")
+    for component in chosen(args):
+        if COMPONENTS[component].get("diagnostic"):
+            print("%s is a diagnostic: shown beside the index, never counted.%s" % (
+                COMPONENTS[component]["name"], " Each of its replies reads the whole conversation again." if component == "bfcl" else ""))
     if "terminal_bench" in chosen(args):
         print("Terminal-Bench is not in that estimate: each task runs until it is done or its own time is up, from 15 minutes to hours.")
     if not model.get("path"):
