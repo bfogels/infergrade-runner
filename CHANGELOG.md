@@ -7,6 +7,12 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental: LiveCodeBench in the `public-benchmark` lane, as three nested panels of 30, 90 and 168 of the
+  175 contest problems that release 6 added, asked and graded by the pinned EvalScope with its port of the
+  benchmark's own test runner. That runner executes the programs a model writes on your machine, behind a
+  guard that is no sandbox, so these panels are refused unless the request says
+  `"model_code": "runs_on_this_machine"`. See `docs/livecodebench.md`. Finish and compare earlier runs of
+  any panel with the Runner version that made them, because a run's identity covers the lane's code.
 - Experimental, from a source checkout only: `scripts/capability_index.py run --model … --tier quick|standard|full`
   asks one model file IFBench, MMLU-Pro, BBEH mini, MRCR, SciCode and BFCL single-turn with the pinned public
   harnesses and writes one report with an index number, each score's interval, cut-off replies and time. Panels of
