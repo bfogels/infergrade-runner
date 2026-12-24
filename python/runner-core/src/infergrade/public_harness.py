@@ -46,6 +46,7 @@ from infergrade import public_harness_documents as documents
 from infergrade import public_harness_evidence
 from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_kv_cache as kv_cache
+from infergrade import public_harness_mrcr as mrcr
 from infergrade import public_harness_scicode as scicode
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
@@ -834,6 +835,21 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
     return seen
 
 
+def longest_conversation(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], rows: List[Mapping[str, Any]]) -> Optional[int]:
+    """Tokens of the longest conversation, as llama-server itself renders and counts it. Null if the server cannot say.
+
+    Asks about the ten that are longest with o200k_base. Another tokenizer needs more tokens, but for all of them alike.
+    """
+    switch, longest = {key: value for key, value in generation_config(request)["extra_body"].items() if key == "chat_template_kwargs"}, 0
+    ranked = sorted(zip(panel["prompt_tokens"], range(len(rows))), reverse=True)[:10]
+    with contextlib.suppress(Exception):
+        for row in (rows[place] for _, place in ranked):
+            prompt = _http_json(base[:-3] + "/apply-template", {"messages": json.loads(row["prompt"]), **switch}, timeout=60)["prompt"]
+            longest = max(longest, len(_http_json(base[:-3] + "/tokenize", {"content": prompt, "add_special": True, "parse_special": True}, timeout=60)["tokens"]))
+        return longest
+    return None
+
+
 def _replaced(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
     """A field the server did not report the second time is unknown, not different."""
     return any(after.get(key) is not None and before.get(key) != after[key] for key in _SERVER_IDENTITY)
@@ -1319,6 +1335,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 say: Callable[[str], None], poll_seconds: float) -> Dict[str, Any]:
     panel = load_panel(request["panel"])
     request, problem = documents.with_load(request, panel)
+    reply = request["limits"]["output_tokens_per_item"]
+    problem = problem or mrcr.room_problem(panel, reply, request["server"].get("context_tokens"))
     if problem:
         raise HarnessError(problem)
     container = request["server"]["mode"] == _VLLM
@@ -1435,6 +1453,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 with contextlib.suppress(Exception):
                     seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
             problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own is bfcl else None)
+            if panel["benchmark"] == mrcr.BENCHMARK and "prompt_tokens" in panel and not problem:  # hours of reading would come before the refusal
+                problem = mrcr.room_problem(panel, reply, seen["context_tokens_per_slot"], longest_conversation(base, request, panel, rows) if managed else None)
             if problem:
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
@@ -1449,7 +1469,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
                 harness_env(home, private / "home", extra),
                 private / "harness.log", private))
-            own_check = panel["benchmark"] == documents.BENCHMARK
+            own_check = panel["benchmark"] in (documents.BENCHMARK, mrcr.BENCHMARK)
             shown, carried, checked = -1, progress(work, label, panel)[0], not managed and not container and not own_check
             while child.poll() is None and reason is None:
                 time.sleep(poll_seconds)
@@ -1462,7 +1482,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     checked, reason = True, early_problem(request, _server_evidence(server_log, log_start)) if managed \
                         else on_vllm.early_problem(request, vllm._text(server_log)) if container else None
                     if own_check and reason is None:
-                        reason = documents.run_problem(request, panel, ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]), None)
+                        early = ingest(work, label, panel, rows, reply)
+                        reason = documents.run_problem(request, panel, early, None) if panel["benchmark"] == documents.BENCHMARK else mrcr.run_problem(reply, panel, early)
                 if answered != shown:
                     shown = answered
                     say("%d of %d items answered" % (shown, len(panel["item_ids"])))
@@ -1518,6 +1539,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         load = documents.load_seen(request, panel, items, server_log if managed or container else None, record["attempts"])
         if reason == "finished":
             reason = documents.run_problem(request, panel, items, load["most_at_once"]) or reason
+    if reason == "finished":
+        reason = mrcr.run_problem(reply, panel, items) or reason
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
         reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request)) or reason
@@ -1651,6 +1674,9 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         problem = documents.run_problem(identity, panel, logged, report["load"]["most_at_once"])
         if problem:
             raise HarnessError("this run should have had no score: %s" % problem)
+    problem = mrcr.run_problem(identity["limits"]["output_tokens_per_item"], panel, logged)
+    if problem:
+        raise HarnessError("this run should have had no score: %s" % problem)
     if kv_cache.FIELD in identity["server"]:
         problem = kv_cache.recorded_problem(report) or kv_cache.saved_log_problem(report, private / "server.log")
         if problem:

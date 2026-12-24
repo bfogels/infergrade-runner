@@ -210,7 +210,8 @@ class PinTests(unittest.TestCase):
 
     def test_every_panel_is_complete_and_balanced(self):
         panels = lane.list_panels()
-        self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
+        # The bins of MRCR are checked in test_mrcr.py.
+        self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items() if "needles" not in panel},
                          {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
                           "bfcl-multi-turn-40-v1": 40, "scicode-6-v1": 6, "scicode-59-v1": 59,
                           "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
@@ -247,7 +248,7 @@ class PinTests(unittest.TestCase):
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
                           for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
-                                                "public_harness_kv_cache", "managed_vllm", "public_harness_vllm"})
+                                                "public_harness_kv_cache", "public_harness_mrcr", "managed_vllm", "public_harness_vllm"})
         # These two start and read a server. Their imports are relative, so those are counted here too.
         for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
                               ("public_harness_vllm", {"managed_vllm", "public_harness"})):
@@ -256,7 +257,7 @@ class PinTests(unittest.TestCase):
                               for a in node.names} | {a.name for node in ast.walk(code) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}, allowed)
         for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"}),
                                 (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
-                                (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set())):
+                                (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set()), (lane.mrcr, set())):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
         adapter = ast.parse(Path(lane.scicode.__file__).read_text(encoding="utf-8"))
