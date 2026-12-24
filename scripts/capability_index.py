@@ -497,15 +497,15 @@ def error_for_index(mean: float, error: Optional[float], groups: int) -> Optiona
     """The error a component brings into the index.
 
     When every group came out the same, such as 0 of 46, the spread is zero, yet the score is not known exactly:
-    Wilson's interval for that share of that many groups says how well. Its half width, as a standard error,
-    stands in then. Otherwise the measured error is used as it is.
+    Wilson's interval for that share of that many groups says how well. The distance to its far end, as a
+    standard error, stands in then. Otherwise the measured error is used as it is.
     """
     if error is None:
         return None
     if error > 1e-12:
         return error
     low, high = wilson(mean * groups, groups)
-    return (high - low) / 2 / 1.959964
+    return max(high - mean, mean - low) / 1.959964  # so that an interval built from it reaches Wilson's far end
 
 
 def scheduled(panel: Mapping[str, Any]) -> int:
@@ -637,7 +637,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     elif one.get("regrade") != "matches":
         said.append("the offline regrade %s, so the score rests on the run's own grading alone" % (one.get("regrade") or "has not run"))
     if one.get("error") is None:
-        said.append("NOT COUNTED: one %s alone gives no interval" % ("task" if one["component"] == "terminal_bench" else "problem" if one["component"] == "scicode" else "question"))
+        said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % ("task" if one["component"] == "terminal_bench" else "problem" if one["component"] == "scicode" else "question"))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
         said.append("%d of %d %s were cut off at %s tokens, so the reply limit may decide this score" % (
             one["cut_off"], questions, "conversations had a reply that" if one["component"] == "bfcl" else "replies", format(one["reply_limit"], ",")))
@@ -905,7 +905,7 @@ def run(args: argparse.Namespace) -> int:
     model, limits, kind, panels = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator(), chosen(args, say)
     lane._check_sampler(model["sampler"])  # before anything is fetched
     slots = args.slots or default_slots(kind, model)
-    cards = (args.cards or model["cards"]) if kind == "cuda" else None
+    cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
     output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
     files = Path(args.files).resolve() if args.files else output.parent / "files"
     output.mkdir(parents=True, exist_ok=True)
@@ -928,7 +928,8 @@ def run(args: argparse.Namespace) -> int:
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
         same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours")
-        changed = [key for key in same if key in before and before.get(key) != setup.get(key)]
+        # A folder from before `hours` was saved may continue. Every other key counts also when it is absent.
+        changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
         changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
         if changed:
@@ -997,6 +998,10 @@ def difference(first: Path, second: Path, components: List[str]) -> Dict[str, An
         if {name: count for name, (_, count) in a.items()} != {name: count for name, (_, count) in b.items()}:
             raise IndexError_("the two runs did not ask the same %s questions" % COMPONENTS[component]["name"])
         mean, error = mean_and_error({name: (a[name][0] - b[name][0], a[name][1]) for name in a})
+        if error is not None and error <= 1e-12:
+            # Not one group differed otherwise than the rest. That does not prove that none would: Wilson's upper end
+            # for "0 of this many groups" bounds the share that might, and stands in as the error.
+            error = wilson(0, len(a))[1] / 1.959964
         parts[component] = {"difference": mean, "error": error, "questions": int(sum(count for _, count in a.values())), "groups": len(a),
                             "better_for_first": sum(a[name][0] > b[name][0] for name in a), "better_for_second": sum(a[name][0] < b[name][0] for name in a)}
     categories: Dict[str, List[Dict[str, Any]]] = {}
@@ -1023,18 +1028,31 @@ def compare(args: argparse.Namespace) -> int:
         summaries.append(json.loads((folder / "index-report.json").read_text(encoding="utf-8")))
     first = summaries[0]["setup"]
     for summary in summaries[1:]:
-        for key, words in (("panels", "panels"), ("reply_limits", "reply limits"), ("protocol", "mode")):
-            if summary["setup"].get(key) != first.get(key):
-                raise IndexError_("these runs differ in their %s, so their scores cannot be set side by side" % words)
-    components = [one["component"] for one in summaries[0]["components"]]
-    usable = [name for name in components if all(next(one for one in summary["components"] if one["component"] == name)["counted"] for summary in summaries)]
+        setup = summary["setup"]
+        if setup.get("protocol") != first.get("protocol") or setup.get("tier") != first.get("tier"):
+            raise IndexError_("these runs differ in their tier or mode, so their scores cannot be set side by side")
+        # A component that both runs have must be the same measurement. One that a run lacks is shown as missing and not compared.
+        for name in set(setup["panels"]) & set(first["panels"]):
+            for key, words in (("panels", "panels"), ("reply_limits", "reply limits")):
+                if setup[key].get(name) != first[key].get(name):
+                    raise IndexError_("these runs differ in their %s for %s, so their scores cannot be set side by side" % (words, COMPONENTS[name]["name"]))
+    components = [name for name in COMPONENTS if any(name in summary["setup"]["panels"] for summary in summaries)]
+
+    def part(summary: Mapping[str, Any], name: str) -> Dict[str, Any]:
+        found = [one for one in summary["components"] if one["component"] == name]
+        return found[0] if found else {"component": name, "name": COMPONENTS[name]["name"], "score": None, "counted": False, "state": "not_run",
+                                       "questions": 0, "floor": COMPONENTS[name]["floor"]}
+
+    for summary in summaries:
+        summary["components"] = [part(summary, name) for name in components]
+    usable = [name for name in components if all(part(summary, name)["counted"] for summary in summaries)]
     print("Capability index, tier %s. Scores in percent with 95%% intervals over the choice of questions.\n" % first["tier"])
     print("%-30s %-22s %s" % ("model", "index", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
     for summary in sorted(summaries, key=lambda one: -(one["index"]["value"] or -1)):
         index = summary["index"]
         cells = []
         for name in components:
-            one = next(item for item in summary["components"] if item["component"] == name)
+            one = part(summary, name)
             cells.append("%-22s" % ("%5.1f (%4.1f to %4.1f)%s" % (100 * one["score"], 100 * one["interval"][0], 100 * one["interval"][1], "" if one["counted"] else "*")
                                     if one["score"] is not None else "no score"))
         shown = "%5.1f (%4.1f to %4.1f)%s" % (index["value"], index["interval"][0], index["interval"][1], "" if index.get("complete") else " PARTIAL") if index["value"] is not None else "none"
@@ -1042,10 +1060,11 @@ def compare(args: argparse.Namespace) -> int:
     if len(usable) < len(components):
         print("\n* or no score: not counted in that model's index. Differences below use only: %s" % (", ".join(usable) or "nothing"))
     if not usable:
-        return 2
-    print("\nDifferences on the same questions (first minus second):")
+        print("\nNo component has a counted score in every run, so there is nothing to compare by question.")
+    else:
+        print("\nDifferences on the same questions (first minus second):")
     result = []
-    for a in range(len(folders)):
+    for a in range(len(folders) if usable else 0):
         for b in range(a + 1, len(folders)):
             found = difference(folders[a], folders[b], usable)
             pair = {"first": summaries[a]["setup"]["model"]["label"], "second": summaries[b]["setup"]["model"]["label"], **found}
@@ -1064,7 +1083,7 @@ def compare(args: argparse.Namespace) -> int:
     if args.html:
         Path(args.html).write_text(capability_index_html.comparison_page(first["tier"], summaries, result, usable), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
-    return 0
+    return 0 if usable else 2
 
 
 def main(argv: Optional[List[str]] = None) -> int:

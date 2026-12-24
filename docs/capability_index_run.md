@@ -82,7 +82,9 @@ which are in a hash order too; the quick tier's 6 problems are not among them.
 
 **SciCode needs Docker**, because the model's code is tested in a container without network. Where Docker is
 not running, the command says so, leaves SciCode out, and the report shows coding as not measured. Its first
-use fetches 1 GB of test data and builds the container. `--components ifbench,mmlu_pro` runs only some.
+use fetches 1 GB of test data and builds the container. `--components ifbench,mmlu_pro` runs only some. With
+`--terminal-bench` or `--tool-use-diagnostic`, name `terminal_bench` or `bfcl` in that list too: a flag and the
+list have to agree, and the command says so if they do not.
 
 How long a tier takes depends mostly on how much a model writes while it thinks, which differs fourfold between
 models of similar size. `plan` prints a rough guess, and the quick tier replaces it with a measurement.
@@ -213,8 +215,9 @@ Would a smaller reply limit have changed the score? Points earned by replies tha
   other grades takes the component out of the index (`NOT COUNTED`), with its score still shown. A regrade that
   could not run leaves the score counted and says so beside it. A run that did not finish has no score, and
   `state` says why.
-- **A score of 0% or 100%** still has an interval, Wilson's, and brings half of its width into the index as its
-  error: none of 46 right does not prove that the true share is zero.
+- **A score of 0% or 100%** still has an interval, Wilson's, and brings the distance to its far end into the
+  index as its error: none of 46 right does not prove that the true share is zero. In the same way, two models
+  that agree on every question get an interval around their difference of zero, not a point.
 - **"Read before using a score"** lists what makes a score doubtful in this run:
   - thinking text left inside answers. EvalScope then grades it as part of the answer. Above 1% of the replies the
     component is shown but not counted in the index;
@@ -242,8 +245,9 @@ of the two got right. A pair counts as different only when that interval exclude
 clear difference", which is the usual answer on the quick tier. `--html` writes the same as one page with the
 models as rows on one scale, and `--json` the differences for programs.
 
-It refuses runs that differ in panels, reply limits or mode, because those are different measurements. A component
-that one of the models has no counted score for is left out of all differences. Each question's difference is one
+It refuses runs that differ in tier or mode, or in the panel or reply limit of a component that both have,
+because those are different measurements. A component that one of the models did not run, or has no counted
+score for, is shown as missing and left out of all differences. Each question's difference is one
 draw of both models, so the interval holds the choice of questions and the run-to-run luck of both.
 
 ## Stopping and continuing
@@ -265,7 +269,9 @@ Runs the listed models in that order, each as an ordinary `capability_index.py r
 own log (`index-runs/<model>-<tier>.log`), and then compares them on one page (`index-runs/compare-<tier>.html`).
 On a machine with two NVIDIA cards, two models that each fit one card run side by side as described above, and a
 model that needs both cards runs alone when both are free. `--one-at-a-time` never runs two side by side, which
-keeps the times usable as timing evidence. Ctrl-C stops every run in order, and the same command continues them.
+keeps the times usable as timing evidence. Ctrl-C stops every run in order, and the same command continues them,
+each on the cards it began on. A model that ends without an index is named and left out of the comparison. Start
+it inside tmux: a lost terminal stops the runs in order too.
 
 ## Not here yet
 

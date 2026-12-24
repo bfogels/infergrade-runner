@@ -27,6 +27,19 @@ class OrderTests(unittest.TestCase):
         self.assertIsNone(batch.next_to_start([SMALL], [], cards))
         self.assertIsNone(batch.next_to_start([], ["0", "1"], cards))
 
+    def test_cards_come_in_one_order_and_a_run_that_was_begun_keeps_its_cards(self):
+        cards = ["0", "1"]
+        # Whichever run ended last, the next one gets the lowest free numbers, written one way.
+        self.assertEqual(batch.cards_for(LARGE, ["1", "0"], cards), ["0", "1"])
+        self.assertEqual(batch.cards_for(SMALL, ["1", "0"], cards), ["0"])
+        self.assertEqual(batch.cards_for(SMALL, ["1"], cards), ["1"])
+        self.assertIsNone(batch.cards_for(LARGE, ["1"], cards))
+        # A run begun on card 1 waits for card 1, also while card 0 is free.
+        begun = {**SMALL, "cards_before": ["1"]}
+        self.assertIsNone(batch.cards_for(begun, ["0"], cards))
+        self.assertIsNone(batch.next_to_start([begun, OTHER], ["0"], cards))
+        self.assertEqual(batch.cards_for(begun, ["0", "1"], cards), ["1"])
+
     def test_without_several_cards_models_run_one_at_a_time(self):
         self.assertEqual(batch.next_to_start([LARGE, SMALL], ["-"], []), 0)
         self.assertIsNone(batch.next_to_start([SMALL], [], []))
@@ -63,19 +76,21 @@ cards = words[words.index("--cards") + 1] if "--cards" in words else None
 note(what="start", run=output.name, cards=cards, shared="--share-machine" in words)
 time.sleep(0.6)
 output.mkdir(parents=True, exist_ok=True)
-(output / "index-report.json").write_text("{}")
+(output / "index-report.json").write_text(json.dumps({"index": {"value": None if "lfm3" in output.name and Path(sys.argv[0]).with_name("no-index-for-lfm3").exists() else 50.0}}))
 note(what="end", run=output.name)
 """
 
 
 class LoopTests(unittest.TestCase):
-    def run_batch(self, cards, extra=()):
+    def run_batch(self, cards, extra=(), marker=None):
         import json
         import tempfile
         from unittest import mock
         with tempfile.TemporaryDirectory() as temporary:
             stand_in = Path(temporary) / "stand_in.py"
             stand_in.write_text(STAND_IN)
+            if marker:
+                (Path(temporary) / marker).write_text("")
             with mock.patch.object(batch, "RUN", [sys.executable, str(stand_in)]), mock.patch.object(batch, "POLL", 0.05), \
                     mock.patch.object(batch, "cards_here", return_value=cards), mock.patch.object(index, "accelerator", return_value="cuda" if cards else "metal"), \
                     mock.patch("builtins.print"):
@@ -107,6 +122,10 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(order[place + 2], ("start", "lfm3"))
         self.assertEqual(sum(event["what"] == "end" for event in events[:events.index(next(e for e in events if e["what"] == "start" and e["run"].startswith("ornith")))]), 2)
         self.assertEqual(len(events[-1]["runs"]), 4)  # all four are compared at the end
+
+    def test_a_model_without_an_index_does_not_take_the_comparison_from_the_others(self):
+        code, events = self.run_batch(["0", "1"], marker="no-index-for-lfm3")
+        self.assertEqual(sorted(name.split("-")[0] for name in events[-1]["runs"]), ["minicpm5", "ornith", "spark"])
 
     def test_one_at_a_time_when_asked_or_without_two_cards(self):
         for cards, extra in ((["0", "1"], ("--one-at-a-time",)), (["0"], ()), ([], ())):

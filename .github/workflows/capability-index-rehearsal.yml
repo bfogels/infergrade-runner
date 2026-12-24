@@ -41,15 +41,16 @@ jobs:
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
             --components ifbench,mmlu_pro,bbeh_mini \
-            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index" &
+            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index" > "$RUNNER_TEMP/first.log" 2>&1 &
           run=$!
-          for _ in $(seq 1500); do
-            if [ -f "$RUNNER_TEMP/index/runs/ifbench/run.json" ] || ! kill -0 "$run"; then break; fi
+          # Stop it once a few IFBench questions are answered, however fast this machine is.
+          for _ in $(seq 1800); do
+            if grep -Eq " ([4-9]|1[0-9]) of 30 items answered" "$RUNNER_TEMP/first.log" || ! kill -0 "$run"; then break; fi
             sleep 1
           done
-          sleep 60
           kill -TERM "$run"
           code=0; wait "$run" || code=$?
+          cat "$RUNNER_TEMP/first.log"
           echo "exit $code"
           test "$code" = 3
           sleep 5

@@ -12,6 +12,7 @@ order, and the same command continues them. See docs/capability_index_run.md.
 from __future__ import annotations
 
 import argparse
+import json
 import signal
 import subprocess
 import sys
@@ -39,6 +40,19 @@ def needs(model: Dict[str, Any], cards: List[str]) -> int:
     return max(1, min(len(cards), len(str(model.get("cards") or "0").split(","))))
 
 
+def cards_for(model: Dict[str, Any], free: List[str], cards: List[str]) -> Optional[List[str]]:
+    """The cards the next model gets now, lowest numbers first, or None if it has to wait.
+
+    A model whose run folder already exists gets the cards it had before and waits for exactly those: a run is
+    continued only on the cards it began on.
+    """
+    before = model.get("cards_before")
+    if before:
+        return sorted(before) if all(card in free for card in before) else None
+    count = needs(model, cards)
+    return sorted(free)[:count] if count <= len(free) else None
+
+
 def next_to_start(queue: List[Dict[str, Any]], free: List[str], cards: List[str]) -> Optional[int]:
     """The place in the queue of the model to start now, if any.
 
@@ -49,7 +63,7 @@ def next_to_start(queue: List[Dict[str, Any]], free: List[str], cards: List[str]
         return None
     if not cards:  # no NVIDIA cards: one model at a time
         return 0 if free == ["-"] else None
-    return 0 if needs(queue[0], cards) <= len(free) else None
+    return 0 if cards_for(queue[0], free, cards) is not None else None
 
 
 def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str], shared: bool, output: Path) -> List[str]:
@@ -104,19 +118,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         nonlocal stopping
         stopping = True
 
-    signal.signal(signal.SIGINT, stop)
-    signal.signal(signal.SIGTERM, stop)
+    # A lost terminal counts as a stop too: the runs are in sessions of their own and would go on unseen.
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, stop)
+    if cards:  # a run that was begun before goes on with the cards it had
+        for model in queue:
+            saved = folder / ("%s-%s" % (model["label"], args.tier)) / "index-run.json"
+            if saved.is_file():
+                had = (json.loads(saved.read_text(encoding="utf-8")).get("setup") or {}).get("cards")
+                if had and all(card in cards for card in had.split(",")):
+                    model["cards_before"] = had.split(",")
     print("%d models, tier %s, %s" % (len(queue), args.tier, "one at a time" if not cards else "one on each of cards %s where they fit" % ", ".join(cards)), flush=True)
     while queue or running:
         if stopping:
             for one in running:
-                if one["process"].poll() is None:
+                if one["process"].poll() is None and not one.get("told"):
+                    one["told"] = True  # once: a second signal could cut the run off while it writes its report
                     one["process"].send_signal(signal.SIGTERM)  # an orderly stop: finished replies are kept
             queue = []
         place = None if stopping else next_to_start(queue, free, cards)
         if place is not None:
             model = queue.pop(place)
-            take = free[:needs(model, cards)] if cards else ["-"]
+            take = cards_for(model, free, cards) if cards else ["-"]
             for card in take:
                 free.remove(card)
             output, log = folder / ("%s-%s" % (model["label"], args.tier)), folder / ("%s-%s.log" % (model["label"], args.tier))
@@ -143,7 +166,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     if stopping:
         print("stopped. The same command continues.", flush=True)
         return 3
-    reports = [str(one["output"]) for one in done if (one["output"] / "index-report.json").is_file()]
+    reports, left_out = [], []
+    for one in done:  # only runs with an index are compared; one that has none must not take the comparison from the others
+        path = one["output"] / "index-report.json"
+        scored = path.is_file() and (json.loads(path.read_text(encoding="utf-8")).get("index") or {}).get("value") is not None
+        (reports if scored else left_out).append(str(one["output"]) if scored else one["model"]["label"])
+    if left_out:
+        print("without an index, so not in the comparison: %s. See their logs in %s" % (", ".join(left_out), folder), flush=True)
     if len(reports) > 1:
         page = folder / ("compare-%s.html" % args.tier)
         code = subprocess.run(RUN + ["compare", *reports, "--html", str(page), "--json", str(folder / ("compare-%s.json" % args.tier))]).returncode

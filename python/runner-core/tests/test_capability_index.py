@@ -472,7 +472,11 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(found["components"]["ifbench"]["better_for_first"], 12)
             self.assertEqual(index.difference(weak, strong, three)["verdict"], "second is higher")
             same = index.difference(strong, strong, three)
-            self.assertEqual((same["verdict"], same["higher"], same["index_difference"], same["interval"]), ("no clear difference", None, 0.0, [0.0, 0.0]))
+            self.assertEqual((same["verdict"], same["higher"], same["index_difference"]), ("no clear difference", None, 0.0))
+            # No question differed, which does not prove that none would: the interval is not a point.
+            self.assertEqual(same["interval"][0], -same["interval"][1])
+            self.assertGreater(same["interval"][1], 3.0)
+            self.assertAlmostEqual(same["components"]["ifbench"]["interval"][1], round(100 * 1.96 * index.wilson(0, 30)[1] / 1.959964, 1))
             # The interval of a paired difference, by hand for IFBench: 12 questions differ by 1, 18 by 0.
             part = found["components"]["ifbench"]
             deltas = [1.0] * 12 + [0.0] * 18
@@ -513,6 +517,18 @@ class ReportTests(unittest.TestCase):
             self.write(other, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 12, [500] * 30, 8192))
             index.write_report(other, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 8192}}, {})
             self.assertEqual(index.main(["compare", str(strong), str(other)]), 2)
+            # A run that lacks a component is still compared on the ones both have, and the missing one is shown as such.
+            fewer = Path(temporary) / "fewer"
+            self.write(fewer, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 20, [500] * 30, 16384))
+            self.write(fewer, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 20, [300] * 28, 8192))
+            index.write_report(fewer, {**self.setup(components=("ifbench", "mmlu_pro")), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384},
+                                       "model": {"label": "fewer", "sha256": "2" * 64}}, {})
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(index.main(["compare", str(strong), str(fewer), "--html", str(Path(temporary) / "fewer.html")]), 0)
+            self.assertIn("Differences below use only: ifbench, mmlu_pro", out.getvalue())
+            self.assertIn("no score", out.getvalue())
+            self.assertIn("Not run", (Path(temporary) / "fewer.html").read_text())
 
     def test_a_score_of_zero_still_brings_its_uncertainty_into_the_index(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -523,13 +539,16 @@ class ReportTests(unittest.TestCase):
             self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 0, [900] * 46, 16384))
             summary = index.write_report(folder, self.setup(), {})
             zero = next(one for one in summary["components"] if one["component"] == "mmlu_pro")
-            # 0 of 28 is not known to be exactly 0: Wilson's interval reaches 12%, and half of that width is its error.
+            # 0 of 28 is not known to be exactly 0: Wilson's interval reaches 12%, and the way to that end is its error,
+            # so an index of this component alone reaches as far as the component's own interval.
             low, high = index.wilson(0, 28)
-            self.assertAlmostEqual(zero["error"], (high - low) / 2 / 1.959964)
-            self.assertGreater(zero["error"], 0.02)
+            self.assertAlmostEqual(zero["error"], high / 1.959964)
+            self.assertGreater(zero["error"], 0.05)
+            only = index.index_of([zero])
+            self.assertEqual(only["interval"], [0.0, round(100 * high, 1)])
             half = lambda found: (found["interval"][1] - found["interval"][0]) / 2
             # Two categories of equal weight: the IFBench half alone would halve the width. The zeros add to it.
-            self.assertGreater(half(summary["index"]), half(alone) / 2 + 0.1)
+            self.assertGreater(half(summary["index"]), half(alone) / 2 + 0.3)
             exact = 100 * 1.96 * ((0.25 / 29) + ((zero["error"] ** 2 + next(one for one in summary["components"] if one["component"] == "bbeh_mini")["error"] ** 2) / 4)) ** 0.5 / 2
             self.assertAlmostEqual(half(summary["index"]), exact, delta=0.11)  # the report rounds both ends to one decimal
             self.assertEqual(summary["index"]["value"], 25.0)
@@ -554,7 +573,7 @@ class ReportTests(unittest.TestCase):
             summary = index.write_report(folder, {**self.setup(components=()), "panels": {"terminal_bench": panel}}, {})
             one = summary["components"][0]
             self.assertEqual((one["score"], one["error"], one["counted"], summary["index"]["value"]), (0.0, None, False, None))
-            self.assertIn("NOT COUNTED: one task alone gives no interval", (folder / "index-report.txt").read_text())
+            self.assertIn("NOT COUNTED: one task alone is too little for an error", (folder / "index-report.txt").read_text())
             json.loads((folder / "index-report.json").read_text(), parse_constant=lambda name: self.fail("not plain JSON: %s" % name))
 
     def test_a_finished_component_keeps_its_score_when_a_later_call_could_not_prepare_it(self):
@@ -647,6 +666,12 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("another setup (sampler)", said)
         self.assertEqual(len(self.asked), 3)  # nothing was asked under another setup
+        # A folder from before the time limit was saved may still be continued.
+        saved = self.root / "run/index-run.json"
+        record = json.loads(saved.read_text())
+        del record["setup"]["hours"]
+        saved.write_text(json.dumps(record))
+        self.assertEqual(self.call()[0], 0)
 
     def test_a_stop_ends_the_run_with_3_and_the_same_command_continues_it(self):
         self.interrupt = "mmlu_pro"
