@@ -623,8 +623,9 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         slots=report["identity"].get("concurrency", 1),
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
         # What the score would have been under a smaller reply limit: a reply counts only if it ended within the limit.
+        # Sums as they are, so that the last step of a run without cut-off replies is the score itself; a display rounds them.
         passed_within={} if spec.get("no_limit_curve") else {
-            str(step): round(sum(row["points"] for row in rows if row["tokens"] <= step and not row["cut_off"]), 1) for step in LIMIT_STEPS if step <= limit},
+            str(step): round(math.fsum(row["points"] for row in rows if row["tokens"] <= step and not row["cut_off"]), 9) for step in LIMIT_STEPS if step <= limit},
         thinking_in_answers=sum(row["thinking_inside"] for row in rows), empty_answers=summary.get("empty_answers"),
         replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes,
         # BFCL: requests that the server answered with an error and that the harness then asked again.
@@ -1288,7 +1289,9 @@ def compare(args: argparse.Namespace) -> int:
     def part(summary: Mapping[str, Any], name: str) -> Dict[str, Any]:
         found = [one for one in summary["components"] if one["component"] == name]
         panel = next(one["setup"]["panels"][name] for one in summaries if name in one["setup"]["panels"])
-        return found[0] if found else {"component": name, "name": COMPONENTS[name]["name"], "score": None, "counted": False, "state": "not_run",
+        # A run without this component still has its place: the category keeps the spokes of a chart in the index's order.
+        return found[0] if found else {"component": name, "name": COMPONENTS[name]["name"], "category": COMPONENTS[name]["category"], "panel": panel,
+                                       "diagnostic": bool(COMPONENTS[name].get("diagnostic")), "score": None, "counted": False, "state": "not_run",
                                        "questions": 0, "floor": COMPONENTS[name]["floor"] if COMPONENTS[name].get("agent") else floor_of(name, panel)}
 
     for summary in summaries:

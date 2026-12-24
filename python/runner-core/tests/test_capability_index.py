@@ -606,6 +606,73 @@ class ReportTests(unittest.TestCase):
             self.assertIn("not measured", page)
             self.assertEqual(page.count("<svg"), page.count("</svg>"))
 
+    def test_the_spider_chart_marks_what_is_not_counted_leaves_gaps_open_and_ticks_each_floor(self):
+        import re
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, tools = Path(temporary), index.TIERS["quick"]["bfcl_single"]
+            # IFBench with thinking text in its answers and MMLU-Pro with a regrade that differs are not counted; BBEH mini is.
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=3))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 7, [300] * 28, 8192), regrade=False)
+            self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 46, 16384))
+            self.write(folder, "bfcl_single", lane_report(tools, "correct", 30, [700] * 40, 8192))
+            similar = [0.19] * 12 + [0.5] * 12
+            long = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+            for item, value in zip(long["items"], similar):
+                item["scores"] = {"mrcr_score": value}
+            long["summary"]["scores"] = {"mrcr_score": {"mean": sum(similar) / 24}}
+            self.write(folder, "mrcr", long)
+            index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro", "bbeh_mini", "mrcr", "bfcl_single")), {})
+            page = (folder / "index-report.html").read_text()
+            chart = page.split("Across the benchmarks")[1].split("</svg>")[0]
+            under = dict(re.findall(r'font-weight:600">([^<]+)</text><text [^>]*>([^<]+)</text>', chart))
+            self.assertEqual(under, {"MMLU-Pro": "25.0% · not counted", "BBEH mini": "50.0%", "IFBench": "50.0% · not counted", "MRCR": "34.5%",
+                                     "BFCL single-turn": "75.0% · not counted"})
+            # Every benchmark has a score, so the outline is closed. A floor is a tick on its own spoke, never an outline through the others.
+            self.assertEqual((chart.count("<polygon") - 4, chart.count("<polyline")), (1, 0))  # four rings and the model
+            self.assertEqual(sorted(re.findall(r"Floor of ([^,]+), the score without the skill: ([0-9.]+%)", chart)),
+                             [("BBEH mini", "8.4%"), ("BFCL single-turn", "20.0%"), ("MMLU-Pro", "11.2%"), ("MRCR", "19.0%")])
+            self.assertNotIn("stroke-dasharray=\"4 3\"><title>Floor:", page)
+            self.assertTrue("A short dashed tick across a spoke is that benchmark's floor" in __import__("html").unescape(page))
+            self.assertNotIn("dashed outline", page)
+            # The reply-limit curve ends at the score itself: 34.5%, from sums that were not rounded on the way.
+            curve = page.split("<h3>MRCR</h3>")[1].split("</svg>")[0]
+            self.assertIn(">34.5%</text>", curve)
+            self.assertNotIn("34.6%", page)
+            # A benchmark without a score is a gap: its neighbours are not joined across it, and nothing is filled.
+            self.write(folder / "gap", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder / "gap", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 7, [300] * 28, 8192))
+            self.write(folder / "gap", "bfcl_single", lane_report(tools, "correct", 30, [700] * 40, 8192))
+            index.write_report(folder / "gap", self.setup(components=("ifbench", "mmlu_pro", "bbeh_mini", "bfcl_single")), {"bbeh_mini": {"problem": "the model does not fit"}})
+            chart = (folder / "gap" / "index-report.html").read_text().split("Across the benchmarks")[1].split("</svg>")[0]
+            # Spokes in order: MMLU-Pro, BBEH mini (the gap), IFBench, BFCL single-turn. Joined: IFBench to BFCL, and BFCL round to MMLU-Pro.
+            self.assertEqual((chart.count("<polygon") - 4, chart.count("<polyline"), chart.count("<circle")), (0, 2, 3))
+            self.assertIn(">not measured</text>", chart)
+
+    def test_a_comparisons_chart_keeps_the_order_of_the_index_and_long_names_keep_to_their_column(self):
+        import re
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            long_name = "a_name_without_any_place_to_break_it_0123456789_0123456789_q4_k_m"
+            # The first run named has no MMLU-Pro. Its spoke still stands with the other reasoning benchmark, before IFBench.
+            first = self.quick_run(root / "first", "<b>short</b>", {"ifbench": 15, "bbeh_mini": 23}, components=("ifbench", "bbeh_mini"))
+            second = self.quick_run(root / "second", long_name, {"ifbench": 20, "mmlu_pro": 14, "bbeh_mini": 23})
+            # In the second run IFBench is not counted, for thinking text in its answers.
+            (root / "second/runs/ifbench/report.json").write_text(json.dumps(lane_report("ifbench-30-v1", "prompt_level_loose", 20, [500] * 30, 8192, thinking_left=3)))
+            code, said = self.compared(first, second, "--html", root / "page.html")
+            self.assertEqual(code, 0)
+            page = (root / "page.html").read_text()
+            chart = page.split("Across the benchmarks")[1].split("</svg>")[0]
+            self.assertEqual(re.findall(r'font-weight:600">([^<]+)</text>', chart), ["MMLU-Pro", "BBEH mini", "IFBench"])
+            self.assertIn(">not counted for 1 of 2</text>", chart)  # IFBench: counted for one of the two drawn
+            self.assertIn("IFBench: 66.7% (95% interval 48.8% to 80.8%) · not counted</title>", chart)
+            # A long name wraps inside its column and carries its whole text as a tooltip. Markup in a name stays text.
+            self.assertIn("h1, .rows .name, .rows > .meta, .legend span, td:first-child, td.words { overflow-wrap:anywhere; min-width:0; }", page)
+            self.assertIn('<div class="name" title="%s">%s<div class="meta">' % (long_name, long_name), page)
+            self.assertIn('title="%s">%s</div>' % (long_name, long_name), page)
+            self.assertIn('<span title="%s">' % long_name, page)
+            self.assertNotIn("<b>short</b>", page)
+            self.assertIn("&lt;b&gt;short&lt;/b&gt;", page)
+
     def test_two_models_are_compared_on_the_same_questions(self):
         with tempfile.TemporaryDirectory() as temporary:
             strong, weak, other = Path(temporary) / "strong", Path(temporary) / "weak", Path(temporary) / "other"
