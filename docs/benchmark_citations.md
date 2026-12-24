@@ -87,7 +87,7 @@ small and in large, and once overall.
 | Named in a training-data section | A reason to open those cards, not proof. A card may list a benchmark's separate training split, or tasks "like" a benchmark |
 | Against the definition | Each component of the index with the releases that cite its benchmark, and what the definition's rules say (below) |
 | Most cited benchmarks the definition does not hold | Candidates. A star means the citation test of the admission rules is met |
-| Names in no list of spellings | Row and column labels of result tables that stand beside known benchmarks and match no spelling. New benchmarks show up here first, among labels that are not benchmarks |
+| Names in no list of spellings | Row and column labels of result tables that stand beside known benchmarks and match no spelling. New benchmarks show up here first, among labels that are not benchmarks. A label is kept when two releases have it, or when one has it and it looks like a benchmark's name |
 | A picture that looks like results | Cards whose text names no known benchmark and that show such a picture. Their tables may be images, which are not read |
 | Not read | Gated models, and models without a README |
 | Organisations outside the makers file | Who else published much-downloaded models of their own in the window |

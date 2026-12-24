@@ -131,7 +131,7 @@ Most cited benchmarks the definition does not hold (* meets the citation test of
 * GSM8K                                 10       5       2       3
 * IFEval                                 9       3       3       4
 
-Names in result tables that are in no list of spellings, in two or more releases (437 more in one release, in citations.json)
+Names in result tables that are in no list of spellings, in two or more releases (174 more that look like a benchmark, in one release, in citations.json)
   PerceptionBench                          6
   CV-Bench                                 4
   MuirBench                                4
@@ -197,7 +197,7 @@ What this cannot see
   - Only the makers file's organisations are counted. Unlisted organisations are looked for only among the Hub's most downloaded and trending text models.
   - The release rule goes by names, dates, tags and declared base models. Makers also publish checkpoints, helper models and narrow fine-tunes, which count as releases when nothing declares what they are; most cite no benchmark, so shares are given of the releases that cite at least one. Versions published together (4 and 4.1) are two releases. Two models whose names differ before the size are two releases.
   - A model's size is what its name states, else the Hub's parameter count, else the card's text. The Hub's count can differ from the name.
-  - Unrecognised names come from tables only, and include row labels that are not benchmarks.
+  - Unrecognised names come from tables only, and include row labels that are not benchmarks. A label in one release is kept only when it looks like a benchmark's name (bench, eval, QA ...), so a new benchmark with another kind of name shows up with its second release.
 
 The release rule
   - A release is one model, or several variants of one model published together, by a maker in the makers file.

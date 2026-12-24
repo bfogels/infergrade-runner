@@ -76,7 +76,8 @@ BLIND_SPOTS = (
     "fine-tunes, which count as releases when nothing declares what they are; most cite no benchmark, so shares are given of the releases "
     "that cite at least one. Versions published together (4 and 4.1) are two releases. Two models whose names differ before the size are two releases.",
     "A model's size is what its name states, else the Hub's parameter count, else the card's text. The Hub's count can differ from the name.",
-    "Unrecognised names come from tables only, and include row labels that are not benchmarks.",
+    "Unrecognised names come from tables only, and include row labels that are not benchmarks. A label in one release is kept only "
+    "when it looks like a benchmark's name (bench, eval, QA ...), so a new benchmark with another kind of name shows up with its second release.",
 )
 
 
@@ -776,6 +777,9 @@ def tally(collection: Mapping[str, Any], cards: Mapping[str, str], names: Names,
     for release in releases:
         for entry in release["models"]:
             del entry["unrecognised"]
+    # Most labels beside a benchmark are not benchmarks. One is kept when two releases have it, or when it looks like a benchmark's name.
+    unrecognised = sorted((one for one in seen.values() if len(one["releases"]) > 1 or names.looks_like.search(one["name"])),
+                          key=lambda one: (-len(one["releases"]), one["name"].lower()))
     result = {
         "schema_version": TALLY_SCHEMA, "window": {"since": collection["since"], "until": collection["until"]}, "collected_at": collection.get("collected_at"),
         "source": collection.get("source"), "names_file_sha256": names.sha256, "makers_file_sha256": collection.get("makers_file_sha256"),
@@ -791,7 +795,7 @@ def tally(collection: Mapping[str, Any], cards: Mapping[str, str], names: Names,
         "pictures_and_no_benchmark_in_text": [release["release"] for release in read if any(entry["result_pictures"] for entry in release["models"])
                                               and not any(entry["evaluations"] for entry in release["models"])],
         "benchmarks": benchmarks, "families": families,
-        "unrecognised": sorted(seen.values(), key=lambda one: (-len(one["releases"]), one["name"].lower())),
+        "unrecognised": unrecognised,
         "releases": releases, "gated_not_read": gated, "left_out": collection.get("left_out", []),
         "other_kinds_of_model": collection.get("other_kinds_of_model", {}), "unlisted_makers": collection.get("unlisted_makers", []),
         "problems": collection.get("problems", [])}
@@ -889,7 +893,7 @@ def report(result: Mapping[str, Any], shown: int = 30) -> str:
         for one in definition["not_held"][:NOT_HELD_SHOWN]:
             lines.append("%-36s %s" % (("* " if one["meets_the_citation_test"] else "  ") + one["name"][:34], _row(one["evaluation"])))
     names = [one for one in result["unrecognised"] if len(one["releases"]) >= 2]
-    lines += ["", "Names in result tables that are in no list of spellings, in two or more releases (%d more in one release, in citations.json)" % (
+    lines += ["", "Names in result tables that are in no list of spellings, in two or more releases (%d more that look like a benchmark, in one release, in citations.json)" % (
         len(result["unrecognised"]) - len(names))]
     lines += ["  %-40s %d" % (one["name"][:40], len(one["releases"])) for one in names[:20]] or ["  none"]
     not_read = [entry["not_read"] for release in result["releases"] for entry in release["models"] if not entry["card"]]

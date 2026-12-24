@@ -398,6 +398,13 @@ class Counting(unittest.TestCase):
             self.assertEqual([(one["name"], one["releases"]) for one in result["unrecognised"]],
                              [("Quokka-Eval", ["acme/Lark-2-8B"]), ("Zebra-Bench", ["acme/Lark-2-8B"])])
             self.assertEqual(result["pictures_and_no_benchmark_in_text"], [])
+            # A label that one release has and that does not look like a benchmark's name is most likely not one, and is not kept.
+            collection = {"since": SINCE, "until": UNTIL, "releases": [{"release": "acme/%s" % name, "maker": "acme", "created": SINCE, "models": [
+                {"model": name, "repositories": [], "size_class": "small", "card": {"file": name, "repository": "acme/" + name, "revision": "0" * 40, "sha256": "0" * 64}}]}
+                for name in ("One", "Two")]}
+            table = "## Evaluation\n\n| | Score |\n|---|---|\n| IFBench | 1 |\n| Zebra-Bench | 1 |\n| Shared Label | 1 |\n| %s | 1 |\n"
+            found = citations.tally(collection, {"One": table % "Only Here", "Two": table % "Only There"}, NAMES)["unrecognised"]
+            self.assertEqual([(one["name"], len(one["releases"])) for one in found], [("Shared Label", 2), ("Zebra-Bench", 2)])
 
     def test_the_count_held_against_a_definition(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -432,7 +439,7 @@ class Counting(unittest.TestCase):
             result = counted(temporary, definition.load("capability-index-v1.0-candidate.4"))
             text = citations.report(result)
             for words in ("Tables published as images are not read", "Gated repositories are not read", "The release rule", "acme/Untagged-Chat-3B: gated, not read",
-                          "acme/Plover: no README", "Against capability-index-v1.0-candidate.4", "* GPQA Diamond", "(2 more in one release, in citations.json)",
+                          "acme/Plover: no README", "Against capability-index-v1.0-candidate.4", "* GPQA Diamond", "(2 more that look like a benchmark, in one release, in citations.json)",
                           "retirement rule: no card in the window cites it"):
                 self.assertIn(words, text)
             self.assertRegex(text, r"Terminal-Bench 2\.1 +2 +1 +1 +1\n")
