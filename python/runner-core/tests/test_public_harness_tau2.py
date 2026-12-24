@@ -209,14 +209,21 @@ class ConversationTests(unittest.TestCase):
 
     def test_a_failed_try_that_is_sent_again_and_answered_changes_nothing_but_a_count(self):
         plain = self.ingest(*self.good)[0]
+        # As Inspect logs it: the request is one event with its reply, and a count of the tries before it.
         sample = talk("7")
-        for place, event in reversed(list(enumerate(sample["events"]))):
-            if event["event"] == "model":  # every request fails once, and is then sent again unchanged
-                sample["events"].insert(place, {**copy.deepcopy(event), "error": "busy", "output": {"choices": []}})
+        for event in sample["events"]:
+            if event["event"] == "model":
+                event["retries"] = 1 if event.get("role") == "user" else 2
         again = self.ingest(sample, self.good[1])[0]
-        self.assertEqual((again["failed_attempts"], again["customer"]["failed_attempts"], again["gave_up"], again["customer"]["gave_up"]), (4, 3, False, False))
+        self.assertEqual((again["failed_attempts"], again["customer"]["failed_attempts"], again["gave_up"], again["customer"]["gave_up"]), (8, 3, False, False))
         self.assertEqual({**again, "failed_attempts": 0, "customer": {**again["customer"], "failed_attempts": 0}}, plain)
-        self.assertIsNone(tau2.failure([again]))
+        self.assertEqual((tau2.failure([again]), lane.summarize([again], ("correct",))["conversations"]["failed_attempts"]), (None, 8))
+        # A request to the customer that failed every time: the harness asks the same again in its next round, where it is answered.
+        sample = talk("7")
+        place, asked = next((n, event) for n, event in enumerate(sample["events"]) if event.get("role") == "user")
+        sample["events"].insert(place, {**copy.deepcopy(asked), "error": "busy", "retries": 2, "output": {"choices": []}})
+        again = self.ingest(sample, self.good[1])[0]
+        self.assertEqual((again["status"], again["customer"]["failed_attempts"], again["customer"]["gave_up"], again["failed_attempts"]), ("graded", 3, False, 0))
 
     def test_a_failed_request_that_the_log_holds_no_request_for_is_counted_like_any_other(self):
         # Inspect logs such an event when a request fails before it is sent. It names nobody's instructions, so there is nothing to check it against.
@@ -681,9 +688,14 @@ class RealHarnessTests(unittest.TestCase):
                  talks: [solution(self.tasks[talks])[:-1] + [[None, "All done."]]],  # does everything but does not say what it had to
                  idle: [[[None, "I cannot help with that."]]],
                  loop: [[["get_order_details", {"order_id": "#W0000000"}]] * 400]}  # never stops calling, and the shop refuses each call
-        request, out = self.request(agent=agent), self.work / "out"
+        # Both servers also fail now and then, and answer when they are asked again.
+        request, out = self.request(agent=agent, behavior={"fails_every": 7}, customer_behavior={"fails_every": 4}), self.work / "out"
         report = lane.run(request, out, self.cache, poll_seconds=0.1)
         self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("complete", "finished"))
+        shown = report["summary"]["conversations"]
+        self.assertEqual((shown["failed_attempts"], shown["customer"]["failed_attempts"], shown["with_a_request_that_failed_for_good"]),
+                         ((shown["replies"] + shown["failed_attempts"]) // 7, (shown["customer"]["replies"] + shown["customer"]["failed_attempts"]) // 4, {"agent": 0, "customer": 0}))
+        self.assertGreater(shown["customer"]["failed_attempts"], 0)
         items = {item["item_id"]: item for item in report["items"]}
         self.assertEqual({name: items[item]["scores"]["correct"] for name, item in (("wrong", wrong), ("idle", idle), ("loop", loop), ("talks", talks))}, dict.fromkeys(("wrong", "idle", "loop", "talks"), 0.0))
         self.assertEqual((items[wrong]["grading_note"], items[talks]["grading_note"], items[idle]["tool_calls"]), ("database", "information", 0))

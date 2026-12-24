@@ -343,7 +343,8 @@ def _total(values: Sequence[Any]) -> Optional[float]:
 def exchanges(sample: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """Every request of a conversation in the order sent: who was asked, what, and the reply or the error that came back.
 
-    Inspect sends a failed request again, and logs each try. A request that failed before it was sent leaves an event without a request.
+    Inspect sends a failed request again. Tries that the client made by itself are one event with a count of them; a request that
+    Inspect itself gave up on and then asked again is logged once more. A request that failed before it was sent leaves an event without a request.
     """
     texts, pool = sample.get("attachments") or {}, (sample.get("events_data") or {}).get("calls") or []
     found: List[Dict[str, Any]] = []
@@ -358,7 +359,8 @@ def exchanges(sample: Mapping[str, Any]) -> List[Dict[str, Any]]:
         found.append(_whole({
             "customer": event.get("role") == ROLE, "place": len(found), "messages": request.get("messages") or [], "tools": request.get("tools"), "response": call.get("response"),
             "reply": choice.get("message") or {}, "stop": choice.get("stop_reason"), "usage": output.get("usage") or {},
-            "seconds": output.get("time"), "error": event.get("error") or output.get("error") or call.get("error")}, texts))
+            "seconds": output.get("time"), "error": event.get("error") or output.get("error") or call.get("error"),
+            "retries": event["retries"] if type(event.get("retries")) is int and event["retries"] > 0 else 0}, texts))
     return found
 
 
@@ -397,7 +399,8 @@ def _side(talk: List[Mapping[str, Any]], kept: Optional[set] = None) -> Dict[str
                      "seconds": exchange["seconds"], "calls": len(calls), "empty": not text.strip() and not calls, "reasoning_characters": _reasoning(exchange["reply"]),
                      "inline_think_tag": "<think>" in text or "</think>" in text, "kept": kept is None or exchange["reply"].get("id") in kept}
                     for exchange, (text, calls) in zip(replies, said)],
-        "failed_attempts": sum(bool(exchange["error"]) for exchange in talk), "gave_up": len(lost), "did_not_fit": sum(bool(_CONTEXT.search(error)) for error in lost),
+        # Every try that did not get a reply: the ones the client repeated by itself, and the request's last one if it has no reply either.
+        "failed_attempts": sum(bool(exchange["error"]) + exchange["retries"] for exchange in talk), "gave_up": len(lost), "did_not_fit": sum(bool(_CONTEXT.search(error)) for error in lost),
         "said_sha256": _canonical(said)}
 
 
