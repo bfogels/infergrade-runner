@@ -186,7 +186,7 @@ def page(summary: Mapping[str, Any]) -> str:
             one.get("tokens_per_second") or "-", escape(_state(one))))
     out.append("</tbody></table></div>")
     if summary.get("projected_hours"):
-        out.append('<p class="note">At the speed and reply lengths seen here, this model on this machine would need about: %s.</p>' % escape(
+        out.append('<p class="note">At the speed and reply lengths seen here, the components of this run would need about: %s.</p>' % escape(
             ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items())))
     out.append('<p class="note">Model file sha256 %s · %s · %d at once · Runner %s</p></section>' % (
         escape(setup["model"]["sha256"]), escape(setup["runtime"]), setup["slots"], escape(setup["commit"] or "unknown")))
@@ -233,7 +233,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
         out.append('<section class="card"><h2>Differences on the same questions</h2><div class="scroll"><table><thead><tr><th>First minus second</th><th>Index</th>'
                    '<th>95%% interval</th><th class="words">Verdict</th>%s</tr></thead><tbody>' % "".join("<th>%s</th>" % escape(name) for component, name, _ in names if component in used))
         for pair in pairs:
-            verdict = pair["verdict"].replace("first", pair["first"]).replace("second", pair["second"])
+            verdict = pair["sentence"]
             cells = "".join("<td>%+.1f<br><span style=\"color:var(--ink-2)\">%+.1f to %+.1f</span></td>" % (
                 pair["components"][component]["difference"], *pair["components"][component]["interval"]) for component, _, _ in names if component in used)
             out.append('<tr><td>%s − %s</td><td>%+.1f</td><td>%+.1f to %+.1f</td><td class="words">%s</td>%s</tr>' % (

@@ -104,7 +104,7 @@ LONG_PROMPT_MARGIN = 1.2  # a panel that records its lengths counts them with o2
 REQUEST_SECONDS = 3600  # the longest silence of one request
 LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768)
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
-MOST_BREAKDOWNS = 3
+MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look
 
 # Models with a pinned file and the sampler their card names. Any other model comes as a JSON file, see the guide.
@@ -350,21 +350,23 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
     return request
 
 
-def wait_until_free(say: Callable[[str], None], shared: bool = False) -> None:
+def wait_until_free(say: Callable[[str], None], shared: bool = False) -> Optional[str]:
     """The lane refuses to start beside another model server or benchmark, or under memory pressure. Wait for it instead of failing.
 
     On a shared machine another run on other cards is expected, so only memory pressure is waited for.
+    Returns what is still in the way after the wait, or None. The caller then ends the whole run.
     """
-    waited, told = 0.0, False
+    waited, told, problem = 0.0, False, None
     while waited < BUSY_MINUTES * 60:
         problem = lane.readiness_problem(lane.machine_sample(), not shared and lane.competing_benchmark())
         if not problem:
-            return
+            return None
         if not told:
             told = True
             say("   waiting, at most %d minutes: %s" % (BUSY_MINUTES, problem))
         time.sleep(BUSY_POLL)
         waited += BUSY_POLL
+    return problem
 
 
 def cache_for(cards: Optional[str], shared: bool) -> Path:
@@ -384,7 +386,10 @@ def run_agent(folder: Path, request: Dict[str, Any], cards: Optional[str], say: 
         if record and record.get("complete") and (folder / "report.json").is_file():
             note["outcome"] = "finished"
             break
-        wait_until_free(say)
+        busy = wait_until_free(say)
+        if busy:
+            note.update(problem="gave up after %d minutes: %s" % (BUSY_MINUTES, busy), gave_up=True)
+            return note
         try:
             report = packet.on_gpus(cards, lambda: agent_tasks.run(request, folder, cache, resume=record is not None, say=lambda line: say("   " + line)))
         except (lane.HarnessError, RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
@@ -409,7 +414,10 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
         record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else None
         if record and record.get("state") == "complete" and (folder / "report.json").is_file():
             break
-        wait_until_free(say, shared)
+        busy = wait_until_free(say, shared)
+        if busy:
+            note.update(problem="gave up after %d minutes: %s" % (BUSY_MINUTES, busy), gave_up=True)
+            return note
         try:
             report = packet.on_gpus(cards, lambda: lane.run(request, folder, cache, resume=record is not None, say=lambda line: say("   " + line),
                                                             beside_others=shared))
@@ -471,17 +479,33 @@ def replies_of(report: Mapping[str, Any], spec: Mapping[str, Any]) -> List[Dict[
     return rows
 
 
-def mean_and_error(groups: Mapping[str, Tuple[float, float]]) -> Tuple[float, float]:
+def mean_and_error(groups: Mapping[str, Tuple[float, float]]) -> Tuple[float, Optional[float]]:
     """The mean of points over all replies, and its standard error when whole groups are the sample.
 
     For groups of one reply this is the usual error of a mean. For SciCode it is the ratio estimate over problems.
+    One group alone has no error: the answer is None, never a number.
     """
     size = sum(count for _, count in groups.values())
     mean = sum(points for points, _ in groups.values()) / size
     if len(groups) < 2:
-        return mean, float("nan")
+        return mean, None
     spread = sum((points - mean * count) ** 2 for points, count in groups.values()) * len(groups) / (len(groups) - 1)
     return mean, math.sqrt(spread) / size
+
+
+def error_for_index(mean: float, error: Optional[float], groups: int) -> Optional[float]:
+    """The error a component brings into the index.
+
+    When every group came out the same, such as 0 of 46, the spread is zero, yet the score is not known exactly:
+    Wilson's interval for that share of that many groups says how well. Its half width, as a standard error,
+    stands in then. Otherwise the measured error is used as it is.
+    """
+    if error is None:
+        return None
+    if error > 1e-12:
+        return error
+    low, high = wilson(mean * groups, groups)
+    return (high - low) / 2 / 1.959964
 
 
 def scheduled(panel: Mapping[str, Any]) -> int:
@@ -519,7 +543,8 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
         return result
     passed = sum(row.get("passed") is True for row in rows)
     mean, error = mean_and_error({row["task"]: (float(row.get("passed") is True), 1) for row in rows})
-    result.update(state="complete", score=mean, error=error, passed=passed, groups=len(rows), interval=wilson(passed, len(rows)), counted=not math.isnan(error))
+    result.update(state="complete", score=mean, error=error_for_index(mean, error, len(rows)), passed=passed, groups=len(rows),
+                  interval=wilson(passed, len(rows)), counted=error is not None)
     result["remarks"] = remarks(result)
     return result
 
@@ -573,17 +598,21 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         if len(rows) != result["questions"] or abs(mean - told) > 1e-9:  # this command must read a report as the lane wrote it
             result["problem"] = "the report's replies do not add up to its score"
             return result
-        result.update(score=mean, error=error, passed=None if spec.get("continuous") else score["passed"], groups=len(groups))
+        result.update(score=mean, error=error_for_index(mean, error, len(groups)), passed=None if spec.get("continuous") else score["passed"], groups=len(groups),
+                      problem=None)  # a note from a later call that could not prepare this component does not undo a finished run
         if "infergrade_check" in score:  # SciCode: the lane's own hint about steps that passed without a sign of their tests
             result.update(in_doubt=score["infergrade_check"]["in_doubt"], score_without_doubt=score["infergrade_check"]["rate_without_them"],
                           problems_solved=scores["main_problem"]["passed"], tests_out_of_time=sum(item.get("tests_out_of_time") or 0 for item in report["items"]))
         if spec.get("continuous") or spec.get("clustered"):
-            result["interval"] = score.get("interval_95_by_problem") or [max(0.0, mean - 1.96 * error), min(1.0, mean + 1.96 * error)]
+            wide = result["error"] if result["error"] is not None else 0.0
+            result["interval"] = score.get("interval_95_by_problem") or (
+                wilson(mean * len(groups), len(groups)) if error is not None and error <= 1e-12 else [max(0.0, mean - 1.96 * wide), min(1.0, mean + 1.96 * wide)])
         else:
             result["interval"] = score.get("wilson_95") or wilson(score["passed"], len(rows))
-        result["counted"] = not math.isnan(error)
+        result["counted"] = error is not None
         result["remarks"] = remarks(result)
-        if result["thinking_in_answers"] > THINKING_LEFT * result["questions"] or result["diagnostic"]:
+        # Not counted: thinking graded as answer, a regrade that gave other grades, a diagnostic.
+        if result["thinking_in_answers"] > THINKING_LEFT * result["questions"] or result["diagnostic"] or result.get("regrade") == "differs":
             result["counted"] = False
     return result
 
@@ -603,8 +632,12 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
             said.append("%d of %d tasks ended without their tests running and count as not passed, as in Harbor's own result" % (one["without_tests"], questions))
         if one.get("out_of_time"):
             said.append("%d tasks ran out of their time, which depends on this machine's speed" % one["out_of_time"])
+    elif one.get("regrade") == "differs":
+        said.append("NOT COUNTED: the offline regrade gave other grades than the run")
     elif one.get("regrade") != "matches":
-        said.append("the offline regrade %s" % (one.get("regrade") or "has not run"))
+        said.append("the offline regrade %s, so the score rests on the run's own grading alone" % (one.get("regrade") or "has not run"))
+    if one.get("error") is None:
+        said.append("NOT COUNTED: one %s alone gives no interval" % ("task" if one["component"] == "terminal_bench" else "problem" if one["component"] == "scicode" else "question"))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
         said.append("%d of %d %s were cut off at %s tokens, so the reply limit may decide this score" % (
             one["cut_off"], questions, "conversations had a reply that" if one["component"] == "bfcl" else "replies", format(one["reply_limit"], ",")))
@@ -633,7 +666,7 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
             value = sum(one["score"] for one in ones) / len(ones)
             # Each component's questions are an independent sample, and each reply is one draw of the model.
             error = math.sqrt(sum(one["error"] ** 2 for one in ones)) / len(ones)
-            categories[name] = {"value": round(100 * value, 1), "error": error, "components": [one["component"] for one in ones]}
+            categories[name] = {"exact": 100 * value, "error": error, "components": [one["component"] for one in ones]}
     index: Dict[str, Any] = {"index": INDEX, "value": None, "interval": None,
                              "components_counted": [one["component"] for one in counted],
                              "components_missing": [one["component"] for one in results if not one["counted"] and not one["diagnostic"]],
@@ -641,11 +674,11 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
                              "categories_measured": len(categories), "categories": {}, "not_in_this_run": NOT_IN_THIS_RUN}
     if not categories:
         return index
-    value = sum(one["value"] for one in categories.values()) / len(categories)
+    value = sum(one["exact"] for one in categories.values()) / len(categories)  # rounded only where it is shown
     error = 100 * math.sqrt(sum(one["error"] ** 2 for one in categories.values())) / len(categories)
     index.update(value=round(value, 1), interval=[round(max(0.0, value - 1.96 * error), 1), round(min(100.0, value + 1.96 * error), 1)],
                  complete=all(one["counted"] for one in results if not one["diagnostic"]),
-                 categories={name: {"value": one["value"], "components": one["components"]} for name, one in categories.items()})
+                 categories={name: {"value": round(one["exact"], 1), "components": one["components"]} for name, one in categories.items()})
     return index
 
 
@@ -736,7 +769,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
                 one["name"], "  ".join("%s: %g" % (step, count) for step, count in one["passed_within"].items()),
                 format(one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
     if summary.get("projected_hours"):
-        lines += ["", "At the speed and reply lengths seen here, this model on this machine would need about: " +
+        lines += ["", "At the speed and reply lengths seen here, the components of this run would need about: " +
                   ", ".join("%s %.1f h" % (name, hours) for name, hours in summary["projected_hours"].items())]
     if setup.get("shared_machine"):
         lines += ["", "This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence."]
@@ -777,6 +810,12 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
     if getattr(args, "tool_use_diagnostic", False):
         panels["bfcl"] = ON_REQUEST["bfcl"]
     names = [name.strip() for name in args.components.split(",")] if args.components else list(panels)
+    flags = {"terminal_bench": "--terminal-bench TASKS", "bfcl": "--tool-use-diagnostic"}
+    for name, flag in flags.items():
+        if name in names and name not in panels:
+            raise IndexError_("%s runs only with %s" % (name, flag))
+        if name in panels and name not in names:
+            raise IndexError_("%s was given, but --components leaves out %s. Name it there too, or drop the flag" % (flag.split()[0], name))
     unknown = [name for name in names if name not in panels]
     if unknown:
         raise IndexError_("unknown component: %s. There are: %s" % (", ".join(unknown), ", ".join(panels)))
@@ -882,15 +921,17 @@ def run(args: argparse.Namespace) -> int:
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"]},
-             "machine": machine(kind), "commit": commit(), "shared_machine": shared,
+             "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours,
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {})}
     saved = output / "index-run.json"
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
-        same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns")
-        if any(before.get(key) != setup.get(key) for key in same) or before["model"]["sha256"] != setup["model"]["sha256"] \
-                or any(before["reply_limits"].get(name) not in (None, limit) for name, limit in setup["reply_limits"].items()):
-            raise IndexError_("%s holds a run with another setup. Choose another --output, or the same options as before" % output)
+        same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours")
+        changed = [key for key in same if key in before and before.get(key) != setup.get(key)]
+        changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
+        changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
+        if changed:
+            raise IndexError_("%s holds a run with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
         setup["panels"] = {**before["panels"], **panels}
         setup["reply_limits"] = {**before["reply_limits"], **setup["reply_limits"]}
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
@@ -911,6 +952,9 @@ def run(args: argparse.Namespace) -> int:
         if notes[component].get("outcome") in ("interrupted", "killed"):
             say("stopped. The same command continues.")
             return 3
+        if notes[component].get("gave_up"):
+            say("the machine stayed busy, so the run ends here. The same command continues it later.")
+            return 2
     say("")
     say(text_report(summary))
     say("%s  (%s in this call)" % (output / "index-report.txt", duration(time.monotonic() - started)))
@@ -961,8 +1005,10 @@ def difference(first: Path, second: Path, components: List[str]) -> Dict[str, An
     error = math.sqrt(sum(sum(part["error"] ** 2 for part in ones) / len(ones) ** 2 for ones in categories.values())) / len(categories)
     low, high = 100 * (value - 1.96 * error), 100 * (value + 1.96 * error)
     return {"index_difference": round(100 * value, 1), "interval": [round(low, 1), round(high, 1)],
+            "higher": "first" if low > 0 else "second" if high < 0 else None,
             "verdict": "first is higher" if low > 0 else "second is higher" if high < 0 else "no clear difference",
-            "components": {name: {**part, "difference": round(100 * part["difference"], 1),
+            # Everything in points, like the difference itself.
+            "components": {name: {**part, "difference": round(100 * part["difference"], 1), "error": round(100 * part["error"], 2),
                                   "interval": [round(100 * (part["difference"] - 1.96 * part["error"]), 1), round(100 * (part["difference"] + 1.96 * part["error"]), 1)]}
                            for name, part in parts.items()}}
 
@@ -1001,10 +1047,11 @@ def compare(args: argparse.Namespace) -> int:
     for a in range(len(folders)):
         for b in range(a + 1, len(folders)):
             found = difference(folders[a], folders[b], usable)
-            result.append({"first": summaries[a]["setup"]["model"]["label"], "second": summaries[b]["setup"]["model"]["label"], **found})
+            pair = {"first": summaries[a]["setup"]["model"]["label"], "second": summaries[b]["setup"]["model"]["label"], **found}
+            pair["sentence"] = "%s is higher" % pair[found["higher"]] if found["higher"] else "no clear difference"
+            result.append(pair)
             print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)  ->  %s" % (
-                result[-1]["first"], result[-1]["second"], found["index_difference"], found["interval"][0], found["interval"][1],
-                found["verdict"].replace("first", result[-1]["first"]).replace("second", result[-1]["second"])))
+                pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1], pair["sentence"]))
             for name, part in found["components"].items():
                 unit = "tasks" if COMPONENTS[name].get("agent") else "problems" if COMPONENTS[name].get("clustered") else "questions"
                 print("      %-10s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s" % (

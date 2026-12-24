@@ -10,9 +10,10 @@ on:
     branches: [develop-claude]
     paths:
       - ".github/workflows/capability-index-rehearsal.yml"
-      - "scripts/capability_index.py"
+      - "scripts/capability_index*.py"
       - "scripts/server_packet_a.py"
       - "python/runner-core/src/infergrade/public_harness*.py"
+      - "python/runner-core/src/infergrade/agent_tasks.py"
       - "runtime/public_harness/**"
 
 permissions:
@@ -50,8 +51,10 @@ jobs:
           kill -TERM "$run"
           code=0; wait "$run" || code=$?
           echo "exit $code"
+          test "$code" = 3
           sleep 5
           if pgrep llama-server; then echo "a server was left running"; exit 1; fi
+          test "$(jq -r .state "$RUNNER_TEMP/index/runs/ifbench/run.json")" = incomplete
       - name: The same command finishes it
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
@@ -59,6 +62,9 @@ jobs:
             --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index"
           jq -e '.index.complete == true and (.components | length) == 3 and all(.components[]; .state == "complete" and .regrade == "matches")' \
             "$RUNNER_TEMP/index/index-report.json"
+          # IFBench was continued, not asked again from the start: its report holds both attempts.
+          test "$(jq '.attempts | length' "$RUNNER_TEMP/index/runs/ifbench/report.json")" = 2
+          test -s "$RUNNER_TEMP/index/index-report.html"
       - name: The report can be written again
         run: python3 scripts/capability_index.py report --output "$RUNNER_TEMP/index"
       - name: Keep the reports

@@ -42,7 +42,8 @@ network, and `index-report.json` for programs. Questions, replies and logs stay 
 `runs/<component>/private/`.
 
 Start with `--tier quick`. Its report ends with the hours that `standard` and `full` would take for this model
-on this machine, from the time per question it just measured.
+on this machine, from the time per question it just measured. That figure covers the components that ran: a run
+without Docker says nothing about SciCode's time.
 
 ### Two models at once, one on each card
 
@@ -57,12 +58,14 @@ python3 runner-index/scripts/capability_index.py run --model minicpm5-15b-a2.5b 
 Each such run keeps its harnesses in its own folder, about 1.2 GB more, because one folder serves one run at a
 time. Scores are not affected. Times and tokens per second are no timing evidence, since the two runs share the
 processor and the disk, and the report says so. Without `--share-machine` a run waits up to 30 minutes for the
-machine to be free and then gives up. Terminal-Bench never runs beside another run. A model that needs both
+machine to be free and then ends; the same command continues it later. Terminal-Bench never runs beside another run. A model that needs both
 cards runs alone.
 
 ## Tiers
 
-A tier is a time budget. Every panel is fixed, and the smaller ones are parts of the complete ones.
+A tier is a time budget. Every panel is fixed, and each is a draw from the same benchmark by a hash or by even
+shares per task, never by what a model answered. The standard panels are parts of the full ones; the quick
+panels are smaller draws of their own.
 
 | Tier | IFBench | MMLU-Pro | BBEH mini | MRCR | SciCode | Interval of one score, about | What it is for |
 |---|---|---|---|---|---|---|---|
@@ -182,14 +185,15 @@ INDEX     56.2   (95% interval 46.9 to 65.5)   all components of this run
             Tool use                       -   not measured (no component yet)
           Compare it only with an index from the same tier and the same components.
 
-component  panel               score    95% interval questions  cut off   med.tok     time    tok/s  state
-IFBench    ifbench-100-v1      50.0%    40.4 to 59.6       100       11      6212   41 min    512.3  ok
+component       panel                        score    95% interval questions  cut off   med.tok     time    tok/s  state
+IFBench         ifbench-100-v1               50.0%    40.4 to 59.6       100       11      6212   41 min    512.3  ok
 ...
 Read before using a score:
-  BBEH mini  14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score
+  BBEH mini       14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score
 
-Would a smaller reply limit have changed the score? Replies that passed and ended within N tokens:
-  IFBench    1024: 3  2048: 9  4096: 21  8192: 44  16384: 50   (limit used: 16,384, cut off there: 11, of which passed: 0)
+Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens
+(right answers, or for MRCR the sum of its scores):
+  IFBench         1024: 3  2048: 9  4096: 21  8192: 44  16384: 50   (limit used: 16,384, cut off there: 11, points they earned: 0)
 ```
 
 - **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
@@ -205,8 +209,12 @@ Would a smaller reply limit have changed the score? Replies that passed and ende
   luck of this one run together, and one seed is enough for it to be valid. Earlier runs changed 5 of 28 grades
   between two seeds on the short MMLU-Pro panel; that spread is inside such an interval. More seeds or more
   questions narrow it.
-- **`state`** is `ok` when the run finished and the offline regrade gave the same grades. Otherwise it says why
-  there is no score.
+- **`state`** is `ok` when the run finished and the offline regrade gave the same grades. A regrade that gave
+  other grades takes the component out of the index (`NOT COUNTED`), with its score still shown. A regrade that
+  could not run leaves the score counted and says so beside it. A run that did not finish has no score, and
+  `state` says why.
+- **A score of 0% or 100%** still has an interval, Wilson's, and brings half of its width into the index as its
+  error: none of 46 right does not prove that the true share is zero.
 - **"Read before using a score"** lists what makes a score doubtful in this run:
   - thinking text left inside answers. EvalScope then grades it as part of the answer. Above 1% of the replies the
     component is shown but not counted in the index;
@@ -240,11 +248,24 @@ draw of both models, so the interval holds the choice of questions and the run-t
 
 ## Stopping and continuing
 
-Ctrl-C once stops in order within seconds. The same command continues: finished replies are kept. A run whose
-server or harness broke down is continued from its saved replies up to three times. If another benchmark or model
-server is running, the command waits up to 30 minutes for it to end.
+Ctrl-C once stops in order within seconds. The same command continues: finished replies are kept. A component
+whose server or harness broke down is continued from its saved replies twice more within the same call. If another
+benchmark or model server is running, the command waits up to 30 minutes for it to end, and then ends itself.
 
-To change the setup (slots, limits, seed, cards or model file), choose another `--output`: one folder holds one setup.
+To change the setup (model file, label, sampler, seed, slots, cards, reply limits or `--hours`), choose another
+`--output`: one folder holds one setup, and the command refuses to mix two.
+
+## Several models in one go
+
+```bash
+python3 scripts/capability_index_batch.py --models spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b --tier standard
+```
+
+Runs the listed models in that order, each as an ordinary `capability_index.py run` in its own process with its
+own log (`index-runs/<model>-<tier>.log`), and then compares them on one page (`index-runs/compare-<tier>.html`).
+On a machine with two NVIDIA cards, two models that each fit one card run side by side as described above, and a
+model that needs both cards runs alone when both are free. `--one-at-a-time` never runs two side by side, which
+keeps the times usable as timing evidence. Ctrl-C stops every run in order, and the same command continues them.
 
 ## Not here yet
 
