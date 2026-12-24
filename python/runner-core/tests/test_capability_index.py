@@ -390,6 +390,24 @@ class ReportTests(unittest.TestCase):
             self.write(folder / "low", "bfcl_single", lane_report(panel, "correct", 9, [700] * 40, 8192))
             index.write_report(folder / "low", self.setup(components=("bfcl_single",)), {})
             self.assertIn("not clearly above never calling a tool, which scores 20.0%", (folder / "low" / "index-report.txt").read_text())
+            # Two replies that were cut off before any call pass a request that wants none. However few, the report says so,
+            # and it says how often the server refused a reply and the harness asked again.
+            report = lane_report(panel, "correct", 22, [8192] * 2 + [700] * 38, 8192)
+            report["summary"]["conversations"] = {"failed_attempts": 5}
+            self.write(folder / "cut", "bfcl_single", report)
+            index.write_report(folder / "cut", self.setup(components=("bfcl_single",)), {})
+            text = (folder / "cut" / "index-report.txt").read_text()
+            self.assertIn("2 replies were cut off before any call and still pass, because their requests want no call. Without them the score is 50.0%", text)
+            self.assertIn("5 requests failed at the server and were asked again", text)
+            # The counted component ran and has no score: the category says that, beside any diagnostic.
+            self.write(folder / "none", "bfcl_single", lane_report(panel, "correct", 22, [700] * 20, 8192, state="incomplete"))
+            self.write(folder / "none", "bfcl", lane_report(index.ON_REQUEST["bfcl"], "correct", 10, [9000] * 40, 8192))
+            self.write(folder / "none", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            setup = self.setup(components=("ifbench", "bfcl_single"))
+            setup["panels"]["bfcl"] = index.ON_REQUEST["bfcl"]
+            index.write_report(folder / "none", setup, {})
+            self.assertIn("not measured (no counted score: BFCL single-turn). Diagnostic only, not counted: BFCL multi-turn 25.0%", (folder / "none" / "index-report.txt").read_text())
+            self.assertIn("no counted score: BFCL single-turn. Diagnostic, not counted: BFCL multi-turn 25.0%", (folder / "none" / "index-report.html").read_text())
 
     def test_a_diagnostic_is_shown_and_can_never_be_counted(self):
         self.assertIn(lane.load_panel(index.ON_REQUEST["bfcl"])["benchmark"], lane.DIAGNOSTIC)
@@ -411,7 +429,8 @@ class ReportTests(unittest.TestCase):
                              (50.0, True, [], ["bfcl"]))
             self.assertNotIn("tool_use", summary["index"]["categories"])
             text = (folder / "index-report.txt").read_text()
-            self.assertIn("Tool use                       -   not measured. Diagnostic only, not counted: BFCL multi-turn 75.0%", text)
+            self.assertIn("Tool use                       -   not measured (BFCL single-turn). Diagnostic only, not counted: BFCL multi-turn 75.0%", text)
+            self.assertIn("the 2 components of this run. The tier also has", text)
             self.assertIn("diagnostic, not counted", text)
             self.assertIn("a diagnostic, shown and never counted in the index", text)
             self.assertIn("Diagnostic, not counted: BFCL multi-turn 75.0%", (folder / "index-report.html").read_text())
@@ -561,9 +580,14 @@ class ReportTests(unittest.TestCase):
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(index.main(["compare", str(strong), str(fewer), "--html", str(Path(temporary) / "fewer.html")]), 0)
-            self.assertIn("Differences below use only: ifbench, mmlu_pro", out.getvalue())
+            # The two runs count different components, so each index is taken again over the ones both count.
+            self.assertIn("The index column is each run's index over the ones that all of them count: ifbench, mmlu_pro", out.getvalue())
+            both = index.index_of([one for one in json.loads((strong / "index-report.json").read_text())["components"] if one["component"] != "bbeh_mini"])
+            self.assertIn("strong                         %5.1f (%4.1f to %4.1f)" % (both["value"], both["interval"][0], both["interval"][1]), out.getvalue())
+            self.assertNotEqual(both["value"], json.loads((strong / "index-report.json").read_text())["index"]["value"])
             self.assertIn("no score", out.getvalue())
             self.assertIn("Not run", (Path(temporary) / "fewer.html").read_text())
+            self.assertIn("over the components every run counts", (Path(temporary) / "fewer.html").read_text())
 
     def test_a_score_of_zero_still_brings_its_uncertainty_into_the_index(self):
         with tempfile.TemporaryDirectory() as temporary:

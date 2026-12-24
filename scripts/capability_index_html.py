@@ -92,7 +92,7 @@ def _bar(one: Mapping[str, Any]) -> str:
                      _percent(low), _percent(high)))
     if one.get("floor"):
         x = one["floor"] * width
-        parts.append('<line x1="%g" y1="1" x2="%g" y2="%g" stroke="var(--ink-2)" stroke-width="1.5" stroke-dasharray="4 3"><title>Guessing scores %s</title></line>' % (
+        parts.append('<line x1="%g" y1="1" x2="%g" y2="%g" stroke="var(--ink-2)" stroke-width="1.5" stroke-dasharray="4 3"><title>Floor, the score without the skill: %s</title></line>' % (
             x, x, height - 1, _percent(one["floor"])))
     return "".join(parts) + "</svg>"
 
@@ -143,14 +143,17 @@ def page(summary: Mapping[str, Any]) -> str:
         found = index["categories"].get(name)
         parts = [one["name"] for one in components if one["category"] == name and one["counted"]]
         beside = ["%s %s" % (one["name"], _percent(one["score"])) for one in components if one["category"] == name and one.get("diagnostic") and one["score"] is not None]
+        here = [one["name"] for one in components if one["category"] == name and not one.get("diagnostic")]
         out.append('<div class="tile"><div class="label">%s</div><div class="value">%s</div><div class="label">%s</div></div>' % (
             escape(label), "%.1f" % found["value"] if found else "-",
-            escape(", ".join(parts)) if found else escape("not measured. Diagnostic, not counted: " + ", ".join(beside)) if beside else "not measured"))
+            escape(", ".join(parts)) if found else escape(
+                ("no counted score: %s" % ", ".join(here) if here else "not measured") + (". Diagnostic, not counted: " + ", ".join(beside) if beside else ""))))
     out.append("</div></div>")
     out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components. Compare it only with an index '
                "from the same tier and the same components.%s</p></section>" % (
-                   "" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
-                       ", ".join(one["name"] for one in components if not one["counted"] and not one.get("diagnostic")))))
+                   ("" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
+                       ", ".join(one["name"] for one in components if not one["counted"] and not one.get("diagnostic"))))
+                   + (" This run leaves out part of its tier: %s." % escape(", ".join(index["tier_also_has"])) if index.get("tier_also_has") else "")))
     # Scores.
     out.append('<section class="card"><h2>Component scores</h2><div class="rows">')
     for one in components:
@@ -159,7 +162,7 @@ def page(summary: Mapping[str, Any]) -> str:
             "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else "no score"))
     out.append('<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
         '<text x="%g" y="11" text-anchor="%s">%d%%</text>' % (6 * tick, "start" if tick == 0 else "end" if tick == 100 else "middle", tick) for tick in (0, 25, 50, 75, 100)))
-    out.append('</div><p class="note">The thin line across the end of each bar is the 95% interval. A dashed tick marks what guessing scores, where that is not zero.</p></section>')
+    out.append('</div><p class="note">The thin line across the end of each bar is the 95% interval. A dashed tick marks the floor where it is not zero: what guessing scores, for MRCR repeating any one of the eight answers, for BFCL single-turn never calling a tool.</p></section>')
     # What a reader must know first.
     noted = [(one["name"], line) for one in components for line in one.get("remarks", [])] + [
         (one["name"], _state(one)) for one in components if one["score"] is None]
@@ -214,7 +217,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
         index = one["index"]
         value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
         out.append('<div class="name">%s<div class="meta">%s</div></div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
-            escape(one["setup"]["model"]["label"]), "all components" if index.get("complete") else "partial",
+            escape(one["setup"]["model"]["label"]), "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial",
             _row_bar(one["setup"]["model"]["label"], value, interval), "-" if value is None else "%.1f" % index["value"],
             "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score"))
     out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95% interval. Two overlapping intervals decide nothing: '

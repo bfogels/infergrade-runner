@@ -40,8 +40,8 @@ jobs:
       - name: Stop the run in the middle of the first component
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
-            --components ifbench,mmlu_pro,bbeh_mini,bfcl_single \
-            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --reply-limit bfcl_single=384 --output "$RUNNER_TEMP/index" > "$RUNNER_TEMP/first.log" 2>&1 &
+            --components ifbench,mmlu_pro,bbeh_mini \
+            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index" > "$RUNNER_TEMP/first.log" 2>&1 &
           run=$!
           # Stop it once a few IFBench questions are answered, however fast this machine is.
           for _ in $(seq 1800); do
@@ -59,9 +59,9 @@ jobs:
       - name: The same command finishes it
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
-            --components ifbench,mmlu_pro,bbeh_mini,bfcl_single \
-            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --reply-limit bfcl_single=384 --output "$RUNNER_TEMP/index"
-          jq -e '.index.complete == true and (.components | length) == 4 and all(.components[]; .state == "complete" and .regrade == "matches")' \
+            --components ifbench,mmlu_pro,bbeh_mini \
+            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index"
+          jq -e '.index.complete == true and (.components | length) == 3 and all(.components[]; .state == "complete" and .regrade == "matches")' \
             "$RUNNER_TEMP/index/index-report.json"
           # IFBench was continued, not asked again from the start: its report holds both attempts.
           test "$(jq '.attempts | length' "$RUNNER_TEMP/index/runs/ifbench/report.json")" = 2
@@ -73,6 +73,37 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: capability-index-rehearsal
+          path: |
+            ${{ runner.temp }}/index/index-report.txt
+            ${{ runner.temp }}/index/index-report.json
+            ${{ runner.temp }}/index/index-run.json
+          retention-days: 14
+
+  tools:
+    name: Tool use on a CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      # A real model gets the tools through the server's own interface and the harness grades its calls. In a job of
+      # its own, because reading 40 requests with their tools takes a processor about half an hour.
+      - name: BFCL single-turn's forty requests with short replies
+        run: |
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --components bfcl_single \
+            --reply-limit bfcl_single=384 --output "$RUNNER_TEMP/index"
+          jq -e '(.components | length) == 1 and .components[0].state == "complete" and .components[0].counted == true
+                 and .components[0].regrade == "matches" and .components[0].questions == 40 and .components[0].floor == 0.2' \
+            "$RUNNER_TEMP/index/index-report.json"
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: capability-index-rehearsal-tools
           path: |
             ${{ runner.temp }}/index/index-report.txt
             ${{ runner.temp }}/index/index-report.json

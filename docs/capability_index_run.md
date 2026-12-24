@@ -96,8 +96,8 @@ models of similar size. `plan` prints a rough guess, and the quick tier replaces
 | | |
 |---|---|
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
-| Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384, MRCR 8,192, SciCode 8,192 for each step, BFCL single-turn 8,192. See below. `--reply-limit ifbench=32768` changes one |
-| Context | The reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress. MRCR: the reply limit plus 1.2 times its longest conversation, about 47,000 tokens. SciCode: 49,152, for a whole problem with all its steps |
+| Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384, MRCR 8,192, SciCode 16,384 for each step, BFCL single-turn 8,192. See below. `--reply-limit ifbench=32768` changes one |
+| Context | The reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress. BFCL single-turn: at least 16,384, which its panels ask for. MRCR: the reply limit plus 1.2 times its longest conversation, about 47,000 tokens. SciCode: 49,152, for a whole problem with all its steps |
 | At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes. MRCR's long conversations, SciCode's problems and BFCL's requests are always asked one at a time |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
 | Time | `--hours`: at most 12 for one component. A run that reaches it has no score |
@@ -118,9 +118,20 @@ never end. On the earlier 16,384-token runs of three small models on this lane's
 | MMLU-Pro, 28 questions, 3 models | 0 of 57 | 9 of 84, none right |
 | IFBench, 30 questions, 2 models | 6 of 39 | 6 of 60, none right |
 
-So MMLU-Pro gets 8,192 and IFBench 16,384. BBEH mini has no such measurement with thinking on yet, and its
-tasks are long chains of steps, so it gets 16,384 too. MRCR's longest answer has 867 tokens, and 8,192 leaves the
-rest for thinking; no model has been measured on it yet. Every report prints the same table for its own run:
+So MMLU-Pro gets 8,192 and IFBench 16,384. The other limits rest on one small model so far, LFM3-1.7B with
+thinking on, on the quick panels:
+
+| Panel | What the limit did |
+|---|---|
+| BBEH mini, 46 questions, at 16,384 | 32 replies cut off. Of the 14 that ended, 5 were right, and 4 of those 5 needed more than 8,192 tokens |
+| SciCode, 23 steps, at 8,192 and at 16,384 | At 8,192: 12 steps cut off, 6 passed. At 16,384: 3 cut off, 9 passed, in 42 minutes instead of 32 |
+| MRCR, 24 conversations, at 8,192 | 9 cut off. The 15 replies that ended scored 0.10 on average, below the 0.19 of repeating a wrong answer |
+
+The cut-off replies on BBEH mini and SciCode are not loops. Read one by one, they are step-by-step work on tasks
+that are long by design, and they repeat themselves no more than the replies that ended. So BBEH mini keeps
+16,384, which is already most of a run's time for a small model, and SciCode gets 16,384 for each step. MRCR
+keeps 8,192: its longest answer has 867 tokens, and this model failed with or without the limit. A larger
+model may need less. Every report prints the same table for its own run:
 how many replies passed and ended within 1,024, 2,048 … tokens. That shows whether a limit was too small (many
 replies cut off) or could be smaller (nothing gained in the last step) without a second run.
 
@@ -148,11 +159,18 @@ or none. It needs Linux on x86_64 with Docker, and about 30 GB of free disk for 
 
 Every tier asks [BFCL single-turn](bfcl_single_turn.md): one request with tools on offer, one reply. The harness
 offers the tools through the server's own tool-calling interface and compares the model's calls with the
-benchmark's answer key, with its copy of the authors' matcher. Ten categories count the same: one call, a choice
-among several tools, several calls at once, their live-data versions, and two in which no tool fits.
+benchmark's answer key, with its copy of the authors' matcher. There are ten categories: one call, a choice
+among several tools, several calls at once, their live-data versions, and two in which no tool fits. The quick
+and standard panels take the same number of items from each. The full panel takes 40 from each, and all 16 and
+23 of the two that have fewer.
 
-- **A model that never calls a tool scores 20%,** because in those two categories no call is the right reply.
-  The report draws that floor and says when a score is not clearly above it.
+- **A model that never calls a tool scores 20%** (22.3% on the full panel), because in those two categories no
+  call is the right reply. The report draws that floor and says when a score is not clearly above it.
+- **A reply that was cut off before any call passes those requests too.** The report says how many did, however
+  few, and what the score is without them.
+- **A tool call that the server cannot read is asked for again,** up to nine times. With a sampled reply a later
+  try can differ, so a model can get more than one chance. The report counts those requests. If no try works,
+  the component ends without a score.
 - **58 of the benchmark's 3,475 items are left out of the draw,** fixed before any model ran: 46 for which the
   harness marks the benchmark's own answer wrong, and 12 that send the same request as another item.
 - **An answer that is right in another way than the key lists counts as wrong.** Nobody has measured how often
@@ -221,8 +239,9 @@ Would a smaller reply limit have changed the score? Points earned by replies tha
 - **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
   category the mean of its components that have a score. The draft has four categories of equal weight:
   reasoning and knowledge (MMLU-Pro, BBEH mini), context and instructions (IFBench, MRCR), coding (SciCode where
-  Docker runs, and Terminal-Bench on request) and tool use (BFCL single-turn). Tool use is single requests only,
-  and without Terminal-Bench the number says nothing about agentic coding.
+  Docker runs, and Terminal-Bench on request) and tool use. For tool use this command asks BFCL single-turn; the
+  draft's own file names no tool-use component yet. Tool use is single requests only, and without Terminal-Bench
+  the number says nothing about agentic coding.
 - **SciCode's score is the share of steps passed,** with the scientists' background text on, as in the lane. Whole
   problems are the sample, so its interval is wide: 6 problems say almost nothing. Compare two index numbers
   only when both come from the same tier and the same components.
@@ -295,7 +314,8 @@ it inside tmux: a lost terminal stops the runs in order too.
 
 ## Not here yet
 
-- A tool-use component that can be counted. BFCL multi-turn runs as a diagnostic only.
+- Tool use over several turns that can be counted. BFCL multi-turn runs as a diagnostic only, and the counted
+  component is single requests.
 - Terminal-Bench inside a tier, and more than one trial per task.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
   component then has no score and the index is marked `PARTIAL`.

@@ -67,9 +67,11 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
              "harness": "evalscope", "reply": 8192, "tokens_guess": 2500, "floor": 0.19},
     # SciCode: research problems of 1 to 15 steps, one Python function per step, tested in a container. The score is the
     # share of steps passed, with scientific background on (docs/public_harness_lane.md). Whole problems are the sample,
-    # because steps build on each other. One conversation holds a whole problem, so the context is fixed and large.
+    # because steps build on each other. One conversation holds a whole problem, so the context is fixed and large: every
+    # earlier question and answer of the problem, without the earlier thinking, and the reply. At 8,192 tokens a small
+    # model was cut off in 12 of 23 steps and lost a third of its right ones, so a step gets 16,384.
     "scicode": {"name": "SciCode", "category": "coding", "metric": "subproblems", "clustered": True, "one_at_a_time": True, "needs_docker": True,
-                "harness": "inspect", "reply": 8192, "context": 49152, "tokens_guess": 4000, "floor": 0.0},
+                "harness": "inspect", "reply": 16384, "context": 49152, "tokens_guess": 6500, "floor": 0.0},
     # Terminal-Bench 2.1 through the agent-tasks lane: Harbor 0.30.0 starts each task in its own container, its Terminus 2
     # agent works in it, and the task's own tests decide. Only on request (--terminal-bench): a task can take from 15
     # minutes to hours, so it belongs to no tier. Linux on x86_64 with Docker only.
@@ -622,7 +624,9 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         passed_within={} if spec.get("no_limit_curve") else {
             str(step): round(sum(row["points"] for row in rows if row["tokens"] <= step and not row["cut_off"]), 1) for step in LIMIT_STEPS if step <= limit},
         thinking_in_answers=sum(row["thinking_inside"] for row in rows), empty_answers=summary.get("empty_answers"),
-        replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes)
+        replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes,
+        # BFCL: requests that the server answered with an error and that the harness then asked again.
+        failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
     scores = summary.get("scores")
     if report["state"] == "complete" and scores:
         score, groups = scores[spec["metric"]], {}
@@ -659,7 +663,9 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     if one.get("diagnostic"):
         said.append("a diagnostic, shown and never counted in the index: its checker can fail good conversations")
     if one["thinking_in_answers"] > THINKING_LEFT * questions:
-        said.append("NOT COUNTED: %d replies hold thinking text inside the answer, which the harness then grades as answer" % one["thinking_in_answers"])
+        said.append("NOT COUNTED: %d replies hold thinking text inside the answer, %s" % (
+            one["thinking_in_answers"], "so the server did not keep thinking apart from the reply" if one["component"] in ("bfcl", "bfcl_single")
+            else "which the harness then grades as answer"))
     elif one["thinking_in_answers"]:
         said.append("%d replies hold thinking text inside the answer; the score can be off by that many questions" % one["thinking_in_answers"])
     if one.get("regrade") == "graded once":
@@ -680,6 +686,12 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
             ended = "; of the %d that ended on their own, %g passed" % (one["ended"], one["ended_points"])
         said.append("%d of %d %s were cut off at %s tokens, so the reply limit may decide this score%s" % (
             one["cut_off"], questions, "conversations had a reply that" if one["component"] == "bfcl" else "replies", format(one["reply_limit"], ","), ended))
+    if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all
+        said.append("%g replies were cut off before any call and still pass, because their requests want no call. Without them the score is %.1f%%" % (
+            one["cut_off_and_passed"], 100 * (one["score"] - one["cut_off_and_passed"] / questions)))
+    if one.get("failed_attempts"):
+        said.append("%d requests failed at the server and were asked again, most often after a tool call that it could not read. "
+                    "A reply graded here can be a later try" % one["failed_attempts"])
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
         said.append("not clearly above %s, which scores %.1f%%" % ({"mrcr": "repeating any one of the eight answers", "bfcl_single": "never calling a tool"}.get(one["component"], "guessing"), 100 * one["floor"]))
     unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))
@@ -766,7 +778,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
     else:
         lines.append("INDEX     %.1f   (95%% interval %.1f to %.1f)   %s" % (
             index["value"], index["interval"][0], index["interval"][1],
-            "all components of this run" if index.get("complete") else "PARTIAL: missing " + ", ".join(index["components_missing"])))
+            "PARTIAL: missing " + ", ".join(index["components_missing"]) if not index.get("complete")
+            else "over the components that every run counts" if index.get("shared_only")
+            else "the %d components of this run. The tier also has %s" % (len(summary["components"]), ", ".join(index["tier_also_has"])) if index.get("tier_also_has")
+            else "all components of this run"))
         lines.append("          Mean of %d of the draft index's 4 categories, each the mean of its components:" % index["categories_measured"])
         for name, label in CATEGORIES.items():
             if name in index["categories"]:
@@ -779,12 +794,12 @@ def text_report(summary: Mapping[str, Any]) -> str:
             else:
                 shown = ["%s %s" % (one["name"], percent(one["score"]).strip()) for one in summary["components"]
                          if one["category"] == name and one["diagnostic"] and one["score"] is not None]
-                if shown:
-                    lines.append("            %-26s     -   not measured. Diagnostic only, not counted: %s" % (label, ", ".join(shown)))
-                    continue
+                here = [one["name"] for one in summary["components"] if one["category"] == name and not one["diagnostic"]]
                 missing = [COMPONENTS[part]["name"] for part in COMPONENTS if COMPONENTS[part]["category"] == name and not COMPONENTS[part].get("diagnostic")] \
                     + NOT_IN_THIS_RUN.get(name, [])
-                lines.append("            %-26s     -   not measured (%s)" % (label, ", ".join(missing)))
+                lines.append("            %-26s     -   not measured (%s)%s" % (
+                    label, "no counted score: " + ", ".join(here) if here else ", ".join(missing),
+                    ". Diagnostic only, not counted: %s" % ", ".join(shown) if shown else ""))
         lines.append("          Compare it only with an index from the same tier and the same components.")
     lines += ["", "%-16s %-26s %7s %15s %9s %8s %9s %8s %8s  %s" % ("component", "panel", "score", "95% interval", "questions", "cut off", "med.tok", "time", "tok/s", "state")]
     for one in summary["components"]:
@@ -836,6 +851,8 @@ def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
                for component in COMPONENTS if component in setup["panels"]]
     summary = {"version": VERSION, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
                "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"])}
+    # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
+    summary["index"]["tier_also_has"] = [COMPONENTS[name]["name"] for name in TIERS.get(setup["tier"], {}) if name not in setup["panels"]]
     write_json_atomic(str(output / "index-report.json"), summary)
     (output / "index-report.txt").write_text(text_report(summary), encoding="utf-8")
     (output / "index-report.html").write_text(capability_index_html.page(summary), encoding="utf-8")
@@ -1106,12 +1123,19 @@ def compare(args: argparse.Namespace) -> int:
 
     def part(summary: Mapping[str, Any], name: str) -> Dict[str, Any]:
         found = [one for one in summary["components"] if one["component"] == name]
+        panel = next(one["setup"]["panels"][name] for one in summaries if name in one["setup"]["panels"])
         return found[0] if found else {"component": name, "name": COMPONENTS[name]["name"], "score": None, "counted": False, "state": "not_run",
-                                       "questions": 0, "floor": COMPONENTS[name]["floor"]}
+                                       "questions": 0, "floor": COMPONENTS[name]["floor"] if COMPONENTS[name].get("agent") else floor_of(name, panel)}
 
     for summary in summaries:
         summary["components"] = [part(summary, name) for name in components]
     usable = [name for name in components if all(part(summary, name)["counted"] for summary in summaries)]
+    # An index over other components is another quantity. Where the runs differ in what they count, each run's index is
+    # taken again over what all of them count, so that the column compares like with like.
+    unlike = usable and any(set(summary["index"]["components_counted"]) != set(usable) for summary in summaries)
+    if unlike:
+        for summary in summaries:
+            summary["index"] = {**index_of([one for one in summary["components"] if one["component"] in usable]), "shared_only": True}
     print("Capability index, tier %s. Scores in percent with 95%% intervals over the choice of questions.\n" % first["tier"])
     print("%-30s %-22s %s" % ("model", "index", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
     for summary in sorted(summaries, key=lambda one: -(one["index"]["value"] or -1)):
@@ -1123,7 +1147,9 @@ def compare(args: argparse.Namespace) -> int:
                                     if one["score"] is not None else "no score"))
         shown = "%5.1f (%4.1f to %4.1f)%s" % (index["value"], index["interval"][0], index["interval"][1], "" if index.get("complete") else " PARTIAL") if index["value"] is not None else "none"
         print("%-30s %-22s %s" % (summary["setup"]["model"]["label"][:30], shown, "  ".join(cells)))
-    if len(usable) < len(components):
+    if unlike:
+        print("\nThese runs do not count the same components. The index column is each run's index over the ones that all of them count: %s" % ", ".join(usable))
+    elif len(usable) < len(components):
         print("\n* or no score: not counted in that model's index. Differences below use only: %s" % (", ".join(usable) or "nothing"))
     if not usable:
         print("\nNo component has a counted score in every run, so there is nothing to compare by question.")
@@ -1140,7 +1166,7 @@ def compare(args: argparse.Namespace) -> int:
                 pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1], pair["sentence"]))
             for name, part in found["components"].items():
                 unit = "tasks" if COMPONENTS[name].get("agent") else "problems" if COMPONENTS[name].get("clustered") else "questions"
-                print("      %-10s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s" % (
+                print("      %-16s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s" % (
                     COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["better_for_first"], part["better_for_second"],
                     part["groups"], unit))
     print("\nEach interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together.")
