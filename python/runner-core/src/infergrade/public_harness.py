@@ -42,6 +42,7 @@ import urllib.request
 import zipfile
 
 from infergrade import __version__
+from infergrade import public_harness_automation as automation
 from infergrade import public_harness_bfcl as bfcl
 from infergrade import public_harness_documents as documents
 from infergrade import public_harness_evidence
@@ -86,15 +87,16 @@ MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
            documents.BENCHMARK: ("accuracy",),
            "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), bfcl.SINGLE_TURN: ("correct",),
-           "scicode": ("subproblems", "main_problem"), tau2.BENCHMARK: ("correct",)}
-# Inspect tasks that are more than one plain question and one reply in words. Each has its own reader.
-_OWN = {bfcl.BENCHMARK: bfcl, bfcl.SINGLE_TURN: bfcl, "scicode": scicode, tau2.BENCHMARK: tau2}
+           "scicode": ("subproblems", "main_problem"), tau2.BENCHMARK: ("correct",), automation.BENCHMARK: automation.METRICS}
+# Tasks that are more than one plain question and one reply in words. Each has its own reader. All are Inspect's but AutomationBench.
+_OWN = {bfcl.BENCHMARK: bfcl, bfcl.SINGLE_TURN: bfcl, "scicode": scicode, tau2.BENCHMARK: tau2, automation.BENCHMARK: automation}
 # An item here is many replies. Time and tokens are totals over all of them, so nothing may be
 # said per reply, such as "correct and finished within N tokens". A BFCL single-turn item is one reply, so it is not here.
 MULTI_TIMING = {
     bfcl.BENCHMARK: "elapsed conversation time including tool calls",
     "scicode": "cumulative model response time per problem excluding tests and harness overhead",
     tau2.BENCHMARK: "elapsed conversation time including the customer's replies and tool calls",
+    automation.BENCHMARK: automation.TIMING,
 }
 MANY_REPLIES = set(MULTI_TIMING)
 # Weight 0 in any headline, whatever they score. Nothing may combine them with other results by default.
@@ -103,7 +105,7 @@ DIAGNOSTIC = {bfcl.BENCHMARK: "its checker's error rate has not been measured, s
 # EvalScope benchmarks: the row field that names an item, and the one that splits the logs into files.
 _ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend", documents.BENCHMARK: "_id"}
 _ROW_SUBSET = {"super_gpqa": "field", documents.BENCHMARK: "length"}
-_CONTINUOUS = {"mrcr_score"}  # anything from 0 to 1, not only wrong or right
+_CONTINUOUS = {"mrcr_score", automation.PARTIAL}  # anything from 0 to 1, not only wrong or right
 _NON_BINARY = _CONTINUOUS | {scicode.STEPS}
 # Runs in the harness's own environment, which has a Parquet reader. Prints the row count, then the chosen rows.
 _PARQUET_ROWS = (
@@ -571,7 +573,7 @@ def _build_environment(home: Path, spec: Mapping[str, Any], chosen: str, lock: P
         steps = [[chosen, "-m", "venv", str(venv)]]
     if spec.get("builds_from_source"):
         tools = home / "build-tools.txt"
-        tools.write_text(_lock_entry(locked, "setuptools"), encoding="utf-8")
+        tools.write_text("".join(_lock_entry(locked, name) for name in spec.get("build_tools", ["setuptools"])), encoding="utf-8")
         steps += [install + ["-r", str(tools)], install + ["--no-build-isolation", "-r", str(lock)]]
     else:
         steps += [install + ["--only-binary", ":all:", "-r", str(lock)]]
@@ -614,7 +616,8 @@ def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cac
     `asked` is the run's request or its recorded settings. tau2 reads its two context sizes from it, to tell a reply that the context cut short.
     """
     return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {}),
-            **(tau2.verified(home, asked) if panel["benchmark"] in tau2.BENCHMARKS else {})}
+            **(tau2.verified(home, asked) if panel["benchmark"] in tau2.BENCHMARKS else {}),
+            **(automation.verified(home) if panel["benchmark"] == automation.BENCHMARK else {})}
 
 
 def _site_packages(home: Path) -> Path:
@@ -961,6 +964,8 @@ def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, 
         if panel["benchmark"] in _OWN:
             return _OWN[panel["benchmark"]].command(home / "venv/bin/python", panel, name, generation_config(request), work)
         return inspect_log.command(home / "venv/bin/python", panel, name, generation_config(request), work, request.get("concurrency", 1))
+    if panel["benchmark"] == automation.BENCHMARK:  # EvalScope too, but its tasks come from the benchmark's package and not from a file
+        return automation.command(home / "venv/bin/python", panel, name, request["model"]["label"], generation_config(request), base, work, reuse)
     command = [str(home / "venv/bin/python"), "-I", "-m", "evalscope.cli.cli", "eval",
                "--model", name, "--model-id", request["model"]["label"], "--eval-type", "openai_api",
                "--api-url", base, "--api-key", "none", "--datasets", panel["benchmark"],
@@ -1223,6 +1228,8 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
         result.update(bfcl.summary(items))
     if tau2.owns(items):
         result.update(tau2.summary(items))
+    if automation.owns(items):
+        result.update(automation.summary(items))
     if any("steps" in item for item in items):
         result.update(scicode.totals(items))
     if counts["graded"] == len(items):
@@ -1420,7 +1427,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     panel = load_panel(request["panel"])
     request, problem = documents.with_load(request, panel)
     reply = request["limits"]["output_tokens_per_item"]
-    problem = problem or mrcr.room_problem(panel, reply, request["server"].get("context_tokens")) or tau2.request_problem(request, panel)
+    problem = problem or mrcr.room_problem(panel, reply, request["server"].get("context_tokens")) or tau2.request_problem(request, panel) or automation.request_problem(request, panel)
     if problem:
         raise HarnessError(problem)
     container = request["server"]["mode"] == _VLLM
@@ -1540,7 +1547,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             if documents.load_of(request) and not managed and not container:
                 with contextlib.suppress(Exception):
                     seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
-            problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own in (bfcl, tau2) else None)
+            problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own in (bfcl, tau2, automation) else None)
             if mrcr.applies(panel) and not problem:  # hours of reading would come before the refusal
                 longest = longest_conversation(base, request, panel, rows, seen["thinking_switch"] is not None) if managed else None
                 problem = mrcr.room_problem(panel, reply, seen["context_tokens_per_slot"], longest)
@@ -1669,6 +1676,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
     if panel["benchmark"] in tau2.BENCHMARKS:  # the floor under a tau2 score, beside it
         report.update(tau2.report_fields(panel))
+    if panel["benchmark"] == automation.BENCHMARK:  # what its tasks score when nothing is done
+        report.update(automation.report_fields(panel))
     if container:
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
@@ -1789,6 +1798,8 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         scratch = Path(temporary)
         if panel["benchmark"] == "scicode":
             again = scicode.regrade(home, private, scratch, panel, label, identity, cache)
+        elif panel["benchmark"] == automation.BENCHMARK:
+            again = automation.regrade(home, private, scratch, panel)
         else:
             again = (_regrade_inspect if panel["harness"] == "inspect" else _regrade_evalscope)(home, private, scratch, panel, label, identity)
         # SuperGPQA pins only a dataset here, not a separate scorer.
@@ -2005,7 +2016,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     preview.add_argument("--packet-a", type=Path, help="Match the local setup to a verified Packet A CUDA archive.")
     preview.add_argument("--check-data", action="store_true", help="Verify the already prepared dataset.")
     ready = actions.add_parser("prepare", help="Download and verify the pinned harness. The only step that uses the network.")
-    ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
+    ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", automation.HARNESS, "all"), default="all",
+                       help="all: every harness but automation, which needs Python 3.13 and is prepared when it is named.")
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
     ready.add_argument("--scicode", action="store_true", help="Also fetch SciCode (1 GB) and build its test container. Needs Docker.")
     ready.add_argument("--data", action="append", default=[], choices=("openai_mrcr", documents.BENCHMARK, "cuad"), help="Also fetch this large dataset (MRCR: 191 MB, LongBench v2: 466 MB, CUAD contracts: 40 MB).")
@@ -2081,6 +2093,8 @@ def command(args: argparse.Namespace) -> int:
                 if args.scicode and name == "inspect":
                     say("preparing scicode")
                     scicode.prepare(cache, home)
+                if name == automation.HARNESS:
+                    automation.prepare(home)
             print(json.dumps({"prepared": names, "panels": sorted(list_panels())}))
             return 0
         if args.harness_action == "rescore":

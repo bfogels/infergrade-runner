@@ -172,6 +172,39 @@
         13
       ],
       "builds_from_source": true
+    },
+    "automation": {
+      "packages": [
+        {
+          "name": "evalscope",
+          "version": "1.16.0",
+          "files_sha256": "a44e9a759ba7eb6434785659c33ab3b27ea2107d0c2df4e6edc9b0c766742ed2"
+        },
+        {
+          "name": "verifiers",
+          "version": "0.1.12.dev2",
+          "files_sha256": "3307b7cc768a22b02552711bdf1a0235073ea71838de02ebcda50c103afc9590"
+        }
+      ],
+      "lock_file": "automation-bench-a321764.lock.txt",
+      "lock_sha256": "0ad1bb89df5bb119583bced8558c76055be32076e145b8b494653c43db581d3e",
+      "python_min": [
+        3,
+        13
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "builds_from_source": true,
+      "build_tools": [
+        "setuptools",
+        "hatchling",
+        "packaging",
+        "pathspec",
+        "pluggy",
+        "trove-classifiers"
+      ]
     }
   },
   "scorers": {
@@ -537,6 +570,29 @@
           "sha256": "f460854d0318a2e3bdaece7970c6417e2a84e3b2e7c653f0046128af01315f77",
           "size_bytes": 1094
         }
+      }
+    },
+    "automation_bench": {
+      "harness": "automation",
+      "repository": "https://github.com/zapier/AutomationBench",
+      "commit": "a321764ace3cfbe42289e6a13abef2f0f4f56fad",
+      "license": "MIT",
+      "base_url": "https://raw.githubusercontent.com/zapier/AutomationBench/a321764ace3cfbe42289e6a13abef2f0f4f56fad/",
+      "files": {},
+      "archive": {
+        "url": "https://github.com/zapier/AutomationBench/archive/a321764ace3cfbe42289e6a13abef2f0f4f56fad.tar.gz",
+        "sha256": "200992893d5c8f9aa17219565c3c6a5f0bb5333f8b0f49b9967d4713a21105c9"
+      },
+      "package": {
+        "distribution": "automation_bench",
+        "version": "1.0.5",
+        "folder": "automationbench",
+        "files": 484,
+        "files_sha256": "f7dd391d59cc61c688d274a763c68487c6a6341b92091b225c36c7f3cd342a70"
+      },
+      "search_index": {
+        "file": "tools/api/schemas/index.txt",
+        "sha256": "754ab936846b5725093e1594afac8f8abf313e5c27f78459efb99e9f439b0f80"
       }
     }
   }
