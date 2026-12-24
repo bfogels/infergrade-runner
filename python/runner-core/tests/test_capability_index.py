@@ -860,6 +860,50 @@ class ReportTests(unittest.TestCase):
                              (1, False, 0.75, "NOT COUNTED: 1 conversations hold thinking text inside a reply, so the server did not keep thinking apart from the reply"))
             self.assertEqual(index.why_not_counted(leak), "thinking text inside 1 conversations")
 
+    def test_an_index_over_all_four_categories_is_no_estimate(self):
+        import re
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, panel = Path(temporary), lane.load_panel("scicode-6-v1")
+            items = []
+            for problem, steps, passed in zip(panel["item_ids"], panel["steps"], [4, 3, 0, 1, 0, 2]):
+                rows = [{"item_id": "%s.%d" % (problem, number + 1), "status": "graded", "output_tokens": 900, "hit_token_cap": False, "inline_think_tag": False,
+                         "scores": {"passed": float(number < passed)}} for number in range(steps)]
+                items.append({"item_id": problem, "status": "graded", "steps": rows, "scores": {"subproblems": passed, "main_problem": float(passed == steps)}})
+            self.write(folder, "scicode", {
+                "state": "complete", "identity": {"limits": {"output_tokens_per_item": 16384}}, "thinking": {"verdict": "thinking_observed"},
+                "attempts": [{"outcome": "finished", "wall_seconds": 600.0}], "items": items,
+                "summary": {"output_tokens": 23 * 900, "items_with_reasoning": 6, "scores": {
+                    "subproblems": {"passed": 10, "steps": 23, "rate": 10 / 23, "interval_95_by_problem": None}, "main_problem": {"passed": 1, "rate": 1 / 6}}}})
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 21, [300] * 28, 8192))
+            self.write(folder, "tau2_retail", tau2_report(twelve_conversations()))
+            part = index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro", "scicode", "tau2_retail")), {})["index"]
+            # Every category is measured, yet two counted benchmarks of the tier are not in the run: still an estimate, and they are named.
+            self.assertEqual((part["categories_measured"], part["estimated"], part["not_measured"]), (4, True, ["BBEH mini (not in this run)", "MRCR (not in this run)"]))
+            self.write(folder, "bbeh_mini", lane_report("bbeh-mini-23-v1", "correct", 23, [900] * 23, 16384))
+            similar = [1.0] * 6 + [0.5] * 12 + [0.0] * 6
+            long = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+            for item, value in zip(long["items"], similar):
+                item["scores"] = {"mrcr_score": value}
+            long["summary"]["scores"] = {"mrcr_score": {"mean": 0.5}}
+            self.write(folder, "mrcr", long)
+            summary = index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro", "bbeh_mini", "mrcr", "scicode", "tau2_retail")), {})
+            found = summary["index"]
+            # All six counted benchmarks of the tier, in all four categories: the number stands for the whole index, with no asterisk.
+            self.assertEqual((found["categories_measured"], found["estimated"], found["complete"], found["not_measured"], found["holds"]),
+                             (4, False, True, [], "all counted components of this tier"))
+            self.assertEqual(found["value"], round(((75.0 + 100.0) / 2 + (50.0 + 50.0) / 2 + 100 * 10 / 23 + 75.0) / 4, 1))
+            text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
+            self.assertIn("INDEX     %.1f   (95%% interval" % found["value"], text)
+            self.assertNotIn("* Estimated", text)
+            self.assertIn("Mean of 4 of the draft index's 4 categories", text)
+            self.assertIn('<div class="label">Index</div><div class="value">%.1f</div>' % found["value"], page)
+            self.assertNotIn("Estimated.", page)
+            # On the spider chart tau2 retail is a spoke like the others, after coding as the index orders its categories.
+            chart = page.split("Across the benchmarks")[1].split("</svg>")[0]
+            self.assertEqual(re.findall(r'font-weight:600">([^<]+)</text><text [^>]*>([^<]+)</text>', chart),
+                             [("MMLU-Pro", "75.0%"), ("BBEH mini", "100.0%"), ("IFBench", "50.0%"), ("MRCR", "50.0%"), ("SciCode", "43.5%"), ("tau2 retail", "75.0%")])
+
     def test_a_tau2_run_that_a_server_ended_has_no_score_and_says_so_in_plain_words(self):
         talk = conversations.talk
         refused = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": conversations.OVERFLOW}), ("Hello? Are you there?", [], "Yes."))
