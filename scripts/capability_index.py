@@ -353,6 +353,22 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
     return request
 
 
+NO_ROOM = "the server exited while loading the model"
+
+
+def asked_before(folder: Path) -> bool:
+    """Whether any attempt in this folder got as far as asking a question."""
+    record = folder / "run.json"
+    return record.is_file() and any(attempt.get("asked") for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
+
+
+def settled_slots(folder: Path) -> Optional[int]:
+    """How many questions at once the run in this folder asks, when it has asked any."""
+    if not asked_before(folder):
+        return None
+    return (json.loads((folder / "run.json").read_text(encoding="utf-8")).get("identity") or {}).get("concurrency", 1)
+
+
 def wait_until_free(say: Callable[[str], None], shared: bool = False) -> Optional[str]:
     """The lane refuses to start beside another model server or benchmark, or under memory pressure. Wait for it instead of failing.
 
@@ -779,6 +795,11 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if summary.get("projected_hours"):
         lines += ["", "At the speed and reply lengths seen here, the components of this run would need about: " +
                   ", ".join("%s %.1f h" % (name, hours) for name, hours in summary["projected_hours"].items())]
+    fewer = [one for one in summary["components"] if not COMPONENTS[one["component"]].get("one_at_a_time") and not COMPONENTS[one["component"]].get("agent")
+             and one.get("slots") and one["slots"] < (setup.get("slots") or 1)]
+    if fewer:
+        lines += ["", "Asked fewer at once than the run's %d, because the server could not load the model for more: %s. Scores are untouched, times are longer." % (
+            setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in fewer))]
     if setup.get("shared_machine"):
         lines += ["", "This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence."]
     lines += ["", "Read this as a candidate. An interval treats each question as one draw, so it covers the choice of questions and the",
@@ -951,8 +972,18 @@ def run(args: argparse.Namespace) -> int:
         if component in unprepared:
             notes[component] = {"outcome": None, "regrade": None, "problem": unprepared[component]}
         else:
-            request = request_for(component, panel, model, found, kind, slots, args.seed, limits[component], args.hours, args.terminal_bench_turns, args.terminal_bench_free_disk)
-            notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(output / "runs" / component, request, cards, say, cache, shared)
+            folder, at_once = output / "runs" / component, slots
+            if settled_slots(folder):  # an earlier call found that the cards hold fewer at once
+                at_once = min(slots, settled_slots(folder))
+            while True:
+                request = request_for(component, panel, model, found, kind, at_once, args.seed, limits[component], args.hours, args.terminal_bench_turns, args.terminal_bench_free_disk)
+                notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(folder, request, cards, say, cache, shared)
+                if request.get("concurrency", 1) < 2 or not str(notes[component].get("problem") or "").startswith(NO_ROOM) or asked_before(folder):
+                    break
+                # Most often the cards cannot hold the context of that many questions at once. Fewer need less.
+                at_once //= 2
+                say("   the server could not load the model for %d questions at once; trying %d" % (request["concurrency"], at_once))
+                shutil.rmtree(folder)  # it holds no reply, and a folder keeps the number it began with
         write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
         one = next(item for item in summary["components"] if item["component"] == component)

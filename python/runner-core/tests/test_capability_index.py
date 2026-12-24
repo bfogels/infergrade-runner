@@ -614,17 +614,24 @@ class RunTests(unittest.TestCase):
         self.file = self.root / "model.gguf"
         self.file.write_bytes(b"gguf")
         self.asked, self.interrupt, self.busy, self.unprepared = [], None, None, {}
+        self.room, self.at_once = 99, []  # how many questions at once the stand-in cards hold, and what each call asked for
 
         def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
             panel = lane.load_panel(request["panel"])
+            at_once = request.get("concurrency", 1)
+            self.at_once.append(at_once)
+            folder.mkdir(parents=True, exist_ok=True)
+            identity = {"concurrency": at_once} if at_once > 1 else {}
+            if at_once > self.room:
+                (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": identity, "attempts": [{"outcome": "failed"}]}))
+                raise lane.HarnessError("the server exited while loading the model; see private/server.log")
             self.asked.append((panel["benchmark"], resume))
             count = len(panel["item_ids"])
             stopped = self.interrupt == panel["benchmark"]
             report = lane_report(request["panel"], self.METRIC[panel["benchmark"]], count // 2, [500] * (count // 3 if stopped else count),
-                                 request["limits"]["output_tokens_per_item"], state="incomplete" if stopped else "complete")
+                                 request["limits"]["output_tokens_per_item"], state="incomplete" if stopped else "complete", slots=at_once)
             report["attempts"] = [{"outcome": "interrupted" if stopped else "finished", "wall_seconds": 60.0}]
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / "run.json").write_text(json.dumps({"state": report["state"]}))
+            (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": identity, "attempts": [{"asked": True}]}))
             (folder / "report.json").write_text(json.dumps(report))
             return report
 
@@ -689,6 +696,26 @@ class RunTests(unittest.TestCase):
         self.interrupt = None
         code, _ = self.call()
         self.assertEqual((code, self.asked[2:]), (0, [("mmlu_pro", True), ("bbeh_mini", False)]))
+
+    def test_cards_too_small_for_four_at_once_get_two_and_a_continued_run_keeps_two(self):
+        self.room, self.interrupt = 2, "mmlu_pro"
+        code, said = self.call("--slots", "4")
+        self.assertEqual((code, self.at_once), (3, [4, 2, 4, 2]))
+        self.assertIn("the server could not load the model for 4 questions at once; trying 2", said)
+        self.interrupt = None
+        code, _ = self.call("--slots", "4")
+        # MMLU-Pro goes on with the two it began with, and BBEH mini finds out for itself.
+        self.assertEqual((code, self.at_once[4:], self.asked[2:]), (0, [2, 4, 2], [("mmlu_pro", True), ("bbeh_mini", False)]))
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        self.assertEqual([one["slots"] for one in summary["components"]], [2, 2, 2])
+        self.assertIn("Asked fewer at once than the run's 4, because the server could not load the model for more: IFBench 2, MMLU-Pro 2, BBEH mini 2.",
+                      (self.root / "run/index-report.txt").read_text())
+
+    def test_a_model_that_does_not_load_at_all_is_tried_down_to_one_and_named(self):
+        self.room = 0
+        code, said = self.call("--slots", "4")
+        self.assertEqual((code, self.at_once, self.asked), (2, [4, 2, 1] * 3, []))
+        self.assertIn("the server exited while loading the model", said)
 
     def test_a_machine_that_stays_busy_ends_the_run_once(self):
         self.busy = "another local model server or benchmark is running"

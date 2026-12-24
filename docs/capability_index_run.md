@@ -104,6 +104,10 @@ models of similar size. `plan` prints a rough guess, and the quick tier replaces
 thing: a reply can no longer be reproduced from its seed, because the server batches differently each time.
 `--slots 1` gives that back and takes proportionally longer.
 
+Each question in progress needs its own context on the cards. When the server cannot load the model for the number
+asked, the run tries that component again with half as many, down to one, and the report names the components
+that were asked fewer at once. Their scores are untouched and their times are longer.
+
 **Reply limits.** A small limit saves time and can cost right answers; a large one mostly pays for replies that
 never end. On the earlier 16,384-token runs of three small models on this lane's short panels:
 
