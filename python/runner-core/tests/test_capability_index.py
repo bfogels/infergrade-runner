@@ -155,7 +155,8 @@ def tau2_report(samples, outcome="finished", limit=8192, wall=1200.0, panel="tau
     if state != "complete":  # as the lane does: no score for a run that did not end as it should
         summary["scores"] = None
     return {"state": state, "model_label": "lfm3-1.7b-q4_k_m", "thinking": {"verdict": "thinking_observed"}, "attempts": [{"outcome": outcome, "wall_seconds": wall}],
-            "identity": {"panel_id": panel, "limits": request["limits"], "customer": tau2.identity(request, 4321)}, "items": items, "summary": summary}
+            "identity": {"panel_id": panel, "limits": request["limits"], "customer": tau2.identity(request, 4321)}, "items": items, "summary": summary,
+            **tau2.report_fields(pinned)}  # the floor under the score, as the lane writes it beside it
 
 
 def twelve_conversations():
@@ -841,7 +842,8 @@ class ReportTests(unittest.TestCase):
                 "1 conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood",
                 "1 conversations passed without any tool call, which the agent did not earn: the task wanted nothing changed",
                 "1 of the customer's replies were cut off at its own limit",
-                "5 replies were thrown away by the harness with their turn after an error inside it; what they had changed in the shop stayed changed",
+                "5 replies were thrown away by the harness with their turn, which the limit of replies, a reply that the server could not read or an error "
+                "inside a tool had ended; what they had changed in the shop stayed changed",
                 "no reply shows any thinking, although it was switched on"])
             text = (folder / "index-report.txt").read_text()
             self.assertIn("· llama · customer spark-x2.6-4b-q4_k_m\n", text)
@@ -914,7 +916,10 @@ class ReportTests(unittest.TestCase):
         refused = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": conversations.OVERFLOW}), ("Hello? Are you there?", [], "Yes."))
         cases = (
             ([talk("0"), talk("1"), talk("2", rounds=refused)], "a_conversation_did_not_fit_the_context",
-             "a conversation grew longer than the model's context. The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/", 3),
+             "a conversation grew longer than the model's context: a request was refused as too long, or a reply ended where the context did. "
+             "The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/", 3),
+            # A reply that ended where the context did, below its own limit: since the adapter's fixes this ends the run under the same name.
+            ([talk("0"), with_reply(talk("1"), False, 1, stop_reason="max_tokens", output_tokens=40)], "a_conversation_did_not_fit_the_context", None, 2),
             ([talk("0"), talk("1", rounds=(), last="###STOP###")], "the_customer_ended_a_conversation_before_the_agent_replied",
              "the customer model ended a conversation before the model was asked anything. The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/", 2),
             ([talk("0"), talk("1"), talk("2"), talk("3")], "customer_server_exited", "the customer model's server went away. The same command continues", 4))
@@ -922,8 +927,9 @@ class ReportTests(unittest.TestCase):
             for number, (samples, outcome, words, answered) in enumerate(cases):
                 folder, report = Path(temporary) / str(number), tau2_report(samples, outcome=outcome)
                 self.assertEqual((report["state"], report["summary"]["scores"]), ("incomplete", None))
-                if number < 2:  # the lane's own word for such conversations is the outcome that this report carries
-                    self.assertEqual(tau2.no_outcome(report["items"]), outcome)
+                words = words or index.ENDINGS[outcome]
+                if outcome != "customer_server_exited":  # the lane's own word for such conversations is the outcome that this report carries
+                    self.assertEqual((tau2.no_outcome(report["items"]), report["summary"]["conversations"]["without_an_outcome"]), (outcome, {outcome: 1}))
                 self.write(folder, "tau2_retail", report)
                 self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
                 summary = index.write_report(folder, self.setup(components=("ifbench", "tau2_retail")), {"tau2_retail": {"outcome": outcome, "regrade": None, "problem": None}})
@@ -936,9 +942,90 @@ class ReportTests(unittest.TestCase):
                 self.assertIn("Tool use                       -   not measured (no counted score: tau2 retail)", text)
                 self.assertIn("No score: %s (%d of 12 answered)" % (words, answered), __import__("html").unescape((folder / "index-report.html").read_text()))
                 self.assertNotIn(outcome, text)  # the lane's word stays in the saved figures and is not what a reader gets
-                self.assertEqual(index.ended_for_good(folder / "runs" / "tau2_retail"), outcome if number < 2 else None)
+                self.assertEqual(index.ended_for_good(folder / "runs" / "tau2_retail"), outcome if outcome != "customer_server_exited" else None)
             # An ending that needs no explaining is passed on as it is.
             self.assertEqual((index.in_words("wall_time_limit"), index.in_words(None)), ("wall_time_limit", None))
+
+    def test_every_ending_that_the_adapter_can_name_has_a_sentence_and_is_not_asked_again(self):
+        # The adapter's own list of why a conversation has no outcome. A name added there without a sentence here fails this test.
+        self.assertEqual(set(index.ENDINGS), set(tau2.NO_OUTCOME) | {"customer_server_exited"})
+        with tempfile.TemporaryDirectory() as temporary:
+            for name in tau2.NO_OUTCOME:
+                words = index.ENDINGS[name]
+                self.assertTrue(words.endswith(index.CANNOT_CONTINUE) and len(words) > len(index.CANNOT_CONTINUE) + 30 and "_" not in words, name)
+                # The harness holds such a conversation as finished, so the run is not started again; a stopped run is.
+                folder = Path(temporary) / name
+                report = lane_report("tau2-retail-12-v1", "correct", 1, [500] * 3, 8192, state="incomplete")
+                report["attempts"] = [{"outcome": name, "wall_seconds": 60.0}]
+                self.write(folder, "tau2_retail", report)
+                self.assertEqual(index.ended_for_good(folder / "runs" / "tau2_retail"), name)
+            self.assertEqual(index.ENDINGS["customer_server_exited"], "the customer model's server went away. The same command continues")
+            for continued in ("customer_server_exited", "interrupted", "wall_time_limit", "server_exited"):
+                report = lane_report("tau2-retail-12-v1", "correct", 1, [500] * 3, 8192, state="incomplete")
+                report["attempts"] = [{"outcome": continued, "wall_seconds": 60.0}]
+                self.write(Path(temporary) / continued, "tau2_retail", report)
+                self.assertIsNone(index.ended_for_good(Path(temporary) / continued / "runs" / "tau2_retail"), continued)
+            self.assertIsNone(index.ended_for_good(Path(temporary) / "no-such-run"))
+
+    def test_the_floor_in_a_tau2_report_is_the_panels_and_the_two_have_to_agree(self):
+        for tier in index.TIERS:
+            panel = lane.load_panel(index.TIERS[tier]["tau2_retail"])
+            written = tau2.report_fields(panel)["passes_when_nothing_is_done"]  # what the lane puts into report.json
+            self.assertEqual(written / len(panel["item_ids"]), index.floor_of("tau2_retail", panel["panel_id"]), tier)
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, report = Path(temporary), tau2_report(twelve_conversations())
+            self.assertEqual(report["passes_when_nothing_is_done"], 0)
+            self.write(folder, "tau2_retail", report)
+            self.assertEqual((index.component_result("tau2_retail", "tau2-retail-12-v1", folder / "runs" / "tau2_retail", {})["floor"]), 0.0)
+            # A report that names another floor than the panel was not made on this panel as it is: no score from it.
+            report["passes_when_nothing_is_done"] = 3
+            (folder / "runs/tau2_retail/report.json").write_text(json.dumps(report))
+            one = index.component_result("tau2_retail", "tau2-retail-12-v1", folder / "runs" / "tau2_retail", {})
+            self.assertEqual((one["score"], one["counted"], one["problem"]), (None, False, "its saved run says that 3 of its tasks pass when nothing is done, and the panel says 0"))
+
+    def test_tool_calls_that_could_not_be_read_and_passes_on_a_limit_are_said(self):
+        talk, failed = conversations.talk, "The retail database does not match the expected state."
+        unread = "Error code: 500 - Failed to parse input at pos 12: <tool_call>\n<function=cancel_order"
+        samples = [talk(str(number)) for number in range(8)]
+        # A reply that the server could not read: the model's failure. The harness drops the turn, goes on and grades.
+        samples.append(talk("8", rounds=(("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": unread}), ("Hello? Are you there?", [], "Yes.")), score="I", why=failed))
+        # Two calls whose arguments were no JSON: the server passed them on, and Inspect refused them with a message to the model.
+        broken = talk("9")
+        for event in [event for event in broken["events"] if event["event"] == "tool"]:
+            event["error"] = {"type": "parsing", "message": "Error parsing the following tool call arguments"}
+        samples.append(broken)
+        # Two conversations that the limit of replies ended. One of them passes: its task needed no change, and the agent changed nothing.
+        looping = (("Go on.", [["find_user", {"name": "Ann"}]] * 5, None),)
+        samples += [talk("10", rounds=looping, last=None, limit="turn", score="C"), talk("11", rounds=looping, last=None, limit="turn", score="I", why=failed)]
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, report = Path(temporary), tau2_report(samples)
+            shown = report["summary"]["conversations"]
+            self.assertEqual((report["state"], shown["replies_the_server_could_not_read"], shown["tool_calls_not_json"], shown["passed_on_a_limit"], shown["without_an_outcome"]),
+                             ("complete", 1, 2, 1, {}))
+            self.write(folder, "tau2_retail", report)
+            one = index.component_result("tau2_retail", "tau2-retail-12-v1", folder / "runs" / "tau2_retail", {})
+            self.assertEqual((one["score"], one["counted"], one["passed"]), (10 / 12, True, 10))
+            self.assertEqual({key: one["conversations"][key] for key in ("replies_the_server_could_not_read", "tool_calls_not_json", "passed_on_a_limit", "replies_cut_by_the_context")},
+                             {"replies_the_server_could_not_read": 1, "tool_calls_not_json": 2, "passed_on_a_limit": 1, "replies_cut_by_the_context": 0})
+            said = "\n".join(one["remarks"])
+            self.assertIn("2 conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood. 1 of them passed all the same", said)
+            self.assertIn("the model wrote 3 tool calls that could not be read: 1 replies that the server could not read at all, each of which cost the model its turn, "
+                          "and 2 calls whose arguments were no JSON, which were refused with a message to the model", said)
+            # The count of tries without a reply is the lane's, with the client's own repeats in it, and is said as that.
+            self.assertEqual(one["failed_attempts"], shown["failed_attempts"])
+            self.assertIn("%d tries of requests to the model got no reply. Where a later try was answered, the reply graded here is that later one" % shown["failed_attempts"], said)
+            self.assertNotIn("most often after a tool call", said)
+            # Without any of these, none of it is said.
+            self.write(folder / "plain", "tau2_retail", tau2_report([talk(str(number)) for number in range(12)]))
+            plain = index.component_result("tau2_retail", "tau2-retail-12-v1", folder / "plain" / "runs" / "tau2_retail", {})
+            self.assertEqual([line[:40] for line in plain["remarks"]], ["the customer was played by spark-x2.6-4b", "no reply shows any thinking, although it"])
+            # How near the context came: after a request of 30,000 tokens a reply of 8,192 would not have fitted into 32,768.
+            long = [talk(str(number)) for number in range(12)]
+            [event for event in long[3]["events"] if event["event"] == "model" and event.get("role") != "user"][-1]["output"]["usage"]["input_tokens"] = 30000
+            self.write(folder / "long", "tau2_retail", tau2_report(long))
+            near = index.component_result("tau2_retail", "tau2-retail-12-v1", folder / "long" / "runs" / "tau2_retail", {})
+            self.assertEqual((near["conversations"]["longest_request_tokens"], near["context_tokens"], plain["conversations"]["longest_request_tokens"] < 1000), (30000, 32768, True))
+            self.assertIn("the longest request had 30,000 tokens of the context's 32,768, so a reply of full length after it would not have fitted", near["remarks"])
 
     def test_reply_limit_figures_are_shown_only_for_a_component_with_a_score(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1928,6 +2015,31 @@ class RunTests(unittest.TestCase):
             self.assertEqual(self.call()[0], 0)
             self.assertEqual(graded[4:], ["ifbench"])
 
+    def test_a_regrade_that_ran_out_of_time_or_found_other_grades_reads_as_that(self):
+        ran_out = "the harness could not regrade the saved replies: it was not done within 1020 seconds, and was stopped"  # the lane's own words since it names the time-out
+
+        def rescore(folder, cache):
+            if folder.name == "tau2_retail":
+                raise lane.HarnessError(ran_out)
+            # A regrade that gives other grades returns them; it does not raise. (The lane's own command then ends with code 4.)
+            found = {"harness_regrade_identical": folder.name != "mmlu_pro", "authors_scorer_identical": None,
+                     "metrics": {"correct": {"harness_regrade_mismatches": ["12"] if folder.name == "mmlu_pro" else []}}}
+            (folder / "rescore.json").write_text(json.dumps(found))
+            return found
+
+        with mock.patch.object(lane, "rescore", rescore):
+            code, said = self.call("--components", "ifbench,mmlu_pro,tau2_retail")
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        by_name = {one["component"]: one for one in summary["components"]}
+        # Out of time: the score stays counted on the run's own grading, and the report says in the lane's words what happened.
+        self.assertEqual((by_name["tau2_retail"]["regrade"], by_name["tau2_retail"]["counted"]), ("failed: " + ran_out, True))
+        self.assertIn("tau2 retail      the offline regrade failed: %s, so the score rests on the run's own grading alone" % ran_out, said)
+        self.assertIn("ok, regrade failed: " + ran_out, said)
+        # Other grades: shown and not counted, so the index is not complete and the run ends with 2.
+        self.assertEqual((by_name["mmlu_pro"]["regrade"], by_name["mmlu_pro"]["counted"], by_name["ifbench"]["regrade"], code), ("differs", False, "matches", 2))
+        self.assertIn("MMLU-Pro         NOT COUNTED: the offline regrade gave other grades than the run", said)
+        self.assertNotIn("Traceback", said)
+
     def test_sigterm_between_panels_stops_the_run_as_ctrl_c_does(self):
         import os
         import signal
@@ -2034,7 +2146,7 @@ class RunTests(unittest.TestCase):
         with mock.patch.object(lane, "run", refuses):
             code, said = self.call("--components", "ifbench,tau2_retail")
             self.assertEqual((code, starts), (2, [False]))
-            words = "a conversation grew longer than the model's context. The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/"
+            words = index.ENDINGS["a_conversation_did_not_fit_the_context"]
             self.assertIn("tau2 retail: no score (%s)" % words, said)
             # The same command again: both models would be loaded only for the run to end the same way, so it is not started.
             code, said = self.call("--components", "ifbench,tau2_retail")

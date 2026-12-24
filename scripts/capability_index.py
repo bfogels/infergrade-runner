@@ -46,6 +46,7 @@ from infergrade import agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_scicode as scicode  # noqa: E402
+from infergrade import public_harness_tau2 as tau2  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
 
@@ -501,7 +502,7 @@ def ended_for_good(folder: Path) -> Optional[str]:
         return None
     report = json.loads(path.read_text(encoding="utf-8"))
     outcome = (report.get("attempts") or [{}])[-1].get("outcome")
-    return outcome if report.get("state") != "complete" and CANNOT_CONTINUE in ENDINGS.get(str(outcome), "") else None
+    return outcome if report.get("state") != "complete" and outcome in tau2.NO_OUTCOME else None
 
 
 def regraded_before(folder: Path, report: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -701,6 +702,11 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         return result
     if spec.get("agent"):
         return agent_result(result, report)
+    # The lane writes the floor under a tau2 score into its report. The one used here is read from the panel, and the two have to agree.
+    counted_floor = report.get(spec.get("floor_from_panel") or "")
+    if counted_floor is not None and counted_floor != lane.load_panel(panel)[spec["floor_from_panel"]]:
+        result["problem"] = "its saved run says that %s of its tasks pass when nothing is done, and the panel says %s" % (counted_floor, lane.load_panel(panel)[spec["floor_from_panel"]])
+        return result
     regraded = folder / "rescore.json"
     if regraded.is_file() and not str(result.get("regrade") or "").startswith("failed"):  # what the lane left in the folder decides
         second = json.loads(regraded.read_text(encoding="utf-8"))
@@ -734,7 +740,12 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         talks = summary.get("conversations") or {}
         result["customer"] = {"label": (identity.get("customer") or {}).get("label"), "replies_cut_off": (talks.get("customer") or {}).get("replies_cut_off"),
                               "output_tokens": (talks.get("customer") or {}).get("output_tokens")}
-        result["conversations"] = {key: talks.get(key) for key in ("ended", "replies_dropped", "passed_without_a_tool_call", "refused_tool_calls", "rounds", "replies", "tool_calls")}
+        result["conversations"] = {key: talks.get(key) for key in (
+            "ended", "replies_dropped", "passed_without_a_tool_call", "passed_on_a_limit", "refused_tool_calls", "tool_calls_not_json",
+            "replies_the_server_could_not_read", "replies_cut_by_the_context", "without_an_outcome", "rounds", "replies", "tool_calls")}
+        # How near the conversations came to the context: after the longest request, would a reply of full length still have fitted?
+        longest = [item.get("largest_request_tokens") for item in report["items"] if type(item.get("largest_request_tokens")) is int]
+        result["conversations"]["longest_request_tokens"], result["context_tokens"] = max(longest) if longest else None, spec.get("context")
     scores = summary.get("scores")
     if report["state"] == "complete" and scores:
         score, groups = scores[spec["metric"]], {}
@@ -806,14 +817,25 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         talks = one.get("conversations") or {}
         limited = sum(count for ending, count in (talks.get("ended") or {}).items() if ending in ("turn_limit", "message_limit"))
         if limited:
-            said.append("%d conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood" % limited)
+            said.append("%d conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood%s" % (
+                limited, ". %d of them passed all the same" % talks["passed_on_a_limit"] if talks.get("passed_on_a_limit") else ""))
+        unread, broken = talks.get("replies_the_server_could_not_read") or 0, talks.get("tool_calls_not_json") or 0
+        if unread or broken:  # both are the model's own failure: it wrote a call that nothing could read
+            said.append("the model wrote %d tool calls that could not be read: %d replies that the server could not read at all, each of which cost the model "
+                        "its turn, and %d calls whose arguments were no JSON, which were refused with a message to the model" % (unread + broken, unread, broken))
+        longest, context = talks.get("longest_request_tokens"), one.get("context_tokens")
+        if longest and context and one.get("reply_limit") and longest + one["reply_limit"] > context:
+            said.append("the longest request had %s tokens of the context's %s, so a reply of full length after it would not have fitted" % (format(longest, ","), format(context, ",")))
         if talks.get("passed_without_a_tool_call"):
             said.append("%d conversations passed without any tool call, which the agent did not earn: the task wanted nothing changed" % talks["passed_without_a_tool_call"])
         if one["customer"].get("replies_cut_off"):
             said.append("%d of the customer's replies were cut off at its own limit" % one["customer"]["replies_cut_off"])
         if talks.get("replies_dropped"):
-            said.append("%d replies were thrown away by the harness with their turn after an error inside it; what they had changed in the shop stayed changed" % talks["replies_dropped"])
-    if one.get("failed_attempts"):
+            said.append("%d replies were thrown away by the harness with their turn, which the limit of replies, a reply that the server could not read or an error "
+                        "inside a tool had ended; what they had changed in the shop stayed changed" % talks["replies_dropped"])
+    if one.get("failed_attempts") and one.get("customer"):  # here the count holds every try without a reply, the client's own repeats too
+        said.append("%d tries of requests to the model got no reply. Where a later try was answered, the reply graded here is that later one" % one["failed_attempts"])
+    elif one.get("failed_attempts"):
         said.append("%d requests failed at the server and were asked again, most often after a tool call that it could not read. "
                     "A reply graded here can be a later try" % one["failed_attempts"])
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
@@ -877,13 +899,20 @@ def unit_of(component: str) -> str:
 
 
 # How a run ended, in the lane's word and in words for a reader. Only endings that need explaining are here.
+# After every ending of tau2.NO_OUTCOME the harness holds a conversation as finished and without a grade, so a continued run
+# would not ask it again: these say so, and the run does not start such a component again. A test fails when the adapter
+# gains a name that has no sentence here.
 CANNOT_CONTINUE = "The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/"
 ENDINGS = {
-    "a_conversation_did_not_fit_the_context": "a conversation grew longer than the model's context. " + CANNOT_CONTINUE,
+    "a_conversation_did_not_fit_the_context": "a conversation grew longer than the model's context: a request was refused as too long, or a reply ended where the context did. " + CANNOT_CONTINUE,
     "a_conversation_did_not_fit_the_customers_context": "a conversation grew longer than the customer model's context. " + CANNOT_CONTINUE,
-    "the_server_kept_failing_on_one_reply": "the model's server failed on one reply every time it was asked. " + CANNOT_CONTINUE,
+    "the_server_kept_failing_on_one_reply": "the model's server failed on one reply every time it was asked: no connection, a time-out or another error of the server. " + CANNOT_CONTINUE,
     "the_customers_server_kept_failing_on_one_reply": "the customer model's server failed on one reply every time it was asked. " + CANNOT_CONTINUE,
     "the_customer_ended_a_conversation_before_the_agent_replied": "the customer model ended a conversation before the model was asked anything. " + CANNOT_CONTINUE,
+    "a_conversation_ended_without_a_closing_word_or_a_known_limit": "a conversation ended neither by the customer's closing word nor by a limit that the lane set, so its grade says nothing. " + CANNOT_CONTINUE,
+    "a_reply_of_the_agent_has_no_known_ending_or_length": "a reply of the model ended in a way the lane does not know, or has no known length. " + CANNOT_CONTINUE,
+    "a_reply_of_the_customer_has_no_known_ending_or_length": "a reply of the customer model ended in a way the lane does not know, or has no known length. " + CANNOT_CONTINUE,
+    "the_harness_gave_a_conversation_no_single_grade": "the harness gave a conversation no single grade of passed or failed. " + CANNOT_CONTINUE,
     "customer_server_exited": "the customer model's server went away. The same command continues",
 }
 

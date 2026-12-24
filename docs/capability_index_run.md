@@ -243,9 +243,13 @@ model's, records it in the run's setup, and the report's Setup line names it. Al
 - **Only the end counts.** An agent that breaks the shop's policy on the way passes if the database comes out
   right, and a customer that gives a wrong detail or stops early makes a right agent fail.
 - **The report says what it saw:** who played the customer; conversations that the limit of turns or messages
-  ended, which are graded as they stood; passes without any tool call; replies of the customer cut off at its own
-  1,024 tokens; replies that the harness threw away with their turn after an error inside it; and conversations
-  in which a reply of the model was cut off. Nothing is said per reply, so there is no reply-limit line.
+  ended, which are graded as they stood, and how many of those passed all the same; passes without any tool
+  call; tool calls of the model that could not be read, which are the model's own failure: replies that the
+  server could not read at all, each of which costs the model its turn, and calls whose arguments were no JSON,
+  which are refused with a message to the model; replies of the customer cut off at its own 1,024 tokens;
+  replies that the harness threw away with their turn; tries of requests that got no reply; conversations in
+  which a reply of the model was cut off at its limit; and a longest request after which a reply of full
+  length would not have fitted the context. Nothing is said per reply, so there is no reply-limit line.
 - **Tokens and tokens per second are the model's alone.** The customer's are kept apart. The time is the whole
   conversation's, with the customer's replies and the tools.
 
@@ -256,12 +260,20 @@ whatever the model's size, and 14 GB when two runs share it. Where memory is too
 leaves tau2 retail out, and the report shows tool use as not measured with that reason, as it does for coding
 without Docker. Asked for by name with `--components`, it is refused in a sentence. `plan` makes the same check.
 
-**A run that a server ended has no score.** A conversation that grew longer than the model's or the customer's
-context, a server that failed on one reply every time it was asked, and a customer that ended a conversation
-before the model was asked anything leave the conversation without an outcome. The harness holds it as finished,
-so the lane cannot continue such a run. The report says which of these it was, and the command does not load
-both models again for it: remove `runs/tau2_retail` in the run's folder to ask it again from the start. A
-customer's server that went away is different: the same command continues.
+**One conversation without an outcome ends the run without a score.** The lane names nine ways: a conversation
+that grew longer than the model's or the customer's context, which includes a reply that ended where the context
+did; a server of either model that failed on one reply every time it was asked; a customer that ended a
+conversation before the model was asked anything; a conversation that ended in no known way; a reply of either
+model without a known ending or length; and a conversation that the harness gave no single grade. The harness
+holds such a conversation as finished, so the lane cannot continue the run. The report says in a sentence which
+of these it was, and the command does not load both models again for it: remove `runs/tau2_retail` in the run's
+folder to ask it again from the start. So one conversation that outgrows the model's 32,768 tokens costs the
+whole component its score; the report says when a run came near that.
+
+A run that was stopped, and one whose customer's server went away, are different: the same command continues
+them, and the conversation that was under way is asked again from its first message. For that the customer's
+server has to come back on the port of the first start. If another program holds the port, the command says so
+and starts nothing.
 
 **Not verified yet:** no complete run with real models, and so no regrade of one, no time for a conversation on
 a GPU, and no word on how well this customer plays its part across many tasks. One real conversation with a
