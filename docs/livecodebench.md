@@ -9,31 +9,50 @@ reply and runs it with its port of the benchmark's own test runner. Runner write
 parses no reply and grades nothing.
 
 **Grading means running code that the model wrote.** So every request has to say where that
-code may run, in the field `model_code`. Without the field these panels are refused. See
-[where the code runs](#where-the-code-runs) before you use them.
+code may run, in the field `model_code`:
+
+| `model_code` | The programs run |
+|---|---|
+| `runs_in_a_sandbox` | Without network and with one folder to write in: in macOS's own sandbox, or in a container on Linux. See [in a sandbox](#in-a-sandbox) |
+| `runs_on_this_machine` | As your user, behind the benchmark's own guard only, which is no sandbox. See [on this machine](#on-this-machine) |
+
+Without the field these panels are refused, and no other panel takes it.
 
 ## Use it
 
 ```bash
 infergrade public-benchmark prepare --harness evalscope --panel livecodebench-v6-30-v1
+infergrade public-benchmark prepare --harness evalscope --livecodebench   # Linux only: builds the container, needs Docker
 infergrade public-benchmark run --request-file request.json --output runs/one
 infergrade public-benchmark rescore --output runs/one
 ```
 
-`prepare` fetches one file of 124 MB, which all three panels are drawn from. In the request:
+`prepare --panel` fetches one file of 124 MB, which all three panels are drawn from. In the request:
 
 ```json
 "panel": "livecodebench-v6-30-v1",
-"model_code": "runs_on_this_machine"
+"model_code": "runs_in_a_sandbox"
 ```
 
+- **macOS needs nothing more.** Its sandbox comes with the system.
+- **Linux needs Docker,** for the run and for `rescore`. `prepare --livecodebench` builds a
+  container of 1.5 GB on your machine, from a base image pinned by digest and the EvalScope
+  lock, with every package checked against its digest. Nothing is uploaded. Without Docker
+  the panels are refused with `runs_in_a_sandbox`.
 - **Context.** The questions have 233 to 1,457 tokens, 530 in the middle, counted with
   `o200k_base` over the two messages of a request, which is another tokenizer than your
   model's. Runner refuses a managed server whose context is smaller than the panel's longest
   question plus `output_tokens_per_item`.
 - **One question at a time.** The tests have time limits, so nothing else is asked or tested
-  meanwhile. `concurrency` above 1 is refused.
-- **Disk.** A run keeps its panel's rows twice in its private folder, 0.3 GB for the whole slice.
+  meanwhile. `concurrency` above 1 is refused. Managed vLLM is refused too: nobody has
+  checked these replies against vLLM's log.
+- **Time besides the model's.** About 3 seconds for each problem whose program passes, and
+  6 more for one that runs out of time. A sandbox adds about 3 seconds for each question in
+  the first pass, in which the harness starts a process only to fail a placeholder. Measured
+  on a busy Apple Silicon Mac with 168 stand-in answers that pass: 922 seconds for both
+  passes, and 455 for the regrade.
+- **Disk.** A run keeps its panel's rows in its private folder, about 0.3 GB for the whole
+  slice, and with a sandbox every answer of the model server twice.
 
 ## What is in it
 
@@ -48,7 +67,8 @@ infergrade public-benchmark rescore --output runs/one
   as plain JSON lines, a contest date becomes a timestamp, and the harness refuses it. We
   compared the two: all 175 rows of the copy equal the rows of the official `test6.jsonl`
   at `0fe84c3912ea0c4d4a78037083943e8f0c4dd505` in every field and in order, and so do the
-  decoded tests.
+  decoded tests. The panel files pin the file themselves, so the prepared EvalScope folder
+  keeps its name.
 - **Licence:** both dataset cards say `cc` and name no variant. The official loader script
   says "MIT License", and the benchmark's code is MIT. The problems themselves are
   AtCoder's and LeetCode's.
@@ -83,7 +103,8 @@ that digest. The harness saves no item id with a reply, because the tests are la
 - **Thinking** that the server returns apart from the answer is never searched for code.
 - **Names that LeetCode offers without an import** are offered here too: the runner puts
   `from collections import *`, `from math import *`, `from typing import *` and 15 more
-  such lines before the program, and sets the recursion limit to 50,000.
+  such lines before the program, and sets the recursion limit to 50,000. A program can
+  import what the harness's environment holds, which includes numpy and sortedcontainers.
 - **Tests.** Each test may take 6 seconds. For standard input, the output has to equal the
   stored one line by line, after stripping blank space at both ends, and numbers may differ
   in how they are written. For a method, the returned value has to equal the stored one.
@@ -95,20 +116,85 @@ The report adds, beside the lane's usual fields:
 
 | Field | Meaning |
 |---|---|
+| `model_code` | Where the programs ran, as the request said |
 | `by_platform`, `by_difficulty`, `by_contest_month` | Scheduled, graded and passed problems of each kind |
 | `no_code_found` | Replies in which the harness found no code |
 | `programs_out_of_time` | Programs that the harness stopped at the time limit. They depend on this machine's speed and on what else it was doing |
-| Each item: `platform`, `difficulty`, `contest_month`, `code_found`, `program_ended` | The same for one problem. `program_ended` is `wrong_answer`, `out_of_time` or `runtime_error` for a failed program, as the harness noted it |
+| `programs_without_result` | Failed programs about which the harness noted nothing: the process crashed, was killed, or could not be started |
+| Each item: `platform`, `difficulty`, `contest_month`, `code_found`, `program_ended` | The same for one problem. `program_ended` is `wrong_answer`, `out_of_time`, `runtime_error` or `no_result` for a failed program, as the harness noted it |
 
-If the harness could not test a program at all, it still records a failure. Runner reads its
-note and gives such a run no score (`the_grader_could_not_test_a_program`).
+**A grader that cannot test is not a wrong answer.** The harness records a program that it
+could not start exactly like one that crashed. So Runner gives a run no score
+(`the_grader_could_not_test_a_program`) if the harness says that it could not test, or if
+not one of two or more programs gave a result. Before a sandbox is used, Runner also starts
+a process in it the way the benchmark's runner does, and refuses a sandbox that forbids it.
 
-## Where the code runs
+## In a sandbox
 
-`"model_code": "runs_on_this_machine"` means what it says. The harness runs each program in
-a process of its own, **on this machine, as your user**, behind the benchmark's own guard.
-The guard's own text calls it no security sandbox. A model does not have to be hostile for
-this to matter: a program that deletes or overwrites the wrong files is enough.
+The benchmark's runner executes a program inside the harness's own processes. So with
+`runs_in_a_sandbox` the harness never holds a program outside a sandbox. A run has two passes:
+
+1. **Collect.** A relay stands between the harness and the model server. It passes every
+   request on unchanged, keeps the server's whole answer in the run's private folder
+   (`private/replies.jsonl`), and hands the harness the same answer with a placeholder where
+   the reply was: an empty fenced block. Length, ending and timing stay as the server gave
+   them. The harness then tests placeholders. It finds no code in one, and fails it without
+   running anything.
+2. **Grade.** The unmodified harness runs again, inside the sandbox, beside a small server
+   that can only repeat the kept answers to exactly the same questions. The benchmark's
+   runner tests the real programs there. **These grades are the run's grades.**
+
+A report gets its grades and each reply's text from the second pass and its times from the
+first, and only if both passes agree on every reply's length and ending and the second saw
+exactly the kept text. A run stopped in the first pass continues from the saved replies. A
+run stopped in the second pass starts that pass again. `rescore` is the second pass again,
+without a model server, compared with the first.
+
+### What each sandbox does
+
+| | macOS: `sandbox-exec` with rules written for the run | Linux: a container built by `prepare` |
+|---|---|---|
+| **Network** | None, except one loopback port, where the repeating server listens | None at all. The only interface is the container's own loopback |
+| **Writing** | One folder, made for the pass and removed after it. Everything else is refused | The same folder. The rest of the container is read-only, and nothing else of your machine is in it |
+| **Reading** | Nothing in your home folder, except what the harness is made of. Names there can be looked up, not listed or opened | The panel's rows, the kept answers, and the container's own files |
+| **User** | You | You, without any capability, or `nobody` if Runner runs as root |
+| **Limits** | None on memory, processors or processes | 4 GB, 2 processors, 512 processes, 1 GB of temporary files |
+| **Other programs** | No signals to programs outside, no Apple events | None are there |
+| **Python** | The one the harness was installed with, 3.11 to 3.13 | 3.11.18 |
+
+A test's own program tried each of these in both sandboxes: it could write in its folder,
+and could not write outside it, list the home folder or open a connection.
+
+### What a sandbox does not do
+
+- **macOS: the rest of the disk can be read.** Only the home folder is closed. Other users'
+  shared files, external drives and system files are as readable as they are for you.
+- **macOS: it is no wall against a program built to get out.** The rules allow everything
+  that they do not name, so system services stay reachable, and memory, processors and
+  processes are not limited. It stops what a program does by mistake or by habit:
+  deleting, overwriting, uploading, downloading. Apple calls `sandbox-exec` deprecated. It
+  still ships with macOS 27, and the system and other tools still use it.
+- **Linux: Docker is the wall.** The container shares your kernel. Keep Docker up to date.
+- **All programs of a run share one sandbox.** A program can write in the folder where the
+  harness keeps that pass's logs and temporary files. So a program could change what a
+  later program finds there, or even a grade. Nothing here would notice. The repeating
+  server also answers a program that asks it.
+- **Time limits depend on the machine,** in a sandbox as outside. The container has two
+  processors.
+- **Different Pythons.** The same program can pass under one version and fail under another.
+  A run's identity names the sandbox, so runs from the two kinds are never compared.
+
+If Runner is killed during the second pass, a container or the pass's folder can stay
+behind. The next start for that run, or its next `rescore`, removes it, or use
+`docker rm -f $(docker ps -aq --filter label=infergrade.livecodebench)`.
+
+## On this machine
+
+`"model_code": "runs_on_this_machine"` means what it says. There is one pass. The harness
+runs each program in a process of its own, **on this machine, as your user**, behind the
+benchmark's own guard. The guard's own text calls it no security sandbox. A model does not
+have to be hostile for this to matter: a program that deletes or overwrites the wrong files
+is enough. Use it where the machine itself is disposable.
 
 What the guard does, read from the harness's `testing_util.py` and checked on macOS with
 a program that a test wrote:
@@ -117,20 +203,22 @@ a program that a test wrote:
 |---|---|
 | **Stopped** | `os.remove`, `unlink`, `rename`, `rmdir`, `kill`, `system`, `fork`, `chdir`, `getcwd`, `chmod`, `chown` and a dozen more are replaced by nothing, as are `shutil.rmtree`, `shutil.move`, `subprocess.Popen` and `quit`. Importing `resource`, `psutil`, `joblib`, `ipdb` and `tkinter` fails |
 | **Time** | Each test is interrupted after 6 seconds. A program that swallows the interruption is killed when 7 seconds times the number of tests have passed |
-| **Not stopped: files** | `open()` reads every file that you can read and writes or empties every file that you can write. The test's program wrote a file outside the run's folder |
+| **Not stopped: files** | `open()` reads every file that you can read and writes or empties every file that you can write. The test's program wrote a file outside the run's folder and listed the home folder |
 | **Not stopped: network** | Sockets work. The test's program connected to another program on this machine. Nothing but your own firewall keeps it from the internet |
 | **Not stopped: programs** | `os.posix_spawn` starts other programs. The test's program ran one. What it starts is not stopped with it |
 | **Not stopped: memory** | The harness calls the guard without a memory limit, on Linux and on macOS alike |
 
-The code of the guard is the same for Linux and macOS. We ran it on macOS only.
+The code of the guard is the same for Linux and macOS. We ran it on macOS only. The guard
+is there in a sandbox too, inside it.
 
 What Runner adds costs nothing and changes no grade: the harness runs in an empty folder
 inside the run's private folder (`private/model_code`), with that run's own home folder, and
 with a small fixed environment that holds none of your tokens. A program that uses relative
 paths stays in that folder. None of this is a wall.
 
-`rescore` runs the saved programs again, so it works only for a run that carries the field.
-**Regrading a folder that someone else made runs their saved programs on your machine.**
+`rescore` runs the saved programs again, in the way the run did.
+**Regrading a folder that someone else made runs their saved programs:** in a sandbox if
+the run was made in one, on your machine if it was not.
 
 ## Before you trust a score
 
@@ -146,23 +234,45 @@ paths stays in that folder. None of this is a wall.
   replaces standard input and not that.
 - **A wrong case fails,** as said above.
 - **The tests are what the benchmark stores.** A wrong program that passes them all passes.
-- **Hidden tests are unpickled by the harness** when it loads the data. In the pinned file
-  every one of them is a plain string: we read all 175 with a reader that refuses anything else.
+- **Hidden tests are unpickled by the harness** when it loads the data, outside any sandbox.
+  In the pinned file every one of them is a plain string: we read all 175 with a reader that
+  refuses anything else.
+- **EvalScope has a Docker option of its own for this benchmark, and this lane does not use
+  it.** It needs packages outside the lock. Its grader is not the benchmark's runner: it
+  offers no names without an import, so a right LeetCode answer that uses `defaultdict` as
+  LeetCode allows failed there. And one container served the whole run with a writable
+  system, so one program's files changed a later item's grade. We saw both.
 
 ## What was verified, and what was not
 
-- **Every item can pass.** The dataset has no reference solutions. So a stand-in "answer"
-  that returns the stored output for each stored input was played through the harness for
-  all 175 items: 175 passed, 7,000 of 7,000 tests. This shows that every input reaches a
-  program whole and that every stored output is accepted. It was run through the harness's
-  Docker path, which this lane does not use, with the same comparison of outputs. It says
-  nothing about time limits for real solutions.
+No model ran in any of this, and no program here was written by one.
+
+- **Every kept item can pass where it is tested.** The dataset has no reference solutions.
+  So a stand-in "answer" that hands each stored input its stored output was played through
+  a whole run with `runs_in_a_sandbox` for all 168 items. In macOS's sandbox all 168 passed,
+  which is 6,741 of 6,741 tests, and the regrade gave the same grades. This shows that every
+  input reaches a program whole and that every stored output is accepted. It says nothing
+  about time limits for real solutions.
 - **The whole path, with the real harness and programs that a test wrote**
-  (`test_public_harness_livecodebench_real.py`): right programs of both kinds pass, also one
-  that uses `defaultdict` and one that uses `accumulate` and `inf` without imports, and one
-  whose thinking holds another program. A wrong one, a slow one, one that raises and one cut
-  off before its closing fence fail, each with the harness's own note. The run is stopped
-  and continued, and regraded with the same grades. The requests are those of plain
-  EvalScope reading the pinned file itself.
-- **Not verified:** any model. No program in these checks was written by one. Linux. Managed
-  vLLM, which nothing here refuses and nobody has run.
+  (`test_public_harness_sandbox_real.py`, `test_public_harness_livecodebench_real.py`):
+  right programs of both kinds pass, also one that uses `defaultdict` and one that uses
+  `accumulate` and `inf` without imports, and one whose thinking holds another program. A
+  wrong one, a slow one, one that raises and one cut off before its closing fence fail, each
+  with the harness's own note. The grades are the same in macOS's sandbox, in the container
+  and on the open machine. A run is stopped in each pass and continued, and regraded with
+  the same grades. The requests are those of plain EvalScope reading the pinned file itself.
+- **In a sandbox, the harness on the open machine never held a word of a program.** The test
+  looks for its own programs' words in the first pass's logs and finds none.
+- **The container** was built and run on an Apple Silicon Mac under Docker Desktop. For
+  x86-64 it was built there once, emulated, and its files have a pinned digest, but no
+  program was tested in it.
+- **Not verified:** any model. The container on a Linux machine. The guard on Linux.
+
+## Not here yet
+
+- **A sandbox on Linux that needs no Docker.** Linux has what it takes: Landlock for files,
+  and a network namespace or seccomp against connections. Runner's sandbox has one place
+  where a kind is chosen and one where a command is wrapped, so a third kind fits there.
+- **Windows.** Nothing here runs on it.
+- **More at once.** Asking several questions at once would need the tests kept apart from
+  the model's load, which the second pass already is. Nobody has measured it.
