@@ -259,6 +259,17 @@ Would a smaller reply limit have changed the score? Points earned by replies tha
   problems are the sample, so its interval is wide: 6 problems say almost nothing. Compare two index numbers
   only when both come from the same tier and the same components.
 - **A component without a score is named, never counted as zero.** The index is then marked `PARTIAL`.
+- **An asterisk marks an estimated index.** The index is meant to cover four categories. Where one could not be
+  measured (Docker is not running, a model did not fit, a component was left out, or tool use, which has no
+  counted benchmark yet), the number is the mean of the categories that were measured and carries `*`, and the line
+  below it names what is missing and why. It stands in for the whole only if the model is about as good at what
+  was not measured. `compare` never ranks runs on different sets: it takes each index again over the components
+  that all runs count.
+- **The page draws a spider chart:** one spoke for each benchmark from 0 to 100%, the model's scores as an
+  outline, the floors as a dashed outline, a gap where a benchmark was not measured. A comparison draws up to
+  three models on it. It shows the shape at a glance and no intervals, so it decides nothing: with 30 questions a
+  spoke is uncertain by 15 to 20 points. The rows with intervals below it, and for two models the differences on
+  the same questions, are where a conclusion comes from.
 - **The interval** treats each question as one draw of the model. So it covers the choice of questions and the
   luck of this one run together, and one seed is enough for it to be valid. Earlier runs changed 5 of 28 grades
   between two seeds on the short MMLU-Pro panel; that spread is inside such an interval. More seeds or more

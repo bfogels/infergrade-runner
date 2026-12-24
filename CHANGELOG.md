@@ -20,7 +20,9 @@ incremental changes only — see the git history.
   asks one model file IFBench, MMLU-Pro, BBEH mini, MRCR, SciCode and BFCL single-turn with the pinned public
   harnesses and writes one report with an index number, each score's interval, cut-off replies and time. Panels of
   single questions can be asked several at once. BFCL single-turn is shown beside the index and not counted, as
-  it does not tell small and large models apart. See `docs/capability_index_run.md`.
+  it does not tell small and large models apart. An index that lacks a category is marked `*` as an estimate, with
+  what was not measured and why, and the report page draws the benchmarks as a spider chart. See
+  `docs/capability_index_run.md`.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
   works from Home. The app removes or replaces a saved connection only after you say yes,
