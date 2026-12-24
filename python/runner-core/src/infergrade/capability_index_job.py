@@ -17,7 +17,9 @@ import io
 import os
 from pathlib import Path
 import re
+import socket
 import sys
+import urllib.parse
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from . import cuda_device_policy, public_harness as lane
@@ -208,25 +210,74 @@ def _fixed(sentence: str, otherwise: str) -> str:
     return next((words for part, words in _KNOWN if part in sentence), otherwise)
 
 
-def without_local_folders(value: Any, folders: Iterable[Path]) -> Any:
-    """The report with the names of this machine's folders taken out of its sentences.
+_GONE, _USER = "<a folder of this machine>", "<the user of this machine>"
+_LINK = re.compile(r"https?://", re.IGNORECASE)
+
+
+def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[Optional[str]] = ()) -> Any:
+    """The report with this machine's paths and its user's name taken out of its sentences.
 
     A benchmark that could not be prepared or asked is in the report with the reason another program gave, and such a
-    reason can name a folder. Numbers, names and digests are never touched: a folder's name is replaced only where it
-    stands as a path, not inside a longer word or a link.
+    reason can name a folder. A path that holds a listed folder goes whole, from the start of its word to the end: what
+    stands before the folder (`/host_mnt`, `-I`, `file://`) and what follows it (the project under the home folder) say
+    as much as the folder. So does a path that is spelled otherwise (other case, `%20` or a backslash for a space, `~name`),
+    one that holds the user's name as a folder, and one whose beginning was cut off: the lane keeps the last 400 or
+    600 characters of another program's output (`public_harness._offline`, `public_harness_sandbox`, `_scicode`,
+    `_tau2`), and that cut can fall inside a path. The names in `users`, the user's and the machine's, go where they
+    stand as a word, with an `@machine` behind them. Links to the web stay as they are, and so do numbers, digests and
+    every other word that is no path.
     """
     private = sorted({str(path) for place in folders for path in (place, place.resolve()) if len(str(path)) > 2}, key=len, reverse=True)
-    if not private:
+    names = sorted({name for name in users if name and len(name) > 2}, key=len, reverse=True)
+    if not private and not names:
         return value
-    pattern = re.compile(r"(?<![\w.-])(?:%s)(?![\w.-])" % "|".join(map(re.escape, private)))
+    spelled = {form for path in private for form in (path, path.replace(" ", "\\ "), urllib.parse.quote(path), urllib.parse.quote(path, safe=""))}
+    # A listed folder in any spelling, with the rest of its word on both sides. Inside quotes the word ends at the quote, so that a
+    # folder with a space in its name goes whole.
+    whole = re.compile(r"(?P<quote>['\"])?(?P<path>[^\s'\"]*(?:%s)(?![\w-])(?(quote)[^'\"\n]*|[^\s'\"]*))" % "|".join(
+        map(re.escape, sorted(spelled, key=len, reverse=True))), re.IGNORECASE) if private else None
+    word = re.compile(r"[^\s'\"]+")
+    alone = re.compile(r"(?<![\w.-])(?:%s)(?:@[\w.-]+)?(?![\w-])" % "|".join(map(re.escape, names)), re.IGNORECASE) if names else None
+    lowered = [path.lower() for path in private]
+    inside = re.compile(r"(?:%s)(?![\w-])" % "|".join(map(re.escape, lowered))) if private else None  # the folder itself, not a longer name that begins like it
+
+    def gone(token: str) -> str:
+        """The path's place in the sentence, with the sentence's own marks around it kept."""
+        return re.match(r"[(\[]*", token).group(0) + _GONE + re.search(r"[,;:.!?)\]]*$", token).group(0)
+
+    def is_private(token: str) -> bool:
+        """A word that is a path of this machine although no listed folder stands in it as it is listed."""
+        plain = urllib.parse.unquote(token).replace("\\ ", " ").lower()
+        if _GONE in token or _LINK.match(token) or ("/" not in plain and not plain.startswith("~")):
+            return False
+        parts = [part for part in re.split(r"[/\\]", plain) if part]
+        if plain.startswith("~") and (plain[1:2] in ("", "/") or plain[1:].split("/")[0] in {name.lower() for name in names}):
+            return True  # ~/models and ~name/models
+        if any(name.lower() in parts for name in names):
+            return True  # the user's name as a folder, wherever the path begins
+        if inside and inside.search(plain):
+            return True  # a listed folder behind another spelling
+        # A path whose beginning was cut off: the word begins with the end of a listed folder.
+        return any(plain.startswith(path[cut:]) and plain[len(path) - cut:len(path) - cut + 1] in ("", "/")
+                   for path in lowered for cut in range(1, len(path) - 1))
 
     def clean(found: Any) -> Any:
         if isinstance(found, str):
-            return pattern.sub("<a folder of this machine>", found)
+            if whole:
+                found = whole.sub(lambda match: match.group(0) if _LINK.match(match.group("path")) else (match.group("quote") or "") + gone(match.group("path")), found)
+            return word.sub(lambda match: match.group(0) if _LINK.match(match.group(0)) or _GONE in match.group(0) else gone(match.group(0)) if is_private(match.group(0))
+                            else alone.sub(_USER, match.group(0)) if alone else match.group(0), found)
         if isinstance(found, list):
             return [clean(one) for one in found]
-        return {name: clean(one) for name, one in found.items()} if isinstance(found, dict) else found
+        return {clean(name): clean(one) for name, one in found.items()} if isinstance(found, dict) else found
     return clean(value)
+
+
+def local_folders(folder: Path, setup: Mapping[str, Any]) -> List[Path]:
+    """The folders of this machine that a report's sentences can name: the home folder, the jobs, this checkout, the harnesses,
+    and where the model file is. A model file can be a link, as in Hugging Face's cache, and the run names the file it leads to."""
+    model = Path(setup["model"]["path"]).expanduser()
+    return [Path.home(), folder.parent, runner_root(), lane.default_cache(), model.parent, model.resolve().parent]
 
 
 def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], say: Callable[[str], None]) -> Dict[str, Any]:
@@ -258,12 +309,16 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     except SystemExit:
         raise lane.HarnessError("the capability index run did not take its arguments") from None
     except Exception as error:  # the worker must outlive a fault in a program it only calls
+        if type(error) is RuntimeError and str(error) in getattr(index, "LOCKED", ()):  # another run of the lane has the machine: no fault, and no attempt used
+            raise lane.HarnessError("not started: this machine stayed busy with another benchmark or model server") from None
         raise lane.HarnessError("the capability index run broke off with an unexpected %s: %s" % (type(error).__name__, error)) from None
     finally:
         out.end()
         err.end()
     if code == 3:
         raise InterruptedError
+    if err.refusal is not None and err.refusal.startswith(getattr(index, "STAYED_BUSY", "\0")):  # it could not even prepare beside another run
+        raise lane.HarnessError("not started: this machine stayed busy with another benchmark or model server")
     if err.refusal is not None:
         raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start"), err.refusal))
     try:
@@ -276,4 +331,4 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     if not any(row.get("answered") for row in rows):
         why = next((str(row["problem"]) for row in rows if row.get("problem")), "its report gives no reason")
         raise lane.HarnessError("%s: %s" % (_fixed(why, "the capability index run could not ask a single question"), why))
-    return without_local_folders(report, (Path.home(), folder.parent, runner_root(), lane.default_cache(), Path(setup["model"]["path"]).parent))
+    return without_local_folders(report, local_folders(folder, setup), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))

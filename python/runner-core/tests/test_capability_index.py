@@ -26,6 +26,7 @@ from infergrade import public_harness_documents as documents  # noqa: E402
 from infergrade import public_harness_tau2 as tau2  # noqa: E402
 import test_public_harness_tau2 as conversations  # noqa: E402 - the lane's own way to make a conversation without a model
 
+PREPARE = index.prepare  # the run's own preparation, for the classes below that put a stand-in in its place
 FOUND = {"server": "/s", "server_sha256": "1" * 64, "model": "/m.gguf", "model_sha256": "2" * 64,
          "customer": "/c.gguf", "customer_sha256": "3" * 64, "customer_label": "spark-x2.6-4b-q4_k_m"}
 # The quick tier asked 46 BBEH questions until candidate.3, and folders of that time are still read. The tests of the adding up
@@ -607,6 +608,14 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         with mock.patch.object(index.lane, "prepare", return_value=Path("/home")) as harness:
             self.assertEqual(index.prepare({"ifbench": "ifbench-30-v1", "mrcr": "mrcr-8needle-32k-24-v1"}, lambda line: None, python="/opt/python3.12"), {})
         self.assertEqual([call.args[1] for call in harness.call_args_list], ["/opt/python3.12"] * 2)
+
+    def test_without_git_or_with_a_git_that_does_not_answer_the_version_is_unknown(self):
+        import subprocess
+        for fault in (FileNotFoundError(2, "No such file or directory: 'git'"), subprocess.TimeoutExpired("git", 60), PermissionError(13, "git")):
+            with mock.patch.object(index.subprocess, "run", side_effect=fault):
+                self.assertIsNone(index.commit(), fault)
+        self.assertIn("Runner    unknown", index.text_report({"index": {"index": "x", "value": None}, "components": [], "setup": {
+            "model": {"label": "m", "sha256": "2" * 64}, "machine": {"gpus": [], "system": "Linux"}, "tier": "quick", "seed": 1, "slots": 1, "cards": None, "runtime": "llama", "commit": None}}))
 
     def test_a_machine_without_a_python_for_the_benchmark_tools_is_told_what_to_do(self):
         import subprocess
@@ -2309,7 +2318,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertEqual((by_name["mmlu_pro"]["regrade"], by_name["mmlu_pro"]["counted"], by_name["ifbench"]["regrade"], code), ("differs", False, "matches", 2))
         self.assertIn("MMLU-Pro         NOT COUNTED: the offline regrade gave other grades than the run: the harness's own regrade on 1 of 28 questions", said)
         self.assertEqual((by_name["mmlu_pro"]["regrade_differs_on"], by_name["mmlu_pro"]["verified"], [why["reason"] for why in by_name["mmlu_pro"]["not_verified"]]),
-                         ({"harness": 1, "authors_scorer": None, "of": 28}, False, ["regrade_differs"]))
+                         ({"harness": 1, "authors_scorer": None, "of": 28, "items": ["12"]}, False, ["regrade_differs"]))
         self.assertNotIn("MMLU-Pro", [why["name"] for why in summary["index"]["not_verified"]])  # the index names only what it counts
         self.assertNotIn("Traceback", said)
 
@@ -2538,6 +2547,113 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertEqual((code, self.asked), (2, []))
         self.assertIn("the machine stayed busy", said)
         self.assertEqual(said.count("[1 of 3]") + said.count("[2 of 3]"), 1)  # it did not go on to wait for the next component
+
+    def test_another_run_of_the_lane_ends_this_one_as_a_busy_machine_and_never_as_a_fault(self):
+        # The normal listener holds the lane's lock from download to upload, with no model server in the process list. The lane then
+        # raises a plain RuntimeError, which is none of its own refusals.
+        real, held = lane.run, {"mmlu_pro": 99}
+
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+            name = lane.load_panel(request["panel"])["benchmark"]
+            if held.get(name, 0) > 0:
+                held[name] -= 1
+                raise RuntimeError("Another public benchmark run is active.")
+            return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
+
+        with mock.patch.object(lane, "run", lane_run), mock.patch.object(index, "BUSY_MINUTES", 0):
+            code, said = self.call()
+        # IFBench was asked, MMLU-Pro found the lock held: the run ends as on a busy machine, with 2 and its report, and goes no further.
+        self.assertEqual((code, self.asked), (2, [("ifbench", False)]))
+        self.assertIn("the machine stayed busy, so the run ends here. The same command continues it later.", said)
+        self.assertNotIn("Traceback", said)
+        rows = {one["component"]: one for one in json.loads((self.root / "run/index-report.json").read_text())["components"]}
+        self.assertEqual((rows["mmlu_pro"]["gave_up"], rows["mmlu_pro"]["problem"], rows["ifbench"]["score"]), (True, "gave up after 0 minutes: Another public benchmark run is active.", 0.5))
+        # It waits before it gives up, as for a busy machine: here the lock is free at the third look.
+        held["mmlu_pro"], naps = 2, []
+        with mock.patch.object(lane, "run", lane_run), mock.patch.object(index.time, "sleep", naps.append):
+            code, said = self.call()
+        self.assertEqual((code, self.asked[1:], naps, said.count("waiting, at most 30 minutes: Another public benchmark run is active.")),
+                         (0, [("mmlu_pro", False), ("bbeh_mini", False)], [index.BUSY_POLL] * 2, 1))
+        # Every other RuntimeError is a fault and is not taken for a busy machine.
+        with mock.patch.object(lane, "run", side_effect=RuntimeError("something else")), self.assertRaises(RuntimeError):
+            index.run_component(self.root / "other", {"panel": "ifbench-30-v1"}, None, lambda line: None, self.root / "cache")
+        # A regrade that finds its lock held is a regrade that failed, not the end of the run.
+        (self.root / "run/runs/ifbench/rescore.json").unlink()
+        with mock.patch.object(lane, "rescore", side_effect=RuntimeError("This run is being regraded already.")):
+            code, said = self.call()
+        rows = {one["component"]: one for one in json.loads((self.root / "run/index-report.json").read_text())["components"]}
+        self.assertEqual((code, rows["ifbench"]["regrade"], rows["ifbench"]["counted"]), (0, "failed: This run is being regraded already.", True))
+
+    def test_preparing_beside_another_run_waits_and_then_ends_as_a_busy_machine(self):
+        panels, naps = {"ifbench": "ifbench-30-v1"}, []
+        for words in ("Another harness preparation is running.", "Cannot replace a harness during a benchmark."):
+            with mock.patch.object(lane, "prepare", side_effect=RuntimeError(words)), mock.patch.object(index, "BUSY_MINUTES", 0), self.assertRaises(index.IndexError_) as refused:
+                PREPARE(panels, lambda line: None)
+            self.assertEqual(str(refused.exception), "this machine stayed busy with another benchmark or its preparation: " + words)
+        answers = [RuntimeError("Another harness preparation is running.")] * 2 + [Path("/home")]
+        with mock.patch.object(lane, "prepare", side_effect=answers), mock.patch.object(index.time, "sleep", naps.append):
+            self.assertEqual((PREPARE(panels, lambda line: None), naps), ({}, [index.BUSY_POLL] * 2))
+        # The run's command line ends with that sentence and with 2, as for a busy machine, and writes no traceback.
+        with mock.patch.object(index, "prepare", PREPARE), mock.patch.object(lane, "prepare", side_effect=RuntimeError("Another harness preparation is running.")), \
+                mock.patch.object(index, "BUSY_MINUTES", 0):
+            code, said = self.call()
+        self.assertEqual((code, said.strip().splitlines()[-1], self.asked),
+                         (2, "capability index: this machine stayed busy with another benchmark or its preparation: Another harness preparation is running.", []))
+
+    def test_a_download_that_brings_nothing_more_is_a_failed_try_and_ends(self):
+        import hashlib
+        page, asked, naps = b"<html>a page about a model, not its file</html>", [], []
+
+        class Answer:
+            def __init__(self, body, status=200):
+                self.body, self.status = [body, b""], status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, _size):
+                return self.body.pop(0)
+
+        def a_page(request, timeout=None):  # a server that ignores the range and sends the same short page each time
+            asked.append(request.headers.get("Range"))
+            return Answer(page)
+
+        target = self.root / "files" / "m.gguf"
+        with mock.patch.object(index.urllib.request, "urlopen", a_page), mock.patch.object(index.time, "sleep", naps.append), self.assertRaises(index.IndexError_) as refused:
+            index.fetch("https://huggingface.co/ORG/M/blob/main/m.gguf", target, "a" * 64, 4000, lambda line: None)
+        # The first pass brought 46 bytes. Each of the nine after it brought nothing more, waited longer, and the ninth was the last.
+        self.assertEqual((len(asked), asked[1], naps), (10, "bytes=%d-" % len(page), [5, 10, 15, 20, 25, 30, 35, 40]))
+        self.assertEqual(str(refused.exception), "could not fetch m.gguf: the server sent %d of its 4,000 bytes and no more. Is the link the file itself, and not a page about it?" % len(page))
+        self.assertFalse(target.exists())
+        # A file that comes in pieces is still fetched: every pass that brings more is no failed try.
+        whole, parts, naps, target = b"0123456789" * 3, [], [], self.root / "files" / "other.gguf"
+        pieces = [Answer(whole[:10]), OSError("connection reset"), Answer(whole[10:20], 206), Answer(whole[20:], 206)]
+
+        def in_pieces(request, timeout=None):
+            parts.append(request.headers.get("Range"))
+            answer = pieces.pop(0)
+            if isinstance(answer, OSError):
+                raise answer
+            return answer
+
+        with mock.patch.object(index.urllib.request, "urlopen", in_pieces), mock.patch.object(index.time, "sleep", naps.append):
+            index.fetch("https://huggingface.co/ORG/M/resolve/main/other.gguf", target, hashlib.sha256(whole).hexdigest(), len(whole), lambda line: None)
+        self.assertEqual((target.read_bytes(), parts, naps), (whole, [None, "bytes=10-", "bytes=10-", "bytes=20-"], [5]))
+
+    def test_the_text_and_the_page_of_a_report_are_put_in_place_whole_or_not_at_all(self):
+        self.assertEqual(self.call()[0], 0)
+        text = self.root / "run/index-report.txt"
+        before = text.read_text()
+        with mock.patch.object(index.os, "replace", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):  # stopped while it writes
+            index.write_text_whole(text, "half of a new report")
+        self.assertEqual((text.read_text(), sorted(path.name for path in (self.root / "run").iterdir() if path.name.endswith(".tmp"))), (before, []))
+        written = []
+        with mock.patch.object(index, "write_text_whole", lambda path, words: written.append(path.name)), redirect_stdout(io.StringIO()):
+            index.report(__import__("argparse").Namespace(output=str(self.root / "run")))
+        self.assertEqual(written, ["index-report.txt", "index-report.html"])
 
     def test_a_component_that_could_not_be_prepared_is_named_and_the_rest_runs(self):
         self.unprepared = {"bbeh_mini": "could not be prepared: no network"}
@@ -3196,7 +3312,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         summary, rows, said, _ = self.reported(folder)
         one, words = rows["ifbench"], "the offline regrade gave other grades than the run: the harness's own regrade on 2 and the authors' scorer on 3 of 100 questions"
         self.assertEqual((one["score"], one["counted"], one["measured"], one["verified"], one["regrade"], one["regrade_differs_on"]),
-                         (0.5, False, True, False, "differs", {"harness": 2, "authors_scorer": 3, "of": 100}))
+                         (0.5, False, True, False, "differs", {"harness": 2, "authors_scorer": 3, "of": 100, "items": ["3", "7", "9"]}))
         self.assertEqual((one["not_verified"], one["why_not_counted"]), ([{"reason": "regrade_differs", "words": words}], "the offline regrade gave other grades"))
         self.assertIn("IFBench          NOT COUNTED: " + words, said)
         # The index lacks IFBench, so it is an estimate. What it still counts is verified: a score that is out is not held against it.
@@ -3470,6 +3586,159 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         with mock.patch.object(lane, "prepare", return_value=Path("/home")) as harness, mock.patch.object(automation, "prepare") as built:
             self.assertEqual(index.prepare({"automation_bench": "automation-bench-12-v1"}, lambda line: None, self.root / "cache"), {})
         self.assertEqual(([call.kwargs for call in harness.call_args_list], [call.args for call in built.call_args_list]), ([{"name": "automation"}], [(Path("/home"),)]))
+
+    def test_tools_that_only_a_benchmark_beside_the_index_needs_do_not_end_the_run_when_they_cannot_be_installed(self):
+        def harness(cache, python, name=None, panels=()):
+            if name == "automation":
+                raise lane.HarnessError("AutomationBench's environment could not be installed: no Python 3.13")
+            return Path("/home")
+
+        with mock.patch.object(index, "prepare", PREPARE), mock.patch.object(lane, "prepare", harness), mock.patch.object(automation, "prepare"):
+            code, said = self.run_tier("quick", "--automation-bench", "12")
+            # The four anchors are asked and the index is whole. AutomationBench, which is only shown, has no score and says why.
+            self.assertEqual((code, self.asked), (0, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"]))
+            summary = json.loads((self.root / "run/index-report.json").read_text())
+            row = next(one for one in summary["components"] if one["component"] == "automation_bench")
+            why = "could not be prepared: AutomationBench's environment could not be installed: no Python 3.13"
+            self.assertEqual((row["score"], row["problem"], summary["index"]["value"], summary["index"]["complete"]), (None, why, 50.0, True))
+            self.assertIn("   AutomationBench " + why, said)
+            self.assertIn("refused: " + why, said)
+            # Asked for alone and by name, it is all the run was for: the run ends with the reason.
+            code, said = self.run_tier("quick", "--automation-bench", "12", "--components", "automation_bench", output="alone")
+            self.assertEqual((code, said.strip().splitlines()[-1]), (2, "capability index: AutomationBench's environment could not be installed: no Python 3.13"))
+        # Tools that a counted benchmark of the tier needs still end the run: without them there is nothing to ask.
+        with mock.patch.object(index, "prepare", PREPARE), mock.patch.object(lane, "prepare", side_effect=lane.HarnessError("no network")):
+            code, said = self.run_tier("quick", "--automation-bench", "12", output="none")
+        self.assertEqual((code, said.strip().splitlines()[-1]), (2, "capability index: no network"))
+
+    def test_what_is_finished_in_a_folder_is_never_left_out_and_what_was_only_begun_has_no_row_where_it_cannot_be_asked(self):
+        code, said = self.run_tier("quick")
+        self.assertEqual((code, len(self.asked)), (0, 4))
+        value = json.loads((self.root / "run/index-report.json").read_text())["index"]["value"]
+        # The folder is continued on a machine without a sandbox, and without room for the customer. Both benchmarks have their scores.
+        self.no_sandbox, self.memory = "sandbox-exec is not there", 4.0
+        code, said = self.run_tier("quick")
+        record, summary = json.loads((self.root / "run/index-run.json").read_text()), json.loads((self.root / "run/index-report.json").read_text())
+        self.assertEqual((code, len(self.asked), record["setup"]["left_out"], summary["index"]["value"], summary["index"]["components_counted"]),
+                         (0, 4, {}, value, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"]))  # nothing is asked again, and all four scores stand
+        self.assertIn("LiveCodeBench v6 is finished in this folder and its score stays. Not asked again here: no sandbox for the programs that the model writes", said)
+        self.assertIn("tau2 retail is finished in this folder and its score stays. Not asked again here: no room for the customer model", said)
+        self.assertNotIn("is left out", said)
+        self.assertNotIn("Coding (", " ".join(summary["index"]["not_measured"]))
+        # A folder that an earlier version left with such an entry loses it on the next call.
+        record["setup"]["left_out"] = {"livecodebench": "no sandbox for the model's programs: none"}
+        (self.root / "run/index-run.json").write_text(json.dumps(record))
+        self.assertEqual((self.run_tier("quick")[0], json.loads((self.root / "run/index-run.json").read_text())["setup"]["left_out"]), (0, {}))
+        # Named with --components, a finished benchmark that this machine cannot ask is no refusal either: there is nothing to ask.
+        code, said = self.run_tier("quick", "--components", "gpqa_diamond,livecodebench")
+        self.assertEqual((code, "its score stays" in said), (0, True))
+
+        # Another folder: LiveCodeBench found the machine busy and gave up, so it has a row without a score and a note of that.
+        self.no_sandbox, self.memory, due = None, 64.0, []
+
+        def busy(say, shared=False):
+            due.append(len(self.asked))
+            return "another local model server or benchmark is running" if len(due) == 3 else None
+
+        with mock.patch.object(index, "wait_until_free", busy):
+            code, said = self.run_tier("quick", output="begun")
+        rows = {one["component"]: one for one in json.loads((self.root / "begun/index-report.json").read_text())["components"]}
+        self.assertEqual((code, rows["livecodebench"]["gave_up"], rows["livecodebench"]["score"], "tau2_retail" in rows), (2, True, None, True))
+        # Before the next call the sandbox is gone. LiveCodeBench is left out with that reason: its row and its note go, the index is an
+        # estimate without coding, and the run ends as done instead of saying for ever that the machine stayed busy.
+        self.no_sandbox = "sandbox-exec is not there"
+        code, said = self.run_tier("quick", output="begun")
+        record, summary = json.loads((self.root / "begun/index-run.json").read_text()), json.loads((self.root / "begun/index-report.json").read_text())
+        self.assertEqual((code, [one["component"] for one in summary["components"]], list(record["setup"]["panels"]), sorted(record["notes"]), list(record["setup"]["left_out"])),
+                         (0, ["gpqa_diamond", "ifbench", "tau2_retail"], ["gpqa_diamond", "ifbench", "tau2_retail"], ["gpqa_diamond", "ifbench", "tau2_retail"], ["livecodebench"]))
+        self.assertEqual((any(one.get("gave_up") for one in summary["components"]), summary["index"]["complete"], summary["index"]["estimated"]), (False, True, True))
+        self.assertIn("LiveCodeBench v6 is left out and coding is not measured: no sandbox for the programs that the model writes.", said)
+        self.assertNotIn("stayed busy", said)
+        # With a sandbox again it is asked, and the index is whole.
+        self.no_sandbox = None
+        code, said = self.run_tier("quick", output="begun")
+        record = json.loads((self.root / "begun/index-run.json").read_text())
+        self.assertEqual((code, self.asked[-1], "livecodebench" in record["setup"]["panels"], record["setup"]["left_out"]), (0, "livecodebench", True, {}))
+
+    def test_a_regrade_of_programs_that_differs_is_made_once_more_and_never_takes_the_score_out(self):
+        answers = {"livecodebench": ["differs", "matches"]}
+
+        def lane_rescore(folder, cache, model_code_on_this_machine=None):
+            self.regraded.append(folder.name)
+            how = (answers.get(folder.name) or ["matches"]).pop(0) if answers.get(folder.name) else "matches"
+            asked = lane.load_panel(index.TIERS["quick"][folder.name])["item_ids"]
+            found = {**regraded(folder, identical=how == "matches"), "items": len(asked),
+                     "metrics": {index.COMPONENTS[folder.name]["metric"]: {"harness_regrade_mismatches": [] if how == "matches" else [str(asked[0]), str(asked[20])]}}}
+            (folder / "rescore.json").write_text(json.dumps(found))
+            return found
+
+        def coding():
+            summary = json.loads((self.root / "run/index-report.json").read_text())
+            return next(one for one in summary["components"] if one["component"] == "livecodebench"), summary["index"]
+
+        with mock.patch.object(lane, "rescore", lane_rescore):
+            # The first regrade gives other grades on two programs. The score stays counted and the index whole: the run ends as done.
+            code, said = self.run_tier("quick")
+            row, found = coding()
+            self.assertEqual((code, row["counted"], row["regrade"], row["verified"], found["complete"], found["components_counted"], found["verified"]),
+                             (0, True, "differs", False, True, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"], False))
+            self.assertEqual({key: row["regrade_differs_on"][key] for key in ("harness", "of", "programs", "regrades")}, {"harness": 2, "of": 30, "programs": True, "regrades": 1})
+            words = ("the offline regrade gave other grades than the run: the harness's own regrade on 2 of 30 questions. The model's programs are run again for a regrade, under time "
+                     "limits, and one near a limit can come out either way: the run's own grade stays counted. The next `run` grades them once more")
+            self.assertEqual((row["not_verified"], words in row["remarks"]), ([{"reason": "regrade_differs", "words": words}], True))
+            self.assertNotIn("NOT COUNTED", said)
+            self.assertIn("ok, regrade differs", said)
+            # The same command again grades the programs once more, and only them. This time the grades are the run's own.
+            self.regraded.clear()
+            code, said = self.run_tier("quick")
+            row, found = coding()
+            self.assertEqual((code, self.regraded, row["regrade"], row["verified"], row["earlier_regrade_differed_on"], found["verified"]), (0, ["livecodebench"], "matches", True, 2, True))
+            self.assertIn("a first offline regrade gave other grades on 2 questions and a second one the run's own: programs near a time limit can come out either way", row["remarks"])
+            self.assertIn("the regrade gave other grades. Programs near a time limit can come out either way, so they are graded once more", said)
+            # And that is the end of it: a third call grades nothing.
+            self.regraded.clear()
+            self.assertEqual((self.run_tier("quick")[0], self.regraded), (0, []))
+
+            # In another folder both regrades differ. The second is the last, the score stays counted, and the report says so.
+            answers["livecodebench"] = ["differs", "differs"]
+            self.run_tier("quick", output="twice")
+            self.regraded.clear()
+            for _ in range(2):
+                code, said = self.run_tier("quick", output="twice")
+            row = next(one for one in json.loads((self.root / "twice/index-report.json").read_text())["components"] if one["component"] == "livecodebench")
+            self.assertEqual((code, self.regraded, row["counted"], row["regrade_differs_on"]["regrades"]), (0, ["livecodebench"], True, 2))
+            self.assertIn("on 2 of 30 questions, in two regrades. The model's programs are run again for a regrade", row["not_verified"][0]["words"])
+            self.assertNotIn("The next `run`", row["not_verified"][0]["words"])
+            # The run's report says which programs its own time limit had stopped: of the two that differed, here one.
+            report = json.loads((self.root / "twice/runs/livecodebench/report.json").read_text())
+            report["items"][0]["program_ended"] = "out_of_time"
+            (self.root / "twice/runs/livecodebench/report.json").write_text(json.dumps(report))
+            for name in ("rescore.json", index.EARLIER_REGRADE):
+                saved = json.loads((self.root / "twice/runs/livecodebench" / name).read_text())
+                (self.root / "twice/runs/livecodebench" / name).write_text(json.dumps({**saved, "report_sha256": lane._digest(report)}))
+            row = index.component_result("livecodebench", index.TIERS["quick"]["livecodebench"], self.root / "twice/runs/livecodebench", {})
+            self.assertEqual((row["regrade_differs_on"]["stopped_by_the_time_limit_in_the_run"], row["regrade_differs_on"]["items"]),
+                             (1, sorted(str(name) for name in (lane.load_panel(index.TIERS["quick"]["livecodebench"])["item_ids"][0], lane.load_panel(index.TIERS["quick"]["livecodebench"])["item_ids"][20]))))
+            self.assertIn("The time limit of their tests had stopped 1 of those programs in the run", row["not_verified"][0]["words"])
+
+            # A benchmark that is graded by comparing answers is another matter: there a regrade that differs is not made again, and takes the score out.
+            answers["gpqa_diamond"] = ["differs", "matches"]
+            self.run_tier("quick", output="answers")
+            self.regraded.clear()
+            code, said = self.run_tier("quick", output="answers")
+            row = next(one for one in json.loads((self.root / "answers/index-report.json").read_text())["components"] if one["component"] == "gpqa_diamond")
+            self.assertEqual((code, self.regraded, row["counted"], row["regrade"], "programs" in row["regrade_differs_on"]), (2, [], False, "differs", False))
+            self.assertIn("GPQA Diamond     NOT COUNTED: the offline regrade gave other grades than the run: the harness's own regrade on 2 of 50 questions", said)
+
+    def test_a_run_of_what_is_only_shown_says_that_it_counts_nothing_and_a_shared_machine_is_said_on_the_page_too(self):
+        folder, summary = self.made("shown", "full", components=("mmlu_pro", "bbeh_mini"))
+        self.assertEqual((summary["index"]["value"], summary["index"]["holds"], summary["index"]["components_missing"]), (None, "no counted component in this run", []))
+        # A counted benchmark without a score is still named as missing.
+        partly = self.made("partly", "quick", components=("gpqa_diamond",), reports={"gpqa_diamond": report_of("gpqa_diamond", "gpqa-diamond-50-v1", state="incomplete", outcome="wall_time_limit")})[1]
+        self.assertEqual(partly["index"]["holds"], "PARTIAL: missing gpqa_diamond")
+        caveat = "This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence."
+        alone, shared = self.made("alone", "quick")[0], self.made("beside", "quick", shared_machine=True)[0]
+        self.assertEqual([caveat in (one / name).read_text() for one in (alone, shared) for name in ("index-report.txt", "index-report.html")], [False, False, True, True])
 
     def test_a_machine_with_little_memory_and_no_sandbox_still_has_an_index_of_what_it_can_ask(self):
         self.no_sandbox, self.memory = "LiveCodeBench's sandbox needs /usr/bin/sandbox-exec, which this Mac does not have", 4.0
