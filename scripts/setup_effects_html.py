@@ -116,6 +116,7 @@ def page(result: Mapping[str, Any]) -> str:
                            one["kld_mean"], one["kld_mean_uncertainty"], escape(result["statistics"]["token_level"]), " Invented values, not a measurement." if one["synthetic"] else ""))
         noted = ["Not compared, %s: %s" % (one["panel"], one["reason"]) for one in variant["not_compared"]] + list(variant["notes"])
         noted += ["%s: %s" % (row["name"], row["result"]["words"]) for row in variant["benchmarks"] if row["state"] == "withheld" or row["depends_on_reply_limit"]]
+        noted += ["%s, %s" % (row["name"], line) for row in variant["benchmarks"] for line in row.get("beside_the_result") or []]  # caveats: the result stands
         out += ['<div class="flag">%s</div>' % escape(line) for line in noted]
         out.append("</section>")
     if result["notes"] or result["token_level_not_used"]:

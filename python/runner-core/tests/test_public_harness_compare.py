@@ -368,7 +368,52 @@ class CompareTests(unittest.TestCase):
                 pair.run(reference, self.made("q4", model="b", **change), 0.03, 0.05)
         (self.work / "q4/rescore.json").unlink()
         with self.assertRaisesRegex(lane.HarnessError, "rescore"):
-            pair.run(reference, self.work / "q4", 0.03, 0.05)
+            pair.load(self.work / "q4")  # callers that judge model files or builds still need the regrade
+
+    def strict(self, comparator, candidate, **options):
+        """The comparison as callers get it that do not ask for caveats: every weak spot withholds."""
+        return pair.compare([pair.load(comparator)], [pair.load(candidate)], 0.03, 0.05, **options)
+
+    def test_a_regrade_that_is_missing_or_could_not_run_is_a_caveat_and_one_that_contradicts_the_report_is_refused(self):
+        reference, candidate = self.made("q8"), self.made("q4", range(100), model="b")
+        (candidate / "rescore.json").unlink()
+        found = pair.run(reference, candidate, 0.03, 0.05)
+        self.assertEqual((found["metrics"]["correct"]["verdict"], found["weak_spots"], found["caveats"]["comparator"]), ("damage_beyond_margin", {"comparator": [], "candidate": []}, []))
+        self.assertEqual(found["caveats"]["candidate"], [{"caveat": "regrade_missing", "words": "the offline regrade has not run, so its grades rest on the run's own grading alone"}])
+        # A regrade of another report says nothing about this one. The report still has to agree with itself.
+        report = lane._load(candidate / "report.json")
+        (candidate / "rescore.json").write_text(json.dumps({"report_sha256": "0" * 64, "harness_regrade_identical": True}))
+        self.assertEqual([one["caveat"] for one in pair.run(reference, candidate, 0.03, 0.05)["caveats"]["candidate"]], ["regrade_of_another_report"])
+        (candidate / "rescore.json").unlink()
+        # What `rescore` leaves when it ends without grades: the kind decides.
+        note = {"rescore_version": lane.RESCORE_VERSION, "identity_sha256": report["identity_sha256"], "report_sha256": lane._digest(report)}
+        (candidate / lane.REGRADE_FAILED).write_text(json.dumps({**note, "kind": lane.REGRADE_NOT_RUN, "reason": "the harness is not prepared"}))
+        told = pair.run(reference, candidate, 0.03, 0.05)["caveats"]["candidate"]
+        self.assertEqual((told[0]["caveat"], "the harness is not prepared" in told[0]["words"]), ("regrade_could_not_run", True))
+        (candidate / lane.REGRADE_FAILED).write_text(json.dumps({**note, "kind": lane.REGRADE_CONTRADICTED, "reason": "saved log changed since the run: x"}))
+        with self.assertRaisesRegex(lane.HarnessError, "contradicts its saved files: saved log changed"):
+            pair.run(reference, candidate, 0.03, 0.05)
+        # A note about another report is no note about this one, and one of an unknown kind is none either.
+        for stale in ({**note, "report_sha256": "1" * 64, "kind": lane.REGRADE_CONTRADICTED, "reason": "x"}, {**note, "kind": "other", "reason": "x"}):
+            (candidate / lane.REGRADE_FAILED).write_text(json.dumps(stale))
+            self.assertEqual([one["caveat"] for one in pair.run(reference, candidate, 0.03, 0.05)["caveats"]["candidate"]], ["regrade_missing"])
+        # A regrade of this very report that is there has to agree, whatever a later note says about a regrade that could not run.
+        self.seal(candidate)
+        (candidate / lane.REGRADE_FAILED).write_text(json.dumps({**note, "kind": lane.REGRADE_NOT_RUN, "reason": "out of time"}))
+        self.assertEqual(pair.run(reference, candidate, 0.03, 0.05)["caveats"]["candidate"], [])
+        self.seal(candidate, regrade={"harness_regrade_identical": False})
+        with self.assertRaisesRegex(lane.HarnessError, "regrade is missing or disagrees"):
+            pair.run(reference, candidate, 0.03, 0.05)
+
+    def test_a_run_that_counts_questions_without_a_grade_as_not_right_is_not_paired(self):
+        folder = self.made("q4", model="b", seal=False)
+        report = lane._load(folder / "report.json")
+        report["items"][0].update(status="ungraded", scores=None)
+        report["summary"] = lane.summarize(report["items"], ("correct",))
+        self.assertEqual((report["summary"]["scores"]["correct"]["passed"], report["summary"]["without_a_grade"]["items"]), (349, 1), "the run itself keeps its score")
+        (folder / "report.json").write_text(json.dumps(report))
+        with self.assertRaisesRegex(lane.HarnessError, "1 of 350 questions without a grade.*needs a grade on both sides"):
+            pair.run(self.made("q8"), folder, 0.03, 0.05)
 
     def test_an_edited_report_is_refused_even_with_a_matching_regrade(self):
         def scores(value):
@@ -383,6 +428,8 @@ class CompareTests(unittest.TestCase):
                 for folder in (reference, candidate):
                     self.edit(folder, change, seal=False)
                 with self.assertRaisesRegex(lane.HarnessError, "not the one that was regraded"):
+                    pair.load(candidate)
+                with self.assertRaisesRegex(lane.HarnessError, message):  # a regrade of another report is no regrade: the report still contradicts itself
                     pair.run(reference, candidate, 0.03, 0.05)
                 for folder in (reference, candidate):
                     self.seal(folder)
@@ -402,20 +449,65 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(report["summary"]["hit_token_cap"], 2)
 
     def test_weak_runs_show_numbers_but_no_verdict_and_no_damage(self):
+        """The rules of a comparison that is not asked for caveats, which callers that judge model files or builds rely on."""
         capped, stray, empty = {"finish_reason": "max_tokens", "hit_token_cap": True}, {"inline_think_tag": True}, {"empty_answer": True}
         for items, words, verdict in (([capped] * 36, "36 of 350 replies were cut off", "withheld"), ([stray] * 8, "8 of 350", "withheld"), ([empty] * 36, "36 of 350 replies were empty", "withheld"),
                                       ([{**capped, **stray}] * 7 + [capped] * 28, None, "damage_beyond_margin")):
             for weak_side in ("q8", "q4"):
-                found = pair.run(self.made("q8", items=items if weak_side == "q8" else ()), self.made("q4", range(100), model="b", items=items if weak_side == "q4" else ()), 0.03, 0.05)
+                found = self.strict(self.made("q8", items=items if weak_side == "q8" else ()), self.made("q4", range(100), model="b", items=items if weak_side == "q4" else ()))
                 answer = found["metrics"]["correct"]
                 self.assertEqual((answer["verdict"], answer["change_detected"]), (verdict, None if words else "loss"), "a withheld control has shown nothing")
                 self.assertIn(words or "", " ".join(found["weak_spots"]["comparator" if weak_side == "q8" else "candidate"]))
                 self.assertLess(answer["interval"][1], 0)
+                self.assertNotIn("caveats", found, "a comparison that was not asked for them keeps its exact fields")
 
-    def test_thinking_that_was_asked_for_must_be_there(self):
+    def test_with_caveats_many_cut_off_replies_withhold_a_verdict_only_if_counting_them_changes_it(self):
+        capped = {"finish_reason": "max_tokens", "hit_token_cap": True}
+        # 36 of 350 is more than a tenth. The candidate lost 200 questions, the 36 among them: counted as won, 164 lost against 36 won is still damage.
+        found = pair.run(self.made("q8", items=[capped] * 36), self.made("q4", range(200), model="b"), 0.03, 0.05)
+        answer = found["metrics"]["correct"]
+        self.assertEqual((answer["verdict"], answer["change_detected"], answer["outcome"], answer["budget_specific"]), ("damage_beyond_margin", "loss", "loss_detected", False))
+        self.assertEqual(found["weak_spots"], {"comparator": [], "candidate": []})
+        self.assertEqual(found["caveats"], {"comparator": [{"caveat": pair.CUT_OFF, "items": 36, "of": 350, "words": "36 of 350 replies were cut off"}], "candidate": []})
+        self.assertEqual({way: answer["cut_off_check"][way]["verdict"] for way in ("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won")},
+                         dict.fromkeys(("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won"), "damage_beyond_margin"))
+        # The candidate lost 100, the 36 among them. Counted as won, 64 lost against 36 won no longer proves damage beyond the margin: withheld, with all three shown.
+        found = pair.run(self.made("q8", items=[capped] * 36), self.made("q4", range(100), model="b"), 0.03, 0.05)
+        answer = found["metrics"]["correct"]
+        self.assertEqual((answer["verdict"], answer["change_detected"], answer["outcome"], answer["larger_than_margin"], answer["budget_specific"]), ("withheld", None, "withheld", None, True))
+        self.assertIn("withheld: over 10% of a side's replies were cut off, and the answer changes with how they are counted", answer["budget_label"])
+        self.assertEqual([answer["cut_off_check"][way]["verdict"] for way in ("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won")],
+                         ["damage_beyond_margin", "damage_beyond_margin", "unresolved"], "what was found as graded stays in the check")
+        self.assertEqual((found["weak_spots"], found["caveats"]["comparator"][0]["caveat"]), ({"comparator": [], "candidate": []}, pair.CUT_OFF))
+        # 35 of 350 is a tenth and not more. As before, such a result is not withheld: it is marked as holding only at this limit.
+        found = pair.run(self.made("q8", items=[capped] * 35), self.made("q4", range(90), model="b"), 0.03, 0.05)
+        answer = found["metrics"]["correct"]
+        self.assertEqual((answer["verdict"], answer["budget_specific"], found["caveats"]), ("damage_beyond_margin", True, {"comparator": [], "candidate": []}))
+        self.assertEqual(answer["cut_off_check"]["cut_off_counted_as_won"]["verdict"], "unresolved")
+        # Whichever side has them.
+        found = pair.run(self.made("q8"), self.made("q4", range(100), model="b", items=[capped] * 36), 0.03, 0.05)
+        self.assertEqual((found["metrics"]["correct"]["verdict"], [one["caveat"] for one in found["caveats"]["candidate"]]), ("withheld", [pair.CUT_OFF]))
+
+    def test_with_caveats_empty_replies_and_thinking_that_is_not_as_asked_never_withhold_a_verdict(self):
+        stray, empty = {"inline_think_tag": True}, {"empty_answer": True}
+        for items, name, count in (([empty] * 36, pair.EMPTY, 36), ([stray] * 8, pair.STRAY_THINKING, 8)):
+            for weak_side in ("comparator", "candidate"):
+                found = pair.run(self.made("q8", items=items if weak_side == "comparator" else ()), self.made("q4", range(100), model="b", items=items if weak_side == "candidate" else ()), 0.03, 0.05)
+                self.assertEqual((found["metrics"]["correct"]["verdict"], found["metrics"]["correct"]["change_detected"], found["weak_spots"]), ("damage_beyond_margin", "loss", {"comparator": [], "candidate": []}))
+                (told,) = found["caveats"][weak_side]
+                self.assertEqual((told["caveat"], told["items"], told["of"]), (name, count, 350))
+        # At the threshold and not above it there is nothing to say: 35 of 350 empty, 7 of 350 with thinking.
+        for items in ([empty] * 35, [stray] * 7):
+            self.assertEqual(pair.run(self.made("q8", items=items), self.made("q4", range(100), model="b"), 0.03, 0.05)["caveats"], {"comparator": [], "candidate": []})
+
+    def test_thinking_that_was_asked_for_and_is_not_there_is_a_caveat(self):
         asked = {"identity": {"protocol": "reference_v1"}, "thinking": {"requested": "on"}}
-        found = pair.run(self.made("q8", **asked), self.made("q4", model="b", items=[{"reasoning_characters": 9}], **asked), 0.03, 0.05)
-        self.assertEqual((found["metrics"]["correct"]["verdict"], len(found["weak_spots"]["comparator"]), found["weak_spots"]["candidate"]), ("withheld", 1, []))
+        folders = self.made("q8", **asked), self.made("q4", model="b", items=[{"reasoning_characters": 9}], **asked)
+        found = pair.run(*folders, 0.03, 0.05)
+        self.assertEqual((found["metrics"]["correct"]["verdict"], found["weak_spots"], found["caveats"]["candidate"]), ("no_damage_beyond_margin", {"comparator": [], "candidate": []}, []))
+        self.assertEqual(found["caveats"]["comparator"], [{"caveat": pair.NO_THINKING, "items": 0, "of": 350, "words": "thinking was on, yet no reply holds any"}])
+        strict = self.strict(*folders)  # without caveats it withholds, as before
+        self.assertEqual((strict["metrics"]["correct"]["verdict"], len(strict["weak_spots"]["comparator"]), strict["weak_spots"]["candidate"]), ("withheld", 1, []))
 
     def test_runs_without_a_thinking_switch_compare_only_with_each_other_and_thinking_is_never_a_weak_spot(self):
         default = {"identity": {"protocol": "default_v1"}, "temperature": 1.0}
@@ -426,9 +518,10 @@ class CompareTests(unittest.TestCase):
         for thinks in (0, 350):
             found = pair.run(self.made("q8", items=[{"reasoning_characters": 9}] * thinks, **default), self.made("q4", range(100), model="b", **default), 0.03, 0.05)
             self.assertEqual((found["protocol"], found["weak_spots"], found["metrics"]["correct"]["verdict"]), ("default_v1", {"comparator": [], "candidate": []}, "damage_beyond_margin"))
+        self.assertEqual(found["caveats"], {"comparator": [], "candidate": []}, "nor is it a caveat")
         # Every other weak spot still counts.
         capped = {"finish_reason": "max_tokens", "hit_token_cap": True}
-        found = pair.run(self.made("q8", items=[capped] * 36, **default), self.made("q4", range(100), model="b", **default), 0.03, 0.05)
+        found = self.strict(self.made("q8", items=[capped] * 36, **default), self.made("q4", range(100), model="b", **default))
         self.assertEqual((found["metrics"]["correct"]["verdict"], found["weak_spots"]["comparator"]), ("withheld", ["36 of 350 replies were cut off"]))
         # The server chose the prompt here, so two runs must have got the same one. With a switch sent, that probe decides nothing.
         sides = [{"server": {"prompt_without_switch": seen}} for seen in ("same_as_on", "same_as_off")]
@@ -579,10 +672,13 @@ class CompareTests(unittest.TestCase):
 
     def test_a_withheld_result_is_withheld_all_three_ways(self):
         """WD-028: a second way of counting must not bring back a verdict that the weak run lost."""
-        answer = self.found(self.made("q8"), self.made("q4", model="b", items=[{"inline_think_tag": True}] * 10))["metrics"]["correct"]
-        self.assertEqual((answer["outcome"], answer["larger_than_margin"], answer["budget_specific"], answer["budget_label"]), ("withheld", None, None, "withheld"))
-        for way in ("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won"):
-            self.assertEqual((answer["cut_off_check"][way]["verdict"], answer["cut_off_check"][way]["change_detected"]), ("withheld", None))
+        unknown = {"evidence_tier": "community_observation", "reported_server": {}}
+        for answer in (self.strict(self.made("q8"), self.made("q4", model="b", items=[{"inline_think_tag": True}] * 10))["metrics"]["correct"],
+                       # With caveats a server that Runner did not start still withholds, and all three ways with it.
+                       self.found(self.made("q8", **unknown), self.made("q4", range(100), model="b", **unknown))["metrics"]["correct"]):
+            self.assertEqual((answer["outcome"], answer["larger_than_margin"], answer["budget_specific"], answer["budget_label"]), ("withheld", None, None, "withheld"))
+            for way in ("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won"):
+                self.assertEqual((answer["cut_off_check"][way]["verdict"], answer["cut_off_check"][way]["change_detected"]), ("withheld", None))
 
     def test_time_and_length_stand_beside_the_score(self):
         found = self.found(self.made("q8"), self.made("q4", model="b", items=[{"seconds": 3.0, "output_tokens": 200}] * 350))

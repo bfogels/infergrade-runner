@@ -283,25 +283,88 @@ class RefusalTests(Made):
         variant = self.report(self.setup("cut", "m-q4_k_m", "b" * 64, Q4, cut=set(range(90, 120))))["variants"][0]
         rows = {row["name"]: row for row in variant["benchmarks"]}
         self.assertEqual({name: row["state"] for name, row in rows.items()}, {"MMLU-Pro": "withheld", "BFCL single-turn": "withheld", "IFBench": "compared"})
-        self.assertEqual(rows["BFCL single-turn"]["result"]["words"], "no result: the variant: 30 of 120 replies were cut off")
+        # Withheld because the three ways of counting them do not agree, and the result says what each of them says.
+        self.assertEqual(rows["BFCL single-turn"]["result"]["words"], "no result: the variant: 30 of 120 replies were cut off; the answer changes with how they are counted: "
+                         "as graded, loses 5.0 points; with every cut-off reply counted as lost, loses 30.0 points; with every one counted as won, no loss shown")
+        self.assertEqual([round(rows["BFCL single-turn"]["cut_off_check"][way]["difference_points"], 1) for way in effects.WAYS], [-5.0, -30.0, 20.0])
+        self.assertEqual((rows["BFCL single-turn"]["beside_the_result"], rows["IFBench"]["caveats"]), ([], []), "a benchmark without a result has nothing beside it")
         self.assertEqual((variant["pooled"]["questions"], variant["pooled"]["benchmarks"]), (100, ["IFBench"]))
         self.assertTrue(any(note.startswith("Not in the pooled figure: MMLU-Pro, BFCL single-turn.") for note in variant["notes"]))
-        self.assertIn("BFCL single-turn no result: the variant: 30 of 120 replies were cut off", " ".join(effects.text_report(self.report(self.work / "cut")).split()))
+        self.assertIn("BFCL single-turn no result: the variant: 30 of 120 replies were cut off; the answer changes", " ".join(effects.text_report(self.report(self.work / "cut")).split()))
         everywhere = self.report(self.setup("all-cut", "m-q3_k_m", "c" * 64, Q4, cut=set(range(100))))["variants"][0]
         self.assertEqual((everywhere["pooled"], everywhere["result"]["kind"]), (None, "withheld"))
         self.assertIn("100 of 200 replies were cut off", everywhere["result"]["words"])
 
-    def test_unfinished_runs_and_runs_without_a_regrade_are_not_compared(self):
+    def test_many_cut_off_replies_that_cannot_change_the_answer_leave_the_result_standing_with_a_caveat(self):
+        # The variant's first 25 replies of each panel were cut off: 12.5% of MMLU-Pro, 21% of BFCL and 25% of IFBench, all over the lane's 10%. It gets
+        # so much wrong that counting all 25 as won still leaves a loss beyond the tolerated one, so every benchmark keeps its result and is pooled.
+        bad = {MMLU: range(150), BFCL: range(100), IFBENCH: range(100)}
+        result = self.report(self.setup("cut", "m-q2_k", "b" * 64, bad, cut=set(range(25))))
+        variant = result["variants"][0]
+        rows = {row["name"]: row for row in variant["benchmarks"]}
+        self.assertEqual({name: (row["state"], row["result"]["kind"], row["depends_on_reply_limit"]) for name, row in rows.items()},
+                         dict.fromkeys(("MMLU-Pro", "BFCL single-turn", "IFBench"), ("compared", "loss", False)))
+        self.assertEqual(rows["MMLU-Pro"]["caveats"], [{"side": "variant", "caveat": "replies_cut_off", "items": 25, "of": 200, "words": "25 of 200 replies were cut off"}])
+        self.assertEqual(rows["MMLU-Pro"]["beside_the_result"], [
+            "beside the result, the variant: 25 of 200 replies were cut off",
+            "counted as graded, with every cut-off reply counted as lost, and with every one counted as won, the answer is the same"])
+        self.assertEqual({rows["MMLU-Pro"]["cut_off_check"][way]["verdict"] for way in effects.WAYS}, {"damage_beyond_margin"})
+        self.assertEqual((variant["pooled"]["benchmarks"], variant["pooled"]["questions"], variant["result"]["kind"]), (["MMLU-Pro", "BFCL single-turn", "IFBench"], 420, "loss"))
+        text = " ".join(effects.text_report(result).split())
+        self.assertIn("MMLU-Pro beside the result, the variant: 25 of 200 replies were cut off", text)
+        self.assertIn("withholds a result only if counting the cut-off replies as lost or as won changes it", text)
+        self.assertIn("MMLU-Pro, beside the result, the variant: 25 of 200 replies were cut off", effects.setup_effects_html.page(result))
+
+    def test_unfinished_runs_are_not_compared_and_a_run_without_a_regrade_is_with_a_caveat(self):
         folder = self.setup("variant", "m-q4_k_m", "b" * 64, Q4)
         (folder / MMLU / "rescore.json").unlink()
         report = json.loads((folder / BFCL / "report.json").read_text())
         report["state"] = "incomplete"
         report["summary"].update(graded=17)
         (folder / BFCL / "report.json").write_text(json.dumps(report))
+        result = self.report(folder)
+        variant = result["variants"][0]
+        self.assertEqual({one["panel"]: one["reason"] for one in variant["not_compared"]}, {BFCL: "the variant's run is not finished (17 of 120 answered)"})
+        self.assertEqual(variant["pooled"]["benchmarks"], ["MMLU-Pro", "IFBench"], "a regrade that has not run takes nothing out of the pool")
+        rows = {row["name"]: row for row in variant["benchmarks"]}
+        self.assertEqual(rows["MMLU-Pro"]["caveats"], [{"side": "variant", "caveat": "regrade_missing", "words": "the offline regrade has not run, so its grades rest on the run's own grading alone"}])
+        self.assertIn("MMLU-Pro beside the result, the variant: the offline regrade has not run", " ".join(effects.text_report(result).split()))
+        # A regrade that could not be done is a caveat with its reason. One that found the report to contradict its saved files is still refused.
+        made = lane._load(folder / MMLU / "report.json")
+        note = {"rescore_version": lane.RESCORE_VERSION, "identity_sha256": made["identity_sha256"], "report_sha256": lane._digest(made)}
+        (folder / MMLU / lane.REGRADE_FAILED).write_text(json.dumps({**note, "kind": lane.REGRADE_NOT_RUN, "reason": "the harness could not regrade the saved replies: it was not done within 900 seconds, and was stopped"}))
+        told = {row["name"]: row for row in self.report(folder)["variants"][0]["benchmarks"]}["MMLU-Pro"]["caveats"]
+        self.assertEqual((told[0]["caveat"], "it was not done within 900 seconds" in told[0]["words"]), ("regrade_could_not_run", True))
+        (folder / MMLU / lane.REGRADE_FAILED).write_text(json.dumps({**note, "kind": lane.REGRADE_CONTRADICTED, "reason": "saved log changed since the run: x"}))
         variant = self.report(folder)["variants"][0]
-        self.assertEqual({one["panel"]: one["reason"] for one in variant["not_compared"]},
-                         {MMLU: "each folder needs a finished run and its regrade; run `rescore` first", BFCL: "the variant's run is not finished (17 of 120 answered)"})
-        self.assertEqual(variant["pooled"]["benchmarks"], ["IFBench"])
+        self.assertEqual({one["panel"]: one["reason"] for one in variant["not_compared"]}[MMLU], "a run's regrade found that its report contradicts its saved files: saved log changed since the run: x")
+        # And so is a regrade that gave other grades.
+        (folder / MMLU / lane.REGRADE_FAILED).unlink()
+        seal(folder / MMLU)
+        again = lane._load(folder / MMLU / "rescore.json")
+        (folder / MMLU / "rescore.json").write_text(json.dumps({**again, "harness_regrade_identical": False}))
+        self.assertEqual({one["panel"]: one["reason"] for one in self.report(folder)["variants"][0]["not_compared"]}[MMLU], "a run's regrade is missing or disagrees with it")
+
+    def test_a_run_that_asked_everything_and_has_no_score_says_why(self):
+        folder = self.setup("variant", "m-q4_k_m", "b" * 64, Q4)
+        report = json.loads((folder / IFBENCH / "report.json").read_text())
+        for item in report["items"]:  # the grader could not grade one reply
+            item.update(status="ungraded", scores=None)
+        summary = lane.summarize(report["items"], lane.METRICS["ifbench"])
+        self.assertIsNone(summary["scores"])
+        # As the lane writes it now, with the reason in words.
+        report.update(state="incomplete", summary=summary, no_score=lane.no_score(summary, lane.TOO_MANY_WITHOUT_A_GRADE))
+        report["attempts"][-1]["outcome"] = lane.TOO_MANY_WITHOUT_A_GRADE
+        (folder / IFBENCH / "report.json").write_text(json.dumps(report))
+        reason = {one["panel"]: one["reason"] for one in self.report(folder)["variants"][0]["not_compared"]}[IFBENCH]
+        self.assertEqual(reason, "the variant's run has no score: 100 of 100 items have no grade (100 whose reply the harness gave no grade), and a score can stand beside at most 5 here. "
+                                 "Nothing was scored: this is not a score of 0%")
+        # As a report from before the lane named this ending has it: finished, incomplete, and no word of why.
+        del report["no_score"], report["summary"]["without_a_grade"]
+        report["attempts"][-1]["outcome"] = "finished"
+        (folder / IFBENCH / "report.json").write_text(json.dumps(report))
+        reason = {one["panel"]: one["reason"] for one in self.report(folder)["variants"][0]["not_compared"]}[IFBENCH]
+        self.assertEqual(reason, "the variant's run has no score: everything was asked, and 100 of 100 items have no grade")
 
     def test_a_folder_has_to_hold_one_setup_with_one_run_of_each_panel(self):
         mixed = self.setup("mixed", "m-q4_k_m", "b" * 64, panels=[MMLU])
@@ -421,7 +484,15 @@ class RunTests(unittest.TestCase):
             (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": report["identity"], "attempts": [{"asked": True}]}))
             return report
 
+        self.regrade_fails = {}  # (setup, panel): the kind of a regrade that ends without grades
+
         def lane_rescore(folder, cache, model_code_on_this_machine=False):
+            kind = self.regrade_fails.get((folder.parent.name, folder.name))
+            if kind:  # as the lane's own `rescore` does: a note in the folder, then the error
+                report = lane._load(folder / "report.json")
+                (folder / lane.REGRADE_FAILED).write_text(json.dumps({"rescore_version": lane.RESCORE_VERSION, "identity_sha256": report["identity_sha256"],
+                                                                      "report_sha256": lane._digest(report), "kind": kind, "reason": "it could not be done"}))
+                raise lane.RescoreError("it could not be done", kind)
             seal(folder)
             return {"harness_regrade_identical": True, "authors_scorer_identical": None}
 
@@ -458,6 +529,21 @@ class RunTests(unittest.TestCase):
         self.assertIn("[9 of 9] model-q2_k, ifbench-100-v1", said)
         code, _ = self.call()
         self.assertEqual((code, len(self.asked)), (0, 9))
+
+    def test_a_regrade_that_could_not_run_is_a_caveat_and_one_that_contradicts_the_report_is_not_compared(self):
+        self.regrade_fails = {("model-q4_k_m", MMLU): lane.REGRADE_NOT_RUN}
+        code, said = self.call(variants=("Model-Q4_K_M",))
+        self.assertEqual(code, 0, said)
+        self.assertIn("the offline regrade failed: it could not be done. The run is compared, and the report says so beside its result", said)
+        saved = json.loads((self.root / "run/effects-report.json").read_text())
+        rows = {row["name"]: row for row in saved["variants"][0]["benchmarks"]}
+        self.assertEqual((saved["variants"][0]["pooled"]["questions"], [one["caveat"] for one in rows["MMLU-Pro"]["caveats"]]), (420, ["regrade_could_not_run"]))
+        self.regrade_fails = {("model-q4_k_m", MMLU): lane.REGRADE_CONTRADICTED}
+        code, said = self.call(variants=("Model-Q4_K_M",), output="contradicted")
+        self.assertEqual(code, 2, said)
+        self.assertIn("the offline regrade failed: it could not be done, so this run cannot be compared", said)
+        saved = json.loads((self.root / "contradicted/effects-report.json").read_text())
+        self.assertEqual((saved["variants"][0]["pooled"]["questions"], [one["panel"] for one in saved["variants"][0]["not_compared"]]), (220, [MMLU]))
 
     def test_a_stop_ends_the_run_with_3_and_the_same_command_continues_it(self):
         self.interrupt = ("model-q4_k_m", BFCL)
