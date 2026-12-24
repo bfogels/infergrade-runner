@@ -1797,7 +1797,10 @@ def _differences(panel: Mapping[str, Any], first: List[Any], second: List[Any]) 
 
 
 def _offline(command: List[str], env: Mapping[str, str], cwd: Path, failure: str, timeout: float = 900) -> None:
-    done = subprocess.run(command, env=dict(env), cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    try:
+        done = subprocess.run(command, env=dict(env), cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise HarnessError("%s: it was not done within %d seconds, and was stopped" % (failure, timeout)) from None
     if done.returncode:
         raise HarnessError("%s: %s" % (failure, (done.stderr.strip() or done.stdout.strip())[-400:]))
 
@@ -1867,10 +1870,13 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
     cap, saved = identity["limits"]["output_tokens_per_item"], _log_of(panel).latest_log(private / "harness")
     logs, request = scratch / "harness", _asked(identity)
     (scratch / ".env").write_text("")
+    before = ingest(private / "harness", label, panel, [], cap)
+    # A tau2 conversation is dozens of replies, and the harness runs every tool call of it again. Its limit grows with what was saved.
+    allowed = tau2.regrade_seconds(before) if panel["benchmark"] in tau2.BENCHMARKS else 900
     with _OWN[panel["benchmark"]].replay(saved) if panel["benchmark"] in _OWN else _replay(inspect_log.saved_replies(saved)) as base:
         _offline(harness_command(home, request, panel, base, scratch, logs),
-                 harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies")
-    items, before = ingest(logs, label, panel, [], cap), ingest(private / "harness", label, panel, [], cap)
+                 harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies", allowed)
+    items = ingest(logs, label, panel, [], cap)
     if [item.get("reply_sha256") for item in items] != [item.get("reply_sha256") for item in before]:
         raise HarnessError("regrading did not see the saved replies")
     return [item["scores"] or {} for item in items]

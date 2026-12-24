@@ -498,6 +498,14 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(problems(log=GENERATION % (1.0, 8))[1], "customers_server_log_does_not_account_for_every_reply")
         self.assertEqual(problems(log=(GENERATION % (1.0, 7)).replace("greedy", "dist"))[1], "customers_server_did_not_sample_greedily")
 
+    def test_a_regrades_time_limit_grows_with_the_conversations_and_running_into_it_has_a_name(self):
+        items = self.ingest(*self.good)
+        self.assertEqual(tau2.regrade_seconds(items), 900 + 2 * 60 + 2 * (4 + 3 + 2 + 2))
+        self.assertEqual(tau2.regrade_seconds(items[:1] + [{"item_id": "9", "status": "missing", "scores": None}]), 900 + 60 + 2 * 7)
+        self.assertEqual(tau2.regrade_seconds([{**items[0], "replies_the_server_could_not_read": 2}]), 900 + 60 + 2 * 7 + 240)
+        with self.assertRaisesRegex(lane.HarnessError, "^the harness could not regrade the saved replies: it was not done within 1 seconds, and was stopped$"):
+            lane._offline([sys.executable, "-c", "import time; time.sleep(30)"], {}, self.logs.parent, "the harness could not regrade the saved replies", 1)
+
     def test_replay_answers_only_the_saved_requests_of_the_conversation_that_is_being_played(self):
         # Both conversations begin alike for the agent: the same instructions and the same first message. Their replies differ.
         one, two = talk("7", rounds=(("Hello.", [], "Hello, Ann."),)), talk("9", rounds=(("Hello.", [], "Hello, Bo."),))
@@ -788,7 +796,13 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual(report["attempts"][0]["server_logged"]["generations"], shown["replies"])
         self.assertTrue((self.work / "out/private/customer.log").stat().st_size)
 
-        regraded = lane.rescore(self.work / "out", self.cache)
+        # A regrade's time limit grows with what was saved, and a regrade that runs into it says so.
+        with mock.patch.object(tau2, "regrade_seconds", return_value=0.05), self.assertRaisesRegex(lane.HarnessError, "could not regrade the saved replies: it was not done within 0 seconds"):
+            lane.rescore(self.work / "out", self.cache)
+        self.assertFalse((self.work / "out/rescore.json").exists())
+        with mock.patch.object(lane, "_offline", wraps=lane._offline) as offline:
+            regraded = lane.rescore(self.work / "out", self.cache)
+        self.assertEqual(offline.call_args.args[-1], 900 + 12 * 60 + 2 * (shown["replies"] + shown["customer"]["replies"]))
         self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == 12 and not regraded["model_server_used"], regraded)
         self.assertEqual(([path.name for path in elsewhere.iterdir()], [path.name for path in (self.work / "out/private").glob("rescore-*")]), ([], []), "nor does a regrade")
         observed = report["observed"]

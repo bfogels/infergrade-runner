@@ -698,6 +698,17 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
 
 # Offline regrading ---------------------------------------------------------------------------
 
+def regrade_seconds(items: Sequence[Mapping[str, Any]]) -> int:
+    """How long a regrade of these conversations may take before it is stopped.
+
+    The harness plays each conversation again reply by reply, runs its tool calls and writes its 11 MB of log. With stand-in servers
+    that took 3 seconds a conversation. The limit leaves twenty times that, and room for each reply and for the waits between the
+    tries of a request that the server could not read.
+    """
+    done = [item for item in items if "replies" in item]
+    return 900 + sum(60 + 2 * (item["replies"] + item["customer"]["replies"]) + 120 * item["replies_the_server_could_not_read"] for item in done)
+
+
 @contextlib.contextmanager
 def replay(path: Path) -> Iterator[str]:
     """A loopback endpoint that plays both sides: it repeats a saved reply only to exactly the same request of the same conversation.
