@@ -1,0 +1,164 @@
+"""The capability index run: what it asks, and how it adds up what the lane reports.
+
+No model, server or harness runs here. Reports are written by the test in the lane's shape.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts"))
+import capability_index as index  # noqa: E402
+from infergrade import public_harness as lane  # noqa: E402
+from infergrade import public_harness_documents as documents  # noqa: E402
+
+FOUND = {"server": "/s", "server_sha256": "1" * 64, "model": "/m.gguf", "model_sha256": "2" * 64}
+
+
+def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1, wall=100.0):
+    """A report as the lane writes it, for `passed` right answers among replies of the given lengths."""
+    items = [{"item_id": str(number), "status": "graded", "output_tokens": length, "hit_token_cap": length >= limit,
+              "scores": {metric: 1.0 if number < passed else 0.0}} for number, length in enumerate(tokens)]
+    total = len(lane.load_panel(panel)["item_ids"])
+    return {"state": state, "identity": {"panel_id": panel, "limits": {"output_tokens_per_item": limit}, **({"concurrency": slots} if slots > 1 else {})},
+            "thinking": {"verdict": "thinking_seen"}, "attempts": [{"outcome": "finished", "wall_seconds": wall}], "items": items,
+            "summary": {"hit_token_cap": sum(item["hit_token_cap"] for item in items), "output_tokens": sum(tokens), "generation_seconds": wall,
+                        "scores": {metric: {"passed": passed, "rate": passed / total, "wilson_95": index.wilson(passed, total)}} if state == "complete" else None}}
+
+
+class PlanTests(unittest.TestCase):
+    def test_every_tier_names_pinned_panels_of_the_right_benchmark_and_grows(self):
+        sizes = {}
+        for tier, panels in index.TIERS.items():
+            self.assertEqual(set(panels), set(index.COMPONENTS))
+            for component, name in panels.items():
+                panel = lane.load_panel(name)
+                self.assertEqual(panel["benchmark"], component)
+                self.assertEqual(panel["harness"], index.COMPONENTS[component]["harness"])
+                self.assertIn(index.COMPONENTS[component]["metric"], lane.METRICS[component])
+                self.assertIn(component, documents.SEVERAL_AT_ONCE)
+                sizes[tier, component] = len(panel["item_ids"])
+        for component in index.COMPONENTS:
+            self.assertLess(sizes["quick", component], sizes["standard", component])
+            self.assertLess(sizes["standard", component], sizes["full", component])
+
+    def test_the_mid_sized_panels_are_parts_of_the_complete_ones(self):
+        for part, whole in (("ifbench-100-v1", "ifbench-300-v1"), ("bbeh-mini-115-v1", "bbeh-mini-460-v1"), ("mmlu-pro-compare-200-v1", "mmlu-pro-compare-1000-v1")):
+            small, large = lane.load_panel(part), lane.load_panel(whole)
+            self.assertLessEqual(set(small["item_ids"]), set(large["item_ids"]))
+            order = [large["item_ids"].index(item) for item in small["item_ids"]]
+            self.assertEqual(order, sorted(order))
+            for listed in ("item_sha256", "sent_sha256", "strata"):
+                if listed in large:
+                    self.assertEqual(small[listed], [large[listed][position] for position in order])
+        tasks = lane.load_panel("bbeh-mini-115-v1")["strata"]
+        self.assertEqual({tasks.count(task) for task in set(tasks)}, {5})
+
+    def test_a_request_is_one_the_lane_accepts_and_names_its_load_only_when_asked(self):
+        model = index.MODELS["spark-x2.6-4b"]
+        for slots in (1, 4):
+            request = index.request_for("ifbench", "ifbench-100-v1", model, FOUND, "cuda", slots, 1, 16384, 12)
+            checked = lane.validate_request(request)
+            self.assertEqual(checked["protocol"], "reference_v1")
+            self.assertEqual(checked["server"]["context_tokens"], 16384 + index.PROMPT_ROOM)
+            self.assertEqual(request.get("concurrency"), None if slots == 1 else 4)
+            self.assertIsNone(documents.with_load(checked, lane.load_panel("ifbench-100-v1"))[1])
+        self.assertEqual(index.request_for("mmlu_pro", "mmlu-pro-28-v1", model, FOUND, "cpu", 1, 1, 8192, 1)["server"]["gpu_layers"], 0)
+        # A sampler that draws nothing takes no seed.
+        greedy = {**model, "sampler": {"settings": {"temperature": 0.0}, "source": model["sampler"]["source"]}}
+        self.assertNotIn("seed", index.request_for("ifbench", "ifbench-30-v1", greedy, FOUND, "metal", 1, 1, 16384, 1))
+
+    def test_every_listed_model_has_a_pinned_file_and_a_quoted_sampler(self):
+        for name, model in index.MODELS.items():
+            self.assertRegex(model["sha256"], r"^[0-9a-f]{64}$")
+            self.assertTrue(model["url"].startswith("https://huggingface.co/") and "/resolve/" in model["url"], name)
+            lane._check_sampler(model["sampler"])
+
+    def test_plan_prints_every_component_without_touching_anything(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tier", "standard", "--reply-limit", "ifbench=32768"]), 0)
+        text = out.getvalue()
+        for word in ("ifbench-100-v1", "mmlu-pro-compare-200-v1", "bbeh-mini-115-v1", "32,768"):
+            self.assertIn(word, text)
+        self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
+
+
+class ReportTests(unittest.TestCase):
+    def write(self, folder, component, report):
+        target = folder / "runs" / component
+        target.mkdir(parents=True)
+        (target / "report.json").write_text(json.dumps(report), encoding="utf-8")
+
+    def setup(self, tier="quick"):
+        return {"tier": tier, "panels": index.TIERS[tier], "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
+                "reply_limits": {}, "model": {"label": "m", "sha256": "2" * 64}, "machine": {"gpus": [{"name": "RTX 4090"}], "system": "Linux"}}
+
+    def test_the_index_is_the_weighted_mean_of_the_scored_components_and_says_what_it_covers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 21, [300] * 28, 8192))
+            self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 46, 16384))
+            summary = index.write_report(folder, self.setup(), {name: {"regrade": "matches"} for name in index.COMPONENTS})
+            self.assertEqual(summary["index"]["value"], round(100 * (15 / 30 + 21 / 28 + 23 / 46) / 3, 1))
+            self.assertEqual(summary["index"]["weight_covered_percent"], 37.5)
+            self.assertTrue(summary["index"]["complete"])
+            low, high = summary["index"]["interval"]
+            self.assertTrue(low < summary["index"]["value"] < high)
+            self.assertEqual(summary["index"]["categories"], {"context_and_instructions": 50.0, "reasoning_and_knowledge": 62.5})
+            text = (folder / "index-report.txt").read_text()
+            self.assertIn("INDEX     58.3", text)
+            self.assertIn("37.5% of the draft index's weight", text)
+
+    def test_a_component_without_a_score_is_named_and_never_counted_as_zero(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 3, [300] * 10, 8192, state="incomplete"))
+            summary = index.write_report(folder, self.setup(), {"bbeh_mini": {"problem": "the model does not fit"}})
+            self.assertEqual(summary["index"]["value"], 50.0)
+            self.assertFalse(summary["index"]["complete"])
+            self.assertEqual(summary["index"]["components_missing"], ["mmlu_pro", "bbeh_mini"])
+            text = (folder / "index-report.txt").read_text()
+            self.assertIn("PARTIAL: missing mmlu_pro, bbeh_mini", text)
+            self.assertIn("10 of 28 answered", text)
+            self.assertIn("refused: the model does not fit", text)
+
+    def test_the_report_shows_what_a_smaller_reply_limit_would_have_kept(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            # 10 right answers of 900 tokens, 5 of 6,000, 5 of 12,000; then 4 wrong ones and 6 that ran to the limit.
+            lengths = [900] * 10 + [6000] * 5 + [12000] * 5 + [700] * 4 + [16384] * 6
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 20, lengths, 16384, slots=4, wall=600.0))
+            one = index.component_result("ifbench", "ifbench-30-v1", folder / "runs" / "ifbench", {})
+            self.assertEqual(one["passed_within"], {"1024": 10, "2048": 10, "4096": 10, "8192": 15, "16384": 20})
+            self.assertEqual((one["cut_off"], one["cut_off_and_passed"], one["slots"]), (6, 0, 4))
+            self.assertEqual(one["tokens_per_second"], round(sum(lengths) / 600.0, 1))
+
+    def test_the_other_tiers_are_projected_from_the_time_per_question_seen(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, wall=300.0))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 21, [300] * 28, 8192, wall=280.0))
+            self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 46, 16384, wall=460.0))
+            hours = index.write_report(folder, self.setup(), {})["projected_hours"]
+            self.assertEqual(hours["quick"], round((300 + 280 + 460) / 3600, 2))
+            self.assertEqual(hours["full"], round(10 * (300 + 1000 + 460) / 3600, 2))
+
+    def test_no_report_at_all_gives_no_index(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            summary = index.write_report(Path(temporary), self.setup(), {})
+            self.assertIsNone(summary["index"]["value"])
+            self.assertIn("no component has a score yet", (Path(temporary) / "index-report.txt").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

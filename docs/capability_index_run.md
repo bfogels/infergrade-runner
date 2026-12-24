@@ -1,0 +1,145 @@
+# Run the capability index (experimental candidate)
+
+`scripts/capability_index.py` asks one model file the components of the capability index on this machine and
+writes one report with an index number. It works from a plain checkout: no install, pairing, account or upload.
+
+```bash
+python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier standard
+python3 scripts/capability_index.py run --model spark-x2.6-4b --tier quick
+python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-q4_k_m-quick
+```
+
+`plan` shows what would be asked and changes nothing. `run` begins, or continues a run that was stopped.
+`report` writes the report again from the saved runs.
+
+Questions, prompts, answer reading and grading are the pinned public harnesses' own: EvalScope 1.16.0 for IFBench,
+Inspect 0.3.298 with inspect-evals 0.30.0 for MMLU-Pro and BBEH mini. The command starts the pinned llama-server,
+hands each panel to the [public benchmark lane](public_harness_lane.md), has every finished panel graded again
+offline, and adds up what the lane reports. It holds no prompt, parser or scorer.
+
+## On the two-GPU Linux server
+
+Paste into Bash, best inside tmux. [Packet A](server_packet_a.md) has already shown that the cards, the driver and
+the pinned server work there.
+
+```bash
+(
+  set -e
+  mkdir -p "$HOME/infergrade-4090" && cd "$HOME/infergrade-4090"
+  if [ -d runner-index ]; then git -C runner-index pull --ff-only; else
+    git clone --branch develop-claude https://github.com/bfogels/infergrade-runner.git runner-index; fi
+  python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier quick
+)
+```
+
+The first call fetches about 1.2 GB of benchmark tools, the pinned server (0.8 GB) and the model. Then it works
+through the components and prints the report. Results are in `~/infergrade-4090/index-runs/<model>-<tier>/`:
+`index-report.txt` to read and `index-report.json` for programs. Questions, replies and logs stay in
+`runs/<component>/private/`.
+
+Start with `--tier quick`. Its report ends with the hours that `standard` and `full` would take for this model
+on this machine, from the time per question it just measured.
+
+## Tiers
+
+A tier is a time budget. Every panel is fixed, and the smaller ones are parts of the complete ones.
+
+| Tier | IFBench | MMLU-Pro | BBEH mini | Interval of one score, about | What it is for |
+|---|---|---|---|---|---|
+| `quick` | 30 | 28 | 46 | ±15 to 18 points | Does it run, how long are the replies, how fast is it. Not for comparing models |
+| `standard` | 100 | 200 | 115 | ±7 to 10 points | A usable first number |
+| `full` | 300 | 1,000 | 460 | ±3 to 6 points | The complete planned panels |
+
+The mid-sized panels `ifbench-100-v1` and `bbeh-mini-115-v1` are chosen from the complete ones by a hash of each
+item's id, BBEH with five questions in each of its 23 tasks (`scripts/capability_index_panels.py`).
+`mmlu-pro-compare-200-v1` is the first 200 of the fixed order of `mmlu-pro-compare-1000-v1`.
+
+How long a tier takes depends mostly on how much a model writes while it thinks, which differs fourfold between
+models of similar size. `plan` prints a rough guess, and the quick tier replaces it with a measurement.
+
+## What every run uses
+
+| | |
+|---|---|
+| Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
+| Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384. See below. `--reply-limit ifbench=32768` changes one |
+| Context | The reply limit plus 8,192 tokens for the question, for each question in progress |
+| At once | `--slots`: 4 questions at a time on NVIDIA cards, 1 elsewhere. The harness's own option, nothing else changes |
+| Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
+| Time | `--hours`: at most 12 for one component. A run that reaches it has no score |
+
+**Several questions at once** shorten a run without changing a question, a limit or a score rule. They cost one
+thing: a reply can no longer be reproduced from its seed, because the server batches differently each time.
+`--slots 1` gives that back and takes proportionally longer.
+
+**Reply limits.** A small limit saves time and can cost right answers; a large one mostly pays for replies that
+never end. On the earlier 16,384-token runs of three small models on this lane's short panels:
+
+| Panel | Right answers that needed more than 8,192 tokens | Replies that ran to 16,384 without an answer |
+|---|---|---|
+| MMLU-Pro, 28 questions, 3 models | 0 of 57 | 9 of 84, none right |
+| IFBench, 30 questions, 2 models | 6 of 39 | 6 of 60, none right |
+
+So MMLU-Pro gets 8,192 and IFBench 16,384. BBEH mini has no such measurement with thinking on yet, and its
+tasks are long chains of steps, so it gets 16,384 too. Every report prints the same table for its own run:
+how many replies passed and ended within 1,024, 2,048 … tokens. That shows whether a limit was too small (many
+replies cut off) or could be smaller (nothing gained in the last step) without a second run.
+
+## Models
+
+Three files are listed with their digest and the sampler from their card: `lfm3-1.7b`, `spark-x2.6-4b` and
+`ornith-1.5-35b-a3b`, all Q4_K_M. Any other GGUF file takes a small JSON file as `--model`:
+
+```json
+{"label": "my-model-q4_k_m",
+ "path": "/models/my-model-Q4_K_M.gguf",
+ "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95},
+             "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"},
+ "cards": "0"}
+```
+
+Give `"url"`, `"sha256"` and `"bytes"` in place of `"path"` to have the file fetched and checked. The sampler has
+to be quoted from the model card at a fixed revision: settings the card does not name are switched off, not left
+to the server.
+
+## The report
+
+The layout, with made-up numbers:
+
+```
+INDEX     58.3   (95% interval 49.1 to 67.5)   all components of this run
+          Weighted mean of the components below. They carry 37.5% of the draft index's weight;
+          coding, tool use and long-context recall are not in this run.
+
+component  panel               score    95% interval questions  cut off   med.tok     time    tok/s  state
+IFBench    ifbench-100-v1      55.0%    45.2 to 64.4       100       11      6212   41 min    512.3  ok
+...
+Would a smaller reply limit have changed the score? Replies that passed and ended within N tokens:
+  IFBench    1024: 3  2048: 9  4096: 21  8192: 44  16384: 55   (limit used: 16,384, cut off there: 11, of which passed: 0)
+```
+
+- **The index number** is the mean of the scored components, weighted as in the
+  [draft index](index_components.md) (12.5 points each). Three text components cover 37.5% of that draft's weight.
+  Terminal-Bench, SciCode, MRCR and a tool-use component are not in this run yet, so this is a candidate for the
+  text half and says nothing about coding or tool use.
+- **A component without a score is named, never counted as zero.** The index is then marked `PARTIAL`.
+- **The interval** covers the choice of questions only. With one seed it says nothing about the noise between two
+  runs, which was 5 of 28 grades on the short MMLU-Pro panel in earlier runs.
+- **`state`** is `ok` when the run finished and the offline regrade gave the same grades. Otherwise it says why
+  there is no score.
+- A score belongs to this model file, this reply limit and this number of seeds. Compare two models only on the
+  same tier and limits.
+
+## Stopping and continuing
+
+Ctrl-C once stops in order within seconds. The same command continues: finished replies are kept. A run whose
+server or harness broke down is continued from its saved replies up to three times. If another benchmark or model
+server is running, the command waits up to 30 minutes for it to end.
+
+To change the setup (slots, limits, seed, cards or model file), choose another `--output`: one folder holds one setup.
+
+## Not here yet
+
+- Terminal-Bench, SciCode, MRCR and tool use as components.
+- More than one seed, and comparisons between models with intervals of the difference.
+- Sending the report to the Hub.

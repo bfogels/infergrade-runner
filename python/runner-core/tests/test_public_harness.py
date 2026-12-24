@@ -218,14 +218,15 @@ class PinTests(unittest.TestCase):
                          {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
                           "bfcl-multi-turn-40-v1": 40, "scicode-6-v1": 6, "scicode-59-v1": 59,
                           "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
-                          "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88, "ifbench-300-v1": 300, "bbeh-mini-460-v1": 460})
+                          "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88, "ifbench-300-v1": 300, "bbeh-mini-460-v1": 460,
+                          "ifbench-100-v1": 100, "bbeh-mini-115-v1": 115, "mmlu-pro-compare-200-v1": 200})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)
             if panel["harness"] != "inspect" or panel["benchmark"] in lane._OWN:
                 continue
             if "compare" not in name:
-                self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {20 if name == "bbeh-mini-460-v1" else 2})
+                self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {{"bbeh-mini-460-v1": 20, "bbeh-mini-115-v1": 5}.get(name, 2)})
             repeated = 1 if name == "bbeh-mini-460-v1" else 0  # upstream asks one question twice, with two answer keys
             self.assertEqual([len(set(panel[key])) for key in ("item_sha256", "sent_sha256")], [len(panel["item_ids"]), len(panel["item_ids"]) - repeated])
             pinned = pins["harnesses"]["inspect"]["datasets"][panel["dataset"]["repository"]]
