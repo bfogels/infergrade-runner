@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -1119,15 +1120,20 @@ def compare(args: argparse.Namespace) -> int:
     folders = [Path(name).resolve() for name in args.runs]
     summaries = [read_run(folder) for folder in folders]
     first = summaries[0]["setup"]
-    for summary in summaries[1:]:
-        setup = summary["setup"]
-        if setup.get("protocol") != first.get("protocol") or setup.get("tier") != first.get("tier"):
-            raise IndexError_("these runs differ in their tier or mode, so their scores cannot be set side by side")
+    # Every run against every other, so that the order in which they are named decides nothing.
+    for one, other in itertools.combinations([summary["setup"] for summary in summaries], 2):
+        both, differ = (one["model"]["label"], other["model"]["label"]), None
+        if one.get("protocol") != other.get("protocol") or one.get("tier") != other.get("tier"):
+            differ = "tier or mode"
         # A component that both runs have must be the same measurement. One that a run lacks is shown as missing and not compared.
-        for name in set(setup["panels"]) & set(first["panels"]):
+        for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not differ]:
             for key, words in (("panels", "panels"), ("reply_limits", "reply limits")):
-                if setup[key].get(name) != first[key].get(name):
-                    raise IndexError_("these runs differ in their %s for %s, so their scores cannot be set side by side" % (words, COMPONENTS[name]["name"]))
+                if one[key].get(name) != other[key].get(name):
+                    differ = differ or "%s for %s" % (words, COMPONENTS[name]["name"])
+            if COMPONENTS[name].get("agent") and one.get("terminal_bench_turns") != other.get("terminal_bench_turns"):
+                differ = differ or "most turns for %s" % COMPONENTS[name]["name"]
+        if differ:
+            raise IndexError_("%s and %s differ in their %s, so their scores cannot be set side by side" % (*both, differ))
     components = [name for name in COMPONENTS if any(name in summary["setup"]["panels"] for summary in summaries)]
 
     def part(summary: Mapping[str, Any], name: str) -> Dict[str, Any]:

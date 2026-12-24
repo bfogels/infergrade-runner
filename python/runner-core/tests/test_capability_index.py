@@ -720,6 +720,49 @@ class ReportTests(unittest.TestCase):
             code, said = self.compared(*folders)
             self.assertEqual((code, "there is no index run in" in said), (2, True))
 
+    def test_runs_that_are_other_measurements_are_refused_whatever_the_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            def made(name, components, **changes):
+                folder = Path(temporary) / name
+                for component in components:
+                    panel = changes.get("panels", {}).get(component, index.TIERS["quick"][component])
+                    self.write(folder, component, lane_report(panel, index.COMPONENTS[component]["metric"], 10, [500] * len(lane.load_panel(panel)["item_ids"]), 8192))
+                setup = {**self.setup(components=components), "protocol": "reference_v1", "reply_limits": {name: 8192 for name in components},
+                         "model": {"label": name, "sha256": "2" * 64}}
+                for key, value in changes.items():
+                    setup[key] = {**setup[key], **value} if isinstance(value, dict) else value
+                self.save(folder, setup)
+                return folder
+
+            plain, both = made("plain", ("ifbench",)), made("both", ("ifbench", "mmlu_pro"))
+            self.assertEqual(self.compared(plain, both)[0], 0)
+            # Two runs differ in a limit for a component that the first one named does not have.
+            short = made("short", ("ifbench", "mmlu_pro"), reply_limits={"mmlu_pro": 2048})
+            for order in ((plain, both, short), (both, short, plain), (short, plain, both)):
+                code, said = self.compared(*order)
+                self.assertEqual(code, 2, order)
+                self.assertRegex(said, "(both and short|short and both) differ in their reply limits for MMLU-Pro, so their scores cannot be set side by side")
+            # Another tier, another mode, another panel for the same component: each is another measurement.
+            for other, words in ((made("standard", ("ifbench",), tier="standard", panels={"ifbench": "ifbench-100-v1"}), "tier or mode"),
+                                 (made("mode", ("ifbench",), protocol="another_v1"), "tier or mode"),
+                                 (made("panel", ("ifbench",), panels={"ifbench": "ifbench-300-v1"}), "panels for IFBench")):
+                code, said = self.compared(plain, other)
+                self.assertEqual((code, "differ in their %s, so" % words in said), (2, True), said)
+            # Terminal-Bench with fewer turns for a task is another measurement too.
+            names = [task["name"] for task in __import__("infergrade.agent_tasks", fromlist=["x"]).chosen_tasks(
+                __import__("infergrade.agent_tasks", fromlist=["x"]).load_tasks(), "sample_12")]
+            agents = []
+            for name, turns in (("hundred", None), ("three", 3)):
+                folder = Path(temporary) / name
+                self.write(folder, "terminal_bench", {"state": "complete", "stopped_by": None, "wall_seconds": 60.0, "identity": {"request": {"limits": {"output_tokens_per_reply": 8192}}},
+                                                      "trials": [{"task": task, "trial": 0, "status": "graded", "passed": False, "output_tokens": 10} for task in names],
+                                                      "summary": {"output_tokens": 120, "out_of_time": 0, "turns": 12}}, regrade=None)
+                self.save(folder, {**self.setup(components=()), "protocol": "reference_v1", "panels": {"terminal_bench": index.TERMINAL_BENCH + "sample_12"},
+                                   "reply_limits": {"terminal_bench": 8192}, "model": {"label": name, "sha256": "2" * 64}, **({"terminal_bench_turns": turns} if turns else {})})
+                agents.append(folder)
+            code, said = self.compared(*agents)
+            self.assertEqual((code, "hundred and three differ in their most turns for Terminal-Bench" in said), (2, True), said)
+
     def test_a_score_of_zero_still_brings_its_uncertainty_into_the_index(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
