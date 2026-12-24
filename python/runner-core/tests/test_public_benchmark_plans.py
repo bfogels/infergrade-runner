@@ -106,7 +106,8 @@ class Plans(unittest.TestCase):
                                      context_tokens=49152, gpu_layers=99))
             setups.write_text(json.dumps({"setups": {label: setup}}))
             short, pins = lane.load_panel("ifbench-30-v1"), lane.load_pins()
-            rows = [dict(key=str(i), prompt=str(i), instruction_id_list=["rule"]) for i in range(300)]
+            # Shaped like a real IFBench row: one set of values for each rule. A key without values is refused before a regrade.
+            rows = [dict(key=str(i), prompt=str(i), instruction_id_list=["rule"], kwargs=[{}]) for i in range(300)]
             short["rows_sha256"] = hashlib.sha256("".join(lane._canonical_row(rows[int(k)])
                                                          for k in short["item_ids"]).encode()).hexdigest()
             raw = "".join(map(lane._canonical_row, reversed(rows))).encode()
