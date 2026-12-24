@@ -32,8 +32,16 @@ incremental changes only — see the git history.
 - Experimental: the public benchmark lane can ask GPQA Diamond, with the pinned inspect-evals task: all 198
   questions, or the first 50 or 100 of one fixed order (`gpqa-diamond-198-v1`, `-100-v1`, `-50-v1`). The questions
   are fetched from their authors' own password-protected archive with `prepare --panel gpqa-diamond-198-v1`, without
-  an account, and the repository holds ids and digests only. Not part of the capability index run yet. See
-  `docs/public_harness_lane.md`.
+  an account, and the repository holds ids and digests only. See `docs/public_harness_lane.md`.
+- Experimental: the capability index run's definition `candidate.5` counts benchmarks that current model cards
+  cite, by a count that the definition records with its date. GPQA Diamond is counted for reasoning and knowledge
+  and LiveCodeBench v6 for coding, whose programs are only ever tested in a sandbox; a machine without one does
+  not measure coding and says what its owner can do. MMLU-Pro, BBEH mini and SciCode are shown in the full tier
+  and no longer counted, and BFCL single-turn runs with `--bfcl-single-turn`. The quick tier asks one counted
+  benchmark for each category and leaves out MRCR, so its index is an estimate and says so. The agent of tau2
+  retail gets a context of 49,152 tokens. Reports carry the format name
+  `infergrade.capability_index_run.candidate_3`, because an index is now also an estimate when its tier does not
+  ask a counted benchmark. No model has run `candidate.5` yet.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
   works from Home. The app removes or replaces a saved connection only after you say yes,
