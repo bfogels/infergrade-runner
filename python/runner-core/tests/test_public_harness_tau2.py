@@ -147,7 +147,8 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual((first["rounds"], first["replies"], first["tool_calls"], first["reply_tokens"], first["output_tokens"]), (3, 4, 2, [7, 7, 7, 7], 28))
         self.assertEqual((first["input_tokens"], first["largest_request_tokens"], first["seconds"], first["response_seconds"]), (20 + 40 + 60 + 80, 80, 9.0, 2.0))
         self.assertEqual(first["customer"], {"replies": 3, "reply_tokens": [7, 7, 7], "input_tokens": 20 + 40 + 60, "output_tokens": 21, "largest_request_tokens": 60, "response_seconds": 1.5,
-                                             "replies_cut_off": 0, "reasoning_characters": 0, "failed_attempts": 0, "gave_up": False, "did_not_fit": False})
+                                             "replies_cut_off": 0, "replies_cut_by_the_context": 0, "reasoning_characters": 0, "failed_attempts": 0, "gave_up": False,
+                                             "did_not_fit": False})
         self.assertEqual((second["replies"], second["customer"]["replies"], second["stratum"]), (2, 2, "database_stays"))
         self.assertNotIn("cancel", json.dumps([first, second]), "an item holds no question, reply or tool text")
         summary = lane.summarize([first, second], lane.METRICS[tau2.BENCHMARK])
@@ -305,6 +306,38 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual((unknown["status"], unknown["input_tokens"], unknown["largest_request_tokens"], unknown["output_tokens"]), ("graded", None, None, 28))
         silent = talk("7", rounds=(("Hello.", [], ""), ("Hello?", [], "Yes.")))
         self.assertTrue(self.ingest(silent)[0]["empty_answer"])
+
+    def test_a_reply_that_the_context_cut_short_is_not_the_models_own_cut_off(self):
+        # As llama-server b13368 does it: a request that fits with too little room is answered, and the reply ends where the context
+        # does, with the finish reason of a reply that reached its limit. 625 tokens read and 143 written in a context of 768, with 512 asked for.
+        def change(sample, customer, place, **output):
+            events = [event for event in sample["events"] if event["event"] == "model" and (event.get("role") == "user") == customer]
+            events[place]["output"]["choices"][0].update({name: value for name, value in output.items() if name == "stop_reason"})
+            events[place]["output"]["usage"].update({name: value for name, value in output.items() if name != "stop_reason"})
+            return sample
+
+        agent, customer = "a_conversation_did_not_fit_the_context", "a_conversation_did_not_fit_the_customers_context"
+        for who, output, why in ((False, {"stop_reason": "max_tokens", "output_tokens": 40}, agent), (True, {"stop_reason": "max_tokens", "output_tokens": 40}, customer),
+                                 (False, {"stop_reason": "model_length"}, agent), (True, {"stop_reason": "model_length"}, customer)):
+            items = self.ingest(change(talk("7"), who, 1, **output), self.good[1])
+            side = items[0]["customer"] if who else items[0]
+            self.assertEqual((items[0]["status"], items[0]["scores"], items[0]["model_reply"], items[0]["no_outcome"]), ("ungraded", None, False, why), (who, output))
+            self.assertEqual((side["did_not_fit"], side["replies_cut_by_the_context"], side["replies_cut_off"], side["gave_up"]), (True, 1, 0, False), "no request failed, and it is no cut-off of its own")
+            self.assertEqual((tau2.failure(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (why,) * 3)
+            self.assertEqual(lane.summarize(items, ("correct",))["scores"], None)
+        self.assertTrue(self.ingest(change(talk("7"), False, 1, stop_reason="max_tokens", output_tokens=40))[0]["hit_token_cap"])
+        # With the size of the context known, a request and its reply that fill it count too, however the reply ended. The agent's
+        # longest request reads 80 tokens and its reply has 7, the customer's reads 60.
+        for sizes, why in (({"agent": 87, "customer": 4096}, agent), ({"agent": 4096, "customer": 67}, customer), ({"agent": 88, "customer": 68}, None), ({}, None)):
+            with mock.patch.dict(tau2._contexts, sizes, clear=True):
+                items = self.ingest(talk("7"), self.good[1])
+            self.assertEqual((items[0]["no_outcome"], items[0]["status"]), (why, "ungraded" if why else "graded"), sizes)
+        # A run and a regrade tell the reader the two sizes when they verify the harness, and no other run's sizes stay behind.
+        with mock.patch.object(tau2, "_python", []), mock.patch.dict(tau2._contexts, {"agent": 1}, clear=True):
+            tau2.verified(Path("/h"), {"server": {"context_tokens": 32768}, "customer": {"context_tokens": 16384}})
+            self.assertEqual((tau2._contexts, tau2._python), ({"agent": 32768, "customer": 16384}, [Path("/h/venv/bin/python")]))
+            tau2.verified(Path("/h"))
+            self.assertEqual(tau2._contexts, {"agent": None, "customer": None})
 
     def test_changed_conversations_are_refused(self):
         def other_task(sample):
@@ -800,6 +833,15 @@ class RealHarnessTests(unittest.TestCase):
         report = lane.run(self.request(agent=answers, customer=long, customer_behavior={"fits": 3500}), self.work / "customer", self.cache, poll_seconds=0.1)
         self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "a_conversation_did_not_fit_the_customers_context"))
         self.assertTrue(any(item.get("customer", {}).get("did_not_fit") for item in report["items"]))
+        # A request that fits with too little room: the server answers, and the reply ends where the context does. The harness sees a
+        # reply that reached its limit and goes on. Here every reply of one side ends like that, below its limit.
+        for who, behavior, wanted in (("agent", {"behavior": {"finish": "length"}}, "a_conversation_did_not_fit_the_context"),
+                                      ("customer", {"customer_behavior": {"finish": "length"}}, "a_conversation_did_not_fit_the_customers_context")):
+            report = lane.run(self.request(**behavior), self.work / ("full-" + who), self.cache, poll_seconds=0.1)
+            self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, wanted))
+            cut = [item for item in report["items"] if item.get("no_outcome") == wanted]
+            self.assertTrue(cut and all((item["customer"] if who == "customer" else item)["replies_cut_by_the_context"] and not item["replies_cut_off"] for item in cut), cut)
+            self.assertGreater(report["summary"]["missing"], 0)
         # A server that answers every request with an error, also when it is asked again.
         report = lane.run(self.request(behavior={"fails_every": 1}), self.work / "broken", self.cache, poll_seconds=0.1)
         self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "the_server_kept_failing_on_one_reply"))

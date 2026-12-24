@@ -591,10 +591,13 @@ def _lock_entry(lock: str, package: str) -> str:
     return found.group(0)
 
 
-def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path) -> Dict[str, Any]:
-    """Identity of everything that asks and grades. SciCode also needs its test container."""
+def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path, asked: Mapping[str, Any] = {}) -> Dict[str, Any]:
+    """Identity of everything that asks and grades. SciCode also needs its test container.
+
+    `asked` is the run's request or its recorded settings. tau2 reads its two context sizes from it, to tell a reply that the context cut short.
+    """
     return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {}),
-            **(tau2.verified(home) if panel["benchmark"] in tau2.BENCHMARKS else {})}
+            **(tau2.verified(home, asked) if panel["benchmark"] in tau2.BENCHMARKS else {})}
 
 
 def _site_packages(home: Path) -> Path:
@@ -1412,7 +1415,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     slots = request.get("concurrency", 1)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
-    harness = _verified(home, spec, panel, cache)
+    harness = _verified(home, spec, panel, cache, request)
     managed = request["server"]["mode"] == "managed"
     record_path = output / "run.json"
     previous = _load(record_path) if record_path.is_file() else None
@@ -1736,7 +1739,7 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         raise HarnessError("the panel changed since the run")
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
-    if _verified(home, spec, panel, cache) != identity["harness"]:
+    if _verified(home, spec, panel, cache, identity) != identity["harness"]:
         raise HarnessError("the prepared harness is not the one that produced this run")
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.

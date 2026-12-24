@@ -90,6 +90,7 @@ for name in sorted(os.listdir(folder)):
             print(json.dumps({"log": name, "member": [info.filename, info.CRC], "sample": sample}), flush=True)
 '''
 _python: List[Path] = []  # the harness's interpreter, once a run or a regrade has verified it
+_contexts: Dict[str, Any] = {}  # the context of the agent's server and of the customer's, as the run or the regrade at hand recorded them
 _cache: Dict[str, Any] = {}  # each folder's logs as last read. Reading a conversation takes a moment, and Inspect writes its file again after each
 
 
@@ -146,9 +147,14 @@ def identity(request: Mapping[str, Any], port: int) -> Dict[str, Any]:
     return {**{key: value for key, value in request["customer"].items() if key != "path"}, "port": port, "arguments": words}
 
 
-def verified(home: Path) -> Dict[str, Any]:
-    """What the lane sets on top of the harness, for a run's identity. Also remembers the harness's interpreter, which reads the logs."""
+def verified(home: Path, asked: Mapping[str, Any] = {}) -> Dict[str, Any]:
+    """What the lane sets on top of the harness, for a run's identity.
+
+    Also remembers what the reader of the logs needs: the harness's interpreter, and the two context sizes of the run at hand.
+    """
     _python[:] = [home / "venv/bin/python"]
+    _contexts.clear()
+    _contexts.update(agent=(asked.get("server") or {}).get("context_tokens"), customer=(asked.get("customer") or {}).get("context_tokens"))
     return {"generate": GENERATE, "turn_limit": TURN_LIMIT, "customer_reply_limit": REPLY_LIMIT}
 
 
@@ -464,6 +470,21 @@ def facts(sample: Mapping[str, Any]) -> Dict[str, Any]:
         "refused_tool_calls": sum(bool(event.get("error")) for event in sample.get("events") or [] if event.get("event") == "tool")}
 
 
+def _cut_by_the_context(replies: Sequence[Mapping[str, Any]], cap: int, context: Any) -> int:
+    """How many of one side's replies ended because the context was full, and not by themselves or at their own limit.
+
+    llama-server refuses a request that is longer than the context. One that fits with too little room is answered, and the reply
+    ends where the context does, with the same finish reason as a reply that reached its limit. So a reply that was cut off below its
+    limit was cut by the context, and so was one whose request and reply together fill the context, where that size is known.
+    Inspect recognises some servers' refusals itself and hands the harness an empty reply that ended on "model_length".
+    """
+    def full(reply: Mapping[str, Any]) -> bool:
+        read, written = reply["input_tokens"], reply["output_tokens"]
+        return reply["stop"] == "model_length" or (reply["stop"] == "max_tokens" and type(written) is int and written < cap) or (
+            type(context) is int and type(read) is int and type(written) is int and read + written >= context)
+    return sum(map(full, replies))
+
+
 def _elapsed(whole: Any, response_seconds: Optional[float]) -> Optional[float]:
     """Time per task by Inspect's own clock: from the first message to the end, with the customer's replies and the tools.
 
@@ -497,10 +518,11 @@ def conversation(found: Mapping[str, Any], panel: Mapping[str, Any], index: int,
     # Without the customer's closing word and without the lane's limit, the harness's own 100 rounds are used up. Each asks the customer once.
     ended = "error" if found["error"] else found["ended"] or ("turn_limit" if limit else "message_limit" if len(words) + asked["failed_attempts"] >= ROUNDS else "unfinished")
     score = found["scores"].get(scorer) or [None, ""]
+    full, crowded = _cut_by_the_context(replies, token_cap, _contexts.get("agent")), _cut_by_the_context(words, REPLY_LIMIT, _contexts.get("customer"))
     # An outcome needs a reply of the model under test, a known ending, no request that a server refused for good, replies of both
     # sides that ended in a known way with a known length, and one grade. Whatever is missing has a name, in the order of NO_OUTCOME.
     # A conversation that ended in an error has none: it is asked again.
-    missing = (agent["did_not_fit"], asked["did_not_fit"], agent["gave_up"], asked["gave_up"], ended in _ENDED and not replies,
+    missing = (agent["did_not_fit"] or full, asked["did_not_fit"] or crowded, agent["gave_up"], asked["gave_up"], ended in _ENDED and not replies,
                ended not in _ENDED or not set(found["limits"]) <= {"turn"},
                not all(reply["stop"] in _ANSWERED and type(count) is int and 0 < count <= token_cap for reply, count in zip(replies, tokens)),
                # The customer only talks: a reply of its that is a tool call is no message.
@@ -509,15 +531,15 @@ def conversation(found: Mapping[str, Any], panel: Mapping[str, Any], index: int,
     why = None if found["error"] else next((name for name, holds in zip(NO_OUTCOME, missing) if holds), None)
     graded = not found["error"] and why is None
     real = graded or why == NO_OUTCOME[-1]
-    # The server's finish reason decides: a reply that ended by itself at exactly the limit is whole.
-    cut = sum(reply["stop"] == "max_tokens" or (count or 0) > token_cap for reply, count in zip(replies, tokens))
+    # The server's finish reason decides: a reply that ended by itself at exactly the limit is whole. One that the context cut is counted apart.
+    cut = sum((reply["stop"] == "max_tokens" and (count or 0) >= token_cap) or (count or 0) > token_cap for reply, count in zip(replies, tokens))
     read, response_seconds = [reply["input_tokens"] for reply in replies], _total([reply["seconds"] for reply in replies])
     listened = [reply["input_tokens"] for reply in words]
     return {
         "item_id": item, "stratum": panel["strata"][index], "status": "graded" if graded else "ungraded", "model_reply": real,
         "scores": {"correct": inspect_log.GRADES[score[0]]} if graded else None,
         # How the conversation ended. "error" and "unfinished" never count.
-        "finish_reason": ended, "hit_token_cap": cut > 0 or ended in ("turn_limit", "message_limit"),
+        "finish_reason": ended, "hit_token_cap": cut > 0 or full > 0 or ended in ("turn_limit", "message_limit"),
         # The agent's alone, and null when any part is unknown. The customer's are below: they are not the model's.
         "input_tokens": _total(read), "output_tokens": _total(tokens),
         "seconds": _elapsed(found["total_time"], response_seconds),  # the whole conversation, with the customer's replies and the tools
@@ -525,6 +547,7 @@ def conversation(found: Mapping[str, Any], panel: Mapping[str, Any], index: int,
         "rounds": len(words), "replies": len(replies), "reply_tokens": tokens,
         "largest_request_tokens": max(read) if _total(read) is not None else None,
         "tool_calls": sum(reply["calls"] for reply in replies), "refused_tool_calls": found["refused_tool_calls"], "replies_cut_off": cut,
+        "replies_cut_by_the_context": full,  # ended where the context did. The conversation then has no outcome
         # Replies that the harness threw away with their turn, because an error ended it. What their calls changed in the shop stays changed.
         "replies_dropped": sum(not reply["kept"] for reply in replies),
         "empty_answer": any(reply["empty"] for reply in replies),
@@ -532,15 +555,16 @@ def conversation(found: Mapping[str, Any], panel: Mapping[str, Any], index: int,
         "inline_think_tag": any(reply["inline_think_tag"] for reply in replies),
         "grading_note": next((note for start, note in _REASONS.items() if score[1].startswith(start)), None) if graded else None,
         # Requests that failed and were sent again, and those that failed for good: after those the harness goes on as if nothing had been asked.
-        "failed_attempts": agent["failed_attempts"], "gave_up": agent["gave_up"] > 0, "did_not_fit": agent["did_not_fit"] > 0,
+        "failed_attempts": agent["failed_attempts"], "gave_up": agent["gave_up"] > 0, "did_not_fit": agent["did_not_fit"] > 0 or full > 0,
         "no_outcome": why,  # why it is not graded, by name. Null for a graded one, and for one that ended in an error and is asked again
         "customer": {
             "replies": len(words), "reply_tokens": heard, "input_tokens": _total(listened), "output_tokens": _total(heard),
             "largest_request_tokens": max(listened) if _total(listened) is not None else None,
             "response_seconds": (lambda seconds: seconds and round(seconds, 3))(_total([reply["seconds"] for reply in words])),
-            "replies_cut_off": sum(reply["stop"] == "max_tokens" for reply in words),
+            "replies_cut_off": sum(reply["stop"] == "max_tokens" and (count or 0) >= REPLY_LIMIT for reply, count in zip(words, heard)),
+            "replies_cut_by_the_context": crowded,
             "reasoning_characters": sum(reply["reasoning_characters"] for reply in words),
-            "failed_attempts": asked["failed_attempts"], "gave_up": asked["gave_up"] > 0, "did_not_fit": asked["did_not_fit"] > 0},
+            "failed_attempts": asked["failed_attempts"], "gave_up": asked["gave_up"] > 0, "did_not_fit": asked["did_not_fit"] > 0 or crowded > 0},
         "reply_sha256": _canonical([agent["said_sha256"], asked["said_sha256"]])}
 
 
@@ -626,7 +650,8 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             "generation_seconds": total([item["response_seconds"] for item in done]), "conversations": {
             "elapsed_seconds_with_customer_and_tools": total([item["seconds"] for item in done]), "model_response_seconds": total([item["response_seconds"] for item in done]),
             "without_known_time": sum(item["seconds"] is None for item in done), "ended": dict(sorted(Counter(item["finish_reason"] for item in done).items())),
-            **{name: sum(item[name] for item in done) for name in ("rounds", "replies", "tool_calls", "refused_tool_calls", "replies_cut_off", "replies_dropped", "failed_attempts")},
+            **{name: sum(item[name] for item in done) for name in ("rounds", "replies", "tool_calls", "refused_tool_calls", "replies_cut_off", "replies_cut_by_the_context",
+                                                                    "replies_dropped", "failed_attempts")},
             # A server's failure, not the model's. Any of these leaves the run without a score.
             "with_a_request_that_failed_for_good": {"agent": sum(item["gave_up"] for item in done), "customer": sum(item["customer"]["gave_up"] for item in done)},
             "without_an_outcome": dict(sorted(Counter(item["no_outcome"] for item in done if item["no_outcome"]).items())),
@@ -634,7 +659,7 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             # In this benchmark every task begins with looking the customer up, so a pass without any call was not earned by the agent.
             "passed_without_a_tool_call": sum(not item["tool_calls"] for item in passed),
             "customer": {**{name: total([item["customer"][name] for item in done]) for name in ("input_tokens", "output_tokens", "response_seconds")},
-                         **{name: sum(item["customer"][name] for item in done) for name in ("replies", "replies_cut_off", "failed_attempts")}},
+                         **{name: sum(item["customer"][name] for item in done) for name in ("replies", "replies_cut_off", "replies_cut_by_the_context", "failed_attempts")}},
             "by_category": {name: {"scheduled": sum(item["stratum"] == name for item in items),
                                    "graded": sum(item["stratum"] == name and item["status"] == "graded" for item in items),
                                    "passed": int(sum(item["scores"]["correct"] for item in items if item["stratum"] == name and item["scores"]))}
