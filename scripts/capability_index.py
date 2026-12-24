@@ -41,6 +41,7 @@ import capability_index_definition as definition  # noqa: E402
 import capability_index_html  # noqa: E402
 import server_packet_a as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import agent_tasks  # noqa: E402
+from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_scicode as scicode  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
@@ -67,6 +68,8 @@ REQUEST_SECONDS = 3600  # the longest silence of one request
 LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768)
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
+FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
+FEW_SHARED = 100  # below this many shared questions a pair's verdict rests on a handful of answers, and the comparison says so
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look
 
 # Models with a pinned file and the sampler their card names. Any other model comes as a JSON file, see the guide.
@@ -1106,47 +1109,78 @@ def report(args: argparse.Namespace) -> int:
 
 # Comparing models ----------------------------------------------------------------------------------------
 
-def _groups(folder: Path, component: str) -> Dict[str, Tuple[float, float]]:
+def _points(folder: Path, component: str) -> Dict[str, List[float]]:
+    """The points of every graded reply, by the group it belongs to: one question, or the steps of one SciCode problem."""
     report = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8"))
     if COMPONENTS[component].get("agent"):
-        return {row["task"]: (float(row.get("passed") is True), 1) for row in report["trials"]}
-    groups: Dict[str, Tuple[float, float]] = {}
+        return {row["task"]: [float(row.get("passed") is True)] for row in report["trials"]}
+    groups: Dict[str, List[float]] = {}
     for row in replies_of(report, COMPONENTS[component]):
-        points, count = groups.get(row["group"], (0.0, 0))
-        groups[row["group"]] = (points + row["points"], count + 1)
+        groups.setdefault(row["group"], []).append(row["points"])
     return groups
 
 
-def difference(first: Path, second: Path, components: List[str]) -> Dict[str, Any]:
-    """First minus second on the same questions, per component and for the index, with 95% intervals.
+def paired_interval(component: str, a: Mapping[str, List[float]], b: Mapping[str, List[float]], alpha: float) -> Tuple[float, float, float, str]:
+    """First minus second on the same questions of one component: the difference, its interval, and where that is from.
+
+    The intervals are the public benchmark lane's own for paired results (infergrade.paired_difference): the score
+    interval for pass or fail, which keeps its width when few or no answers differ, and for SciCode's problems and
+    MRCR's scores the resampling of whole groups. Where too few groups differ for resampling, the spread of the
+    groups' differences with Student's t stands in, and Wilson's upper end for "none of this many" when none differs.
+    """
+    changes = {name: [x - y for x, y in zip(a[name], b[name])] for name in a}
+    replies = sum(len(group) for group in changes.values())
+    mean = math.fsum(value for group in changes.values() for value in group) / replies
+    spec = COMPONENTS[component]
+    if not spec.get("continuous") and not spec.get("clustered"):
+        gains, losses = sum(group[0] > 0 for group in changes.values()), sum(group[0] < 0 for group in changes.values())
+        low, high = paired_difference.score_interval(gains, losses, len(changes), alpha)
+        return mean, low, high, "the score interval for paired pass or fail"
+    try:
+        low, high = paired_difference.clustered_interval(changes, alpha)
+        return mean, low, high, "resampling whole %s" % ("problems" if spec.get("clustered") else "conversations")
+    except paired_difference.TooFewChanges:
+        _, error = mean_and_error({name: (math.fsum(group), len(group)) for name, group in changes.items()})
+        if error is None or error <= 1e-12:
+            # Not one group differed otherwise than the rest. That does not prove that none would: Wilson's upper end
+            # for "0 of this many groups" bounds the share that might.
+            reach, how = wilson(0, len(changes), normal_z(alpha))[1], "Wilson, no spread among the %d" % len(changes)
+        else:
+            reach, how = student_t(len(changes) - 1, alpha) * error, "Student's t over %d groups" % len(changes)
+        return mean, mean - reach, mean + reach, how
+
+
+def difference(first: Path, second: Path, components: List[str], alpha: float = 0.05) -> Dict[str, Any]:
+    """First minus second on the same questions, per component and for the index, with intervals at 1 - alpha.
 
     Questions are paired, so what both models got right or wrong cancels out. Each question's difference is one
-    draw of both models, so its spread holds the choice of questions and the run-to-run luck of both together.
+    draw of both models, so its interval holds the choice of questions and the run-to-run luck of both together.
+    The index's difference is put together from the components' intervals as the index itself is, see `together`.
+    No difference is more than 100 points, so no interval reaches further.
     """
     parts: Dict[str, Dict[str, Any]] = {}
     for component in components:
-        a, b = _groups(first, component), _groups(second, component)
-        if {name: count for name, (_, count) in a.items()} != {name: count for name, (_, count) in b.items()}:
+        a, b = _points(first, component), _points(second, component)
+        if {name: len(group) for name, group in a.items()} != {name: len(group) for name, group in b.items()}:
             raise IndexError_("the two runs did not ask the same %s questions" % COMPONENTS[component]["name"])
-        mean, error = mean_and_error({name: (a[name][0] - b[name][0], a[name][1]) for name in a})
-        if error is not None and error <= 1e-12:
-            # Not one group differed otherwise than the rest. That does not prove that none would: Wilson's upper end
-            # for "0 of this many groups" bounds the share that might, and stands in as the error.
-            error = wilson(0, len(a))[1] / 1.959964
-        parts[component] = {"difference": mean, "error": error, "questions": int(sum(count for _, count in a.values())), "groups": len(a),
-                            "better_for_first": sum(a[name][0] > b[name][0] for name in a), "better_for_second": sum(a[name][0] < b[name][0] for name in a)}
-    categories: Dict[str, List[Dict[str, Any]]] = {}
-    for component, part in parts.items():
-        categories.setdefault(COMPONENTS[component]["category"], []).append(part)
-    value = sum(sum(part["difference"] for part in ones) / len(ones) for ones in categories.values()) / len(categories)
-    error = math.sqrt(sum(sum(part["error"] ** 2 for part in ones) / len(ones) ** 2 for ones in categories.values())) / len(categories)
-    low, high = 100 * (value - 1.96 * error), 100 * (value + 1.96 * error)
-    return {"index_difference": round(100 * value, 1), "interval": [round(low, 1), round(high, 1)],
+        mean, low, high, how = paired_interval(component, a, b, alpha)
+        sums = {name: (math.fsum(a[name]), math.fsum(b[name])) for name in a}
+        parts[component] = {"difference": mean, "low": max(-1.0, low), "high": min(1.0, high), "interval_from": how,
+                            "questions": sum(len(group) for group in a.values()), "groups": len(a),
+                            "better_for_first": sum(mine > theirs for mine, theirs in sums.values()), "better_for_second": sum(mine < theirs for mine, theirs in sums.values())}
+    inside: Dict[str, int] = {}
+    for component in parts:
+        inside[COMPONENTS[component]["category"]] = inside.get(COMPONENTS[component]["category"], 0) + 1
+    value, low, high = together([(100 / len(inside) / inside[COMPONENTS[component]["category"]], part["difference"], (part["low"], part["high"]))
+                                 for component, part in parts.items()])
+    low, high = max(-100.0, low), min(100.0, high)
+    return {"index_difference": round(value, 1), "interval": [round(low, 1), round(high, 1)], "level": 1 - alpha,
+            "questions": sum(part["questions"] for part in parts.values()),
             "higher": "first" if low > 0 else "second" if high < 0 else None,
             "verdict": "first is higher" if low > 0 else "second is higher" if high < 0 else "no clear difference",
             # Everything in points, like the difference itself.
-            "components": {name: {**part, "difference": round(100 * part["difference"], 1), "error": round(100 * part["error"], 2),
-                                  "interval": [round(100 * (part["difference"] - 1.96 * part["error"]), 1), round(100 * (part["difference"] + 1.96 * part["error"]), 1)]}
+            "components": {name: {"difference": round(100 * part["difference"], 1), "interval": [round(100 * part["low"], 1), round(100 * part["high"], 1)],
+                                  **{key: part[key] for key in ("interval_from", "questions", "groups", "better_for_first", "better_for_second")}}
                            for name, part in parts.items()}}
 
 
@@ -1232,17 +1266,26 @@ def compare(args: argparse.Namespace) -> int:
         print("\n* An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole.")
     if not usable:
         print("\nNo component has a counted score in every run, so there is nothing to compare by question.")
-    else:
-        print("\nDifferences on the same questions (first minus second):")
+    # Each pair is a test of its own, and among many tests some come out "higher" by luck alone: with six equally good
+    # models about two comparisons in five showed at least one. So each interval is widened for the number of pairs.
+    pairs = len(folders) * (len(folders) - 1) // 2 if usable else 0
+    alpha = FAMILY_ALPHA / max(1, pairs)
+    widened = None if pairs < 2 else "%d pairs are tested, so each interval of a difference is widened, to %s%%, for all %d to hold together at 95%%" % (
+        pairs, ("%.2f" % (100 * (1 - alpha))).rstrip("0").rstrip("."), pairs)
+    if pairs:
+        print("\nDifferences on the same questions (first minus second)%s:" % (", with 95% intervals" if pairs == 1 else ". " + widened))
     result = []
     for a in range(len(folders) if usable else 0):
         for b in range(a + 1, len(folders)):
-            found = difference(folders[a], folders[b], usable)
-            pair = {"first": summaries[a]["setup"]["model"]["label"], "second": summaries[b]["setup"]["model"]["label"], **found}
+            found = difference(folders[a], folders[b], usable, alpha)
+            pair = {"first": summaries[a]["setup"]["model"]["label"], "second": summaries[b]["setup"]["model"]["label"], **found, "pairs_tested": pairs}
             pair["sentence"] = "%s is higher" % pair[found["higher"]] if found["higher"] else "no clear difference"
+            if found["questions"] < FEW_SHARED:
+                pair["caution"] = "this pair rests on %d shared questions. With so few, a handful of answers decides it" % found["questions"]
             result.append(pair)
-            print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)  ->  %s" % (
-                pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1], pair["sentence"]))
+            print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)  ->  %s%s" % (
+                pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1], pair["sentence"],
+                "   (%s)" % pair["caution"] if pair.get("caution") else ""))
             for name, part in found["components"].items():
                 unit = "tasks" if COMPONENTS[name].get("agent") else "problems" if COMPONENTS[name].get("clustered") else "questions"
                 print("      %-16s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s" % (
@@ -1250,9 +1293,10 @@ def compare(args: argparse.Namespace) -> int:
                     part["groups"], unit))
     print("\nEach interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together.")
     if args.json:
-        write_json_atomic(args.json, {"version": VERSION, "tier": first["tier"], "components_used": usable, "pairs": result})
+        write_json_atomic(args.json, {"version": VERSION, "tier": first["tier"], "components_used": usable, "pairs_tested": pairs,
+                                      "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA, "pairs": result})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(first["tier"], summaries, result, usable), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(first["tier"], summaries, result, usable, widened), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
     return 0 if usable else 2
 

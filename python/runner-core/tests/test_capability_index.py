@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 import capability_index as index  # noqa: E402
 import capability_index_definition as definition  # noqa: E402
+from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_documents as documents  # noqa: E402
 
@@ -620,12 +621,24 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(same["interval"][0], -same["interval"][1])
             self.assertGreater(same["interval"][1], 3.0)
             self.assertAlmostEqual(same["components"]["ifbench"]["interval"][1], round(100 * 1.96 * index.wilson(0, 30)[1] / 1.959964, 1))
-            # The interval of a paired difference, by hand for IFBench: 12 questions differ by 1, 18 by 0.
+            # The interval of a paired difference is the lane's own for pass or fail: 12 questions better for the first, none for the second.
             part = found["components"]["ifbench"]
-            deltas = [1.0] * 12 + [0.0] * 18
-            error = (sum((delta - 0.4) ** 2 for delta in deltas) / 29 / 30) ** 0.5
-            self.assertEqual((part["difference"], part["error"]), (40.0, round(100 * error, 2)))
-            self.assertEqual(part["interval"], [round(100 * (0.4 - 1.96 * error), 1), round(100 * (0.4 + 1.96 * error), 1)])
+            low, high = paired_difference.score_interval(12, 0, 30, 0.05)
+            self.assertEqual((part["difference"], part["interval"], part["interval_from"]), (40.0, [round(100 * low, 1), round(100 * high, 1)], "the score interval for paired pass or fail"))
+            self.assertTrue(0 < part["interval"][0] < 40.0 < part["interval"][1])
+            # The index's difference is put together from those intervals as the index is: weights 1/2 for IFBench, 1/4 for each of the other two.
+            ends = {name: [end / 100 for end in found["components"][name]["interval"]] for name in three}
+            middle = {name: found["components"][name]["difference"] / 100 for name in three}
+            weight = {"ifbench": 0.5, "mmlu_pro": 0.25, "bbeh_mini": 0.25}
+            value = sum(weight[name] * (24 - 12) / 30 if name == "ifbench" else weight[name] * ((24 - 12) / 28 if name == "mmlu_pro" else (30 - 12) / 46) for name in three)
+            below = sum((weight[name] * (middle[name] - ends[name][0])) ** 2 for name in three) ** 0.5
+            above = sum((weight[name] * (ends[name][1] - middle[name])) ** 2 for name in three) ** 0.5
+            self.assertAlmostEqual(found["interval"][0], 100 * (value - below), delta=0.11)  # the ends of the parts were rounded to one decimal
+            self.assertAlmostEqual(found["interval"][1], 100 * (value + above), delta=0.11)
+            self.assertEqual((found["level"], found["questions"]), (0.95, 104))
+            # One component alone: the index's difference has that component's interval.
+            alone = index.difference(strong, weak, ["ifbench"])
+            self.assertEqual(alone["interval"], alone["components"]["ifbench"]["interval"])
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(index.main(["compare", str(weak), str(strong)]), 0)
@@ -719,6 +732,123 @@ class ReportTests(unittest.TestCase):
             (folders[0] / "index-run.json").unlink()
             code, said = self.compared(*folders)
             self.assertEqual((code, "there is no index run in" in said), (2, True))
+
+    def quick_run(self, folder, label, passed, components=("ifbench", "mmlu_pro", "bbeh_mini")):
+        """A finished quick run in which the first `passed[component]` questions of each component are right."""
+        for component in components:
+            panel = index.TIERS["quick"][component]
+            self.write(folder, component, lane_report(panel, index.COMPONENTS[component]["metric"], passed[component], [500] * len(lane.load_panel(panel)["item_ids"]), 8192))
+        self.save(folder, {**self.setup(components=components), "protocol": "reference_v1", "reply_limits": {name: 8192 for name in components},
+                           "model": {"label": label, "sha256": "2" * 64}})
+        return folder
+
+    def test_with_several_models_every_pairs_interval_is_widened_for_the_number_of_pairs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # IFBench: 15, 20 and 11 of 30 right. On 5 questions the second is better than the first and never worse.
+            runs = [self.quick_run(root / name, name, {"ifbench": right, "mmlu_pro": 14, "bbeh_mini": 23}) for name, right in (("one", 15), ("two", 20), ("three", 11))]
+            code, two = self.compared(runs[0], runs[1], "--json", root / "two.json")
+            self.assertEqual(code, 0)
+            self.assertIn("Differences on the same questions (first minus second), with 95% intervals:", two)
+            self.assertNotIn("widened", two)
+            code, three = self.compared(*runs, "--json", root / "three.json", "--html", root / "three.html")
+            said = "3 pairs are tested, so each interval of a difference is widened, to 98.33%, for all 3 to hold together at 95%"
+            self.assertIn(said, three)
+            self.assertIn(said[0].upper() + said[1:], (root / "three.html").read_text())
+            alone, among = json.loads((root / "two.json").read_text()), json.loads((root / "three.json").read_text())
+            self.assertEqual((alone["pairs_tested"], alone["level_of_each_interval"], among["pairs_tested"], among["all_hold_together_at"]), (1, 0.95, 3, 0.95))
+            self.assertAlmostEqual(among["level_of_each_interval"], 1 - 0.05 / 3)
+            first, same = alone["pairs"][0], among["pairs"][0]
+            self.assertEqual((first["first"], first["second"], same["first"], same["second"], same["pairs_tested"]), ("one", "two", "one", "two", 3))
+            # The same pair, the same difference, a wider interval: the lane's own at 95% and at 98.33%.
+            for found, alpha in ((first, 0.05), (same, 0.05 / 3)):
+                low, high = paired_difference.score_interval(0, 5, 30, alpha)
+                self.assertEqual(found["components"]["ifbench"]["interval"], [round(100 * low, 1), round(100 * high, 1)])
+            self.assertEqual(first["index_difference"], same["index_difference"])
+            self.assertLess(same["interval"][0], first["interval"][0])
+            self.assertGreater(same["interval"][1], first["interval"][1])
+            # Five answers decide this pair at 95% and no longer when three pairs are tested together.
+            only = [self.quick_run(root / ("only-" + name), name, {"ifbench": right}, components=("ifbench",)) for name, right in (("one", 15), ("two", 20), ("three", 11))]
+            code, pair = self.compared(only[0], only[1], "--html", root / "pair.html")
+            self.assertIn("->  two is higher", pair)
+            # And a pair that rests on fewer than a hundred shared questions says so, in the text and on the page.
+            caution = "this pair rests on 30 shared questions. With so few, a handful of answers decides it"
+            self.assertIn(caution, pair)
+            self.assertIn("one − two: %s." % caution, (root / "pair.html").read_text())
+            self.assertIn("The intervals are at 95%.", (root / "pair.html").read_text())
+            self.assertNotIn("shared questions", two)  # 104 of them
+            code, all_three = self.compared(*only)
+            self.assertIn("one  vs  two:  index -16.7", all_three)
+            self.assertRegex(all_three, r"one  vs  two:  index -16.7 \(-[0-9.]+ to \+[0-9.]+\)  ->  no clear difference")
+
+    def test_differences_stay_within_a_hundred_points_and_need_the_same_questions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            everything = self.quick_run(root / "all", "all", {"ifbench": 30}, components=("ifbench",))
+            nothing = self.quick_run(root / "none", "none", {"ifbench": 0}, components=("ifbench",))
+            found = index.difference(everything, nothing, ["ifbench"])
+            self.assertEqual((found["index_difference"], found["interval"][1], found["components"]["ifbench"]["interval"][1]), (100.0, 100.0, 100.0))
+            self.assertLess(found["interval"][0], 95.0)  # and still an interval, not a point
+            self.assertEqual(index.difference(nothing, everything, ["ifbench"])["interval"][0], -100.0)
+            # A run whose saved replies are of other questions cannot be paired.
+            report = json.loads((nothing / "runs/ifbench/report.json").read_text())
+            report["items"][0]["item_id"] = "another"
+            (nothing / "runs/ifbench/report.json").write_text(json.dumps(report))
+            code, said = self.compared(everything, nothing)
+            self.assertEqual((code, "the two runs did not ask the same IFBench questions" in said), (2, True))
+
+    def test_problems_scores_and_tasks_are_paired_by_what_they_are(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, panel = Path(temporary), lane.load_panel("scicode-6-v1")
+
+            def coding(name, passes):
+                items = []
+                for problem, steps, passed in zip(panel["item_ids"], panel["steps"], passes):
+                    rows = [{"item_id": "%s.%d" % (problem, number + 1), "status": "graded", "output_tokens": 900, "hit_token_cap": False, "inline_think_tag": False,
+                             "scores": {"passed": float(number < passed)}} for number in range(steps)]
+                    items.append({"item_id": problem, "status": "graded", "steps": rows, "scores": {"subproblems": passed, "main_problem": float(passed == steps)}})
+                self.write(root / name, "scicode", {
+                    "state": "complete", "identity": {"limits": {"output_tokens_per_item": 16384}}, "thinking": {"verdict": "thinking_observed"},
+                    "attempts": [{"outcome": "finished", "wall_seconds": 600.0}], "items": items,
+                    "summary": {"output_tokens": 23 * 900, "items_with_reasoning": 6, "scores": {
+                        "subproblems": {"passed": sum(passes), "steps": 23, "rate": sum(passes) / 23, "interval_95_by_problem": None},
+                        "main_problem": {"passed": 0, "rate": 0.0}}}})
+                return root / name
+
+            # SciCode: whole problems are paired. Steps passed of 6, 3, 3, 3, 4 and 4: the first run is better on three problems, worse on one.
+            mine, theirs = [4, 3, 0, 1, 0, 2], [2, 3, 1, 0, 0, 0]
+            found = index.difference(coding("a", mine), coding("b", theirs), ["scicode"])
+            part = found["components"]["scicode"]
+            self.assertEqual((part["groups"], part["questions"], part["better_for_first"], part["better_for_second"], part["interval_from"]), (6, 23, 3, 1, "Student's t over 6 groups"))
+            mean = (sum(mine) - sum(theirs)) / 23
+            error = (sum((a - b - mean * steps) ** 2 for a, b, steps in zip(mine, theirs, panel["steps"])) * 6 / 5) ** 0.5 / 23
+            self.assertEqual(part["difference"], round(100 * mean, 1))
+            self.assertAlmostEqual(part["interval"][0], 100 * (mean - 2.5706 * error), delta=0.06)
+            self.assertAlmostEqual(part["interval"][1], 100 * (mean + 2.5706 * error), delta=0.06)
+            self.assertEqual(found["verdict"], "no clear difference")
+            # MRCR: 24 scores from 0 to 1, paired by conversation, with the lane's resampling of whole conversations.
+            scores = {"c": [0.2 + 0.03 * number for number in range(24)], "d": [0.9 - 0.02 * number - (0.1 if number % 3 else 0.0) for number in range(24)]}
+            for name, values in scores.items():
+                report = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+                for item, value in zip(report["items"], values):
+                    item["scores"] = {"mrcr_score": value}
+                report["summary"]["scores"] = {"mrcr_score": {"mean": sum(values) / 24}}
+                self.write(root / name, "mrcr", report)
+            part = index.difference(root / "c", root / "d", ["mrcr"])["components"]["mrcr"]
+            low, high = paired_difference.clustered_interval({str(number): [mine - theirs] for number, (mine, theirs) in enumerate(zip(scores["c"], scores["d"]))}, 0.05)
+            self.assertEqual((part["interval"], part["interval_from"]), ([round(100 * low, 1), round(100 * high, 1)], "resampling whole conversations"))
+            self.assertEqual(part["difference"], round(100 * (sum(scores["c"]) - sum(scores["d"])) / 24, 1))
+            # Terminal-Bench: tasks pass or fail and are paired by their name.
+            from infergrade import agent_tasks
+            names = [task["name"] for task in agent_tasks.chosen_tasks(agent_tasks.load_tasks(), "sample_12")]
+            for name, passed in (("e", 7), ("f", 2)):
+                self.write(root / name, "terminal_bench", {
+                    "state": "complete", "stopped_by": None, "wall_seconds": 60.0, "identity": {"request": {"limits": {"output_tokens_per_reply": 8192}}},
+                    "trials": [{"task": task, "trial": 0, "status": "graded", "passed": number < passed, "output_tokens": 10} for number, task in enumerate(names)],
+                    "summary": {"output_tokens": 120, "out_of_time": 0, "turns": 12}}, regrade=None)
+            part = index.difference(root / "e", root / "f", ["terminal_bench"])["components"]["terminal_bench"]
+            low, high = paired_difference.score_interval(5, 0, 12, 0.05)
+            self.assertEqual((part["groups"], part["better_for_first"], part["interval"]), (12, 5, [round(100 * low, 1), round(100 * high, 1)]))
 
     def test_runs_that_are_other_measurements_are_refused_whatever_the_order(self):
         with tempfile.TemporaryDirectory() as temporary:
