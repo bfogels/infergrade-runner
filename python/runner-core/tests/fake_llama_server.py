@@ -74,8 +74,10 @@ def played(messages):
     """For tool conversations: the next scripted reply. "plays" maps a first question to the calls of each user turn.
 
     A call is [name, arguments], with arguments as an object or as raw text. [null, text] is a reply without a call.
+    With "plays_by": "first_user" the first user message names the conversation, for a harness that begins with a system message of its own.
     """
-    calls = BEHAVIOR["plays"].get(messages[0]["content"])
+    first = (next((message for message in messages if message["role"] == "user"), messages[0]) if BEHAVIOR.get("plays_by") == "first_user" else messages[0])["content"]
+    calls = BEHAVIOR["plays"].get(first if isinstance(first, str) else "".join(part.get("text") or "" for part in first))  # a harness may send a text in parts
     roles = [message["role"] for message in messages]
     turn = sum(role == "user" and before != "user" for before, role in zip(["", *roles], roles)) - 1
     step = roles[len(roles) - roles[::-1].index("user"):].count("assistant")
@@ -86,6 +88,16 @@ def played(messages):
     return {"role": "assistant", "content": "", "tool_calls": [
         {"id": "call-%d-%d-%d" % (turn, step, n), "type": "function", "function": {"name": name, "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments)}}
         for n, (name, arguments) in enumerate(due)]}
+
+
+def customer(messages):
+    """For tau2, where a second server plays the customer. "customer" lists [texts of a scenario, replies in turn]; the last reply is said again.
+
+    A scenario is known by its texts, all of which its system message must hold. White space is ignored, as the harness indents the scenario.
+    """
+    scenario, said = "".join(messages[0]["content"].split()), sum(message["role"] == "assistant" for message in messages)
+    replies = next((replies for texts, replies in BEHAVIOR["customer"] if all("".join(text.split()) in scenario for text in texts)), ["###OUT-OF-SCOPE###"])
+    return {"role": "assistant", "content": replies[min(said, len(replies) - 1)]}
 
 
 def opening(body):
@@ -138,7 +150,8 @@ def token_probabilities(text, drift):
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_generation(self, body, tokens, slot=0):
         # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
-        sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
+        # 1.1 stands for what a model file brings by itself. As in llama-server, a penalty named on the command line replaces it.
+        sampler = dict({"repeat_penalty": float(option("--repeat-penalty", "1.1")), "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
                         "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
         chain = "logits -> temp-ext -> greedy" if body.get("temperature") == 0 else \
             "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
@@ -263,7 +276,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if read >= CONTEXT:  # the words of llama-server b13368
             return self.answer({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": read, "n_ctx": CONTEXT, "message":
                                 "request (%d tokens) exceeds the available context size (%d tokens), try increasing it" % (read, CONTEXT)}}, 400)
-        message = played(body["messages"]) if "plays" in BEHAVIOR else \
+        message = played(body["messages"]) if "plays" in BEHAVIOR else customer(body["messages"]) if "customer" in BEHAVIOR else \
             {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
         asked, long = body.get("chat_template_kwargs", {}).get("enable_thinking", BEHAVIOR.get("unswitched") == "on"), len(body["messages"]) > 2
