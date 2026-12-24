@@ -159,7 +159,8 @@ settings a model card can name, at most three decimals, a Hugging Face link at a
 names a sampler, a job that quotes another one fails and nothing runs. The entry may hold nothing else, and only
 a setup whose server Runner starts itself may have it, because the run needs the model file. The worker names
 `capability-index` to the Hub only if some setup has the entry. `experimental-setup --check` then lists the job
-type too.
+type too. The Hub's queue pairs any job type a machine names with any of its setups, so a job for a setup without
+the entry can still arrive. It fails with "this setup does not allow the capability index", and nothing runs.
 
 **What a setup means for this job.** The model file, its label and its SHA-256, which the run checks before it
 asks anything. The server is not the setup's: the run starts the llama-server that the index pins, which it
