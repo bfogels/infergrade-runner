@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "session": "first-index-session",
+  "note": "First session on the two-card server: does the index run here, a first usable number for two models, and how fast one card is.",
+  "steps": [
+    {
+      "id": "quick-4b",
+      "kind": "index",
+      "note": "Does the whole path work here, and how long would the larger tiers take? Its report projects them.",
+      "args": {"model": "spark-x2.6-4b", "tier": "quick", "cards": "0"}
+    },
+    {
+      "id": "standard-pair",
+      "kind": "index-batch",
+      "note": "Two models side by side, the first on card 0 and the second on card 1. Scores stand; times are no timing evidence.",
+      "args": {"models": ["spark-x2.6-4b", "minicpm5-15b-a2.5b"], "tier": "standard"}
+    },
+    {
+      "id": "compare-standard",
+      "kind": "compare",
+      "note": "The two standard runs on the same questions.",
+      "args": {"runs": ["standard-pair"]}
+    },
+    {
+      "id": "speed-4b",
+      "kind": "speed-grid",
+      "note": "Context length by requests in parallel, on one card with nothing beside it.",
+      "args": {"model": "spark-x2.6-4b", "cards": "0"}
+    }
+  ]
+}
