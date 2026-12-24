@@ -54,7 +54,7 @@ DEFAULTS = {"cuda": {False: ((8192, 32768, LIMIT), (1, 2, 4, 8)), True: ((8192, 
             "cpu": {False: ((4096, 8192), (1, 2)), True: ((4096,), (1, 2))}}
 CELL_MINUTES = {False: 90, True: 30}  # the longest one cell may take
 REQUEST_SECONDS = 900  # the longest one request may take before it counts as failed
-BUSY_SHARE = 0.5  # of the processors already at work before a cell starts
+BUSY_SHARE = 0.5  # of the processors already at work when the command starts
 SETTLED = ("measured", "did_not_fit", "did_not_load", "failed")  # a cell in one of these states is not asked again
 NO_ROOM = index.NO_ROOM  # how the lane says that the server did not survive loading
 # How llama.cpp, CUDA, Metal and Vulkan say that memory ran out, in the server's own log.
@@ -328,29 +328,35 @@ def not_evidence(setup: Mapping[str, Any], report: Optional[Mapping[str, Any]], 
     elif setup.get("shared_machine"):
         said.append("the run was told that it shares this machine")
     if before.get("busy"):
-        said.append("the processors were already busy with other work before the cell began")  # how busy is in the cell's `before`
+        said.append("the processors were already busy with other work when the command started")  # how busy is in the cell's `before`
     for card in ((report or {}).get("card_readings") or {}).get("cards") or []:
         if card.get("used_by_this_run") and card.get("activity_attributable") is False:
             said.append("card %s was not this run's alone (%s)" % (card.get("card"), ", ".join(card.get("not_attributable_because") or ["unknown"])))
     return said
 
 
-def machine_now(shared: bool) -> Dict[str, Any]:
-    """What else the machine is doing just before a cell starts."""
+def load_now() -> Dict[str, Any]:
+    """How busy the processors are, and whether that is too busy to time anything.
+
+    Asked once, when the command starts. Later the load average holds this command's own last cell, which is no other work.
+    """
     cpus = os.cpu_count() or 1
     try:
         load = os.getloadavg()[0]
     except (OSError, AttributeError):
         load = None
-    return {"others_running": bool(lane.competing_benchmark()), "load_average": round(load, 2) if load is not None else None, "cpus": cpus,
-            "busy": load is not None and load > BUSY_SHARE * cpus, "shared_machine": shared}
+    return {"load_average": round(load, 2) if load is not None else None, "cpus": cpus, "busy": load is not None and load > BUSY_SHARE * cpus}
 
 
-def measure(cell: Dict[str, Any], setup: Mapping[str, Any], found: Mapping[str, str], folder: Path, cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
-    """Run one cell and say how it ended. Never raises for a cell that failed: the reason goes into its record."""
+def measure(cell: Dict[str, Any], setup: Mapping[str, Any], found: Mapping[str, str], folder: Path, cache: Path, say: Callable[[str], None],
+            load: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Run one cell and say how it ended. Never raises for a cell that failed: the reason goes into its record.
+
+    `load` is what the processors were doing when the command started.
+    """
     if folder.exists():  # what a stopped attempt left; a performance run cannot be continued, so the cell starts over
         shutil.rmtree(folder)
-    before = machine_now(setup["shared_machine"])
+    before = {"others_running": bool(lane.competing_benchmark()), "shared_machine": setup["shared_machine"], **(load or load_now())}
     outcome: Dict[str, Any] = {**cell, "state": "failed", "reason": None, "fit": None, "before": before, "commit": setup["commit"]}
     report, started, request = None, time.monotonic(), request_for(cell, setup, found)
     try:
@@ -443,6 +449,16 @@ def estimate_check(cell: Mapping[str, Any]) -> Optional[str]:
     return "; ".join(parts)
 
 
+def notes(cells: Sequence[Mapping[str, Any]]) -> List[Tuple[str, str]]:
+    """Each reason and remark once, with the cells it is about: (cells, line). What holds for every measured cell is said once."""
+    found: Dict[str, List[str]] = {}
+    for cell in cells:
+        for line in ([cell["reason"]] if cell.get("reason") else []) + list(cell.get("remarks") or []):
+            found.setdefault(line, []).append("%s x %d" % (format(cell["context"], ","), cell["parallel"]))
+    measured = sum(cell["state"] == "measured" for cell in cells)
+    return [("every measured cell" if len(names) == measured > 1 and not line.startswith(("did not", "not tried", "loaded")) else ", ".join(names), line) for line, names in found.items()]
+
+
 def summary_of(record: Mapping[str, Any]) -> Dict[str, Any]:
     """Everything the three reports show. Cells that were not asked yet are there too, with the reason."""
     setup, done = record["setup"], record["cells"]
@@ -455,7 +471,7 @@ def summary_of(record: Mapping[str, Any]) -> Dict[str, Any]:
     doubts = sorted({line for cell in cells for line in cell.get("not_evidence") or []})
     return {"version": VERSION, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "estimate": {
         key: record["estimate"].get(key) for key in ("status", "estimator_version", "policy_id", "refusal_reasons", "model_metadata")},
-        "cells": cells, "complete": all(cell["state"] in SETTLED + ("skipped",) for cell in cells),
+        "cells": cells, "notes": [{"cells": names, "note": line} for names, line in notes(cells)], "complete": all(cell["state"] in SETTLED + ("skipped",) for cell in cells),
         "measured": len(measured), "speed_evidence": bool(measured) and not doubts, "not_evidence": doubts}
 
 
@@ -489,10 +505,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
                       "%d of %d" % (found["answered"], found["scheduled"]) if found else "-"))
     widths = [max(len(row[column]) for row in table) for column in range(len(head))]
     lines += ["  ".join(value.rjust(width) if column != 3 else value.ljust(width) for column, (value, width) in enumerate(zip(row, widths))).rstrip() for row in table]
-    noted = [(cell, line) for cell in summary["cells"] for line in ([cell["reason"]] if cell.get("reason") else []) + list(cell.get("remarks") or [])]
-    if noted:
+    if summary["notes"]:
         lines += ["", "Cells without a number, and what to know about the others:"]
-        lines += ["  %7s x %-2d %s" % (format(cell["context"], ","), cell["parallel"], line) for cell, line in noted]
+        lines += ["  %s: %s" % (note["cells"], note["note"]) for note in summary["notes"]]
     read = [cell for cell in summary["cells"] if (cell.get("figures") or {}).get("reading")]
     if read:
         lines += ["", "* Reading. A request the server had not seen before took this long to its first token (the median of such requests):"]
@@ -506,9 +521,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if checks or said:
         lines += ["", "The memory estimate against what happened:"]
         lines += ["  %7s x %-2d %s" % (format(cell["context"], ","), cell["parallel"], line) for cell, line in checks]
-        lines += ["  %7s x %-2d no estimate. The server's log: %s MiB in its buffers, of which %s MiB of context cache" % (
+        lines += ["  %7s x %-2d no estimate. The server's log: %s MiB in its buffers, %s" % (
             format(cell["context"], ","), cell["parallel"], format(round(cell["server_said"]["buffers_total_mib"]), ","),
-            format(round(cell["server_said"]["kv_cache_mib"]), ",") if cell["server_said"].get("kv_cache_mib") is not None else "-") for cell in said]
+            "of which %s MiB of context cache" % format(round(cell["server_said"]["kv_cache_mib"]), ",") if cell["server_said"].get("kv_cache_mib") is not None
+            else "and no context cache yet") for cell in said]
     lines += ["", "How to read it. `at once` is the number of requests in parallel, each with `context` tokens of its own, so the server holds",
               "context x at once. `first token` is the median time from sending a request to its first token. `tok/s one` is what one request gets",
               "while it writes; `tok/s all` is every reply token over the time the whole load took, reading included.",
@@ -583,6 +599,7 @@ def run(args: argparse.Namespace) -> int:
     def say(text: str) -> None:
         print(text, flush=True)
 
+    load = load_now()  # before this command does any work of its own
     model, kind, layers, contexts, parallel = chosen(args)
     if not 16 <= args.reply_tokens <= 512:
         raise GridError("--reply-tokens is from 16 to 512: the contract workloads leave room for no more")
@@ -642,7 +659,7 @@ def run(args: argparse.Namespace) -> int:
                     busy = index.wait_until_free(say, shared)
                     if busy:
                         break
-                    cells[name] = measure(cell, setup, found, output / "cells" / name, cache, say)
+                    cells[name] = measure(cell, setup, found, output / "cells" / name, cache, say, load)
                     if cells[name]["state"] != "not_started":
                         break
                     busy = cells[name]["reason"]  # something else began in the moment between the two looks

@@ -15,6 +15,7 @@ from capability_index_html import SERIES, STYLE
 
 GIB, MIB = 1024 ** 3, 1024 ** 2
 EXTRA = """
+td:first-child, th:first-child { white-space:nowrap; }
 .grid td, .grid th { text-align:center; vertical-align:top; white-space:normal; min-width:132px; }
 .grid th:first-child, .grid td:first-child { text-align:left; white-space:nowrap; }
 .grid .big { font-size:20px; font-weight:600; }
@@ -130,10 +131,9 @@ def page(summary: Mapping[str, Any]) -> str:
         out += ["<div><h3>%s tokens of context</h3>%s</div>" % (_tokens(context), chart) for context, chart in drawn if chart]
         out.append('</div><p class="note">Across: requests at once. Up: reply tokens per second, from zero. Each panel has its own scale.</p></section>')
     # Notes on single cells.
-    noted = [(cell, line) for cell in cells for line in ([cell["reason"]] if cell.get("reason") else []) + list(cell.get("remarks") or [])]
-    if noted:
+    if summary["notes"]:
         out.append('<section class="card"><h2>Cells without a number, and what to know about the others</h2>')
-        out += ['<div class="flag"><strong>%s × %d.</strong> %s</div>' % (_tokens(cell["context"]), cell["parallel"], escape(line)) for cell, line in noted]
+        out += ['<div class="flag"><strong>%s.</strong> %s</div>' % (escape(note["cells"][0].upper() + note["cells"][1:].replace(" x ", " × ")), escape(note["note"])) for note in summary["notes"]]
         out.append("</section>")
     # Reading.
     read = [cell for cell in cells if (cell.get("figures") or {}).get("reading")]

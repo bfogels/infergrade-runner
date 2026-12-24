@@ -231,6 +231,11 @@ class ReadingTests(unittest.TestCase):
             log.write_text(SERVER_LOG + "0.03 E " + NO_MEMORY + "\n0.03 E llama_init_from_model: failed to initialize the context\n")
             self.assertTrue(grid.server_said(log)["memory_error"].endswith("cudaMalloc failed: out of memory"))
 
+    def test_a_note_is_written_once_with_the_cells_it_is_about(self):
+        cells = [{"context": 2048, "parallel": 1, "state": "measured", "remarks": ["x"]}, {"context": 2048, "parallel": 2, "state": "measured", "remarks": ["x", "y"]},
+                 {"context": 4096, "parallel": 1, "state": "did_not_fit", "reason": "did not fit: z", "remarks": []}, {"context": 4096, "parallel": 2, "state": "skipped", "reason": "not tried: w"}]
+        self.assertEqual(grid.notes(cells), [("every measured cell", "x"), ("2,048 x 2", "y"), ("4,096 x 1", "did not fit: z"), ("4,096 x 2", "not tried: w")])
+
     def test_what_makes_times_no_evidence_is_said(self):
         quiet = {"others_running": False, "busy": False, "load_average": 0.2, "cpus": 32}
         setup = {"gpu_layers": 99, "shared_machine": False}
@@ -238,12 +243,14 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(grid.not_evidence({**setup, "gpu_layers": 0}, None, quiet), ["the model ran on the processor, not on a card or GPU"])
         self.assertEqual(grid.not_evidence(setup, None, {**quiet, "others_running": True}), ["another model server or benchmark was running on this machine"])
         self.assertEqual(grid.not_evidence({**setup, "shared_machine": True}, None, quiet), ["the run was told that it shares this machine"])
-        self.assertEqual(grid.not_evidence(setup, None, {**quiet, "busy": True, "load_average": 20.0}), ["the processors were already busy with other work before the cell began"])
+        self.assertEqual(grid.not_evidence(setup, None, {**quiet, "busy": True, "load_average": 20.0}), ["the processors were already busy with other work when the command started"])
         shared = [{"card": 0, "used_by_this_run": True, "activity_attributable": False, "not_attributable_because": ["another_program_computing"]},
                   {"card": 1, "used_by_this_run": False, "activity_attributable": False, "not_attributable_because": ["another_program_computing"]}]
         self.assertEqual(grid.not_evidence(setup, lane_report(self.REQUEST, cards=shared), quiet), ["card 0 was not this run's alone (another_program_computing)"])
-        with mock.patch.object(lane, "competing_benchmark", lambda: True), mock.patch.object(os, "getloadavg", lambda: (9.0, 1.0, 1.0)), mock.patch.object(os, "cpu_count", lambda: 8):
-            self.assertEqual(grid.machine_now(False), {"others_running": True, "load_average": 9.0, "cpus": 8, "busy": True, "shared_machine": False})
+        with mock.patch.object(os, "getloadavg", lambda: (9.0, 1.0, 1.0)), mock.patch.object(os, "cpu_count", lambda: 8):
+            self.assertEqual(grid.load_now(), {"load_average": 9.0, "cpus": 8, "busy": True})
+        with mock.patch.object(os, "getloadavg", lambda: (3.9, 9.0, 9.0)), mock.patch.object(os, "cpu_count", lambda: 8):
+            self.assertFalse(grid.load_now()["busy"])
 
 
 class RunTests(unittest.TestCase):
@@ -363,7 +370,11 @@ class RunTests(unittest.TestCase):
         self.assertEqual((cells["8192x2"]["fit"], cells["8192x2"]["estimate_check"]), (False, "DID NOT FIT, though the estimate was sure"))
         self.assertIn("already did not fit, and this needs more", cells["16384x2"]["reason"])
         self.assert_every_cell_has_a_number_or_a_reason(self.summary())
-        self.assertRegex((self.root / "run" / "speed-grid-report.txt").read_text(), r"8,192 +2 +NO +fits")
+        text = (self.root / "run" / "speed-grid-report.txt").read_text()
+        self.assertRegex(text, r"8,192 +2 +NO +fits")
+        # A reason that two cells share is written once, and a remark on every measured cell is not repeated for each.
+        self.assertIn("  8,192 x 2, 16,384 x 1: did not fit: the server gave up while loading.", text)
+        self.assertEqual(self.summary()["notes"][0]["cells"], "4,096 x 2")
         # Asked for, the ruled-out cell is loaded after all. What was settled stays.
         code, _ = self.call("--try-all", contexts="4096,8192,16384")
         self.assertEqual((code, self.asked[5:], self.cells()["16384x2"]["state"]), (0, ["16384x2"], "did_not_fit"))
@@ -477,6 +488,18 @@ class RunTests(unittest.TestCase):
             alone = {cell["cell"]: cell for cell in json.loads((self.root / "alone" / "speed-grid-report.json").read_text())["cells"]}
             self.assertEqual((code, alone["4096x2"]["state"], alone["4096x2"]["fit"], alone["8192x2"]["state"]), (0, "did_not_fit", False, "skipped"))
             self.assertEqual(alone["4096x2"]["reason"], "did not fit: it loaded, then memory pressure became critical under the load")
+
+    def test_the_load_this_command_makes_itself_is_not_another_load(self):
+        loads = iter([(0.2, 0.0, 0.0)] + [(30.0, 0.0, 0.0)] * 20)  # quiet at the start, then the cells' own work
+        with mock.patch.object(os, "getloadavg", lambda: next(loads)):
+            self.assertEqual(self.call()[0], 0)
+        self.assertEqual((self.summary()["not_evidence"], self.summary()["speed_evidence"]), ([], True))
+        with mock.patch.object(os, "getloadavg", lambda: (30.0, 0.0, 0.0)), mock.patch.object(lane, "competing_benchmark", lambda *args, **options: True):
+            self.assertEqual(self.call("--share-machine", "--output", str(self.root / "busy"), contexts="4096", parallel="1")[0], 0)
+        busy = json.loads((self.root / "busy" / "speed-grid-report.json").read_text())
+        self.assertEqual(busy["not_evidence"], ["another model server or benchmark was running on this machine",
+                                                "the processors were already busy with other work when the command started"])
+        self.assertEqual(busy["cells"][0]["before"]["load_average"], 30.0)
 
     def test_both_cards_are_one_setup_whatever_their_order(self):
         code, _ = self.call("--cards", "1, 0", memory="40")
