@@ -461,6 +461,8 @@ class RunTests(Session):
         code, said = self.call()
         self.assertEqual((code, self.started()), (2, ["quick", "ladder", "speed", "quick"]))
         self.assertEqual(self.states()["quick"], "left")
+        self.assertEqual(said.count("\nstand-in for index: quick\n"), 1)  # the log keeps both tries, and only the new one is shown as it comes
+        self.assertEqual(self.where.log(self.queue()["steps"][0]).read_text().count("stand-in for index: quick"), 2)
         code, said = self.call()
         self.assertEqual((code, len(self.started())), (2, 4))
         self.assertRegex(said, r"FAILED \(exit 2\) · \d s · 2 tries: failed 2 times and is not tried again. --retry-failed tries it once more")
@@ -562,6 +564,11 @@ class RunTests(Session):
         self.assertEqual((code, self.started()), (2, []))
         self.assertIn("A session is already running in", said)
         self.assertIn("python3 scripts/server_session.py status", said)
+        # A session that the state names and that is alive is found before any check is made.
+        with mock.patch.object(session, "session_running", lambda state: 4242), mock.patch.object(session, "look", side_effect=AssertionError):
+            code, said = self.call()
+        self.assertEqual((code, self.started()), (2, []))
+        self.assertIn("A session is already running in", said)
 
     def test_a_check_that_says_stop_keeps_the_session_from_starting_and_changes_nothing(self):
         self.facts.update(competing=True, tmux=False, python=["the benchmark tools (EvalScope) need Python 3.11 to 3.13 to be installed, and there is none"])
@@ -748,6 +755,13 @@ class CheckTests(unittest.TestCase):
                     mock.patch.dict(os.environ, {"TMUX": "/tmp/tmux-1000/default,1,0"}):
                 facts = session.look(queue, where, state, "/opt/python3.12")
             self.assertEqual((facts["kind"], facts["docker"], facts["competing"], facts["tmux"], facts["left_running"]), ("cuda", False, True, True, [("pair", 77)]))
+            # While a session is at work in the folder, its own step and its own model server are not problems of the machine.
+            with mock.patch.object(session, "session_running", lambda state: 4242), mock.patch.object(lane, "competing_benchmark", lambda: True), \
+                    mock.patch.object(session, "command_of", lambda pid: "python3 /x/scripts/capability_index_batch.py --models a"):
+                during = session.look(queue, where, state)
+            self.assertEqual((during["competing"], during["left_running"]), (False, []))
+            self.assertIn(("note", "A session is at work in this folder now (process 4242), so its own model server is not counted as another one.", ""),
+                          session.checks(queue, where, during))
             self.assertEqual((facts["python"], facts["customer"]), ([
                 "--python /opt/python3.12 is not a Python that runs. Give the path of a Python 3.11 to 3.13, or leave --python out",
                 "no Python for evalscope, inspect with /opt/python3.12"], ["quick: too little memory"]))
@@ -906,7 +920,9 @@ class BundleTests(Session):
                            (ladder / "runs/m-q8_0/ifbench-100-v1/private/items.jsonl", "replies"), (ladder / "effects-run.json", "{}"), (ladder / "effects-report.html", "<p>"),
                            (speed / "cells/c8192-p1/report.json", "{}"), (speed / "cells/c8192-p1/private/server.log", "log"), (speed / "speed-grid-run.json", "{}"),
                            (speed / "cells/c8192-p1/harness.log", "another program's words"), (speed / "stray-model.gguf", "GGUF"), (speed / "llama-server", "ELF"),
-                           (speed / "env/bin/python", "ELF"), (speed / "notes.txt", "not a report")):
+                           (speed / "env/bin/python", "ELF"), (speed / "notes.txt", "not a report"),
+                           # Whatever a file in a private folder or in a files folder is called, it stays.
+                           (speed / "cells/c8192-p1/private/report.json", "{}"), (speed / "private/speed-grid-report.txt", "x"), (speed / "files/report.json", "{}")):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         (speed / "report.json").symlink_to(self.where.files / "Model-Q8_0.gguf")  # a link is never followed
@@ -930,6 +946,7 @@ class BundleTests(Session):
         for name in inside:
             self.assertNotIn("private", name)
             self.assertFalse(name.endswith((".gguf", "llama-server", "python", "notes.txt", "harness.log")) or name.startswith("files/") or "/files/" in name, name)
+        self.assertEqual(len(inside), 35)  # the 30 above and five more of their kinds: the batch's other run, and each run's saved setup
         self.assertNotIn(key["speed"] + "report.json", inside)
         self.assertTrue((self.where.files / "Model-Q8_0.gguf").is_file())  # the model files are there, and stay there
         with tarfile.open(self.where.bundle()) as bundle:

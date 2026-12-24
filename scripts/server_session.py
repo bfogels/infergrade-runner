@@ -993,8 +993,9 @@ def look(queue: Mapping[str, Any], where: Where, state: Mapping[str, Any], pytho
     with contextlib.suppress(Exception):  # a missing nvidia-smi or /proc leaves the lists empty, and the checks say what that means
         seen = packet.inventory(kind)
         facts.update(gpus=seen["gpus"], os=seen["os"], docker=bool(seen["docker"]))
+    facts["session"] = session_running(state)  # while one is at work, its own model server and its own running step are expected
     with contextlib.suppress(Exception):
-        facts["competing"] = lane.competing_benchmark()
+        facts["competing"] = False if facts["session"] else lane.competing_benchmark()
     cards_here = [gpu["index"] for gpu in facts["gpus"]]
     if python and not index.python_version(python):  # every step is started with it, also when the tools are installed already
         facts["python"].append("--python %s is not a Python that runs. Give the path of a Python 3.11 to 3.13, or leave --python out" % python)
@@ -1011,7 +1012,7 @@ def look(queue: Mapping[str, Any], where: Where, state: Mapping[str, Any], pytho
                 if problem:
                     facts["customer"].append("%s: %s" % (step["id"], problem))
     for key, record in state["steps"].items():  # a step that outlived its session, which a kill of the session alone can leave
-        if record.get("state") == "running" and any(path.name in command_of(record.get("pid")) for path in SCRIPTS.values()):
+        if record.get("state") == "running" and not facts["session"] and any(path.name in command_of(record.get("pid")) for path in SCRIPTS.values()):
             facts["left_running"].append((record.get("id") or key, record["pid"]))
     facts["needed"] = needed(queue, where, kind, cards_here, facts["docker"])
     facts["free"], facts["free_tools"] = free_bytes(where.folder), free_bytes(facts["needed"]["tools_folder"])
@@ -1093,7 +1094,9 @@ def checks(queue: Mapping[str, Any], where: Where, facts: Mapping[str, Any]) -> 
                       "Free some disk there, or set INFERGRADE_HARNESS_CACHE_DIR to a folder on a larger disk."))
     else:
         found.append(("ok", "Disk: about %s needed, %s free in %s." % (size_words(need_here), size_words(free), tilde(where.folder)), ""))
-    if facts["competing"]:
+    if facts.get("session"):
+        found.append(("note", "A session is at work in this folder now (process %d), so its own model server is not counted as another one." % facts["session"], ""))
+    elif facts["competing"]:
         found.append(("stop", "Another model server or benchmark is running on this machine. Every step would wait 30 minutes for it and then give up.",
                       "Stop it first. `nvidia-smi` and `ps aux | grep llama` show what it is."))
     elif facts["competing"] is None:
@@ -1215,6 +1218,10 @@ def run(args: argparse.Namespace) -> int:
     queue, where = load_queue(Path(args.queue)), Where(args.folder)
     state = load_state(where)
     say("Session %s: %d steps, in %s" % (queue["session"], len(queue["steps"]), tilde(where.folder)))
+    busy = "A session is already running in %s. Look at it with: python3 scripts/server_session.py status" % tilde(where.folder)
+    if session_running(state):
+        say(busy)
+        return 2
     facts = look(queue, where, state, args.python)
     if print_checks(checks(queue, where, facts)) and not args.anyway:
         say("\nNot started: deal with the checks marked STOP and type the command again. Nothing was changed.")
@@ -1225,7 +1232,7 @@ def run(args: argparse.Namespace) -> int:
         try:
             held.enter_context(file_lock(where.lock, blocking=False))
         except RuntimeError:
-            say("\nA session is already running in %s. Look at it with: python3 scripts/server_session.py status" % tilde(where.folder))
+            say("\n" + busy)
             return 2
         state = load_state(where)  # again, now that no other session can write it
         state.update(version=VERSION, session={"name": queue["session"], "pid": os.getpid(), "started": time.time()}, queue_sha256=queue["sha256"],
