@@ -235,6 +235,8 @@ def component(args, cache):
     from . import mrcr_component as mrcr
     if mrcr.handles(args.panel):
         return mrcr.bundle(args)
+    if getattr(args, "request_file", None) and args.panel in (None, IFBENCH, *INSPECT_PANELS):
+        raise lane.HarnessError("this panel is not started from a request file")
     if not args.panel and not any((args.output, args.advance, args.setups, args.packet_a)):
         return _coverage()
     definition = component_plan(args.panel)
