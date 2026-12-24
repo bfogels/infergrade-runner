@@ -335,6 +335,23 @@ class PinTests(unittest.TestCase):
 
 
 class ReadinessTests(unittest.TestCase):
+    def test_the_pinned_language_data_is_writable_by_its_owner_alone(self):
+        # NLTK reads no data that another account could write to. With a umask of 002 every folder and file made
+        # here would be group-writable, the pinned copy refused, and the harness would download while it scores.
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "nltk_data"
+            inner = data / "tokenizers" / "punkt_tab" / "english"
+            inner.mkdir(parents=True)
+            files = [data / "tokenizers" / "punkt_tab.zip", inner / "collocations.tab"]
+            for path in files:
+                path.write_bytes(b"x")
+            every = [data, data / "tokenizers", data / "tokenizers" / "punkt_tab", inner, *files]
+            for path in every:
+                os.chmod(path, 0o777 if path.is_dir() else 0o666)
+            lane._owner_alone_writes(data)
+            self.assertEqual([oct(path.stat().st_mode & 0o777) for path in every], ["0o755"] * 4 + ["0o644"] * 2)
+            lane._owner_alone_writes(Path(tmp) / "not there")  # a harness without such data
+
     def test_only_a_calm_free_machine_may_start(self):
         calm = {"system": "Darwin", "pressure_level": 1}
         self.assertIsNone(lane.readiness_problem(calm, False))

@@ -29,6 +29,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -451,6 +452,20 @@ def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", 
     return home
 
 
+def _owner_alone_writes(folder: Path) -> None:
+    """Take the group's and everybody's write permission off a folder of data and all it holds.
+
+    NLTK reads no data from a folder or file that another account could write to, and then the unmodified harness
+    tries to download the data while it scores. Where new files are group-writable (a umask of 002, the default for
+    an ordinary account on Ubuntu and Debian) the pinned copy would be refused on every run.
+    """
+    for path in [folder, *folder.rglob("*")] if folder.is_dir() else []:
+        with contextlib.suppress(OSError):
+            mode = path.lstat().st_mode
+            if not stat.S_ISLNK(mode) and mode & 0o022:
+                os.chmod(path, stat.S_IMODE(mode) & ~0o022)
+
+
 def _install(cache: Path, python: Optional[str], name: str) -> Path:
     """Install the locked harness, scorer and data once. Every download is digest-checked.
 
@@ -462,6 +477,7 @@ def _install(cache: Path, python: Optional[str], name: str) -> Path:
     if (home / "ready.json").is_file():
         with contextlib.suppress(HarnessError):  # damaged since it was prepared: rebuild it
             verify_prepared(home, spec)
+            _owner_alone_writes(home / "nltk_data")  # also one that was prepared before this was done
             return home
     lock = _resources() / spec["lock_file"]
     if _sha256_file(lock) != spec["lock_sha256"]:
@@ -490,6 +506,7 @@ def _install(cache: Path, python: Optional[str], name: str) -> Path:
                 if target.suffix == ".zip":
                     with zipfile.ZipFile(str(target)) as archive:
                         archive.extractall(str(target.parent))
+        _owner_alone_writes(home / "nltk_data")
         env = {key: value for key, value in os.environ.items() if not key.startswith(("PIP_", "UV_", "PYTHON"))}
         slot = _package_environment(cache, spec, chosen, lock, env)
         (home / "venv").symlink_to(os.path.relpath(slot / "venv", home), target_is_directory=True)
