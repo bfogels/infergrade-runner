@@ -232,6 +232,79 @@ class PlanTests(unittest.TestCase):
         greedy = {**model, "sampler": {"settings": {"temperature": 0.0}, "source": model["sampler"]["source"]}}
         self.assertNotIn("seed", index.request_for("ifbench", "ifbench-30-v1", greedy, FOUND, "metal", 1, 1, 16384, 1))
 
+    def test_a_conversation_with_a_customer_is_asked_as_the_lane_wants_it(self):
+        model = index.MODELS["minicpm5-15b-a2.5b"]
+        request = index.request_for("tau2_retail", "tau2-retail-12-v1", model, FOUND, "cuda", 4, 1, 8192, 12)
+        checked = lane.validate_request(request)
+        # The customer is the definition's: its file, its context and its threads. The lane refuses these panels without one.
+        self.assertEqual(checked["customer"], {"label": "spark-x2.6-4b-q4_k_m", "path": "/c.gguf", "sha256": "3" * 64, "context_tokens": 16384, "threads": 4})
+        self.assertIsNone(tau2.request_problem(checked, lane.load_panel("tau2-retail-12-v1")))
+        self.assertIn("needs a customer", tau2.request_problem({key: value for key, value in checked.items() if key != "customer"}, lane.load_panel("tau2-retail-12-v1")))
+        # One conversation at a time, in the context the panel needs, and with room in the run's limit for the 60 replies a conversation may take.
+        self.assertEqual(("concurrency" in request, checked["server"]["context_tokens"], lane.load_panel("tau2-retail-12-v1")["min_context_tokens"]), (False, 32768, 32768))
+        self.assertEqual((checked["limits"]["output_tokens_per_item"], checked["limits"]["total_output_tokens"]), (8192, (12 * 60 + 8) * 8192))
+        # No other component gets a customer, which the lane would refuse there.
+        for component, panel in index.TIERS["quick"].items():
+            if component != "tau2_retail":
+                self.assertNotIn("customer", index.request_for(component, panel, model, FOUND, "cuda", 4, 1, 8192, 12), component)
+
+    def test_the_customer_needs_memory_beside_the_model_and_a_small_machine_is_told(self):
+        large, small = index.MODELS["minicpm5-15b-a2.5b"], index.MODELS["lfm3-1.7b"]  # files of 9.1 and about 1.2 GB
+        said = "this machine has 16 GB of memory, and the customer model beside this model needs about 19 GB"
+
+        def room(kind, model, memory, shared=False):
+            with mock.patch.object(index, "memory_gb", return_value=memory):
+                return index.customer_problem(kind, model, shared)
+
+        # A Mac or a processor holds the model under test in the same memory: 5 GB for the customer, 1.2 times the file, 4 GB for the system.
+        self.assertEqual(room("metal", large, 16.0), said)
+        self.assertEqual(room("cpu", large, 16.0), said)
+        self.assertIsNone(room("metal", large, 24.0))
+        self.assertIsNone(room("metal", small, 16.0))
+        # On NVIDIA cards the model is elsewhere, so 9 GB are enough, whatever the model's size.
+        self.assertIsNone(room("cuda", large, 64.0))
+        self.assertIsNone(room("cuda", large, 9.0))
+        self.assertEqual(room("cuda", large, 8.0), "this machine has 8 GB of memory, and the customer model beside this model needs about 9 GB")
+        # A run that shares the machine leaves room for the other run's customer as well.
+        self.assertIsNone(room("cuda", large, 14.0, shared=True))
+        self.assertEqual(room("cuda", large, 13.0, shared=True), "this machine has 13 GB of memory, and the customer model beside this model and another run's customer needs about 14 GB")
+        self.assertIsNone(room("metal", large, None))  # a machine that does not say how much it has is not refused
+        self.assertGreater(index.memory_gb(), 1)
+
+        # As with Docker: left out with a line when the tier brings it, refused when it was asked for by name.
+        def planned(memory, *words, kind="metal"):
+            out = io.StringIO()
+            from contextlib import redirect_stderr
+            with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "docker_ready", return_value=True), mock.patch.object(index, "accelerator", return_value=kind), \
+                    mock.patch.object(index, "memory_gb", return_value=memory):
+                return index.main(["plan", "--model", "minicpm5-15b-a2.5b", *words]), out.getvalue()
+
+        code, text = planned(16.0)
+        self.assertEqual(code, 0)
+        self.assertIn("tau2 retail is left out and tool use is not measured: " + said, text)
+        self.assertNotIn("tau2-retail-12-v1", text)
+        self.assertNotIn("customer model (", text)  # nothing of it would be fetched
+        code, text = planned(16.0, "--components", "ifbench,tau2_retail")
+        self.assertEqual((code, text.strip().splitlines()[-1]), (2, "capability index: tau2 retail needs a second model as the customer, and " + said))
+        code, text = planned(16.0, "--components", "ifbench")
+        self.assertEqual((code, "left out" in text), (0, False))
+        # With room, the plan says who plays the customer and what that needs, and counts a conversation's tokens as a conversation's.
+        code, text = planned(64.0, kind="cuda")
+        self.assertEqual(code, 0)
+        self.assertIn("tau2 retail      tau2-retail-12-v1                 12       8,192 120,000\n", text)  # 12 conversations of about 10,000 tokens, not 12 replies
+        self.assertIn("tau2 retail is whole conversations with a customer, one at a time. A second model plays the customer: spark-x2.6-4b-q4_k_m, on the processor with 4 threads,\n"
+                      "in about 5 GB of memory beside the model.", text)
+        self.assertIn("Downloads: the model (9.1 GB), the customer model (2.6 GB), the pinned llama-server", text)
+        code, text = planned(64.0, "--tool-use-diagnostic", kind="cuda")
+        self.assertIn("BFCL multi-turn  bfcl-multi-turn-40-v1             40       8,192 600,000\n", text)
+        self.assertIn("BFCL multi-turn is a diagnostic: shown beside the index, never counted. Each of its replies reads the whole conversation again.", text)
+        # When the model under test is the customer's own file, it is fetched once.
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True), mock.patch.object(index, "accelerator", return_value="cuda"), \
+                mock.patch.object(index, "memory_gb", return_value=64.0):
+            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b"]), 0)
+        self.assertIn("Downloads: the model (2.6 GB), the pinned llama-server", out.getvalue())
+
     def test_a_large_file_is_asked_fewer_questions_at_once(self):
         self.assertEqual(index.default_slots("cuda", index.MODELS["spark-x2.6-4b"]), 4)
         self.assertEqual(index.default_slots("cuda", index.MODELS["ornith-1.5-35b-a3b"]), 2)
@@ -871,6 +944,11 @@ class ReportTests(unittest.TestCase):
             hours = index.write_report(folder, self.setup(), {})["projected_hours"]
             self.assertEqual(hours["quick"], round((300 + 280 + 230) / 3600, 2))
             self.assertEqual(hours["full"], round(10 * (300 + 1000 + 460) / 3600, 2))  # ten seconds a question: 300, 1,000 and 460 questions
+            # A conversation is projected as a conversation: 12 took 40 minutes with the customer's replies, so 36 take two hours and 114 over six.
+            self.write(folder, "tau2_retail", tau2_report(twelve_conversations(), wall=2400.0))
+            hours = index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro", "bbeh_mini", "tau2_retail")), {})["projected_hours"]
+            self.assertEqual(hours["quick"], round((300 + 280 + 230 + 2400) / 3600, 2))
+            self.assertEqual((hours["standard"], hours["full"]), (round((1000 + 2000 + 1150 + 7200) / 3600, 2), round((3000 + 10000 + 4600 + 22800) / 3600, 2)))
 
     def test_the_page_holds_every_figure_and_needs_no_script_or_network(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1275,6 +1353,28 @@ class ReportTests(unittest.TestCase):
             low, high = paired_difference.score_interval(5, 0, 12, 0.05)
             self.assertEqual((part["groups"], part["better_for_first"], part["interval"]), (12, 5, [round(100 * low, 1), round(100 * high, 1)]))
 
+    def test_conversations_are_paired_one_by_one_and_only_between_runs_with_the_same_customer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            customer = {"label": "spark-x2.6-4b-q4_k_m", "sha256": "3" * 64, "context_tokens": 16384, "threads": 4}
+
+            def made(name, passed, **other):
+                self.write(root / name, "tau2_retail", lane_report("tau2-retail-12-v1", "correct", passed, [900] * 12, 8192))
+                self.save(root / name, {**self.setup(components=("tau2_retail",)), "protocol": "reference_v1", "reply_limits": {"tau2_retail": 8192},
+                                        "model": {"label": name, "sha256": "2" * 64}, "customer": {**customer, **other}})
+                return root / name
+
+            first, second = made("first", 9), made("second", 3)
+            code, said = self.compared(first, second)
+            low, high = paired_difference.score_interval(6, 0, 12, 0.05)  # a conversation is one pass or fail, like a question
+            self.assertEqual(code, 0)
+            self.assertIn("      tau2 retail      +50.0 (%+.1f to %+.1f)   better for the first on 6, for the second on 0, of 12 conversations" % (100 * low, 100 * high), said)
+            self.assertIn("this pair rests on 12 shared questions", said)
+            # Another customer file, or the same one with another context or other threads, is another benchmark.
+            for other, change in (("file", {"sha256": "4" * 64}), ("context", {"context_tokens": 8192}), ("threads", {"threads": 8})):
+                code, said = self.compared(first, made(other, 3, **change))
+                self.assertEqual((code, "first and %s differ in their customer model for tau2 retail, so their scores cannot be set side by side" % other in said), (2, True), other)
+
     def test_runs_that_are_other_measurements_are_refused_whatever_the_order(self):
         with tempfile.TemporaryDirectory() as temporary:
             def made(name, components, **changes):
@@ -1595,7 +1695,7 @@ class ReportTests(unittest.TestCase):
 class RunTests(unittest.TestCase):
     """The `run` command from start to report, with the lane, the downloads and the machine replaced. No model runs."""
 
-    METRIC = {"ifbench": "prompt_level_loose", "mmlu_pro": "correct", "bbeh_mini": "correct"}
+    METRIC = {"ifbench": "prompt_level_loose", "mmlu_pro": "correct", "bbeh_mini": "correct", "tau2_retail": "correct"}
     SOURCE = index.MODELS["spark-x2.6-4b"]["sampler"]["source"]
 
     def setUp(self):
@@ -1606,12 +1706,14 @@ class RunTests(unittest.TestCase):
         self.file.write_bytes(b"gguf")
         self.asked, self.interrupt, self.busy, self.unprepared = [], None, None, {}
         self.no_python, self.prepared_with = None, []  # why the benchmark tools cannot be installed here, and the --python each call prepared with
+        self.memory, self.requests = 64.0, []  # the stand-in machine's memory in GB, and every request that reached the lane
         self.room, self.at_once = 99, []  # how many questions at once the stand-in cards hold, and what each call asked for
 
         def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
             panel = lane.load_panel(request["panel"])
             at_once = request.get("concurrency", 1)
             self.at_once.append(at_once)
+            self.requests.append(request)
             folder.mkdir(parents=True, exist_ok=True)
             identity = {"concurrency": at_once} if at_once > 1 else {}
             if at_once > self.room:
@@ -1638,7 +1740,7 @@ class RunTests(unittest.TestCase):
                 (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "llama"}),
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}),
-                (index, "wait_until_free", lambda say, shared=False: self.busy),
+                (index, "wait_until_free", lambda say, shared=False: self.busy), (index, "memory_gb", lambda: self.memory),
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -1802,6 +1904,87 @@ class RunTests(unittest.TestCase):
         self.assertEqual((code, self.prepared_with), (0, ["/opt/python3.12"]))
         self.assertEqual(self.call()[0], 0)
         self.assertEqual(self.prepared_with, ["/opt/python3.12", None])
+
+    def test_a_run_with_conversations_fetches_the_customer_names_it_and_keeps_it(self):
+        fetched = []
+        with mock.patch.object(index, "model_file", lambda model, files, say: fetched.append(model["label"]) or (str(self.file), "2" * 64 if len(fetched) == 1 else "3" * 64)):
+            code, said = self.call("--components", "ifbench,tau2_retail")
+        self.assertEqual((code, self.asked, fetched), (0, [("ifbench", False), ("tau2_retail", False)], ["model", "spark-x2.6-4b-q4_k_m"]))
+        # The lane gets the customer with the conversations and with nothing else.
+        customer = {"label": "spark-x2.6-4b-q4_k_m", "path": str(self.file), "sha256": "3" * 64, "context_tokens": 16384, "threads": 4}
+        self.assertEqual([request.get("customer") for request in self.requests], [None, customer])
+        saved = json.loads((self.root / "run/index-run.json").read_text())["setup"]
+        self.assertEqual(saved["customer"], {key: value for key, value in customer.items() if key != "path"})
+        self.assertIn("· llama · customer spark-x2.6-4b-q4_k_m\n", said)
+        self.assertIn("Tool use                    50.0   from tau2 retail", said)
+        # A later call that asks only IFBench fetches no customer and keeps the folder's record of it.
+        fetched.clear()
+        with mock.patch.object(index, "model_file", lambda model, files, say: fetched.append(model["label"]) or (str(self.file), "2" * 64)):
+            code, said = self.call("--components", "ifbench")
+        self.assertEqual((code, fetched), (0, ["model"]))
+        self.assertEqual(json.loads((self.root / "run/index-run.json").read_text())["setup"]["customer"]["sha256"], "3" * 64)
+        self.assertIn("customer spark-x2.6-4b-q4_k_m", (self.root / "run/index-report.txt").read_text())
+        # Another customer is another benchmark: the folder is not continued with one.
+        with mock.patch.dict(index.CUSTOMER, {"context_tokens": 8192}):
+            code, said = self.call("--components", "ifbench,tau2_retail")
+        self.assertEqual((code, "another setup (customer model)" in said, len(self.asked)), (2, True, 2))
+
+    def test_a_machine_too_small_for_the_customer_leaves_tool_use_out_and_says_why(self):
+        def call(*extra):
+            from contextlib import redirect_stderr
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(out):
+                code = index.main(["run", "--model", str(self.file), "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--tier", "quick",
+                                   "--output", str(self.root / "run"), "--files", str(self.root / "files"), *extra])
+            return code, out.getvalue()
+
+        self.memory, why = 8.0, "this machine has 8 GB of memory, and the customer model beside this model needs about 9 GB"
+        with mock.patch.dict(index.TIERS, {"quick": {"ifbench": "ifbench-30-v1", "tau2_retail": "tau2-retail-12-v1"}}):
+            code, said = call("--components", "tau2_retail")  # asked for by name: refused, and nothing is fetched or asked
+            self.assertEqual((code, said.strip(), self.asked, (self.root / "run").exists()),
+                             (2, "capability index: tau2 retail needs a second model as the customer, and " + why, [], False))
+            with mock.patch.object(index, "model_file", lambda model, files, say: self.assertEqual(model["label"], "model") or (str(self.file), "2" * 64)):
+                code, said = call()  # brought by the tier: left out, the rest is asked, and no customer is fetched
+            self.assertEqual((code, self.asked), (0, [("ifbench", False)]))
+            self.assertIn("tau2 retail is left out and tool use is not measured: " + why, said)
+            summary = json.loads((self.root / "run/index-report.json").read_text())
+            self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"], "customer" in summary["setup"]), (True, True, False))
+            self.assertIn("Tool use (no room for the customer model: %s)" % why, summary["index"]["not_measured"])
+            self.assertIn("1 of the tier's 2 counted components. Not in this run: tau2 retail", said)
+            # On a machine with room the same folder goes on with the conversations.
+            self.memory = 64.0
+            code, said = call()
+            self.assertEqual((code, self.asked[1:]), (0, [("tau2_retail", False)]))
+            self.assertNotIn("no room for the customer", (self.root / "run/index-report.txt").read_text())
+
+    def test_a_run_that_the_lane_cannot_continue_is_not_started_again(self):
+        real, starts = lane.run, []
+
+        def refuses(request, folder, cache, resume=False, say=None, beside_others=False):
+            if "tau2" not in request["panel"]:
+                return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
+            starts.append(resume)
+            folder.mkdir(parents=True, exist_ok=True)
+            report = lane_report(request["panel"], "correct", 1, [500] * 3, 8192, state="incomplete")
+            report["attempts"] = [{"outcome": "a_conversation_did_not_fit_the_context", "wall_seconds": 60.0}]
+            (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True}]}))
+            (folder / "report.json").write_text(json.dumps(report))
+            return report
+
+        with mock.patch.object(lane, "run", refuses):
+            code, said = self.call("--components", "ifbench,tau2_retail")
+            self.assertEqual((code, starts), (2, [False]))
+            words = "a conversation grew longer than the model's context. The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/"
+            self.assertIn("tau2 retail: no score (%s)" % words, said)
+            # The same command again: both models would be loaded only for the run to end the same way, so it is not started.
+            code, said = self.call("--components", "ifbench,tau2_retail")
+            self.assertEqual((code, starts), (2, [False]))
+            self.assertIn("   not asked again: " + words, said)
+            self.assertIn("no score: %s (3 of 12 answered)" % words, said)
+            # With its folder removed it is asked again from the start.
+            __import__("shutil").rmtree(self.root / "run/runs/tau2_retail")
+            self.call("--components", "ifbench,tau2_retail")
+            self.assertEqual(starts, [False, False])
 
     def test_a_folder_takes_no_other_sampler_label_hours_or_limit(self):
         self.assertEqual(self.call()[0], 0)

@@ -340,27 +340,29 @@ def memory_gb() -> Optional[float]:
         return None
 
 
-def customer_problem(kind: str, model: Mapping[str, Any]) -> Optional[str]:
+def customer_problem(kind: str, model: Mapping[str, Any], shared: bool = False) -> Optional[str]:
     """Why this machine cannot host the customer model beside the model under test, or None. The customer runs on the
     processor and in ordinary memory. On NVIDIA cards the model under test is elsewhere; on a Mac and on a processor
-    it shares that memory. Four gigabytes are left to the system."""
+    it shares that memory. Four gigabytes are left to the system. A run that shares the machine with another one on
+    another card leaves room for that run's customer too."""
     have = memory_gb()
     beside = 0.0 if kind == "cuda" else 1.2 * bytes_of(model) / 2**30
-    need = CUSTOMER["memory_gb"] + beside + 4
+    need = CUSTOMER["memory_gb"] * (2 if shared else 1) + beside + 4
     if have is not None and have < need:
-        return "this machine has %.0f GB of memory, and the customer model beside this model needs about %.0f GB" % (have, need)
+        return "this machine has %.0f GB of memory, and the customer model beside %s needs about %.0f GB" % (
+            have, "this model and another run's customer" if shared else "this model", need)
     return None
 
 
 def with_room_for_the_customer(panels: Mapping[str, str], kind: str, model: Mapping[str, Any], named: bool, say: Callable[[str], None],
-                               left: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+                               left: Optional[Dict[str, str]] = None, shared: bool = False) -> Dict[str, str]:
     """The panels this machine can ask: all of them, or all but those that need a customer model where memory is too little for one.
 
     As with Docker: a component that was named with --components is refused in a sentence, and one that only the tier brings
     is left out with a line, and the report then says why tool use was not measured.
     """
     needs = [name for name in panels if COMPONENTS[name].get("needs_customer")]
-    no_room = customer_problem(kind, model) if needs else None
+    no_room = customer_problem(kind, model, shared) if needs else None
     if not no_room:
         return dict(panels)
     if named:
@@ -1265,7 +1267,7 @@ def run(args: argparse.Namespace) -> int:
     left: Dict[str, str] = {}
     model, limits, kind, panels = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator(), chosen(args, say, left)
     lane._check_sampler(model["sampler"])  # before anything is fetched
-    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left)
+    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine))
     with_customer = [name for name in panels if COMPONENTS[name].get("needs_customer")]
     slots = args.slots or default_slots(kind, model)
     cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
@@ -1574,7 +1576,7 @@ def compare(args: argparse.Namespace) -> int:
                 pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1], pair["sentence"],
                 "   (%s)" % pair["caution"] if pair.get("caution") else ""))
             for name, part in found["components"].items():
-                unit = "tasks" if COMPONENTS[name].get("agent") else "problems" if COMPONENTS[name].get("clustered") else "questions"
+                unit = unit_of(name) + "s"
                 print("      %-16s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s" % (
                     COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["better_for_first"], part["better_for_second"],
                     part["groups"], unit))
