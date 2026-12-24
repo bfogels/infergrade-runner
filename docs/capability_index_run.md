@@ -191,7 +191,8 @@ component       panel                        score    95% interval questions  cu
 IFBench         ifbench-100-v1               50.0%    40.4 to 59.6       100       11      6212   41 min    512.3  ok
 ...
 Read before using a score:
-  BBEH mini       14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score
+  BBEH mini       14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 101 that
+                  ended on their own, 31 passed
 
 Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens
 (right answers, or for MRCR the sum of its scores):

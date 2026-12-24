@@ -59,7 +59,7 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
     "mmlu_pro": {"name": "MMLU-Pro", "category": "reasoning_and_knowledge", "metric": "correct",
                  "harness": "inspect", "reply": 8192, "tokens_guess": 3000, "floor": 0.1125},
     "bbeh_mini": {"name": "BBEH mini", "category": "reasoning_and_knowledge", "metric": "correct",
-                  "harness": "inspect", "reply": 16384, "tokens_guess": 8000, "floor": 0.084},
+                  "harness": "inspect", "reply": 16384, "tokens_guess": 14000, "floor": 0.084},
     # OpenAI's MRCR with 8 needles, conversations of 16K to 32K tokens. The score is a similarity from 0 to 1, and a model
     # that repeats a wrong one of the eight answers still scores about 0.19 (docs/mrcr.md). Long conversations are asked
     # one at a time: reading them is most of the work, and several at once would need several times the memory.
@@ -581,6 +581,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     result.update(
         state=report["state"], answered=len(rows), reply_limit=limit, thinking=(report.get("thinking") or {}).get("verdict"),
         cut_off=sum(row["cut_off"] for row in rows), cut_off_and_passed=round(sum(row["points"] for row in rows if row["cut_off"]), 1),
+        ended=sum(not row["cut_off"] for row in rows), ended_points=round(sum(row["points"] for row in rows if not row["cut_off"]), 1),
         output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
         generation_seconds=summary.get("generation_seconds"), wall_seconds=round(wall, 1),
         slots=report["identity"].get("concurrency", 1),
@@ -642,8 +643,11 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     if one.get("error") is None:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % ("task" if one["component"] == "terminal_bench" else "problem" if one["component"] == "scicode" else "question"))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
-        said.append("%d of %d %s were cut off at %s tokens, so the reply limit may decide this score" % (
-            one["cut_off"], questions, "conversations had a reply that" if one["component"] == "bfcl" else "replies", format(one["reply_limit"], ",")))
+        ended = ""  # what the replies that were not cut off scored tells how much the limit may hide
+        if one.get("ended") and one["component"] != "bfcl" and one.get("passed") is not None:
+            ended = "; of the %d that ended on their own, %g passed" % (one["ended"], one["ended_points"])
+        said.append("%d of %d %s were cut off at %s tokens, so the reply limit may decide this score%s" % (
+            one["cut_off"], questions, "conversations had a reply that" if one["component"] == "bfcl" else "replies", format(one["reply_limit"], ","), ended))
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
         said.append("not clearly above %s, which scores %.1f%%" % ("repeating any one of the eight answers" if one["component"] == "mrcr" else "guessing", 100 * one["floor"]))
     unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))

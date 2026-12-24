@@ -414,7 +414,7 @@ class ReportTests(unittest.TestCase):
             text = (folder / "index-report.txt").read_text()
             for words in ("NOT COUNTED: 3 replies hold thinking text inside the answer", "NOT COUNTED: the offline regrade gave other grades than the run",
                           "not clearly above guessing, which scores 11.2%", "could not read an answer in 4 replies",
-                          "8 of 46 replies were cut off at 16,384 tokens", "no reply shows any thinking"):
+                          "8 of 46 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 38 that ended on their own, 23 passed", "no reply shows any thinking"):
                 self.assertIn(words, text)
             # One such reply among 300 questions leaves the score in, with a remark.
             self.write(folder / "one", "ifbench", lane_report("ifbench-300-v1", "prompt_level_loose", 150, [500] * 300, 16384, thinking_left=1))
