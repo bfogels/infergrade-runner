@@ -268,6 +268,9 @@ def middle(values: Sequence[float]) -> Optional[float]:
 def figures(report: Mapping[str, Any], context: int) -> Dict[str, Any]:
     """The cell's numbers, all from the requests that endpoint-performance accounted for.
 
+    `first_token_ms`: the client's time to the first token of any kind, over every scheduled request, so a percentile that
+    falls on a request without an answer is null. The lane's stricter `first_answer_ms` waits for visible answer text and
+    is withheld when a model mixes thinking into its answer; a machine's speed shows in the first token either way.
     `tokens_per_second_one`: the median, over answered requests, of reply tokens per second from the first token to the last.
     `tokens_per_second_total`: all reply tokens over the time the whole load took, reading included.
     `reading`: requests the server had not read before, so their time to the first token is the time to read them.
@@ -286,8 +289,10 @@ def figures(report: Mapping[str, Any], context: int) -> Dict[str, Any]:
         reading = {"requests": len(new), "prompt_tokens": middle([row["prompt_tokens"] for row in new]), "seconds": round(middle([row["first_token_ms"] for row in new]) / 1000, 3),
                    "tokens_per_second": round(rate, 1), "full_context_seconds": round(context / rate, 3) if rate else None}
     first = summary.get("first_answer_ms") or {}
+    began = [row.get("first_token_ms") if row["outcome"] == "answered" else None for row in rows]
     return {"scheduled": summary["scheduled"], "answered": summary["answered"], "failed": summary["failed"] + summary["no_answer"] + summary["missing"] + summary["timing_disagrees"],
             "hit_token_cap": summary["hit_token_cap"], "peak_in_flight": summary["peak_in_flight"], "seconds": round(seconds, 3) if seconds else None,
+            "first_token_ms": {"p50": perf.percentile(began, 0.5), "p95": perf.percentile(began, 0.95)},
             "first_answer_ms": {"p50": first.get("p50"), "p95": first.get("p95")}, "first_answer_withheld": summary.get("withheld"),
             "tokens": tokens, "prompt_tokens": summary.get("prompt_tokens"), "reused_prompt_tokens": summary.get("reused_prompt_tokens"),
             "tokens_per_second_one": round(middle(rates), 2) if rates else None, "requests_timed": len(rates),
@@ -301,9 +306,9 @@ def remarks(found: Mapping[str, Any], parallel: int, errors: Sequence[str]) -> L
     if found["failed"]:
         said.append("%d of %d requests got no usable answer%s; the times are of the others" % (found["failed"], found["scheduled"], " (%s)" % ", ".join(errors) if errors else ""))
     if found["peak_in_flight"] < parallel:
-        said.append("only %d requests were ever open at once, so this load was never reached" % found["peak_in_flight"])
+        said.append("only %d of the %d requests %s ever open at once, so this load was never reached" % (found["peak_in_flight"], parallel, "was" if found["peak_in_flight"] == 1 else "were"))
     if found["first_answer_withheld"]:
-        said.append("no time to the first answer: %s" % found["first_answer_withheld"])
+        said.append("the time to the first token is shown, not to the first visible answer text: %s" % found["first_answer_withheld"])
     if found["shortened_prompts"]:
         said.append("the server counted far fewer prompt tokens than were sent in %d requests, as if it had shortened them; their times are too good" % found["shortened_prompts"])
     if found["unexpected_reuse"]:
@@ -379,14 +384,17 @@ def measure(cell: Dict[str, Any], setup: Mapping[str, Any], found: Mapping[str, 
     outcome["figures"] = figures(report, cell["context"])
     errors = perf.client_errors(folder / "private") if outcome["figures"]["failed"] else []
     outcome["remarks"] = remarks(outcome["figures"], cell["parallel"], errors)
-    stopped = report["stopped_by"]
+    stopped, beside = report["stopped_by"], before["others_running"] or setup["shared_machine"]
     if stopped == "interrupted":
         outcome.update(state="stopped", reason="interrupted")
-    elif stopped in ("memory_pressure_critical", "server_exited") and (no_memory or stopped == "memory_pressure_critical"):
+    elif stopped == "memory_pressure_critical" and beside:  # whose memory it was cannot be told, so this is no verdict on the cell
+        outcome.update(state="failed", figures=None, fit=None, reason="loaded, then this machine's memory pressure became critical while it was shared with other work, "
+                                                                     "so this does not say whether the cell fits")
+    elif stopped == "memory_pressure_critical" or (stopped == "server_exited" and no_memory):
         outcome.update(state="did_not_fit", fit=False, figures=None,
                        reason="did not fit: it loaded, then %s" % ("memory pressure became critical under the load" if stopped == "memory_pressure_critical" else "the server gave up. Its log: %s" % no_memory))
     elif stopped:
-        outcome.update(state="failed", reason="loaded, then the run stopped: %s%s" % (stopped, " (%s)" % ", ".join(report.get("client_errors") or []) if report.get("client_errors") else ""))
+        outcome.update(state="failed", figures=None, reason="loaded, then the run stopped: %s%s" % (stopped, " (%s)" % ", ".join(report.get("client_errors") or []) if report.get("client_errors") else ""))
     elif not outcome["figures"]["answered"]:
         outcome.update(state="failed", reason="loaded, but none of the %d requests was answered%s" % (outcome["figures"]["scheduled"], " (%s)" % ", ".join(errors) if errors else ""))
     else:
@@ -453,7 +461,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     lines = ["InferGrade speed grid, experimental (%s)" % summary["version"], "",
              "Model     %s  (sha256 %s...)  %s, trained for %s tokens of context" % (
                  setup["model"]["label"], setup["model"]["sha256"][:16], gib(setup["model"]["bytes"]), format(setup["model"]["trained_context"], ",") if setup["model"]["trained_context"] else "an unknown number of"),
-             "Machine   %s · %s · cards %s · %s" % (", ".join(gpu["name"] for gpu in seen["gpus"]) or seen.get("chip") or seen["system"], setup["accelerator"], setup["cards"] or "-", setup["runtime"]),
+             "Machine   %s · %s · cards %s · %s" % (", ".join(gpu["name"] for gpu in seen["gpus"]) or seen.get("chip") or seen["system"],
+                                                    "the model on the processor" if setup["gpu_layers"] == 0 else setup["accelerator"], setup["cards"] or "-", setup["runtime"]),
              "Load      unmodified AIPerf through endpoint-performance, on a fresh server for every cell · replies of up to %d tokens · plain greedy sampling, thinking off%s" % (
                  setup["reply_tokens"], " · quick" if setup["quick"] else ""),
              "Memory    %s: %s. Estimates are context_capacity's, from the file's header" % (setup["memory_budget_is"], gib(setup["memory_budget_bytes"])),
@@ -463,11 +472,11 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if summary["estimate"]["status"] != "estimated":
         lines += ["No memory estimate for this file: %s" % "; ".join("%s (%s)" % (reason["code"], reason["detail"]) for reason in summary["estimate"]["refusal_reasons"] or []),
                   "So nothing was ruled out beforehand, and whether a cell fits is only what loading it showed.", ""]
-    head = ("context", "at once", "fits", "estimate said", "first answer", "(p95)", "tok/s one", "tok/s all", "full context read", "requests")
+    head = ("context", "at once", "fits", "estimate said", "first token", "(p95)", "tok/s one", "tok/s all", "full context read", "requests")
     table = [head]
     for cell in summary["cells"]:
         found = cell.get("figures") or {}
-        first, reading = found.get("first_answer_ms") or {}, found.get("reading")
+        first, reading = found.get("first_token_ms") or {}, found.get("reading")
         table.append((format(cell["context"], ","), str(cell["parallel"]), {True: "yes", False: "NO", None: "-"}[cell.get("fit")], estimate_words(cell["predicted"]),
                       seconds(first["p50"] / 1000) if first.get("p50") else "-", seconds(first["p95"] / 1000) if first.get("p95") else "-",
                       "%.1f" % found["tokens_per_second_one"] if found.get("tokens_per_second_one") else "-",
@@ -497,7 +506,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
             format(cell["context"], ","), cell["parallel"], format(round(cell["server_said"]["buffers_total_mib"]), ","),
             format(round(cell["server_said"]["kv_cache_mib"]), ",") if cell["server_said"].get("kv_cache_mib") is not None else "-") for cell in said]
     lines += ["", "How to read it. `at once` is the number of requests in parallel, each with `context` tokens of its own, so the server holds",
-              "context x at once. `first answer` is the median time to the first visible answer text. `tok/s one` is what one request gets",
+              "context x at once. `first token` is the median time from sending a request to its first token. `tok/s one` is what one request gets",
               "while it writes; `tok/s all` is every reply token over the time the whole load took, reading included.",
               "These numbers belong to this machine, this server build, this model file and this load. They say nothing about how",
               "capable the model is. One run of each cell names no winner: repeat before choosing between two close setups.", ""]
@@ -570,9 +579,6 @@ def run(args: argparse.Namespace) -> int:
     def say(text: str) -> None:
         print(text, flush=True)
 
-    def stop(*_: Any) -> None:  # between two cells nothing else listens
-        raise KeyboardInterrupt
-
     model, kind, layers, contexts, parallel = chosen(args)
     if not 16 <= args.reply_tokens <= 512:
         raise GridError("--reply-tokens is from 16 to 512: the contract workloads leave room for no more")
@@ -616,7 +622,6 @@ def run(args: argparse.Namespace) -> int:
     else:
         prepare(sorted({cell["workload"] for cell in todo}), say, cache)
     write_json_atomic(str(saved), record)
-    old = signal.signal(signal.SIGTERM, stop)
     started, code = time.monotonic(), 0
     try:
         for number, cell in enumerate(todo, 1):
@@ -646,17 +651,15 @@ def run(args: argparse.Namespace) -> int:
                 else:
                     one = cells[name]
                     found_here = one.get("figures") or {}
-                    say("   %s" % ("first answer %s, %s tokens a second for one request, %s in total" % (
-                        seconds((found_here["first_answer_ms"]["p50"] or 0) / 1000 or None), found_here.get("tokens_per_second_one") or "-", found_here.get("tokens_per_second_total") or "-")
+                    say("   %s" % ("first token %s, %s tokens a second for one request, %s in total" % (
+                        seconds((found_here["first_token_ms"]["p50"] or 0) / 1000 or None), found_here.get("tokens_per_second_one") or "-", found_here.get("tokens_per_second_total") or "-")
                         if one["state"] == "measured" else one["reason"]))
             write_json_atomic(str(saved), record)
             write_report(output, record)
             if code or cells.get(name, {}).get("state") == "stopped":
                 break
-    except KeyboardInterrupt:
+    except KeyboardInterrupt:  # between two cells, or before a cell's server began
         code = 3
-    finally:
-        signal.signal(signal.SIGTERM, old)
     if code == 3 or any(cell.get("state") == "stopped" for cell in cells.values()):
         write_json_atomic(str(saved), record)
         write_report(output, record)
@@ -707,6 +710,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     shown = commands.add_parser("report")
     shown.add_argument("--output", required=True)
     args = parser.parse_args(argv)
+
+    def stop(*_: Any) -> None:  # while a cell runs the lane listens itself; at any other moment this ends the command in order
+        raise KeyboardInterrupt
+
+    old = signal.signal(signal.SIGTERM, stop)
     try:
         return {"plan": plan, "run": run, "report": report}[args.command](args)
     except (GridError, index.IndexError_, lane.HarnessError, packet.PacketError) as error:
@@ -715,6 +723,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         print("stopped. The same command continues.", file=sys.stderr)
         return 3
+    finally:
+        signal.signal(signal.SIGTERM, old)
 
 
 if __name__ == "__main__":

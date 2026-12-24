@@ -48,8 +48,8 @@ def _cell(cell: Mapping[str, Any]) -> str:
     """One place in the grid: the speed, or in words why there is none."""
     found = cell.get("figures") or {}
     if cell["state"] == "measured":
-        first = (found.get("first_answer_ms") or {}).get("p50")
-        return ('<td title="%s"><div class="big">%s%s</div><div class="small">tokens/s in total</div><div class="small">%s for one request · first answer %s</div></td>' % (
+        first = (found.get("first_token_ms") or {}).get("p50")
+        return ('<td title="%s"><div class="big">%s%s</div><div class="small">tokens/s in total</div><div class="small">%s for one request · first token %s</div></td>' % (
             escape("%d of %d requests answered" % (found["answered"], found["scheduled"])), _number(found.get("tokens_per_second_total")),
             " †" if cell.get("remarks") else "", _number(found.get("tokens_per_second_one")), _seconds(first / 1000 if first else None)))
     return '<td class="none" title="%s"><div>%s</div><div class="small">%s</div></td>' % (
@@ -157,14 +157,15 @@ def page(summary: Mapping[str, Any]) -> str:
                "The server's figures are its own log lines. Memory on the cards is read by nvidia-smi, where there is one.</p></section>" % (
                    setup["memory_budget_bytes"] / GIB, escape(setup["memory_budget_is"])))
     # Every figure again.
-    out.append('<section class="card"><h2>All figures</h2><div class="scroll"><table><thead><tr><th>Context × at once</th><th>Workload</th><th>Answered</th><th>First answer, median</th>'
-               '<th>95th percentile</th><th>Tokens/s, one request</th><th>Tokens/s in total</th><th>Seconds</th><th class="words">State</th></tr></thead><tbody>')
+    out.append('<section class="card"><h2>All figures</h2><div class="scroll"><table><thead><tr><th>Context × at once</th><th>Workload</th><th>Answered</th><th>First token, median</th>'
+               '<th>95th percentile</th><th>First visible answer, median</th><th>Tokens/s, one request</th><th>Tokens/s in total</th><th>Seconds</th><th class="words">State</th></tr></thead><tbody>')
     for cell in cells:
         found = cell.get("figures") or {}
-        first = found.get("first_answer_ms") or {}
-        out.append('<tr><td>%s × %d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class="words">%s</td></tr>' % (
+        first, visible = found.get("first_token_ms") or {}, (found.get("first_answer_ms") or {}).get("p50")
+        out.append('<tr><td>%s × %d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class="words">%s</td></tr>' % (
             _tokens(cell["context"]), cell["parallel"], escape(cell["workload"]), "%d of %d" % (found["answered"], found["scheduled"]) if found else "-",
             _seconds(first["p50"] / 1000 if first.get("p50") else None), _seconds(first["p95"] / 1000 if first.get("p95") else None),
+            "withheld" if found.get("first_answer_withheld") else _seconds(visible / 1000 if visible else None),
             _number(found.get("tokens_per_second_one")), _number(found.get("tokens_per_second_total")), _number(found.get("seconds"), 0),
             escape("Measured" if cell["state"] == "measured" else "%s: %s" % (STATES.get(cell["state"], cell["state"]), cell.get("reason") or ""))))
     out.append("</tbody></table></div>")

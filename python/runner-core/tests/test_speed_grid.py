@@ -196,22 +196,28 @@ class ReadingTests(unittest.TestCase):
     def test_the_figures_come_from_the_requests_the_lane_accounted_for(self):
         found = grid.figures(lane_report(self.REQUEST), 8192)
         self.assertEqual((found["scheduled"], found["answered"], found["failed"], found["requests_timed"]), (6, 6, 0, 6))
-        self.assertEqual(found["first_answer_ms"], {"p50": 400.0, "p95": 400.0})
+        self.assertEqual((found["first_token_ms"], found["first_answer_ms"]), ({"p50": 400.0, "p95": 400.0}, {"p50": 400.0, "p95": 400.0}))
         self.assertEqual(found["tokens_per_second_one"], 50.0)  # 100 tokens after the first, in two seconds
         # All 606 reply tokens over the time from the first request to the end of the last.
         self.assertEqual(found["tokens_per_second_total"], round(606 / found["seconds"], 2))
         # Follow-ups reuse what was read, so only the four first and fresh requests say how long reading takes.
         self.assertEqual(found["reading"], {"requests": 4, "prompt_tokens": 6000, "seconds": 0.4, "tokens_per_second": 15000.0, "full_context_seconds": round(8192 / 15000, 3)})
-        self.assertEqual(grid.remarks(found, 2, []), ["only 1 requests were ever open at once, so this load was never reached"])
+        self.assertEqual(grid.remarks(found, 2, []), ["only 1 of the 2 requests was ever open at once, so this load was never reached"])
 
     def test_short_prompts_time_no_reading_and_missing_answers_are_named(self):
         short = dict(self.REQUEST, workload="short-chat-30-v1")
         found = grid.figures(lane_report(short, requests(6, False, answered=4)), 2048)
         self.assertIsNone(found["reading"])
-        self.assertEqual((found["answered"], found["failed"], found["first_answer_ms"]["p95"]), (4, 2, None))
+        self.assertEqual((found["answered"], found["failed"], found["first_token_ms"]), (4, 2, {"p50": 400.0, "p95": None}))  # a percentile on a miss is null
         self.assertIn("2 of 6 requests got no usable answer (TimeoutError); the times are of the others", grid.remarks(found, 1, ["TimeoutError"]))
         nothing = grid.figures(lane_report(short, requests(6, False, answered=0)), 2048)
-        self.assertEqual((nothing["tokens_per_second_one"], nothing["tokens_per_second_total"], nothing["first_answer_ms"]["p50"]), (None, None, None))
+        self.assertEqual((nothing["tokens_per_second_one"], nothing["tokens_per_second_total"], nothing["first_token_ms"]["p50"]), (None, None, None))
+        # A model that mixes thinking into its answers has no time to a first answer, by the lane's rule. Its first token still has one.
+        mixed = requests(6, False)
+        mixed[0]["inline_thinking"] = True
+        found = grid.figures(lane_report(short, mixed), 2048)
+        self.assertEqual((found["first_answer_ms"]["p50"], found["first_token_ms"]["p50"]), (None, 400.0))
+        self.assertIn("the time to the first token is shown, not to the first visible answer text: replies mix thinking", grid.remarks(found, 1, [])[0])
 
     def test_the_servers_log_gives_its_buffers_and_its_last_word(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -309,7 +315,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(summary["cells"]), len(summary["setup"]["contexts"]) * len(summary["setup"]["parallel"]))
         for cell in summary["cells"]:
             if cell["state"] == "measured":
-                self.assertTrue(cell["figures"]["tokens_per_second_total"] and cell["figures"]["first_answer_ms"]["p50"], cell["cell"])
+                self.assertTrue(cell["figures"]["tokens_per_second_total"] and cell["figures"]["first_token_ms"]["p50"], cell["cell"])
             else:
                 self.assertTrue(cell["reason"], cell["cell"])
 
@@ -323,7 +329,7 @@ class RunTests(unittest.TestCase):
         self.assert_every_cell_has_a_number_or_a_reason(summary)
         self.assertEqual(set(self.seen_cards), {"0"})  # the model's own card, chosen as on the two-GPU server
         self.assertEqual(set(self.shared), {False})
-        self.assertIn("first answer 0.40 s, 50.0 tokens a second for one request", said)
+        self.assertIn("first token 0.40 s, 50.0 tokens a second for one request", said)
         self.assertNotIn("NOT SPEED EVIDENCE", said)
         code, said = self.call()
         self.assertEqual((code, len(self.asked)), (0, 4))
