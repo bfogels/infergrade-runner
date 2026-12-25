@@ -108,6 +108,8 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # the tasks that both runs asked.
 # Added to candidate_7 in the same way, optional and read by nothing yet: `setup.model.source`, where the model file came from when
 # that is known (`repository`, `revision`, `provider`). It is no part of what makes two runs the same setup: the file's sha256 is.
+# Added in the same way: `setup.model.sampler_sent`, every sampler setting sent with a request, also those that the card does not name and
+# that are therefore off. `sampler` stays what the card says. The lane's own record of each benchmark has it too, and `pool` compares that.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -275,6 +277,8 @@ MODELS: Dict[str, Dict[str, Any]] = {
         "label": "spark-x2.6-4b-q4_k_m", "file": "Spark-X2.6-4B-Q4_K_M.gguf", "bytes": 2600225280,
         "sha256": "4a4bc916769115e091a3c3703b61d68be382845284a5d316657c2b9e9ca32c6a", "cards": "0",
         "url": HF + "Xylolabs/Spark-X2.6-4B-GGUF/resolve/51c4cb98f8a6177c32de8b520625a9e566fa5cdd/Spark-X2.6-4B-Q4_K_M.gguf",
+        # Top-k is off because its makers say so: top_k=0 and -1 in the card, -1 in generation_config.json and in this GGUF file.
+        # llama-server is slow without one, with many questions at once. That is no reason to send another value.
         "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0},
                     "source": HF + "XHToken/Spark-X2.6-4B/blob/12ccdad6047e5a42fc84915b73ec854b50b6cba5/README.md"}},
     "minicpm5-15b-a2.5b": {
@@ -2564,6 +2568,7 @@ def run(args: argparse.Namespace) -> int:
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
+                       "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
              "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours, "left_out": left,
              **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],

@@ -334,6 +334,9 @@ def _setup(summary: Mapping[str, Any]) -> str:
             ("Seed", escape(str(setup["seed"]))), ("Questions asked at once", escape(("at most %s, by the cards' memory" if setup.get("at_once") else "%s") % setup["slots"]))]
     if sampler.get("source"):
         rows.insert(5, ("The sampler is from", '<span class="mono">%s</span>' % escape(sampler["source"])))
+    unnamed = [name for name in ("top_k", "top_p", "min_p") if name in (model.get("sampler_sent") or {}) and name not in (sampler.get("settings") or {})]
+    if unnamed:
+        rows.append(("Not named there, so sent as off", escape(", ".join("%s %s" % (name.replace("_", " "), model["sampler_sent"][name]) for name in unnamed))))
     if setup.get("customer"):
         rows.append(("Customer model", escape("%s plays the customer in the tool-use conversations" % setup["customer"]["label"])))
     rows += [("Question sets", escape("; ".join("%s: %s" % (one["name"], one["panel"]) for one in components) or MISSING)),

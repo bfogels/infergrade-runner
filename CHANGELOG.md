@@ -7,6 +7,8 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: a run's report records every sampler setting that was sent
+  (`setup.model.sampler_sent`), beside what the model card says. What is sent does not change.
 - Experimental, capability index: **`capability-index-v1.0-candidate.8`: a quick run in about 70 minutes,** worked out for
   a 4B model on one RTX 4090 and not measured.
   - **As many at once as the cards hold.** The quick tier reads what the model takes from its server's log and what is

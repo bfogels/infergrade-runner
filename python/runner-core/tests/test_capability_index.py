@@ -486,6 +486,12 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertTrue(model["url"].startswith("https://huggingface.co/") and "/resolve/" in model["url"], name)
             lane._check_sampler(model["sampler"])
 
+    def test_a_listed_models_top_k_is_the_one_its_makers_state(self):
+        """Read from the cards at the pinned revisions. MiniCPM5 names none for thinking mode, so it is sent as off."""
+        sent = {name: lane.sampler({"protocol": index.PROTOCOL, "sampler": model["sampler"]})["top_k"] for name, model in index.MODELS.items()}
+        self.assertEqual(sent, {"lfm3-1.7b": 50, "spark-x2.6-4b": 0, "minicpm5-15b-a2.5b": 0, "ornith-1.5-35b-a3b": 20})
+        self.assertNotIn("top_k", index.MODELS["minicpm5-15b-a2.5b"]["sampler"]["settings"])
+
     def test_a_gguf_file_takes_its_sampler_from_the_command_line(self):
         source = index.MODELS["spark-x2.6-4b"]["sampler"]["source"]
         with tempfile.TemporaryDirectory() as temporary:
@@ -2221,6 +2227,10 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertEqual(self.call()[0], 0)
         saved = json.loads((self.root / "run/index-run.json").read_text())
         self.assertNotIn("source", saved["setup"]["model"])
+        # What was sent is kept beside what the card says, with the settings that the card does not name.
+        self.assertEqual(saved["setup"]["model"]["sampler"]["settings"], {"temperature": 0.6, "top_p": 0.95})
+        self.assertEqual(saved["setup"]["model"]["sampler_sent"], {**lane.NEUTRAL, "temperature": 0.6, "top_p": 0.95, "top_k": 0, "min_p": 0.0})
+        self.assertIn("<tr><th>Not named there, so sent as off</th><td>top k 0, min p 0.0</td></tr>", (self.root / "run/index-report.html").read_text())
         page, text = (self.root / "run/index-report.html").read_text(), (self.root / "run/index-report.txt").read_text()
         self.assertNotIn("quant by", (page + text).lower())
         # A model file that names where its GGUF is fetched from: the setup keeps the source, and the page says who made it, in its first line.
@@ -2246,7 +2256,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertIn('<tr><th>Quant by</th><td>Xylolabs <span class="meta">Xylolabs/Spark-X2.6-4B-GGUF at 51c4cb98f8a6</span></td></tr>', page)
         self.assertIn("· quant by Xylolabs (Xylolabs/Spark-X2.6-4B-GGUF)\n", text)
         # The source is no part of what makes a folder the same setup: the file's sha256 is. A folder from before the field continues, and gets it.
-        del record["setup"]["model"]["source"]
+        del record["setup"]["model"]["source"], record["setup"]["model"]["sampler_sent"]
         (self.root / "named/index-run.json").write_text(json.dumps(record))
         asked = len(self.asked)
         code, said = run_of(described, "named")
