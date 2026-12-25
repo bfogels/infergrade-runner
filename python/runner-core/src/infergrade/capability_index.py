@@ -1172,10 +1172,14 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
     if rising:  # what each limit gave, in the lane's own figures: the score had the run stopped there, and how many replies ran out
         told = report.get("escalation") or {}
+        if told.get("wall_seconds") and told.get("output_tokens"):  # the time is all limits' together, so the speed is over every token generated in it
+            result.update(wall_seconds=round(told["wall_seconds"], 1), tokens_per_second=round(told["output_tokens"] / told["wall_seconds"], 1))
         result["escalation"] = {
             "limits": list(rising.get("limits") or told.get("limits") or []), "re_asks": told.get("re_asks"), "re_asks_why": told.get("re_asks_why"),
             "not_ended_at_the_ceiling": told.get("not_ended_at_the_ceiling"), "output_tokens": told.get("output_tokens"),
             "output_tokens_asked_again": told.get("output_tokens_asked_again"),
+            # Every token generated and all the time, on every limit: a row's own tokens and tokens per second are of each question's last reply and of the whole time.
+            "wall_seconds": told.get("wall_seconds"), "stopped_by": told.get("stopped_by"),
             "rungs": [{"limit": rung.get("limit"), "state": rung.get("state"), "asked": rung.get("asked"), "ended": rung.get("ended"), "ran_out": rung.get("ran_out"),
                        "score_up_to_here": next((value.get("rate", value.get("mean")) for name, value in (rung.get("scores_up_to_here") or {}).items() if name == spec["metric"]), None)}
                       for rung in told.get("rungs") or []]}
@@ -1365,7 +1369,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("%d of %d %s cut off at %s tokens, %sso the reply limit may decide this score%s" % (
             one["cut_off"], questions, "%ss had a reply" % unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "replies were",
             format(one.get("reply_ceiling") or one["reply_limit"], ","), "the last of the limits they were asked with, " if one.get("reply_ceiling") else "", ended))
-    if (one.get("escalation") or {}).get("re_asks") == "asked_again":
+    if (one.get("escalation") or {}).get("re_asks") == "asked_again" and not any(caveat.get("caveat") == "re_asks_did_not_continue" for caveat in one.get("caveats") or []):  # the lane's own caveat says it where there is one
         said.append("a reply that ran out was asked again with a larger limit, and the new reply did not begin with the old one: for those questions the score is of "
                     "a new draw%s" % (". %s" % str(one["escalation"]["re_asks_why"]).rstrip(".") if one["escalation"].get("re_asks_why") else ""))
     if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all

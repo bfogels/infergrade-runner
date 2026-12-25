@@ -4227,7 +4227,7 @@ class DefinitionTests(MadeUpRuns):
         report["summary"]["hit_token_cap"] = 12
         report["identity"]["escalation"] = {"first_tokens": 8192, "factor": 2, "ceiling_tokens": 32768, "limits": [8192, 16384, 32768], "escalates": True}
         report["escalation"] = {"escalates": True, "limits": [8192, 16384, 32768], "re_asks": "continued", "re_asks_why": "one at a time on every rung", "not_ended_at_the_ceiling": 12,
-                                "output_tokens": 1230000, "output_tokens_asked_again": 505000,
+                                "output_tokens": 1230000, "output_tokens_asked_again": 505000, "wall_seconds": 12300.0,
                                 "rungs": [{"limit": limit, "state": "complete", "asked": asked, "ended": asked - out, "ran_out": out, "scores_up_to_here": {"correct": {"passed": passed, "rate": passed / 50}}}
                                           for limit, asked, out, passed in ((8192, 50, 24, 24), (16384, 24, 19, 28), (32768, 19, 12, 31))]}
         folder, summary = self.made("climbed", "quick", components=("gpqa_diamond",), reports={"gpqa_diamond": report})
@@ -4235,6 +4235,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual((row["score"], row["reply_limit"], row["reply_ceiling"], row["cut_off"], row["caveats"], row["reply_budget"]["reached_an_answer"]), (0.62, 8192, 32768, 12, [], 38))
         self.assertEqual([(rung["limit"], rung["ran_out"], rung["score_up_to_here"]) for rung in row["escalation"]["rungs"]], [(8192, 24, 0.48), (16384, 19, 0.56), (32768, 12, 0.62)])
         self.assertEqual(list(row["passed_within"]), ["1024", "2048", "4096", "8192", "16384", "32768"])
+        self.assertEqual((row["wall_seconds"], row["tokens_per_second"], row["escalation"]["output_tokens_asked_again"]), (12300.0, 100.0, 505000))  # all limits' time and tokens
         text = (folder / "index-report.txt").read_text()
         self.assertIn("  GPQA Diamond       8,192: 48.0% (24 of 50 ran out)   16,384: 56.0% (19 of 24 ran out)   32,768: 62.0% (12 of 19 ran out)\n", text)
         self.assertIn("12 of 50 replies were cut off at 32,768 tokens, the last of the limits they were asked with, so the reply limit may decide this score", text)
@@ -4244,6 +4245,10 @@ class DefinitionTests(MadeUpRuns):
         left_by_the_lane(folder / "runs" / "gpqa_diamond", report)
         said = index.write_report(folder, summary["setup"], {})["components"][0]["remarks"]
         self.assertTrue(any("the score is of a new draw. four questions were asked at once on the first rung" in line for line in said), said)
+        report["caveats"] = [{"caveat": "re_asks_did_not_continue", "items": 2, "of": 50, "words": "2 replies that were asked again do not begin as before"}]  # the lane's own caveat: said once
+        left_by_the_lane(folder / "runs" / "gpqa_diamond", report)
+        said = index.write_report(folder, summary["setup"], {})["components"][0]["remarks"]
+        self.assertEqual((sum("asked again" in line for line in said), any("new draw" in line for line in said)), (1, False), said)
         # Two runs of which only one asked again what ran out are two measurements: a comparison leaves the benchmark out and says why.
         fixed = self.made("fixed", "quick", components=("gpqa_diamond",))[0]
         record = json.loads((folder / "index-run.json").read_text())
