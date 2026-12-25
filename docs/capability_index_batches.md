@@ -1,8 +1,65 @@
-# Batches of the capability index (a prototype, not part of the index)
+# Batches of the capability index
 
-This is a design, its statistics, a prototype and a test on finished runs. It lives on the branch
-`develop-claude-batches` and changes nothing in a run that does not ask for a batch. It is merged only if the
-evidence below is judged enough.
+This is the design of batches, its statistics and a test on finished runs. It began as a prototype beside
+`capability-index-v1.0-candidate.5`. **Since `candidate.6` batches are part of the index:** its definition names the
+batches of each benchmark, its tiers are numbers of batches, and the owner's decisions at the end of this page are
+made. [What is built now](#what-candidate6-built) says what changed against the prototype; the sections after it
+are the prototype's design and evidence, kept as they were written, and say "prototype" where they describe it.
+
+## What candidate.6 built
+
+- **Tiers are numbers of batches.** `quick` is batch 1, `standard` the first two (GPQA Diamond, MMLU-Pro, OpenAI
+  MRCR) or three (IFBench, LiveCodeBench, tau2 retail), `full` all. The definition's `batches` block names, for each
+  benchmark, its complete panel, the panel of batch 1, the size and the order.
+- **Every batch has its panel.** They were written on a Mac from the benchmarks' pinned data, each with the one
+  figure it cannot take from the complete panel's lists, and each is checked by the lane's own rule where it has one:
+
+  | Benchmark | Panels | The figure, and where it is from |
+  |---|---|---|
+  | GPQA Diamond | `gpqa-diamond-batch-2-v1` to `-4-v1` | none: the complete panel lists a digest of every question |
+  | MMLU-Pro | `mmlu-pro-compare-batch-1-v1` to `-4-v1`, and `mmlu-pro-compare-batches-1-2-v1` for the standard tier | what guessing scores on the batch (13.0, 10.4, 12.0 and 11.0%), from the number of choices of each question in the pinned data file |
+  | IFBench | `ifbench-batch-2-v1` to `-10-v1`, and `ifbench-batches-1-3-v1` for the standard tier | a digest of the batch's rows in the pinned data file, which the lane checks before a run |
+  | LiveCodeBench v6 | `livecodebench-v6-batch-2-v1` to `-6-v1` | the same, taken inside the harness's own environment |
+  | OpenAI MRCR | `mrcr-8needle-32k-batch-2-v1` to `-4-v1` | the same |
+  | tau2 retail | `tau2-retail-batch-2-v1` to `-10-v1` | how many of the batch's tasks pass when nothing is done: 0, 1, 2, 1, 2, 1, 0, 0, 0, 0 over the ten batches |
+
+  tau2 retail's figure is not counted by playing the tasks, as the three first panels' was. It is read from the
+  pinned package's own task file by a rule: a task passes when nothing is done if doing nothing passes the
+  harness's database check, which is the complete panel's own stratum, and the task wants nothing said. The rule
+  gives the played counts of the three first panels, 0, 3 and 7, and the script refuses to use it if it does not.
+  `scripts/capability_index_panels.py --only tau2-retail-batch` and so on write and check the panels where the
+  data is prepared, and leave them alone elsewhere. **No harness has asked a model one of the new panels.**
+- **Batches are drawn within categories where a panel has blocks.** MMLU-Pro's four batches each hold every one of
+  its fourteen subjects by its share, to within one question (`capability_index_batches.within_strata`). The other
+  panels are in a hash order and are cut as they stand; GPQA Diamond's batches hold 3 to 6 of its biology
+  questions each, which is what chance gives.
+- **IFBench keeps its 30 as batch 1,** and the other 270 follow by a hash. Its standard panel is 90 questions.
+- **OpenAI MRCR has batches and is shown.** The quick tier does not ask it, so a batch run asks it only when it is
+  named (`--batch 2 --components mrcr`).
+- **`--batch next` begins again** at batch 1 with the next seed after the last batch, in a folder of its own, and a
+  run records which asking it is (`round`).
+- **`pool` goes by the scoring version,** a number that the lane keeps by hand for each benchmark, where the lane
+  records one. The digest of the lane's code stays in the report for an audit, and decides only for a run from
+  before scoring versions. A run that escalated its reply limit is no setup with one that did not.
+- **tau2 retail is counted in a pool that holds 36 conversations,** and shown in each run of 12.
+- **Every pooled report says in one line that a band narrows and not to nothing,** leads each row with the share
+  of replies that reached an answer, and carries each score's interval and number of questions.
+- **One format name.** A run that asked a batch writes the run's own format, `candidate_7`, with `batch` in it. The
+  pooled report is `infergrade.capability_index_pool.candidate_1`.
+- **The desktop app's bundle list** names the batch panels.
+
+**Still not built:** a ledger of batches in a Hub, and a batch as a job of the worker; a pooled comparison of two
+models over several folders each (`compare` takes one folder for each model); a correction of the interval for
+covering most of a benchmark; batches for Terminal-Bench, BBEH mini and SciCode. AutomationBench cannot be batched
+without a change to how its harness is asked. **Not verified:** no model has been asked a batch after the first.
+
+**The owner's decisions,** to the questions at the end: the tiers are numbers of batches (7); pooling goes by a
+hand-kept scoring version (2); IFBench keeps its 30 as batch 1 (4); a repeat of a batch is allowed and is the
+measure of run-to-run variation (6); MRCR has batches, is shown, and is not asked in a quick-sized batch run unless
+named (3); AutomationBench stays on request (5). Whether a Hub may show an index pooled across other people's
+machines (1) is open.
+
+## The prototype, as it was written
 
 **The idea.** The shorter tiers ask part of each benchmark. Today a second short run of the same model asks the
 same questions again. With batches, the next short run asks the next part: batch 1 is the quick tier's panel,
@@ -16,7 +73,7 @@ python3 scripts/capability_index.py run  --model spark-x2.6-4b --batch 2        
 python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick index-runs/spark-x2.6-4b-q4_k_m-quick-batch-2
 ```
 
-## Verdict
+### Verdict
 
 **Batching is the right direction, for two reasons that the real runs support and one that they do not.**
 
@@ -47,7 +104,7 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
   four batches, when GPQA Diamond is complete. The index's own interval goes from ±9.2 (one batch) to ±6.8, ±5.6
   and ±4.9 (four), and to ±3.7 only after ten.
 - **Three of the four counted quick benchmarks cannot be batched from this machine yet**, and AutomationBench
-  not at all without a change to how its harness is asked. See [what a batch is](#what-a-batch-is-for-each-benchmark).
+  not at all without a change to how its harness is asked. See [what a batch is](#what-a-batch-is-for-each-benchmark) (they can since `candidate.6`, see above).
 
 **What I would change in the idea as first stated.**
 
@@ -60,7 +117,7 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
 4. The tiers become numbers of batches in the next definition: `standard` is the first two or three batches in
    one sitting, `full` all of them. Then three quick evenings are, question for question, a standard run.
 
-## What a batch is, for each benchmark
+### What a batch is, for each benchmark
 
 A benchmark's questions are put in one fixed order, and a batch is a stretch of it. The size of a batch is the
 quick tier's panel. What is left after the last whole batch is a batch of its own from half a batch on, and
@@ -90,7 +147,7 @@ and not built.
 goes with `--tier quick` only. A standard run is batches 1 and 2 of GPQA Diamond and 1 to 3 of LiveCodeBench and
 tau2 retail, and would be 1 to 3 of IFBench after its panel is drawn anew.
 
-## How a run names its batch and its setup
+### How a run names its batch and its setup
 
 - **The batch** is the panel: its name (`gpqa-diamond-batch-2-v1`) and the digest of its questions, which the
   lane already records for every run (`panel_sha256`). The run's setup also holds `"batch": 2`, and its report
@@ -112,7 +169,7 @@ A report whose run asked a batch carries its own format name, `infergrade.capabi
 by the rule above `VERSION`: its index is over other questions than its tier's. A run without `--batch` is
 unchanged, byte for byte in its records. The pooled report is `infergrade.capability_index_pool.prototype_1`.
 
-## How the next batch is chosen
+### How the next batch is chosen
 
 **On one machine.** `--batch next` reads the run folders beside this run's own (`index-runs/`, or the folder
 that holds `--output`). A folder counts for this setup when its model label, sampler, mode and reply limits are
@@ -130,7 +187,7 @@ one batch are both kept: they are a repeat. About one loan in five should be a r
 machine, which is what shows a setup that differs without its record saying so. A new model always starts at
 batch 1. The Runner computes the setup digest; nobody types it.
 
-## The statistics
+### The statistics
 
 Write `p_i` for the chance that a setup answers question `i` right in one asking, `P` for their mean over the
 `N` questions of a benchmark, `B` for the variance of the `p_i` between questions and `W` for the mean of
@@ -194,7 +251,7 @@ At 50% everywhere, without correction:
 
 A pooled index is compared only with a pooled index of the same batches.
 
-## The prototype
+### The prototype
 
 - `run --batch N` and `plan --batch N` (with `--tier quick`): the batch's panel in place of the tier's for each
   benchmark that has one. A benchmark without a panel for that batch is left out with the reason, and the index
@@ -216,7 +273,7 @@ A pooled index is compared only with a pooled index of the same batches.
 fields and digests, and no harness has loaded one. A pooled comparison of two models over several folders each
 is not built: `compare` takes one folder for each model.
 
-## The test on real runs
+### The test on real runs
 
 Read-only, from `output/develop-claude-index/rental/` of the `develop-claude` worktree. Every finished run there
 with 100 or more questions of one benchmark for one setup was used:
@@ -291,7 +348,7 @@ panel cannot tell that pair from one setup asked twice, with or without batches.
 The second folder's BFCL and tau2 retail replies are identical to the first's, reply for reply, so they were not
 asked again and say nothing here. These are 81 questions of one small model: the share is a first measurement.
 
-## What it costs
+### What it costs
 
 - Panel files: 3 made, about 23 more for LiveCodeBench, tau2 retail and IFBench, plus MRCR's, and a rule for
   each stratified benchmark. Three benchmarks' files have to be written where their harness is prepared.
@@ -304,7 +361,7 @@ asked again and say nothing here. These are 81 questions of one small model: the
 - The lane's code digest is part of the setup, so every change to the lane starts new pools. That is safe and
   wasteful.
 
-## For the owner to decide
+### For the owner to decide
 
 1. **May a Hub show an index pooled across other people's machines, and under what label?** The mechanical check
    holds only as far as each machine's Runner reports its setup truthfully. A suggested label: "pooled from N runs

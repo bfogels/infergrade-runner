@@ -138,7 +138,7 @@ report that the run wrote.
 
 ```json
 {"job_version": 1, "type": "capability-index", "setup": "small-q4",
- "index": "capability-index-v1.0-candidate.5", "tier": "quick", "protocol": "reference_v1",
+ "index": "capability-index-v1.0-candidate.6", "tier": "quick", "protocol": "reference_v1",
  "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
              "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"},
  "limits": {"component_wall_seconds": 43200}}
@@ -183,12 +183,16 @@ estimate, as every index of the quick tier is, because that tier does not ask MR
 **The index runs programs that the model wrote, on this machine.** LiveCodeBench, in every tier, tests them in a
 sandbox and nowhere else: macOS's own, Linux's own where the kernel allows it, or a container that the run builds
 where Docker is running ([what each sandbox does](livecodebench.md#in-a-sandbox)). SciCode, in the full tier,
-tests them in a closed container. Allowing the index for a setup allows both.
+tests them in a closed container. Allowing the index for a setup allows both. In the full tier, on Linux on x86_64
+with Docker, the index also has an agent work in task containers (Terminal-Bench 2.1), which can take a day; on any
+other machine that benchmark is left out and the report's index is an estimate.
 
 **Which index.** The run asks the index that this copy of Runner defines as its current one, today
-`capability-index-v1.0-candidate.5`. A job that names another index is accepted as a job if Runner still has
+`capability-index-v1.0-candidate.6`. A job that names another index is accepted as a job if Runner still has
 that index's definition file, and then fails with the reason that the run asks no other index. A job for an
-index or a tier without a definition here is refused like any job outside the vocabulary.
+index or a tier without a definition here is refused like any job outside the vocabulary. A job names a tier, not
+a batch: `run --batch` is for a run started by hand until a Hub keeps a ledger of batches
+([batches](capability_index_batches.md)).
 
 **Which copies of Runner can run it.** The run is part of Runner's Python package. Beside it, it reads files:
 the index's definition, the panels of its tiers, the lock files of the benchmark tools, the sandbox and container
@@ -228,8 +232,8 @@ asks for work and names `capability-index`, its request also carries `capability
  "setups": ["big-q8", "other-q4", "small-q4"],
  "ready": ["big-q8", "other-q4", "small-q4"],
  "capability_index": {
-   "report_format": "infergrade.capability_index_run.candidate_6",
-   "indexes": {"capability-index-v1.0-candidate.5": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
+   "report_format": "infergrade.capability_index_run.candidate_7",
+   "indexes": {"capability-index-v1.0-candidate.6": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
    "setups": {"big-q8": {},
               "small-q4": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
                                        "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}}}}
