@@ -24,6 +24,9 @@ from infergrade import public_harness_card_sampling as card_sampling  # noqa: E4
 from infergrade import public_harness_escalate as escalate  # noqa: E402
 import test_capability_index as made  # noqa: E402 - its made-up machine and run folders
 
+# Sampler settings as they are sent: one that the card follows like the processor, and LFM3 1.7B's.
+PLAIN = {"temperature": 1.0, "top_k": 0, "top_p": 0.95, "repeat_penalty": 1.0}
+NOT_PLAIN = {"temperature": 0.1, "top_k": 50, "top_p": 1.0, "repeat_penalty": 1.1}
 GPQA = ["gpqa-diamond-50-v1", "gpqa-diamond-batch-2-v1", "gpqa-diamond-batch-3-v1", "gpqa-diamond-batch-4-v1"]
 QUICK = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"]  # what a batch run asks, in the run's order
 SECOND = {"gpqa_diamond": GPQA[1], "mmlu_pro": "mmlu-pro-compare-batch-2-v1", "ifbench": "ifbench-batch-2-v1", "livecodebench": "livecodebench-v6-batch-2-v1"}
@@ -351,7 +354,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertEqual([(note["component"], note["what"], note["values"], note["done"]) for note in found["notes"] if note["what"].startswith("reply")],
                          [("gpqa_diamond", "reply_limit", [32768, 8192], "left_out"), ("ifbench", "reply_limit", [32768, 8192], "left_out"), ("livecodebench", "reply_limit", [32768, 8192], "left_out")])
         code, said = self.said("pool", self.root / "runs/cards", self.root / "runs/both", "--json", self.root / "pool.json")
-        self.assertIn("  both, GPQA Diamond: another setup than cards: where sampling ran (card and processor); reply limit (32,768 and 8,192)", said)
+        self.assertIn("  both, GPQA Diamond: another setup than cards: reply limit (32,768 and 8,192)", said)
         # A --reply-limit of some other size is still another measurement than the definition's, and says so.
         code, said = self.run_tier("quick", "--reply-limit", "gpqa_diamond=16384", "--components", "gpqa_diamond", output="runs/fixed")
         self.assertIn("reply_limit_not_escalated", [caveat["caveat"] for caveat in self.read("fixed")["components"][0]["caveats"]])
@@ -411,36 +414,47 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said = self.said("pool", self.root / "runs/many", self.root / "runs/hand", "--json", self.root / "pool.json")
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["separated"], [])
 
-    def test_a_quick_run_on_cards_asks_to_sample_there_and_that_is_part_of_what_runs_are_matched_on(self):
+    def test_a_quick_run_on_cards_asks_to_sample_there_and_with_a_plain_sampler_that_counts_as_the_processor(self):
         code, said, looks, _ = self.on_cards("card")
         self.assertEqual((code, [request["server"].get(card_sampling.FIELD) for request in self.requests], card_sampling.FIELD in looks[0]["server"]), (0, [True] * 4, False), said)
         self.assertEqual(self.read("card")["setup"]["sampling_on_card"], {"asked": True, "because": "the_tier_asks_where_the_sampler_is_plain"})
         self.assertEqual({one["sampling"]["ran_on"] for one in self.read("card")["components"]}, {"card"})
         page = (self.root / "runs/card/index-report.html").read_text()
         self.assertEqual((said.count("Sampling ran on the graphics card.\n"), page.count("<tr><th>Sampling ran</th><td>on the graphics card</td></tr>")), (1, 1))
-        # The same run on the processor: another setup for the pool, for a comparison and for `--batch next`, and each says where it was.
+        # The same run on the processor: with a plain sampler the same setup for the pool, for a comparison and for `--batch next`, and each says where it was.
         with mock.patch.object(index, "asks_for_the_card", lambda *_: False):
             code, said, _, _ = self.on_cards("processor", "--seed", "2")
         self.assertEqual((code, [card_sampling.FIELD in request["server"] for request in self.requests]), (0, [False] * 4))
         self.assertIn("Sampling ran on the processor (not asked for the card).\n", said)
         code, said = self.said("pool", self.root / "runs/card", self.root / "runs/processor", "--json", self.root / "pool.json")
         found = json.loads((self.root / "pool.json").read_text())
-        self.assertEqual((code, found["pooled_runs"], [(one["run"], one["differs_in"]) for one in found["separated"]], "where sampling ran" in found["pooled_all_the_same"]),
-                         (0, ["card"], [("processor", ["where sampling ran (card and processor)"])] * 4, False))
-        self.assertEqual({(one["setup"]["where sampling ran"], one["sampling"]["ran_on"]) for one in found["components"]}, {("card", "card")})
-        self.assertIn("  processor, GPQA Diamond: another setup than card: where sampling ran (card and processor)\n", said)
-        self.assertIn("Sampling ran on the graphics card. A run of a benchmark that sampled elsewhere is not in its pool.", said)
+        self.assertEqual((code, found["pooled_runs"], found["separated"], found["pooled_all_the_same"]["where sampling ran"]), (0, ["card", "processor"], [], ["card", "processor"]))
+        self.assertEqual({(one["setup"]["sampling counts"], one["sampling"]["ran_on"], one["sampling"]["counts_as"]) for one in found["components"]}, {("as_the_processor", "both", "as_the_processor")})
+        self.assertIn("where sampling ran (card; processor)", said)
         code, said = self.said("compare", self.root / "runs/card", self.root / "runs/processor", "--json", self.root / "compare.json")
         found = json.loads((self.root / "compare.json").read_text())
-        words = ("GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6 are left out of the differences: card and processor had their replies sampled in other places "
-                 "(on the graphics card and on the processor), which can change a score")
-        self.assertEqual((code, found["pairs"], found["components_left_out"], {note["what"] for note in found["notes"]}, {note["words"] for note in found["notes"]}), (2, [], QUICK[:4], {"sampling"}, {words}), said)
-        # Said once. Each run keeps its own index, and none is named as higher.
-        self.assertEqual((said.count("left out of the differences"), said.count("; processor 48.3* ("), "is higher" in said, index.NO_SHARED in said), (1, 1, False, False), said)
-        self.assertIn("nothing is compared and no run is named as higher. Each run's own index, not set against the others: card 48.3* (", said)
+        note = found["notes"][0]
+        self.assertEqual((code, len(found["pairs"]), found["components_left_out"], len(found["notes"]), note["what"], note["done"], note["values"][1]["IFBench"]), (0, 1, [], 1, "sampling_place", "noted", "processor"), said)
+        self.assertEqual(said.count("card and processor sampled in other places (card; processor). With these samplers both count as the processor, and that leaves nothing out."), 1, said)
+        # With a top-k and a penalty the card is another matter: said once for all benchmarks, each run keeps its own index, and none is named as higher.
+        kept = {}
+        for name in ("card", "processor"):
+            saved = self.read(name, "index-run.json")
+            kept[name] = json.dumps(saved)
+            saved["setup"]["model"]["sampler_sent"] = NOT_PLAIN
+            (self.root / "runs" / name / "index-run.json").write_text(json.dumps(saved))
+        code, said = self.said("compare", self.root / "runs/card", self.root / "runs/processor", "--json", self.root / "compare.json")
+        found = json.loads((self.root / "compare.json").read_text())
+        self.assertEqual((code, found["pairs"], found["components_left_out"], {note["what"] for note in found["notes"]}), (2, [], QUICK[:4], {"sampling"}), said)
+        self.assertEqual((said.count("left out of the differences"), "is higher" in said, index.NO_SHARED in said), (1, False, False), said)
+        self.assertIn("Each run's own index, not set against the others: card 48.3* (", said)
+        for name in ("card", "processor"):
+            (self.root / "runs" / name / "index-run.json").write_text(kept[name])
         setups = [self.read(name, "index-run.json")["setup"] for name in ("card", "processor")]
-        self.assertTrue(batches.same_run_setup(*setups))
-        self.assertFalse(batches.same_run_setup(setups[0], {**setups[1], "sampling_on_card": {"asked": False}}))
+        elsewhere = {**setups[1], "sampling_on_card": {"asked": False}}
+        self.assertTrue(batches.same_run_setup(setups[0], elsewhere))
+        other = [{**setup, "model": {**setup["model"], "sampler_sent": NOT_PLAIN}} for setup in (setups[0], elsewhere)]  # as only candidate.9 asked for the card
+        self.assertEqual((batches.same_run_setup(*other), batches.same_run_setup(other[0], other[0])), (False, True))
         # A folder from before the setting is continued as it was: the setup is the same one, and what is finished is not asked again.
         saved = self.read("card", "index-run.json")
         del saved["setup"]["sampling_on_card"]
@@ -453,7 +467,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             code, said, _, _ = self.on_cards(name, "--sampler", sampler)
             self.assertEqual((code, [card_sampling.FIELD in request["server"] for request in self.requests]), (0, [False] * 4), said)
             self.assertEqual(self.read(name)["setup"]["sampling_on_card"], {"asked": False, "because": card_sampling.SAMPLER})
-            self.assertEqual([one["sampling"] for one in self.read(name)["components"]], [{"asked": False, "ran_on": "processor", "because": card_sampling.SAMPLER}] * 4)
+            self.assertEqual([one["sampling"] for one in self.read(name)["components"]], [{"asked": False, "ran_on": "processor", "because": card_sampling.SAMPLER, "counts_as": "as_the_processor"}] * 4)
             self.assertIn("Sampling ran on the processor (the model's sampler has a top-k or a penalty).\n", said)
 
     def test_a_benchmark_that_has_begun_keeps_the_place_it_began_with(self):
@@ -539,7 +553,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertEqual(sorted(name for name, panel in on_request.items() if index.offers_tools(name, panel)), ["automation_bench", "bfcl", "bfcl_single"])
         self.assertEqual(self.run_tier("quick", output="runs/mac")[0], 0)  # a stand-in machine without an NVIDIA card
         self.assertEqual((self.read("mac")["setup"]["sampling_on_card"], self.read("mac")["components"][0]["sampling"]),
-                         ({"asked": False, "because": "no_nvidia_card"}, {"asked": False, "ran_on": "processor", "because": "not_asked"}))
+                         ({"asked": False, "because": "no_nvidia_card"}, {"asked": False, "ran_on": "processor", "because": "not_asked", "counts_as": "as_the_processor"}))
 
     def test_less_memory_asks_fewer_and_too_little_for_the_usual_number_begins_with_the_first_limit(self):
         code, said, _, asked = self.on_cards("ten", free=16900.0)
@@ -835,26 +849,47 @@ class PoolTests(made.MadeUpRuns):
             made.regraded(path.parent)
         return folder
 
-    def test_batches_are_pooled_and_compared_only_where_both_are_known_to_have_sampled_alike(self):
-        card, processor = self.sampled("card", 1, "card"), self.sampled("processor", 1, "processor")
+    def test_what_a_rows_sampling_counts_as(self):
+        for place, sent, found in (("processor", None, "as_the_processor"), ("processor", NOT_PLAIN, "as_the_processor"), ("card", PLAIN, "as_the_processor"),
+                                   ("card", NOT_PLAIN, "card_sampler_not_plain"), ("card", {**PLAIN, "top_k": 20}, "card_sampler_not_plain"),
+                                   ("card", None, None), ("both", PLAIN, None), ("unknown", PLAIN, None), (None, PLAIN, None)):
+            self.assertEqual(batches.counts_as(place, sent), found, (place, sent))
+
+    def test_batches_are_pooled_and_compared_where_their_sampling_counts_as_alike(self):
+        def run(name, number, place, sent=None, **more):
+            model = {"label": more.pop("label", "m"), "sha256": "2" * 64, **({"sampler_sent": sent} if sent else {})}
+            return self.sampled(name, number, place, model=model, **more)
+        plain, other = PLAIN, NOT_PLAIN
         for name, first, second, alike in (
-                ("both-on-the-card", card, self.sampled("card-2", 2, "card"), True), ("fell-back", card, self.sampled("fell-back", 2, "processor"), False),
-                # Asked for and not used is the processor, like not asked for.
-                ("not-asked", processor, self.batch("not-asked", 2), True),
-                ("partly", self.sampled("partly", 1, "both"), self.sampled("partly-2", 2, "both"), False),
-                ("unknown", self.sampled("unknown", 1, "unknown"), self.sampled("unknown-2", 2, "unknown"), False),
-                ("no-section", card, self.sampled("no-section", 2, None), False)):
-            for one, two in ((first, second), (second, first)):
-                code, said, found = self.pool(one, two)
-                self.assertEqual((code, found["components"][0]["questions"], len(found["separated"])), (0, 100, 0) if alike else (0, 50, 1), (name, said))
-                self.assertEqual("where sampling ran" in "".join(found["separated"][0]["differs_in"]) if found["separated"] else None, None if alike else True, name)
-        self.assertEqual([index.read_run(self.root / name)["components"][0]["sampling"]["ran_on"] for name in ("no-section", "not-asked")], ["unknown", "processor"])
-        for one, two, words in ((card, processor, "their replies sampled in other places (on the graphics card and on the processor), which can change a score"),
-                                (self.root / "partly", self.sampled("partly-again", 1, "both"), "no one known place where both sampled (partly on the graphics card")):
-            code, said = self.said("compare", one, two, "--json", self.root / "compare.json")
+                ("plain, card and processor", ("card", plain), ("processor", plain), True), ("plain, card and card", ("card", plain), ("card", plain), True),
+                ("not plain, card and processor", ("card", other), ("processor", other), False), ("not plain, card and card", ("card", other), ("card", other), True),
+                ("not plain, processor and processor", ("processor", other), ("processor", other), True),
+                ("card, settings not recorded", ("card", None), ("processor", None), False), ("both", ("both", plain), ("both", plain), False),
+                ("unknown", ("unknown", plain), ("unknown", plain), False), ("no section", ("processor", plain), (None, plain), False)):
+            folders = [run("%s %d" % (name, number), number, *how) for number, how in enumerate((first, second), 1)]
+            for order in (folders, folders[::-1]):
+                code, said, found = self.pool(*order)
+                gpqa, apart = found["components"][0], alike and first[0] != second[0]
+                self.assertEqual((code, gpqa["questions"], len(found["separated"])), (0, 100, 0) if alike else (0, 50, 1), (name, said))
+                # Two places that count as one are named, and each run keeps its own.
+                self.assertEqual(("where sampling ran" in found["pooled_all_the_same"], "where sampling ran (" in said), (apart, apart), name)
+                self.assertEqual([one["sampling_ran_on"] for one in gpqa["runs"]] if alike else None, [how[0] for how in (first, second)][::1 if order == folders else -1] if alike else None, name)
+            again = run(name + " again", 1, *second, share=0.2, label="n")  # the first batch once more, so that the two asked the same questions
+            code, said = self.said("compare", folders[0], again, "--json", self.root / "compare.json")
             found = json.loads((self.root / "compare.json").read_text())
-            self.assertEqual((code, found["components_left_out"], found["pairs"], words in said, "is higher" in said), (2, ["gpqa_diamond"], [], True, False), said)
-        self.assertEqual(self.said("compare", card, self.sampled("card-too", 1, "card", share=0.2))[0], 0)
+            notes = [(note["what"], note["done"]) for note in found["notes"]]
+            self.assertEqual((code, len(found["pairs"]), notes), (0, 1, [("sampling_place", "noted")] if apart else []) if alike else (2, 0, [("sampling", "left_out")]), (name, said))
+            self.assertEqual("is higher" in said, alike, name)
+        self.assertIn("ways that are not known to be alike (on the processor; in a place that no log shows)", said)
+        code, said = self.said("compare", self.root / "plain, card and processor 1", self.root / "plain, card and processor again")
+        self.assertIn("m and n sampled in other places (card; processor). With these samplers both count as the processor, and that leaves nothing out.", said)
+        code, said = self.said("compare", self.root / "not plain, card and processor 1", self.root / "not plain, card and processor again")
+        self.assertIn("their replies sampled in other ways (on the graphics card with a sampler that is not plain; on the processor), which can change a score.", said)
+        # Two models: one with a plain sampler on the card, and one with a top-k and a penalty on the processor.
+        code, said = self.said("compare", self.root / "plain, card and card 1", self.root / "not plain, processor and processor again")
+        self.assertEqual((code, "left out" in said, "m is higher" in said), (0, False, True), said)
+        row = index.read_run(self.root / "no section 2")["components"][0]["sampling"]
+        self.assertEqual((row["ran_on"], row["counts_as"]), ("unknown", None))
 
     def test_another_scoring_version_or_sandbox_is_neither_pooled_nor_compared(self):
         one, two = self.with_runner("v1", 1, scoring_version=1, lane_sha256="a" * 64), self.with_runner("v2", 1, scoring_version=2, lane_sha256="a" * 64)

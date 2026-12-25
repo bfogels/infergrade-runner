@@ -154,7 +154,7 @@ python3 scripts/capability_index.py describe
 ```
 
 The current definition is `capability-index-v1.0-candidate.11`. Against `candidate.10` it asks and counts the same.
-Where a benchmark's replies were sampled is now part of what makes two runs one setup
+What a benchmark's sampling counts as is now part of what makes two runs one setup
 ([Sampling on the card](#sampling-on-the-card)). Since
 `candidate.8` a quick run asks as many questions at once as the cards hold ([At once](#what-every-run-uses)),
 LiveCodeBench included, and the quick tier no longer asks tau2 retail. What it counts:
@@ -377,12 +377,21 @@ Which setting causes it is not tested. Spark X2.6 4B, whose sampler is plain, di
 | Tokens a second, on the card | 222 | 523 | 747 | 916 |
 
 - **The sampler settings are the same,** and the lane checks them in the server's log as before.
-- **It is part of a setup,** benchmark by benchmark and by where it really ran, not by what was asked for. `pool` does
-  not put a benchmark that sampled on the card with one that sampled on the processor, `compare` leaves it out of the
-  differences, and `--batch next` counts neither as held for the other. Partly on the card, or unknown, matches
-  nothing. A run from before this was recorded sampled on the processor, unless it asked for the card.
-  - **What that costs:** a quick run of a model with a plain sampler and one of a model with a top-k or a penalty have no
-    benchmark to compare. Each keeps its own index. The standard and full tiers always sample on the processor.
+- **What it counts as is part of a setup,** for `pool`, `compare` and `--batch next`. It goes by where each benchmark's
+  replies were really sampled, not by what was asked for. Each row says it (`sampling.counts_as`), beside the place
+  itself (`sampling.ran_on`):
+
+  | Sampled | `counts_as` | Matches |
+  |---|---|---|
+  | On the processor, or on the card with a plain sampler | `as_the_processor` | each other |
+  | On the card with a sampler that is not plain, which only `candidate.9` did | `card_sampler_not_plain` | only itself |
+  | Partly on the card, unknown, or on the card with no record of the settings sent | null | nothing |
+
+  - So two models are compared although one sampled on the card and the other, with a top-k, on the processor. One line
+    names the two places.
+  - Why a plain sampler may cross: one at a time with one seed, 9 of 10 replies of Spark X2.6 4B were the same both ways,
+    and its quick index moved 1.4 points. LFM3 1.7B's moved about 7.
+  - A run from before this was recorded sampled on the processor, unless it asked for the card.
 - **A run never fails over it.** A server that does not start with the option is started without it. An attempt that breaks
   off with it is continued without it. A server that ignores it samples on the processor.
 - **Each row says where it ran and why** (`sampling`), read from the server's log, and the report has one line.
@@ -1109,7 +1118,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   `reply_limit_not_escalated`. Added with `candidate.9`: a row's `sampling` and the setup's `sampling_on_card`; `candidate.10` added a reason to both.
   Added with `candidate.11`: `asked_under`, the definition that the run was asked under, beside `index`, the one it is
   read with, and the setup's `definition`; a row's `items_sha256` (the ids of its questions, sorted), `scoring_version`,
-  `lane_sha256`, `model_sha256` and `disputed`; `sandbox` on SciCode's row and `sampling` on agent tasks; and the index's
+  `lane_sha256`, `model_sha256`, `sampling.counts_as` and `disputed`; `sandbox` on SciCode's row and `sampling` on agent tasks; and the index's
   `regrade_once_differed`. A comparison has `runs`, each with its folder, `asked_under` and `report_sha256`, the digest of
   the `index-report.json` in the folder, and each pair has `report_sha256` for both sides. And `batch` is part of this format: a run that asked a batch had a format name of
   its own in the prototype (`batches_prototype_1`) and has none now. Added to `candidate_7` on the day it was first
@@ -1178,11 +1187,12 @@ the compared scores, one item each) and "How to read this".
   - **Another panel of the same benchmark:** the difference is taken over the questions that both runs asked
     (`compared_on_shared_questions`, with `shared_questions`). Panels that share no question leave the component
     out.
-  - **Another place of sampling, another scoring version, another kind of sandbox for LiveCodeBench's programs:** left
+  - **Sampling that counts as another kind, another scoring version, another kind of sandbox for LiveCodeBench's programs:** left
     out in the same way (`what` is `sampling`, `scoring_version` or `sandbox`), as `pool` keeps them apart. For a run
     from before scoring versions the digest of the lane's code stands in.
   - **Another number of questions at once** leaves nothing out. It is always said (`at_once`, `done` is `noted`), with
-    each run's number by benchmark in `values`.
+    each run's number by benchmark in `values`. So is another place of sampling that counts as the same
+    (`sampling_place`).
   - **If nothing is left to compare,** no run is named as higher and the exit code is 2. Where that is for sampling,
     scoring or the sandbox, one sentence gives each run's own index.
 - **A quick and a standard run are compared on the questions that both asked.** The tiers' panels are parts of one
@@ -1314,7 +1324,7 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
   run-to-run variation, and the one check that a setup on another machine gives the same distribution of answers.
   `--batch 1 --seed 2 --output ...` asks a repeat by hand.
 - **`pool RUN...`** reports the runs of one setup together, each question counted once, and writes nothing into the
-  folders. Two runs are one setup when the model file, the mode, the sampler, where it sampled, the reply limits, the context, the
+  folders. Two runs are one setup when the model file, the mode, the sampler, what its sampling counts as, the reply limits, the context, the
   benchmark's tools with the kind of sandbox, the server's build and the benchmark's scoring version are the same. The scoring version is a
   number that the lane keeps by hand for each benchmark and changes only when a change can move a score. The digest
   of the lane's code is in every report for an audit and decides only for a run from before the lane recorded a

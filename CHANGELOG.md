@@ -10,8 +10,10 @@ incremental changes only — see the git history.
 - Experimental, capability index: **`plan` gives the time as a range from whole runs that were measured,** such as 45 to
   120 minutes for a 4B model on one RTX 4090, where the run took 81. Where no such run was measured it says so.
   - The table of the most a tier can write now says that it is a ceiling, and the explanations are a line each.
-- Experimental, capability index: **`capability-index-v1.0-candidate.11`: runs are pooled and compared only where they
-  sampled in the same place,** and with the same scoring version and kind of sandbox. What is asked and counted is the same.
+- Experimental, capability index: **`capability-index-v1.0-candidate.11`: runs are pooled and compared only where their
+  sampling counts as the same,** and with the same scoring version and kind of sandbox. What is asked and counted is the same.
+  - The card counts as the processor for a plain sampler. With a top-k or a penalty it is a kind of its own.
+  - Another place of sampling and another number at once are named and leave nothing out.
   - `pool` refuses folders of two model files, and keeps a batch out whose regrade gave other grades.
   - A regrade that once gave other grades keeps a score from being verified, also when a later one matches.
   - A report says which definition its run was asked under. A comparison names each side's report by its digest.

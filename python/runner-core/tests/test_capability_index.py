@@ -4641,7 +4641,8 @@ class DefinitionTests(MadeUpRuns):
         now, before = definition.load(), definition.load("capability-index-v1.0-candidate.10")
         self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "batches", "sha256"})
         self.assertEqual({name for name in now["batches"] if now["batches"][name] != before["batches"][name]}, {"pooled"})
-        self.assertIn("where the replies were sampled", now["batches"]["pooled"])
+        self.assertIn("what the sampling counts as (the processor, or the card with a sampler that is not plain)", now["batches"]["pooled"])
+        self.assertIn("on the graphics card with a plain sampler, counts as the processor", now["changes"]["candidate.11"])
 
     def test_every_scored_row_says_what_a_reader_binds_it_with(self):
         folder, summary = self.made("full", "full", extension=None)

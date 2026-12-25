@@ -119,7 +119,8 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # index's own, which is the one it is read with; the setup's `definition`, where that is recorded; the index's `regrade_once_differed`; a row's
 # `items_sha256`, `scoring_version`, `lane_sha256` and `model_sha256`, `disputed` where its grades are in doubt, `sandbox` for SciCode too, and `sampling`
 # for agent tasks too. `earlier_regrade_differed_on` can stand on any benchmark's row, is null where the number is not known, and such a row is
-# not verified (`regrade_once_differed`). Another reason is `model_not_recorded`. `sampling` is now part of what makes two runs the same setup.
+# not verified (`regrade_once_differed`). Another reason is `model_not_recorded`. `sampling.counts_as` says with which runs a
+# row's sampling is matched, and is part of what makes two runs the same setup: `as_the_processor`, `card_sampler_not_plain`, or null for none.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -1262,7 +1263,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
         generation_seconds=None, wall_seconds=round(wall, 1), slots=1,
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
         passed_within={}, thinking_in_answers=0, empty_answers=None, replies_with_thinking=None, harness_notes={}, regrade="graded once",
-        sampling={"asked": False, "ran_on": card_sampling.PROCESSOR, "because": card_sampling.NOT_ASKED},  # that lane has no such option
+        sampling={"asked": False, "ran_on": card_sampling.PROCESSOR, "because": card_sampling.NOT_ASKED, "counts_as": batches.AS_THE_PROCESSOR},  # that lane has no such option
         outcome=report.get("stopped_by") or result.get("outcome"),
         without_tests=sum(row["status"] != "graded" for row in rows), out_of_time=summary.get("out_of_time"), turns=summary.get("turns"))
     if report.get("stopped_by") or len({row["task"] for row in rows}) != result["questions"]:
@@ -1399,6 +1400,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes,
         # BFCL: requests that the server answered with an error and that the harness then asked again.
         failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
+    # Beside where it ran: which other runs it is matched with. `pool`, `compare` and a Hub go by this.
+    result["sampling"] = {**result["sampling"], "counts_as": batches.counts_as(result["sampling"]["ran_on"], ((setup or {}).get("model") or {}).get("sampler_sent"))}
     if rising:  # what each limit gave, in the lane's own figures: the score had the run stopped there, and how many replies ran out
         told = report.get("escalation") or {}
         if told.get("wall_seconds") and told.get("output_tokens"):  # the time is all limits' together, so the speed is over every token generated in it
@@ -2387,7 +2390,7 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     declared = DEFINITION.get("batches")
     named = Path(args.output).resolve() if getattr(args, "output", None) else None
     folders = named.parent if named else Path("index-runs").resolve()
-    mine = {"model": {"label": model["label"], "sampler": model["sampler"]}, "protocol": PROTOCOL, "reply_limits": limits,
+    mine = {"model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
             "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
             "sampling_on_card": card_for_sampling(args.tier, accelerator(), model)}
     first_seed = getattr(args, "seed", 1)
@@ -3066,9 +3069,11 @@ def note_words(note: Mapping[str, Any]) -> str:
             runs, name, *values, note["shared_questions"], unit_of(note["component"]))
     if note["what"] == "at_once":
         return "%s asked other numbers of questions at once (%s; %s). That leaves nothing out" % (runs, *map(batches.at_once_words, values))
+    if note["what"] == "sampling_place":
+        return "%s sampled in other places (%s; %s). With these samplers both count as the processor, and that leaves nothing out" % (runs, *map(batches.by_benchmark, values))
     if note["what"] == "sampling":
-        places = "%s and %s" % tuple(card_sampling._PLACES.get(place, place) for place in values)
-        what = "their replies sampled in other places (%s), which can change a score" % places if values[0] != values[1] else "no one known place where both sampled (%s)" % places
+        what = ("their replies sampled in ways that are not known to be alike (%s; %s)" if None in note["counts_as"] else
+                "their replies sampled in other ways (%s; %s), which can change a score") % tuple(note["places"])
     elif note["what"] == "scoring_version":
         what = "other scoring versions (%s and %s)" % tuple("unknown" if value is None else str(value)[:16] for value in values)
     elif note["what"] == "sandbox":
@@ -3136,6 +3141,7 @@ def compare(args: argparse.Namespace) -> int:
         if one.get("protocol") != other.get("protocol"):
             raise IndexError_("%s and %s differ in their mode (%s and %s), so their scores cannot be set side by side." % (*both, one.get("protocol"), other.get("protocol")))
         numbers: Tuple[Dict[str, List[int]], Dict[str, List[int]]] = ({}, {})  # how many each run asked at once, by benchmark
+        sampled: Tuple[Dict[str, str], Dict[str, str]] = ({}, {})  # and where each sampled, for benchmarks that count as sampled alike in two places
         for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not COMPONENTS[name].get("extension")]:
             spec, about = COMPONENTS[name], {"component": name, "name": COMPONENTS[name]["name"], "runs": list(both)}
             # What each run was asked with: its row says it once it has asked, and until then its setup says what it would ask with.
@@ -3168,8 +3174,12 @@ def compare(args: argparse.Namespace) -> int:
             if None in pair:
                 continue
             places = [(row.get("sampling") or {}).get("ran_on") for row in pair]
-            if not batches.sampled_alike(*places):
-                notes.append({**about, "what": "sampling", "values": places, "done": "left_out"})
+            if not batches.sampled_alike(*pair):
+                notes.append({**about, "what": "sampling", "values": places, "done": "left_out", "counts_as": [(row.get("sampling") or {}).get("counts_as") for row in pair],
+                              "places": list(map(batches.place_words, pair))})
+            elif places[0] != places[1]:
+                for held, place in zip(sampled, places):
+                    held[COMPONENTS[name]["name"]] = place
             graded = [row.get("lane_sha256") if row.get("scoring_version") is None else row["scoring_version"] for row in pair]
             if graded[0] != graded[1]:
                 notes.append({**about, "what": "scoring_version", "values": graded, "done": "left_out"})
@@ -3181,9 +3191,13 @@ def compare(args: argparse.Namespace) -> int:
         if numbers[0] != numbers[1]:  # no part of what has to be the same, and always said
             apart = [name for name in numbers[0] if numbers[0][name] != numbers[1][name]]
             notes.append({"component": None, "name": None, "runs": list(both), "what": "at_once", "values": [{name: held[name] for name in apart} for held in numbers], "done": "noted"})
+        if sampled[0]:
+            notes.append({"component": None, "name": None, "runs": list(both), "what": "sampling_place", "values": list(sampled), "done": "noted"})
     for note in notes:  # one line for all benchmarks of which the same is to be said
         alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version") else [note["name"]]
         note["words"] = note_words({**note, "name": ", ".join(alike) if note["name"] else None})
+    for note in notes:
+        note.pop("places", None)  # only for the sentence
     left_out = [name for name in COMPONENTS if any(note["component"] == name and note["done"] == "left_out" for note in notes)]
     components = [name for name in COMPONENTS if any(name in summary["setup"]["panels"] for summary in summaries) and not COMPONENTS[name].get("extension")]
 
