@@ -703,6 +703,48 @@ def asked_before(folder: Path) -> bool:
                                                    for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
 
 
+# What a component's folder holds only once a question was asked: a report, the harness's own files and what it wrote on its way.
+AFTER_ASKING = ("report.json", "private/harness.log", "private/harness", "private/%s" % sandbox.COLLECT, "private/%s" % sandbox.REPLIES)
+
+
+def unclear(folder: Path) -> Optional[str]:
+    """Why it cannot be told whether anything was asked in this folder, or None where that is known either way.
+
+    Known to be asked: an attempt says so, in the folder's own record or in that of one of its reply limits. Known not to be: every record
+    can be read, none says so, and nothing lies there that only asking leaves. A model that could not be loaded leaves that.
+    """
+    def holds_files(path: Path) -> bool:
+        return path.is_file() or path.is_dir() and any(one.is_file() for one in path.rglob("*"))
+
+    limits = sorted(path for path in (folder / escalate.RUNGS).glob("*") if path.is_dir())
+    asked, left = False, []
+    for place in (folder, *limits):
+        name, record = place.relative_to(folder.parent), place / "run.json"
+        if record.is_file():
+            try:
+                asked = asked or any(attempt.get("asked") for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
+            except (OSError, ValueError, AttributeError, TypeError):
+                return "%s cannot be read" % (name / "run.json")
+        elif place != folder and holds_files(place) or place == folder and any(map(holds_files, limits)):
+            left.append("%s holds files and no run.json" % name)
+        # Beside those, whatever this version does not know. Names that begin with a dot are locks and half-written records.
+        others = sorted(one.name for one in place.glob("[!.]*") if one.name not in ("run.json", "private", escalate.RUNGS, *AFTER_ASKING))
+        left += ["%s is there and no attempt says that a question was asked" % (name / one) for one in (*AFTER_ASKING, *others) if holds_files(place / one)]
+    return None if asked and (folder / "run.json").is_file() or not left else left[0]
+
+
+def remove_unasked(folder: Path) -> None:
+    """Remove a component's folder that was begun and never asked, so that it can begin again. The one place where a run removes one."""
+    if unclear(folder) or asked_before(folder):
+        raise IndexError_(kept_words(folder))
+    shutil.rmtree(folder)
+
+
+def kept_words(folder: Path) -> str:
+    return "it is not known whether questions were asked in %s: %s. Nothing in it was changed. Move the folder away to ask this benchmark from the start" % (
+        folder, unclear(folder) or "it holds replies")
+
+
 def settled_limits(folder: Path) -> Optional[List[int]]:
     """The reply limits that the run in this folder asks with, when it has asked any: one, or the first and those it asks again with."""
     if not asked_before(folder):
@@ -2703,6 +2745,12 @@ def run(args: argparse.Namespace) -> int:
             folder, at_once = output / "runs" / component, slots
             record = folder / "run.json"
             before_call = record.read_bytes() if record.is_file() else None
+            if unclear(folder):  # neither continued nor begun again: either could cost the replies that it may hold
+                say("   not asked: %s" % kept_words(folder))
+                notes[component] = {"outcome": None, "regrade": None, "problem": kept_words(folder), **({"commit": asked_by} if asked_by else {})}
+                write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
+                summary = write_report(output, setup, notes)
+                continue
             if settled_slots(folder):  # an earlier call found that the cards hold fewer at once
                 at_once = min(slots, settled_slots(folder))
             chosen_by = notes.get(component, {}).get("at_once_chosen") if settled_slots(folder) else None
@@ -2722,10 +2770,10 @@ def run(args: argparse.Namespace) -> int:
             if once and settled_limits(folder):  # a folder that has asked keeps the limits it began with
                 once = settled_limits(folder) == [ladder[-1]]
             elif once and record.is_file() and not asked_before(folder):  # begun and never asked, so it holds no reply: the first try is made again
-                shutil.rmtree(folder)
+                remove_unasked(folder)
             if decides and not stopped:
                 if record.is_file():  # begun and never asked: it holds no reply, and may name another number
-                    shutil.rmtree(folder)
+                    remove_unasked(folder)
                 if once:
                     at_once, chosen_by = fits(ladder[-1])
                     once = at_once >= usual  # fewer than usual: a smaller first limit lets more be asked at once
@@ -2743,13 +2791,13 @@ def run(args: argparse.Namespace) -> int:
                     at_once -= 1
                     chosen_by = {**chosen_by, "used": at_once, "because": escalate.COULD_NOT_LOAD}
                     say("   the server could not load the model for %d questions at once; trying %d" % (at_once + 1, at_once))
-                    shutil.rmtree(folder)
+                    remove_unasked(folder)
                     continue
                 if once:  # the cards do not hold that many contexts of the last limit: the first limit needs less, and only what runs out is asked again
                     once = False
                     say("   the server could not load the model for %d questions at once with %s tokens each; asking with %s instead" % (
                         request.get("concurrency", 1), format(ladder[-1], ","), " and then ".join(format(step, ",") for step in ladder)))
-                    shutil.rmtree(folder)
+                    remove_unasked(folder)
                     if decides:
                         at_once, chosen_by = fits(limits[component])
                     continue
@@ -2758,7 +2806,7 @@ def run(args: argparse.Namespace) -> int:
                 # Most often the cards cannot hold the context of that many questions at once. Fewer need less.
                 at_once //= 2
                 say("   the server could not load the model for %d questions at once; trying %d" % (request["concurrency"], at_once))
-                shutil.rmtree(folder)  # it holds no reply, and a folder keeps the number it began with
+                remove_unasked(folder)  # it holds no reply, and a folder keeps the number it began with
             if stopped:
                 notes[component] = stopped
             elif chosen_by:

@@ -479,6 +479,49 @@ class BatchRunTests(made.CandidateFiveRunTests):
         (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": begun, "attempts": []}))
         self.assertFalse(index.asked_before(folder))
 
+    def left(self, name, files):
+        """A folder of GPQA Diamond as an abrupt end left it: each file with its text, or as JSON."""
+        folder = self.root / "runs" / name / "runs/gpqa_diamond"
+        for path, content in files.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(content if isinstance(content, str) else json.dumps(content))
+        return folder
+
+    def test_a_folder_whose_reply_limit_was_asked_is_kept_and_what_it_cannot_tell_is_refused_intact(self):
+        begun = {"state": "incomplete", "identity": {"concurrency": 4}, "attempts": []}
+        # As an independent review left it: the folder's own record names no attempt, and that of its first limit says that it asked.
+        folder = self.left("less", {"run.json": begun, "rungs/8192/run.json": {**begun, "attempts": [{"asked": True}]}, "rungs/8192/kept.example": "marker"})
+        self.on_cards("less", free=6500.0)
+        self.assertEqual((folder / "rungs/8192/kept.example").read_text(), "marker")
+        refused = {"outcome": "refused: " + index.NO_ROOM}
+        for name, files, why in (
+                ("output", {"run.json": begun, "rungs/8192/run.json": {**begun, "attempts": [refused]}, "rungs/8192/private/harness/predictions/m/a.jsonl": "{}"},
+                 "gpqa_diamond/rungs/8192/private/harness is there and no attempt says that a question was asked"),
+                ("report", {"run.json": {**begun, "attempts": [refused]}, "report.json": made.report_of("gpqa_diamond", GPQA[0], state="incomplete", outcome="killed")}, "gpqa_diamond/report.json is there and no attempt says that a question was asked"),
+                ("stranger", {"run.json": begun, "replies": "hours of work"}, "gpqa_diamond/replies is there and no attempt says that a question was asked"),
+                ("torn", {"run.json": begun, "rungs/8192/run.json": '{"attempts": ['}, "gpqa_diamond/rungs/8192/run.json cannot be read"),
+                ("torn-first", {"run.json": "{"}, "gpqa_diamond/run.json cannot be read"),
+                ("no-record", {"run.json": begun, "rungs/8192/private/server.log": "loaded"}, "gpqa_diamond/rungs/8192 holds files and no run.json"),
+                ("no-parent", {"rungs/8192/run.json": {**begun, "attempts": [{"asked": True}]}}, "gpqa_diamond holds files and no run.json")):
+            folder = self.left(name, files)
+            before = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+            code, said, _, asked = self.on_cards(name, free=6500.0)
+            self.assertEqual((code, len(asked), {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}), (2, 3, before), name)  # the other three are asked
+            row = self.read(name)["components"][0]
+            self.assertEqual((row["score"], why in row["problem"], "Nothing in it was changed." in row["problem"], why in said), (None, True, True, True), (name, row["problem"]))
+            self.assertRaises(index.IndexError_, index.remove_unasked, folder)
+            self.assertTrue(folder.is_dir())
+
+    def test_a_folder_in_which_only_the_model_failed_to_load_begins_again(self):
+        begun = {"state": "incomplete", "identity": {"concurrency": 4}, "attempts": []}
+        for name, attempts in (("never", []), ("refused", [{"outcome": "refused: " + index.NO_ROOM}]), ("killed-loading", [{"outcome": "running", "wall_seconds": 3.0}])):
+            folder = self.left(name, {"run.json": begun, "rungs/8192/run.json": {**begun, "attempts": attempts}, "rungs/8192/private/server.log": "out of memory",
+                                      "rungs/8192/private/dataset/a.jsonl": "{}", "rungs/8192/.lock": "", "rungs/8192/private/.env": ""})
+            (folder / "rungs/8192/private/harness").mkdir()
+            self.assertIsNone(index.unclear(folder), name)
+            code, said, _, asked = self.on_cards(name, free=6500.0)
+            self.assertEqual((code, len(asked), (folder / "rungs").exists()), (0, 4, False), said)
+
     def test_who_asks_for_the_card(self):
         panels, spark, lfm3 = {**index.TIERS["quick"], "tau2_retail": "tau2-retail-12-v1"}, index.MODELS["spark-x2.6-4b"], index.MODELS["lfm3-1.7b"]
         self.assertEqual([name for name, panel in panels.items() if index.asks_for_the_card(name, panel, "quick", "cuda", spark)], ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"])

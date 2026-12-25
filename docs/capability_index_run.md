@@ -1206,6 +1206,11 @@ run of the public benchmark lane has the machine without a model server to show 
 does while it downloads or uploads: the command waits for the lane's lock, and ends as on a busy machine, with 2
 and the sentence that it stayed busy, never with a fault.
 
+**What an abrupt end leaves.** A benchmark's folder is removed and begun again only when its records show that nothing
+was asked: the model could not be loaded. The records of all its reply limits are read for that. Where the files do not
+say, the folder stays as it is, that benchmark has no score in this call, and one sentence says which file is the
+reason. The other benchmarks are asked. To ask that one from the start, move its folder under `runs/` away.
+
 **A folder continued on another machine, or on this one after something changed.** What an earlier call
 finished keeps its score, also where this machine could not ask it today: no sandbox, no Docker, no memory for
 the customer. The command says that it is finished and not asked again, and it is not listed as left out. What
