@@ -694,6 +694,45 @@ class PoolTests(made.MadeUpRuns):
         code, said, found = self.pool(standard, self.batch("talks-4", 4, 0.5, component="tau2_retail"))
         self.assertEqual((code, found["components"][0]["questions"], found["components"][0]["batches"], found["components"][0]["counted"]), (0, 48, [1, 2, 3, 4], True))
 
+    def test_a_batch_whose_grades_are_disputed_stays_out_of_the_count_and_one_that_is_only_unverified_does_not(self):
+        folders = [self.batch("talks-%d" % number, number, 0.5, component="tau2_retail") for number in (1, 2, 3)]
+        saved = folders[0] / "runs/tau2_retail"
+        made.regraded(saved, identical=False)
+        row = index.read_run(folders[0])["components"][0]
+        self.assertEqual((row["regrade"], row["counted"], row["diagnostic"], row["disputed"]), ("differs", False, True, True))
+        for order in (folders, folders[::-1]):
+            code, said, found = self.pool(*order)
+            talks = found["components"][0]
+            self.assertEqual((code, talks["questions"], sorted(one["run"] for one in talks["runs"]), talks["counted"], talks["too_few_to_count"], found["index"]["value"]),
+                             (2, 24, ["talks-2", "talks-3"], False, {"questions": 24, "counted_from": 36}, None))
+            self.assertIn("  talks-1, tau2 retail: its grades are in doubt, so it is not counted: the offline regrade gave other grades than the run", said)
+        # A fourth batch brings the conversations that can be counted to 36.
+        code, said, found = self.pool(*folders, self.batch("talks-4", 4, 0.5, component="tau2_retail"))
+        self.assertEqual((code, found["components"][0]["questions"], found["components"][0]["counted"]), (0, 36, True))
+        # A report that its own saved files contradict is as much in doubt.
+        report = json.loads((saved / "report.json").read_text())
+        (saved / "rescore.json").unlink()
+        failed = {"identity_sha256": report["identity_sha256"], "report_sha256": lane._digest(report), "kind": lane.REGRADE_CONTRADICTED, "reason": "a log changed"}
+        (saved / lane.REGRADE_FAILED).write_text(json.dumps(failed))
+        code, said, found = self.pool(*folders)
+        self.assertEqual((code, found["index"]["value"], "the report is not what its own saved files say: a log changed" in said), (2, None, True), said)
+        # A regrade that could not be done, or has not run, is a caveat: every conversation counts and the pool is not verified.
+        (saved / lane.REGRADE_FAILED).write_text(json.dumps({**failed, "kind": lane.REGRADE_NOT_RUN, "reason": "offline"}))
+        for reason in ("regrade_failed", "regrade_missing"):
+            code, said, found = self.pool(*folders)
+            talks = found["components"][0]
+            self.assertEqual((code, talks["questions"], talks["counted"], talks["verified"], [why["reason"] for why in talks["not_verified"]], found["index"]["value"], found["separated"]),
+                             (0, 36, True, False, [reason], 50.0, []))
+            (saved / lane.REGRADE_FAILED).unlink(missing_ok=True)
+
+    def test_a_pool_treats_a_regrade_that_differs_as_a_single_run_does(self):
+        for component, kept in (("gpqa_diamond", False), ("livecodebench", True)):  # programs run again: the run's own grade stays counted
+            folders = [self.batch("%s-%d" % (component, number), number, component=component) for number in (1, 2)]
+            made.regraded(folders[0] / "runs" / component, identical=False)
+            self.assertEqual(index.read_run(folders[0])["components"][0]["counted"], kept)
+            code, said, found = self.pool(*folders)
+            self.assertEqual((code, len(found["components"][0]["runs"]), found["components"][0]["verified"], len(found["separated"])), (0, 1 + kept, not kept, 1 - kept), said)
+
     def test_a_standard_run_counts_as_the_batches_it_holds(self):
         standard = self.made("standard", "standard", components=("gpqa_diamond",), label="m")[0]
         code, said, found = self.pool(standard, self.batch("third", 3))

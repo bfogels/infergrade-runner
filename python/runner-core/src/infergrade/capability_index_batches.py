@@ -358,6 +358,10 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
                 why = row.get("problem") or row.get("why_not_counted") or "it has no score there"
                 separated.append({"run": name, "component": component, "name": spec["name"], "why": "it has no counted score there: %s" % why})
                 continue
+            if row.get("disputed"):  # also where it was only shown for its few questions: more of them do not settle a grade
+                separated.append({"run": name, "component": component, "name": spec["name"], "why": "its grades are in doubt, so it is not counted: %s" % next(
+                    why["words"] for why in row["not_verified"] if why["reason"] in ("regrade_differs", "regrade_contradicted"))})
+                continue
             report = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8"))
             key = setup_of(report.get("identity") or {}, summary["setup"], spec)
             if members and key != members[0]["setup"]:

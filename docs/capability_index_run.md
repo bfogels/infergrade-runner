@@ -1301,7 +1301,9 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
 - **Folders of two model files or two modes are refused,** whatever benchmarks they asked and in whatever order they
   are named: a pooled index is one model's.
 - **tau2 retail is counted in a pool of 36 conversations,** as in the standard tier: its first three batches are,
-  question for question, the standard tier's panel.
+  question for question, the standard tier's panel. That is the only reason for not counting that a pool lifts: a batch
+  whose regrade gave other grades, or whose report its own files contradict (`disputed` in its row), stays out of the
+  pool. A regrade that has not run or could not be done keeps nothing out.
 - **A pooled interval narrows with batches, and not to nothing.** One setup asked twice on the same questions
   changed 14 to 23% of its grades, and new questions do not remove that. Every pooled report says so in one line.
 - **A batch of a benchmark with categories is drawn within them.** A panel ordered by category gave batches of 70,

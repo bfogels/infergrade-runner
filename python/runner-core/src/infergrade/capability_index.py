@@ -1456,7 +1456,9 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         # Not counted: a regrade that gave other grades for the same answers or found that the report is not what its own saved files
         # say, because then the number itself is in doubt, and a diagnostic. Everything else is said beside a score that stays counted: a regrade that failed, is missing or is of another
         # run, thinking text in answers, and a regrade of programs that differs, which says nothing against the run's own grade.
-        if result["diagnostic"] or result.get("regrade") == CONTRADICTED or (result.get("regrade") == "differs" and not runs_programs(report)):
+        if result.get("regrade") == CONTRADICTED or (result.get("regrade") == "differs" and not runs_programs(report)):
+            result["disputed"] = True  # a word of its own, because a row can also be out for another reason that `pool` lifts: too few questions
+        if result["diagnostic"] or result.get("disputed"):
             result["counted"] = False
     return result
 
