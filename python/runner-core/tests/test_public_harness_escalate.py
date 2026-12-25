@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import sys
 import tempfile
@@ -17,6 +18,7 @@ import time
 import unittest
 from unittest import mock
 
+from infergrade import capability_index as index
 from infergrade import cli
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as compare
@@ -192,7 +194,14 @@ class RequestTests(unittest.TestCase):
                 b"llama_kv_cache: size = 8192.00 MiB ( 65536 cells,  34 layers,  4/4 seqs), K (f16): 4096.00 MiB, V (f16): 4096.00 MiB\n"
                 b"sched_reserve:      CUDA0 compute buffer size =   600.00 MiB\nsched_reserve:        CPU compute buffer size =    20.00 MiB\nsrv  server_run_i: model loaded\n"
                 b"llama_kv_cache: size = 1.00 MiB ( 1 cells,  34 layers,  4/4 seqs), K (f16): 0.50 MiB, V (f16): 0.50 MiB\n")  # after the load: not read
-        self.assertEqual(escalate.memory_seen(cuda), {"cache_mib_per_token": 0.125, "other_mib": 3000.0})
+        # The size is of four questions' contexts and the cells are of one: 2,048 MiB over 65,536 tokens for each.
+        self.assertEqual(escalate.memory_seen(cuda), {"cache_mib_per_token": 0.03125, "other_mib": 3000.0})
+        # The two lines of a real server for two places, as in test_context_capacity.py. One place of the same model would log half of each size.
+        two = (b"llama_kv_cache: size =  416.00 MiB ( 16384 cells,  13 layers,  2/2 seqs), K\nllama_kv_cache: size =  195.00 MiB (  2560 cells,  39 layers,  2/2 seqs), K\n")
+        one = two.replace(b"416.00", b"208.00").replace(b"195.00", b" 97.50").replace(b"2/2", b"1/1")
+        self.assertEqual((escalate.memory_seen(two), round(escalate.memory_seen(two)["cache_mib_per_token"] * 16384, 2)), (escalate.memory_seen(one), 305.5))
+        # A server whose places share the cells of one stream names all of them in the line, so nothing is divided.
+        self.assertEqual(escalate.memory_seen(two.replace(b"2/2", b"2/1"))["cache_mib_per_token"] * 16384, 611.0)
         self.assertIsNone(escalate.memory_seen(b"nothing about a cache\n"))
         self.assertIsNone(escalate.memory_seen(b""))
 
@@ -612,6 +621,24 @@ class EscalationTests(Lane):
         second = self.run_lane(request, resume=True)
         self.assertEqual((second["state"], [attempt["rung"] for attempt in second["attempts"]], [item["reply_limit"] for item in second["items"]]),
                          ("complete", [256, 512, 1024], [256, 512, 1024, 1024]))
+
+    def test_a_folder_that_a_kill_left_after_a_rung_is_known_as_asked_and_goes_on_from_there(self):
+        """The run's own run.json names no attempt until the run ends, so what a kill leaves is a copy of the folder from before that."""
+        request, real, left = {**self.request(), "concurrency": 2}, lane._run_locked, self.work / "killed"
+
+        def copied(*given, **more):
+            report = real(*given, **more)
+            if not left.exists():
+                shutil.copytree(self.out, left)
+            return report
+
+        with mock.patch.object(lane, "_run_locked", side_effect=copied):
+            self.run_lane(request)
+        self.assertEqual((lane._load(left / "run.json")["attempts"], len(lane._load(left / "rungs/256/run.json")["attempts"])), ([], 1))
+        self.assertEqual((index.asked_before(left), index.settled_limits(left), index.settled_slots(left), index.settled_on_card(left)), (True, [256, 512, 1024], 2, False))
+        self.out = left
+        report = self.run_lane(request, resume=True)
+        self.assertEqual((report["state"], [attempt["rung"] for attempt in report["attempts"]]), ("complete", [256, 512, 1024]), "the first limit is not asked again")
 
     def test_a_regrade_grades_every_rung_again_and_compares_the_final_replies(self):
         report = self.run_lane(self.request())

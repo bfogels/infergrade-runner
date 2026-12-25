@@ -1595,7 +1595,7 @@ def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], it
     wanted = {name: round(float(value), 3) for name, value in sampler(request).items()}  # the log shows three decimals
     if not evidence["samplers"] or any(used.get(name) != value for used in evidence["samplers"] for name, value in wanted.items()):
         return "server_used_another_sampler"
-    # A sampler that ran on the card is logged with a leading "+". It is the same sampler with the same settings.
+    # A sampler that ran on the card is logged with a leading "+", and one that the card could not run with a "-". It is the same sampler with the same settings.
     chains = [card_sampling.plain(chain) for chain in evidence["sampler_chains"]]
     if wanted["temperature"] == 0:
         if not chains or not all(chain.endswith("-> greedy") for chain in chains):

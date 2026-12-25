@@ -354,6 +354,10 @@ class BatchRunTests(made.CandidateFiveRunTests):
         # A --reply-limit of some other size is still another measurement than the definition's, and says so.
         code, said = self.run_tier("quick", "--reply-limit", "gpqa_diamond=16384", "--components", "gpqa_diamond", output="runs/fixed")
         self.assertIn("reply_limit_not_escalated", [caveat["caveat"] for caveat in self.read("fixed")["components"][0]["caveats"]])
+        # So is the quick tier's last limit in a tier that goes further and never asks once.
+        for tier, said_there in (("quick", False), ("standard", True)):
+            self.run_tier(tier, "--reply-limit", "gpqa_diamond=32768", "--components", "gpqa_diamond", output="runs/fixed-" + tier)
+            self.assertEqual("reply_limit_not_escalated" in [caveat["caveat"] for caveat in self.read("fixed-" + tier)["components"][0]["caveats"]], said_there, tier)
 
     SPARK = {"cache_mib_per_token": 0.03, "other_mib": 3000.0}  # an invented small model: 1,229 MiB for a question of 40,960 tokens
 
@@ -453,6 +457,27 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.breaks.clear()
         code, said, _, _ = self.on_cards("begun")
         self.assertEqual((code, [card_sampling.FIELD in request["server"] for request in self.requests]), (0, [False]), said)
+
+    def test_a_benchmark_killed_between_two_limits_keeps_its_replies_and_what_it_began_with(self):
+        """Its own run.json names no attempt then: only its rungs' do."""
+        self.breaks["gpqa_diamond"] = "wall_time_limit"
+        code, said, _, asked = self.on_cards("killed", free=8000.0)
+        self.assertEqual(asked[0], (8, 8192), said)
+        folder = self.root / "runs/killed/runs/gpqa_diamond"
+        rung = folder / "rungs/8192"
+        rung.mkdir(parents=True)
+        (rung / "replies").write_text("hours of work")
+        (rung / "run.json").write_text(json.dumps({"state": "complete", "attempts": [{"asked": True}]}))
+        begun = {"concurrency": 8, "limits": {"output_tokens_per_item": 8192}, "escalation": {"escalates": True, "limits": [8192, 32768]}, "server": {card_sampling.FIELD: True}}
+        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": begun, "attempts": []}))
+        (folder / "report.json").unlink()  # a report is written when a run ends
+        self.breaks.clear()
+        code, said, _, asked = self.on_cards("killed", "--components", "gpqa_diamond")  # with room for sixteen now
+        self.assertEqual((asked, (rung / "replies").is_file()), ([(8, 8192)], True), said)
+        # A folder that was begun and never asked holds nothing to keep.
+        (rung / "run.json").write_text(json.dumps({"state": "incomplete", "attempts": [{"outcome": "refused"}]}))
+        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": begun, "attempts": []}))
+        self.assertFalse(index.asked_before(folder))
 
     def test_who_asks_for_the_card(self):
         panels, spark, lfm3 = {**index.TIERS["quick"], "tau2_retail": "tau2-retail-12-v1"}, index.MODELS["spark-x2.6-4b"], index.MODELS["lfm3-1.7b"]

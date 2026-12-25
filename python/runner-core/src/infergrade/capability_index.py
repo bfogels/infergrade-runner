@@ -696,9 +696,11 @@ def when_the_lane_is_free(call: Callable[[], Any], say: Callable[[str], None]) -
 
 
 def asked_before(folder: Path) -> bool:
-    """Whether any attempt in this folder got as far as asking a question."""
-    record = folder / "run.json"
-    return record.is_file() and any(attempt.get("asked") for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
+    """Whether any attempt in this folder got as far as asking a question.
+
+    A run with escalating limits writes its attempts into its own run.json only when it ends, so after a kill they are in its rungs' alone."""
+    return (folder / "run.json").is_file() and any(attempt.get("asked") for record in (folder / "run.json", *folder.glob(escalate.RUNGS + "/*/run.json"))
+                                                   for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
 
 
 def settled_limits(folder: Path) -> Optional[List[int]]:
@@ -1199,7 +1201,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     return result
 
 
-def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None, tier: Optional[str] = None) -> Dict[str, Any]:
     spec = COMPONENTS[component]
     # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic, whatever the definition says.
     held = None if spec.get("agent") else lane.DIAGNOSTIC.get(lane.load_panel(panel)["benchmark"])
@@ -1313,7 +1315,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             "re_asks_why": told.get("re_asks_why"), "re_asks_checked": told.get("re_asks_checked"), "re_asks_in_words": RE_ASKS.get(told.get("re_asks")),
             "not_ended_at_the_ceiling": told.get("not_ended_at_the_ceiling"), "output_tokens": told.get("output_tokens"),
             "output_tokens_asked_again": told.get("output_tokens_asked_again"),
-            # Every token generated and all the time, on every limit: a row's own tokens and tokens per second are of each question's last reply and of the whole time.
+            # Every token generated and all the time, on every limit: so are the row's time and tokens per second. The row's own tokens are of each question's last reply.
             "wall_seconds": told.get("wall_seconds"), "stopped_by": told.get("stopped_by"),
             "rungs": [{"limit": rung.get("limit"), "state": rung.get("state"), "asked": rung.get("asked"), "ended": rung.get("ended"), "ran_out": rung.get("ran_out"),
                        # How many were asked at once at this limit, and where that was worked out for it, from what: a larger limit needs a larger context for each.
@@ -1387,10 +1389,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                     held["conversations"], result["questions"])).rstrip(".")})
         if spec.get("model_code"):
             result["caveats"].append(protection_caveat(result))
-        if spec.get("reply_ceiling") and not rising and limit not in asked_once_with(component):
+        if spec.get("reply_ceiling") and not rising and limit != asked_once_with(component, tier):
             # The definition asks this benchmark with escalating limits, and this run had one fixed limit: --reply-limit named it, the
             # folder is from an earlier definition, or this copy of the lane does not escalate yet. The score is counted, and is another measurement.
-            # Not said where the definition itself has a tier ask once with that limit: there the row's limits say what it was asked with.
+            # Not said where the definition itself has this run's tier ask once with that limit: there the row's limits say what it was asked with.
             result["caveats"].append({"caveat": "reply_limit_not_escalated", "items": result["questions"], "of": result["questions"], "words": (
                 "one fixed reply limit of %s tokens, where the definition escalates to %s: another measurement than the definition's" % (
                     format(limit, ","), format(spec["reply_ceiling"], ",")))})
@@ -1923,7 +1925,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"))
+    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"])
              for component in COMPONENTS if component in setup["panels"]]
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
@@ -2160,9 +2162,10 @@ def lists_its_limits(tier: str) -> bool:
     return bool((((DEFINITION.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("limits"))
 
 
-def asked_once_with(component: str) -> List[int]:
-    """The limits that some tier of the definition may ask this benchmark with once, with nothing asked again: that tier's last."""
-    return [definition.ladder(DEFINITION, component, tier)[-1] for tier in TIERS if definition.one_limit(DEFINITION, tier) and len(definition.ladder(DEFINITION, component, tier)) > 1]
+def asked_once_with(component: str, tier: Optional[str]) -> Optional[int]:
+    """The limit that the definition may have this tier ask this benchmark with once, with nothing asked again: the tier's last. None where it does not, or where no tier is known."""
+    steps = definition.ladder(DEFINITION, component, tier) if tier and definition.one_limit(DEFINITION, tier) else []
+    return steps[-1] if len(steps) > 1 else None
 
 
 def asks_once_first(component: str, tier: str, kind: str, slots: int) -> bool:

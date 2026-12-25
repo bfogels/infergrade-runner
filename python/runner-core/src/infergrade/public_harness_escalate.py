@@ -70,7 +70,7 @@ NO_ROOM = "the server exited while loading the model"  # the lane's words when a
 MARGIN_SHARE, MARGIN_MIB = 0.03, 512
 AS_ASKED, BY_MEMORY, COULD_NOT_LOAD = "as_the_first_rung", "memory_estimate", "the_server_could_not_load_more"
 THE_MOST, NO_FIGURES = "the_most_allowed", "no_memory_figures"  # for a first asking whose number the memory decides
-_KV = re.compile(rb"llama_kv_cache: size = +([\d.]+) MiB \( *(\d+) cells")
+_KV = re.compile(rb"llama_kv_cache: size = +([\d.]+) MiB \( *(\d+) cells, +\d+ layers, +\d+/(\d+) seqs\)")
 _BUFFER = re.compile(rb"(\w+) (?:model|compute) buffer size = +([\d.]+) MiB")
 
 
@@ -173,10 +173,11 @@ def rung_request(request: Mapping[str, Any], limit: int, place: int, at_once: in
 
 def memory_seen(log: bytes) -> Optional[Dict[str, float]]:
     """What a llama-server wrote about its own memory while it loaded: megabytes of attention cache for each token of
-    context, and the megabytes of its other buffers that are not on the processor (the weights and the compute buffers).
+    one question's context, and the megabytes of its other buffers that are not on the processor (the weights and the compute buffers).
     None where the log names no cache."""
     log = lane.kv_cache.load_part(log)  # what it wrote later is not about what it was started with
-    caches = [(float(size), int(cells)) for size, cells in _KV.findall(log)]
+    # The size is of all streams together and the cells are of one. Each question has a stream of its own, or all share the cells of a single one.
+    caches = [(float(size) / max(1, int(streams)), int(cells)) for size, cells, streams in _KV.findall(log)]
     if not caches or not max(cells for _, cells in caches):
         return None
     # A second, short cache for layers that look at a window is counted with the first: a little too much, never too little.
