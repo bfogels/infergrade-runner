@@ -44,6 +44,7 @@ from infergrade.paths import runner_root
 
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place: runtime/ is below it
 from infergrade import capability_index_definition as definition  # noqa: E402
+from infergrade import capability_index_batches as batches  # noqa: E402 - a prototype: `run --batch` and `pool`
 from infergrade import capability_index_html  # noqa: E402
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
@@ -1534,6 +1535,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
                  setup["tier"], setup["seed"], setup["slots"], setup["cards"] or "-", setup["runtime"],
                  " · customer %s" % setup["customer"]["label"] if setup.get("customer") else ""),
              "Runner    %s" % (setup["commit"] or "unknown")]
+    if summary.get("batch"):
+        lines.append("Batch     %d: %s. %s" % (summary["batch"]["number"], "; ".join("%s %ss %d to %d of %d" % (
+            COMPONENTS[name]["name"], unit_of(name), one["first_question"], one["last_question"], one["of_questions"]) for name, one in summary["batch"]["components"].items()),
+            summary["batch"]["words"]))
     lines += ["          " + line for line in other_versions(summary)] + [""]
     if index["value"] is None:
         lines.append("INDEX     none: no component is counted (%s)" % "; ".join("%s: %s" % (one["name"], one["why_not_counted"]) for one in summary["components"]))
@@ -1679,6 +1684,10 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         if one.get("outcome") in ENDINGS:  # the page prints these words; `outcome` keeps the lane's own
             one["outcome_in_words"] = in_words(one)
     summary["other_versions"] = other_versions(summary)
+    if setup.get("batch"):  # a prototype: a run that asked a batch says which questions these are, under a format name of its own
+        summary["version"], summary["batch"] = batches.VERSION, batches.described(TIERS, setup["batch"], setup["panels"])
+        for one in results:
+            one["batch"] = summary["batch"]["components"].get(one["component"])
     return summary
 
 
@@ -1711,6 +1720,15 @@ def docker_ready() -> bool:
 def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: None, left: Optional[Dict[str, str]] = None, done: Sequence[str] = ()) -> Dict[str, str]:
     """The components of this run. Without --components: all that this machine can run, and a line about any that it cannot."""
     panels = dict(TIERS[args.tier])
+    number = getattr(args, "batch", None)
+    if number:  # a prototype: this batch's panel in place of the tier's, for each benchmark that has one (capability_index_batches)
+        panels, gone = batches.asked(TIERS, number, getattr(args, "batch_held", None))
+        for name, why in gone.items():
+            say("%s is not asked in batch %d: %s" % (COMPONENTS[name]["name"], number, why))
+        if not panels:
+            raise IndexError_("batch %d asks nothing here: %s" % (number, "; ".join("%s: %s" % (COMPONENTS[name]["name"], why) for name, why in gone.items())))
+        if left is not None:
+            left.update(gone)
     asked_for_agent = getattr(args, "terminal_bench", None)
     if asked_for_agent:
         agent_tasks.chosen_tasks(agent_tasks.load_tasks(), asked_for_agent)  # refuses an unknown sample or task
@@ -1769,8 +1787,43 @@ def default_slots(kind: str, model: Mapping[str, Any]) -> int:
     return 2 if size >= 16e9 else 4
 
 
+def batch_folder(args: argparse.Namespace, model: Mapping[str, Any]) -> str:
+    """The default folder of a run: one for each tier, and one for each batch."""
+    return "index-runs/%s-%s%s" % (model["label"], args.tier, "-batch-%d" % args.batch if getattr(args, "batch", None) else "")
+
+
+def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapping[str, int], say: Callable[[str], None]) -> None:
+    """A prototype. Turns --batch into a number, and for `next` finds it from the run folders on this machine.
+
+    `next` looks at the folders beside this run's own (index-runs/ unless --output names another place) for finished runs
+    of the same model label, sampler, mode and reply limits, and takes the lowest batch of which something is still to be
+    asked. What such a run already holds is not asked again. A number asks that batch of every benchmark that has it.
+    """
+    try:
+        word = batches.parsed(getattr(args, "batch", None))
+    except ValueError as error:
+        raise IndexError_(str(error)) from None
+    args.batch, args.batch_held = word, None
+    if word is None:
+        return
+    if args.tier != batches.FIRST:
+        raise IndexError_("--batch goes with --tier %s: a batch is a part of each benchmark of that tier's size" % batches.FIRST)
+    if word != "next":
+        return
+    named = Path(args.output).resolve() if getattr(args, "output", None) else None
+    folders = named.parent if named else Path("index-runs").resolve()
+    mine = {"model": {"label": model["label"], "sampler": model["sampler"]}, "protocol": PROTOCOL, "reply_limits": limits}
+    args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named))
+    if args.batch is None:
+        raise IndexError_("every batch that can be asked here is in a finished run of this setup in %s. `pool` reports them together" % folders)
+    # A run of this batch that was stopped is continued: what its own folder holds is not a reason to leave anything out.
+    args.batch_held = batches.held_here(folders, mine, TIERS, finished_here, skip=named or Path(batch_folder(args, model)).resolve())
+    say("batch %d is the next for this setup, by the finished runs in %s" % (args.batch, folders))
+
+
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
+    choose_batch(args, model, limits, print)
     slots = args.slots or default_slots(kind, model)
     print("%s, tier %s, on %s, %d question%s at once" % (model["label"], args.tier, kind, slots, "" if slots == 1 else "s"))
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
@@ -1941,9 +1994,11 @@ def run(args: argparse.Namespace) -> int:
 
     left: Dict[str, str] = {}
     model = load_model(args.model, args.sampler, args.sampler_source, args.label)
-    output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
+    limits = reply_limits(args)
+    choose_batch(args, model, limits, say)
+    output = Path(args.output or batch_folder(args, model)).resolve()
     done = finished_here(output)  # what an earlier call finished here keeps its score, also where this machine could not ask it today
-    limits, kind, panels = reply_limits(args), accelerator(), chosen(args, say, left, done)
+    kind, panels = accelerator(), chosen(args, say, left, done)
     lane._check_sampler(model["sampler"])  # before anything is fetched
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine), done)
     slots = args.slots or default_slots(kind, model)
@@ -1975,12 +2030,14 @@ def run(args: argparse.Namespace) -> int:
              "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours, "left_out": left,
              **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
-             **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {})}
+             **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
+             **({"batch": args.batch} if args.batch else {})}  # a prototype: only a run that asked a batch records one
+    version = batches.VERSION if args.batch else VERSION
     saved, earlier = output / "index-run.json", None
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
         earlier = before.get("commit")  # the version of the last call in this folder
-        same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours")
+        same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch")
         # A folder from before `hours` was saved may continue. Every other key counts also when it is absent.
         changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
         changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
@@ -2007,7 +2064,7 @@ def run(args: argparse.Namespace) -> int:
     for name in setup["panels"]:
         if earlier and (output / "runs" / name / "run.json").is_file() and not notes.get(name, {}).get("commit"):
             notes.setdefault(name, {})["commit"] = earlier
-    write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
+    write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
     started = time.monotonic()
     for number, (component, panel) in enumerate(panels.items(), 1):
         say("[%d of %d] %s, %s" % (number, len(panels), COMPONENTS[component]["name"], panel))
@@ -2033,7 +2090,7 @@ def run(args: argparse.Namespace) -> int:
                 asked_by = setup["commit"]
             if asked_by:
                 notes[component]["commit"] = asked_by
-        write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
+        write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
         one = next(item for item in summary["components"] if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
@@ -2373,6 +2430,15 @@ def compare(args: argparse.Namespace) -> int:
     return 0 if usable else 2
 
 
+def pool(args: argparse.Namespace) -> int:
+    """A prototype: several run folders of one setup as one report (capability_index_batches). Reads the folders and writes nothing into them."""
+    found = batches.pooled([Path(name).resolve() for name in args.runs], sys.modules[__name__])
+    print(batches.pooled_text(found), end="")
+    if args.json:
+        write_json_atomic(args.json, found)
+    return 0 if found["index"]["value"] is not None else 2
+
+
 @contextlib.contextmanager
 def orderly_stop() -> Iterator[None]:
     """SIGTERM ends the command as Ctrl-C does: with "stopped", exit code 3 and everything that was saved.
@@ -2406,6 +2472,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
         sub.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default on NVIDIA cards: 4, or 2 for a file of 16 GB or more. Otherwise 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="Another reply limit for one component.")
+        sub.add_argument("--batch", metavar="N", help="A prototype, with --tier quick: ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "
+                                                      "Batch 1 is the quick tier itself. `next` takes the lowest batch that the finished runs of this setup beside this one lack.")
         for component, one in DEFINITION["on_request"].items():  # each benchmark that runs only when asked for, with one panel or a choice of them
             if "panel" in one:
                 sub.add_argument(one["flag"], action="store_true", help=one.get("help") or "Also run %s, %s.%s" % (
@@ -2435,6 +2503,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits.")
     both.add_argument("--json", help="Also write the differences to this file.")
     both.add_argument("--html", help="Also write one page with the models side by side to this file.")
+    together_ = commands.add_parser("pool", help="A prototype: one report over several runs of one setup that asked different batches, each question counted once.")
+    together_.add_argument("runs", nargs="+", metavar="RUN", help="Run folders of one model file and setup. The first one says what the setup is.")
+    together_.add_argument("--json", help="Also write the pooled report to this file.")
     commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
 
 
@@ -2444,7 +2515,7 @@ def command(args: argparse.Namespace) -> int:
         return 0
     try:
         with orderly_stop():
-            return {"plan": plan, "run": run, "report": report, "compare": compare}[args.index_command](args)
+            return {"plan": plan, "run": run, "report": report, "compare": compare, "pool": pool}[args.index_command](args)
     except (IndexError_, lane.HarnessError, packet.PacketError) as error:
         print("capability index: %s" % error, file=sys.stderr)
         return 2

@@ -17,6 +17,10 @@ machine, and the panel keeps the digest of each question as it was loaded and as
 The AutomationBench panels are drawn in another way, because the harness cannot be told which tasks to ask: they are
 the first tasks of each domain after EvalScope's own shuffle. They need that harness (`prepare --harness automation`)
 and are left alone where it is not prepared.
+
+A prototype: batches 2 and later of GPQA Diamond (`--only gpqa-diamond-batch`), each a part of the complete panel that the
+batches before it do not hold (docs/capability_index_batches.md). They need no harness: the complete panel lists a digest of
+every question.
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ from typing import Any, Dict, List
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python/runner-core/src"))
+from infergrade import capability_index_batches as batches  # noqa: E402
+from infergrade import capability_index_definition as definition  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_gpqa  # noqa: E402
 from infergrade import public_harness_automation as automation_bench  # noqa: E402
@@ -190,6 +196,35 @@ def automation(sizes: tuple = (2, 5, 17), seed: int = 42) -> Dict[str, Dict[str,
     return made
 
 
+# A prototype. The benchmarks whose batches can be written from the complete panel's file alone: it lists a digest of every
+# question, and what guessing scores is the same on every part (four answers to each question). The others need more, from a
+# machine where their harness is prepared: IFBench, LiveCodeBench and MRCR a digest of the batch's rows in the pinned data
+# file, and tau2 retail the number of the batch's tasks that pass when nothing is done.
+BATCHED = ("gpqa_diamond",)
+
+
+def batch_panels() -> Dict[str, Dict[str, Any]]:
+    """Batches 2 and later: batch 1 is the quick tier's panel, which is there already."""
+    made: Dict[str, Dict[str, Any]] = {}
+    tiers = definition.tables(definition.load())[1]
+    for component, one in batches.plan(tiers).items():
+        whole = lane.load_panel(one["whole"])
+        if component not in BATCHED:
+            continue
+        if list(whole["item_ids"]) != [item for items in one["batches"] for item in items]:
+            raise lane.HarnessError("the batches of %s do not follow its order" % one["whole"])
+        start = len(one["batches"][0])
+        for number, items in enumerate(one["batches"][1:], 2):
+            name = batches.panel_of(one, number)
+            made[name] = {**part(whole, name, list(range(start, start + len(items))),
+                                 "Batch %d of %d of %s: its items %d to %d, in its order. Batch 1 is %s. No batch holds an item of another, and together "
+                                 "they are the complete panel. Fixed before any model was run on this panel." % (
+                                     number, len(one["batches"]), one["whole"], start + 1, start + len(items), one["first"])),
+                          "batch": number, "batches": len(one["batches"]), "first_item": start + 1}
+            start += len(items)
+    return made
+
+
 def planned(only: str = "") -> Dict[str, Dict[str, Any]]:
     """`only` keeps the panels whose name starts with it, and prepares nothing that the others need."""
     makers = {"ifbench-100-v1": ifbench, "bbeh-mini-115-v1": bbeh, "bbeh-mini-23-v1": lambda: bbeh(1), "mrcr-8needle-32k-48-v1": mrcr,
@@ -199,6 +234,7 @@ def planned(only: str = "") -> Dict[str, Dict[str, Any]]:
         made.update({name: panel for name, panel in gpqa_diamond().items() if name.startswith(only)})
     if "automation-bench".startswith(only) or only.startswith("automation-bench"):  # left alone where its harness is not prepared
         made.update({name: panel for name, panel in automation().items() if name.startswith(only)})
+    made.update({name: panel for name, panel in batch_panels().items() if name.startswith(only)})
     return made
 
 

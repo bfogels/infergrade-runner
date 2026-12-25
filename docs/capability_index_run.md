@@ -919,6 +919,14 @@ GPQA Diamond (see its report)` with the benchmarks that lack it, and as before w
 was stopped.
 Start it inside tmux: a lost terminal stops the runs in order too.
 
+## Batches, a prototype
+
+`run --batch N` asks batch N of each benchmark in place of the quick tier's panel: questions that batches 1 to
+N-1 did not ask. `--batch next` takes the lowest batch that the finished runs of this setup beside this one
+lack, and `pool RUN...` reports several runs of one setup together, each question counted once. It is a
+prototype on a branch and not part of the index: [the design, its statistics and what real runs
+showed](capability_index_batches.md). A run without `--batch` is unchanged.
+
 ## Not here yet
 
 - **A run of `candidate.5` with a real model.** GPQA Diamond and LiveCodeBench have been asked through the lane's
