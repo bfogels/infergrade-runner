@@ -24,6 +24,7 @@ import urllib.error
 
 from infergrade import cli
 from infergrade import public_harness as lane
+from infergrade import public_harness_escalate
 from infergrade import public_harness_evidence
 
 REAL_WRITE = lane.write_json_atomic
@@ -282,7 +283,7 @@ class PinTests(unittest.TestCase):
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
                           for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
                                                 "public_harness_kv_cache", "public_harness_livecodebench", "public_harness_mrcr", "public_harness_sandbox", "managed_vllm", "public_harness_vllm",
-                                                "public_harness_tau2", "public_harness_gpqa", "public_harness_automation"})
+                                                "public_harness_tau2", "public_harness_gpqa", "public_harness_automation", "public_harness_escalate", "public_harness_scoring"})
         # These two start and read a server. Their imports are relative, so those are counted here too.
         for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
                               ("public_harness_vllm", {"managed_vllm", "public_harness"})):
@@ -293,7 +294,11 @@ class PinTests(unittest.TestCase):
                                 (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
                                 (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set()), (lane.mrcr, set()), (lane.lcb, set()),
                                 (lane.sandbox, {"confine_linux", "public_harness", "public_harness_livecodebench", "file_lock"}),
-                                (lane.tau2, {"public_harness", "public_harness_inspect"}), (lane.gpqa, {"public_harness"}), (lane.automation, {"public_harness"})):
+                                (lane.tau2, {"public_harness", "public_harness_inspect"}), (lane.gpqa, {"public_harness"}), (lane.automation, {"public_harness"}),
+                                # Escalating reply limits decide which items a rung asks and add the rungs up. A scoring version is a number.
+                                (public_harness_escalate, {"public_harness", "public_harness_bfcl", "public_harness_evidence", "public_harness_inspect", "public_harness_livecodebench",
+                                                           "public_harness_sandbox", "write_json_atomic"}),
+                                (lane.scoring, {"HarnessError"})):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
         adapter = ast.parse(Path(lane.scicode.__file__).read_text(encoding="utf-8"))

@@ -96,6 +96,24 @@ def played_in_order(messages):
     return played(messages, scripts[len(HELD) - 1] if len(HELD) <= len(scripts) else [])
 
 
+def needed(prompt, body):
+    """With "needs": [text to find in the question, tokens that its reply needs, or null for a reply that never ends], first match.
+
+    The reply then depends on the request's limit as a model's does: it ends once it has room, and until then it is cut off in its
+    thinking with the limit's tokens. The thinking under a larger limit begins with the thinking under a smaller one, as a
+    reply that is continued does. With "draws_again" it does not: each limit gets thinking of its own.
+    """
+    found = next((entry for entry in BEHAVIOR.get("needs") or () if entry[0] in prompt), None)
+    if found is None:
+        return None
+    limit = body.get("max_tokens") or body.get("max_completion_tokens") or 0
+    wanted = found[1]
+    count = limit if wanted is None or wanted > limit else wanted
+    opening = "under %d: " % limit if BEHAVIOR.get("draws_again") else ""
+    thinking = opening + "about %s: " % hashlib.sha256(prompt.encode()).hexdigest()[:8] + " ".join("step%d" % number for number in range(count))
+    return {"tokens": count, "reasoning": thinking, **({"finish": "length"} if count != wanted else {})}
+
+
 def own_ending(prompt):
     """A third part of a "replies" entry: how that one reply ends, {"finish": "length", "tokens": 256, "reasoning": "..."}."""
     return next((entry[2] for entry in BEHAVIOR.get("replies") or () if len(entry) > 2 and entry[0] in prompt), {})
@@ -330,6 +348,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         ending = own_ending(prompt) if isinstance(prompt, str) else {}
         tokens = ending.get("tokens", BEHAVIOR.get("tokens", 60))
+        need = needed(prompt, body) if isinstance(prompt, str) else None
+        if need:
+            ending, tokens = need, need["tokens"]
+            if need.get("finish"):  # cut off while it was still thinking: no answer text at all
+                message["content"] = ""
         asked, long = body.get("chat_template_kwargs", {}).get("enable_thinking", BEHAVIOR.get("unswitched") == "on"), len(body["messages"]) > 2
         wrong = BEHAVIOR.get("wrong")  # True, or only for "long" conversations, with "thinking" on, or for "short" questions with neither
         if wrong is True or wrong == ("thinking" if asked else "long" if long else "short"):
