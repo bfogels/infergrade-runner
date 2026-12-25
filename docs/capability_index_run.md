@@ -153,8 +153,9 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.12`. Against `candidate.11` it asks and counts the same, with
-the same reply limits, and runs of the two are pooled and compared. The standard and full tiers now ask as many
+The current definition is `capability-index-v1.0-candidate.13`. Against `candidate.12` it asks and counts the same. Two
+runs are now matched by a benchmark's last reply limit, whether they asked once with it or reached it by smaller ones
+([Matched by the last limit](#matched-by-the-last-limit)). Since `candidate.12` the standard and full tiers ask as many
 questions at once as the cards hold, and sample on the card for a plain sampler, as the quick tier does. The reason is
 the first standard run, a 4B model on one RTX 4090: 100 GPQA Diamond questions at the first limit took 51 minutes with
 4 at once and the card 26% busy. Since `candidate.11` what a benchmark's sampling counts as is part of what makes two
@@ -240,8 +241,8 @@ The files of `candidate.3` to `candidate.6` are still there, unchanged, for the 
 that was begun under one of them is still reported, compared and pooled, by today's definition. For a quick run of
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
-`candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that asked
-with the same. Start a run of `candidate.12` in a new folder: a folder keeps the setup it began with.
+`candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that had
+the same last limit. Start a run of `candidate.13` in a new folder: a folder keeps the setup it began with.
 
 Such a report is no run of today's definition, and says so: `asked_under` names the definition the run was asked under,
 and one sentence stands in the text, on the page, in `compare` and in `pool`. A run records its definition since
@@ -489,13 +490,20 @@ Behind it: 185 tokens a second alone and 406 with four at once, both from that r
 32,768, as with a fixed limit; 4,000 tokens for a reply that ended under 8,192 and the midpoint for one that ended
 between two limits, which are assumptions.
 
-**These are different measurements, and are kept apart.** A lower last limit leaves more replies without an answer,
-and with several at once a re-ask is another draw. So a row names the limits it was asked with, `compare` leaves a
-benchmark out of the differences of two runs that asked it with other limits, `pool` does not put them in one pool,
-and `--batch next` does not count a run with other limits as a batch of the setup. That holds between a quick and a
-standard run of this definition, between one limit and two, and between this definition and `candidate.6`. A quick
-LiveCodeBench run of `candidate.7` asked with two limits, and one of `candidate.8` asks once where the cards hold it,
-so those two are kept apart too.
+#### Matched by the last limit
+
+`compare`, `pool` and `--batch next` match two runs on a benchmark by its **last** reply limit. One asked once with
+32,768 tokens and one asked with 8,192 and then 32,768 are matched, because under both every reply could run to 32,768.
+
+- **A row keeps both.** `reply_limits_asked` is the real list, `[8192, 32768]`. `reply_limits_count_as` is the last
+  limit, `32768`, and is what runs are matched by. Where two runs reached it in other ways, both commands say so.
+- **Not measured yet.** A run with smaller limits first draws again only the replies that ran out, which slightly
+  favours shorter replies. That this is small is a judgement. One model asked both ways is planned.
+- **Why:** with seven quick runs on 24 GB cards, two models needed the smaller limit first for lack of memory. Kept
+  apart, that left nothing to compare among all seven.
+- **Another last limit is another measurement.** It leaves more or fewer replies without an answer. So a quick and a
+  standard run are kept apart on GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench, and so is a run with a fixed limit
+  below its tier's last.
 
 **`plan` prints the most a tier can write,** a ceiling and not the time to expect, for every tier and benchmark: every reply running to its limit, on
 every limit of the tier, in tokens and in hours at the speeds the definition records or at the model's own where an
@@ -521,8 +529,8 @@ fixed-limit measurement that says so.
   how many tokens were written twice. It is no caveat: both are the definition's measurement. Where a setup that
   should continue did not, for some reply, the lane's own caveat `re_asks_did_not_continue` says so and the run
   counts as asked again.
-- **`--reply-limit COMPONENT=TOKENS` asks with one fixed limit.** That is another measurement: the row says so, and
-  `compare` leaves the benchmark out of the differences of two runs of which only one escalated.
+- **`--reply-limit COMPONENT=TOKENS` asks with one fixed limit.** Below the tier's last limit
+  that is another measurement: the row says so, and `compare` leaves the benchmark out between it and a run that went further.
 - **A run that stops between two limits,** at `--hours` or at its token budget, has no score yet and says what
   stopped it. The same command continues it, inside a limit or between two.
 - **The offline regrade** grades every limit's replies again and compares the grades of each question's last reply.
@@ -1141,7 +1149,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
 python3 scripts/capability_index.py compare index-runs/model-a-standard index-runs/model-b-standard index-runs/model-c-standard --html models.html
 ```
 
-Prints the models in the order of their index, each score with its interval, and for every pair the difference
+Prints the models in the order of their index (in the order given where not all of them match, see below), each score with its interval, and for every pair the difference
 on the same questions: for the index and for each component, with an interval and how many questions only one
 of the two got right. A pair counts as different only when that interval excludes zero. Otherwise it says "no
 clear difference", which is the usual answer on the quick tier. `--json` writes the differences for programs.
@@ -1159,8 +1167,8 @@ Closed until opened: "Shape by category" (two or three runs that each count thre
 extension", "Read before comparing" (which runs are verified, what the runs differ in, and the caveats beside
 the compared scores, one item each) and "How to read this".
 
-- **`--json FILE`** writes the comparison for a program: `runs`, `notes`, and `pairs` with each difference and its
-  interval. It is written on this machine and sent nowhere.
+- **`--json FILE`** writes the comparison for a program: `runs` with each one's index and scores, `notes`, and `pairs`
+  with each difference and its interval. It is written on this machine and sent nowhere.
 - **It reads the runs, not the reports.** Each folder's report is built again in memory from its saved runs, as
   `report` would build it with this version's index, and nothing is written into the folders. So two folders
   that were reported while the index counted something else are compared by today's index. A folder needs its
@@ -1182,11 +1190,9 @@ the compared scores, one item each) and "How to read this".
   model. Each such difference is one sentence under the table and one entry of `notes` in the JSON (`component`,
   `what`, the two `runs`, their `values`, and `done`), and the rest is compared. Every run is checked against
   every other, whatever the order they are named in.
-  - **Another reply limit, a limit that escalated in one run and not in the other, another customer model for tau2
-    retail, another most number of Terminal-Bench turns:**
-    the component is another measurement. It is left out of the differences (`done` is `left_out`, and
-    `components_left_out` names it), and the index column is each run's index over the components that are
-    compared. With several runs it is left out for all of them.
+  - **Another last reply limit, another customer model for tau2 retail, another most number of Terminal-Bench turns:**
+    the component is another measurement. It is left out between those two runs (`done` is `left_out`, and
+    `components_left_out` names it). Pairs that match on it are still compared on it.
   - **Another panel of the same benchmark:** the difference is taken over the questions that both runs asked
     (`compared_on_shared_questions`, with `shared_questions`). Panels that share no question leave the component
     out.
@@ -1195,10 +1201,15 @@ the compared scores, one item each) and "How to read this".
     from before scoring versions the digest of the lane's code stands in.
   - **Another number of questions at once** leaves nothing out. It is always said (`at_once`, `done` is `noted`), with
     each run's number by benchmark in `values`. So is another place of sampling that counts as the same
-    (`sampling_place`).
-  - **If nothing is left to compare,** no run is named as higher and the exit code is 2. Where that is for sampling,
-    scoring or the sandbox, one sentence gives each run's own index.
-- **A quick and a standard run are compared on the questions that both asked.** The tiers' panels are parts of one
+    (`sampling_place`), and the same last reply limit reached in other ways (`reply_limits_asked`).
+  - **Every run's index is always shown.** Where some benchmark does not match between all runs, the index column is
+    each run's own index, in the order given, and a sentence says that it ranks none (`index_column` is
+    `each_runs_own`). A pair without any benchmark that matches has no difference and is named
+    (`pairs_not_compared`). The exit code is 0 whenever the table was printed, and 2 for a comparison that is refused.
+  - **With three or more runs each cause is one line,** with the runs that each value holds for. `notes` in the JSON
+    keeps an entry for each pair.
+- **A quick and a standard run are compared on the questions that both asked,** where a benchmark's last reply limit is the
+  same in both. The tiers' panels are parts of one
   another for every benchmark: GPQA Diamond (50 of 100 of 198), MMLU-Pro (50 of 100 of 200), IFBench (30 of 90 of
   300), LiveCodeBench (30 of 90 of 168), tau2 retail (12 of 36 of 114) and OpenAI MRCR (48 of 98). tau2 retail is
   counted only in the standard run, so it is not among the differences of a quick and a standard run. A folder of
@@ -1227,8 +1238,9 @@ the compared scores, one item each) and "How to read this".
   over those components and the table says so. A score that is shown and not counted in a model's index carries
   a dagger, and a component that a model did not run or has no score for is shown as missing. Both are left out
   of all differences.
-- **Runs that share no counted component** get no index side by side: the components are shown, no index for
-  any run, and one sentence says why. The exit code is 2.
+  Where the pairs do not all have the same benchmarks to compare, each index stays the run's own.
+- **Runs that share no counted component** are shown with their own indexes and scores and without a difference, and one
+  sentence says why.
 
 Each question's difference is one draw of both models, so its interval holds the choice of questions and the
 run-to-run luck of both.
@@ -1320,14 +1332,14 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
   questions are all in earlier batches is left out with a line, so later batches are shorter. OpenAI MRCR, which the
   quick tier does not ask, is asked when it is named: `--batch 2 --components mrcr`.
 - **`--batch next`** looks at the run folders beside this run's own for finished runs of the same model label,
-  sampler, mode and reply limits, and asks the lowest batch that they lack. Every setup starts at batch 1, so two
+  sampler, mode and last reply limits, and asks the lowest batch that they lack. Every setup starts at batch 1, so two
   models share the smaller of their two numbers of batches, whole, and are compared on them question by question.
 - **After the last batch it begins again** at batch 1 with the next seed, in a folder of its own
   (`...-batch-1-round-2`), and says so. Such a repeat narrows nothing by itself: it is the one measurement of
   run-to-run variation, and the one check that a setup on another machine gives the same distribution of answers.
   `--batch 1 --seed 2 --output ...` asks a repeat by hand.
 - **`pool RUN...`** reports the runs of one setup together, each question counted once, and writes nothing into the
-  folders. Two runs are one setup when the model file, the mode, the sampler, what its sampling counts as, the reply limits, the context, the
+  folders. Two runs are one setup when the model file, the mode, the sampler, what its sampling counts as, the last reply limit, the context there, the
   benchmark's tools with the kind of sandbox, the server's build and the benchmark's scoring version are the same. The scoring version is a
   number that the lane keeps by hand for each benchmark and changes only when a change can move a score. The digest
   of the lane's code is in every report for an audit and decides only for a run from before the lane recorded a
@@ -1350,7 +1362,7 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
 
 ## Not here yet
 
-- **A whole run of `candidate.12` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
+- **A whole run of `candidate.13` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
   counted benchmark beside GPQA Diamond in one index, and every batch after the first are not yet run.
 - **Re-asks with several at once, and one asking with the last limit, on real cards.** The tests ran them with a
   stand-in server; how many contexts a real card holds, and what a server does when it does not, is known from

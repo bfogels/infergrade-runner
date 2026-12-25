@@ -274,7 +274,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertEqual((self.batch("next", "again-2")[0], self.read("again-2", "index-run.json")["setup"]["batch"], self.read("again-2", "index-run.json")["setup"]["round"]), (0, 2, 2))
         # Another reply limit is another setup, and begins at batch 1.
         del self.asked[:]
-        code, said = self.batch("next", "other", "--reply-limit", "gpqa_diamond=32768")
+        code, said = self.batch("next", "other", "--reply-limit", "gpqa_diamond=16384")
         self.assertEqual((code, self.read("other", "index-run.json")["setup"]["batch"], "round" in self.read("other", "index-run.json")["setup"], len(self.asked)), (0, 1, False, 4))
 
     def test_next_does_not_ask_again_what_a_standard_run_of_the_setup_holds(self):
@@ -296,7 +296,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said = self.batch("next", "a")  # another last limit is another measurement, so nothing of the standard run counts as held
         self.assertEqual((code, self.asked, self.read("a", "index-run.json")["setup"]["batch"]), (0, [(name, index.TIERS["quick"][name]) for name in QUICK], 1), said)
 
-    def test_runs_asked_with_other_limits_are_neither_pooled_nor_compared_on_that_benchmark(self):
+    def test_runs_that_reach_the_same_last_limit_in_other_ways_are_pooled_and_compared(self):
         self.assertEqual(self.run_tier("quick", output="runs/short")[0], 0)
         with mock.patch.object(index, "reply_ladders", lambda args: {name: [8192, 16384, 32768] for name in QUICK[:4]}):  # the same first and last limit, and one between
             self.assertEqual(self.run_tier("quick", "--seed", "2", output="runs/every")[0], 0)
@@ -305,15 +305,13 @@ class BatchRunTests(made.CandidateFiveRunTests):
                          [([8192, 32768], 8192, 32768), ([8192, 16384, 32768], 8192, 32768)])
         code, said = self.said("compare", self.root / "runs/short", self.root / "runs/every", "--json", self.root / "compare.json")
         found = json.loads((self.root / "compare.json").read_text())
-        notes = [note for note in found["notes"] if note["what"] == "reply_ceiling"]
-        self.assertEqual(([note["component"] for note in notes], {note["done"] for note in notes}, notes[0]["values"], notes[0]["limits"]),
-                         (QUICK[:4], {"left_out"}, [32768, 32768], [[8192, 32768], [8192, 16384, 32768]]))
-        self.assertEqual(found["components_left_out"], QUICK[:4])
-        self.assertIn("the same first and last reply limit and other limits between them (8,192, 32,768 and 8,192, 16,384, 32,768 tokens), which is another measurement", said)
+        self.assertEqual((code, [(note["what"], note["done"], note["values"][1]["IFBench"]) for note in found["notes"]], found["components_left_out"], len(found["pairs"])),
+                         (0, [("reply_limits_asked", "noted", [8192, 16384, 32768])], [], 1), said)
+        self.assertIn("short and every reached the same last reply limit in other ways (8,192 then 32,768; 8,192 then 16,384 then 32,768 tokens)", said)
         code, said = self.said("pool", self.root / "runs/short", self.root / "runs/every", "--json", self.root / "pool.json")
         pooled = json.loads((self.root / "pool.json").read_text())
-        self.assertEqual(sorted({one["component"] for one in pooled["separated"] if one["run"] == "every"}), sorted(QUICK[:4]))
-        self.assertIn("  every, GPQA Diamond: another setup than short: larger reply limits ([32768] and [16384, 32768])", said)
+        self.assertEqual((pooled["separated"], pooled["pooled_all_the_same"]["reply limits asked"]), ([], ["8,192 then 32,768", "8,192 then 16,384 then 32,768"]))
+        self.assertEqual(said.count("These runs reached the same last reply limit in other ways (short: 8,192 then 32,768; every: 8,192 then 16,384 then 32,768 tokens), and are pooled: a reply that ran out"), 1, said)
         # And a folder keeps the limits it began with: the same folder is not continued with others.
         with mock.patch.object(index, "reply_ladders", lambda args: {name: [8192, 16384, 32768] for name in QUICK[:4]}):
             code, said = self.run_tier("quick", output="runs/short")
@@ -347,21 +345,32 @@ class BatchRunTests(made.CandidateFiveRunTests):
         del self.asked[:]
         with mock.patch.object(index, "accelerator", lambda: "cuda"):
             self.assertEqual(self.run_tier("quick", "--slots", "4", output="runs/cards")[0], 0)
-        # Against a run that asked with both limits, one that asked once is another measurement: left out of a comparison, and no part of its pool.
+        # A run that asked with both limits and one that asked once are matched: every reply of both could run to the last limit.
         self.assertEqual(self.run_tier("quick", "--seed", "2", output="runs/both")[0], 0)
         code, said = self.said("compare", self.root / "runs/cards", self.root / "runs/both", "--json", self.root / "compare.json")
         found = json.loads((self.root / "compare.json").read_text())
         self.assertEqual([(note["component"], note["what"], note["values"], note["done"]) for note in found["notes"] if note["what"].startswith("reply")],
-                         [("gpqa_diamond", "reply_limit", [32768, 8192], "left_out"), ("ifbench", "reply_limit", [32768, 8192], "left_out"), ("livecodebench", "reply_limit", [32768, 8192], "left_out")])
+                         [(None, "reply_limits_asked", [{name: steps for name in ("GPQA Diamond", "IFBench", "LiveCodeBench v6")} for steps in ([32768], [8192, 32768])], "noted")])
+        self.assertEqual((code, found["components_left_out"], len(found["pairs"])), (0, [], 1), said)
         code, said = self.said("pool", self.root / "runs/cards", self.root / "runs/both", "--json", self.root / "pool.json")
-        self.assertIn("  both, GPQA Diamond: another setup than cards: reply limit (32,768 and 8,192)", said)
+        pooled = json.loads((self.root / "pool.json").read_text())
+        self.assertEqual((code, pooled["separated"], [each["reply_limits_asked"] for each in pooled["components"][0]["runs"]]), (0, [], [[32768], [8192, 32768]]), said)
+        self.assertEqual(pooled["components"][0]["setup"]["reply limit"], 32768)
+        # As the lane records the two: the context of the first limit, to which it adds the difference for the last.
+        once, climbed = {"limits": {"output_tokens_per_item": 32768}, "server": {"context_tokens": 40960}}, {
+            "limits": {"output_tokens_per_item": 8192}, "server": {"context_tokens": 16384}, "escalation": {"escalates": True, "limits": [8192, 32768], "ceiling_tokens": 32768}}
+        self.assertEqual(batches.setup_of(once, {}, {}), batches.setup_of(climbed, {}, {}))
+        self.assertEqual(batches.setup_of(climbed, {}, {})["context"], 40960)
+        self.assertNotEqual(batches.setup_of(once, {}, {}), batches.setup_of({**climbed, "escalation": {"escalates": False}}, {}, {}))
+        self.assertTrue(batches.same_run_setup(*(self.read(name, "index-run.json")["setup"] for name in ("cards", "both"))))
         # A --reply-limit of some other size is still another measurement than the definition's, and says so.
         code, said = self.run_tier("quick", "--reply-limit", "gpqa_diamond=16384", "--components", "gpqa_diamond", output="runs/fixed")
         self.assertIn("reply_limit_not_escalated", [caveat["caveat"] for caveat in self.read("fixed")["components"][0]["caveats"]])
-        # So is the quick tier's last limit in a tier that goes further and never asks once.
-        for tier, said_there in (("quick", False), ("standard", True)):
-            self.run_tier(tier, "--reply-limit", "gpqa_diamond=32768", "--components", "gpqa_diamond", output="runs/fixed-" + tier)
-            self.assertEqual("reply_limit_not_escalated" in [caveat["caveat"] for caveat in self.read("fixed-" + tier)["components"][0]["caveats"]], said_there, tier)
+        # So is the quick tier's last limit in a tier that goes further, and a tier's own last limit is not.
+        for tier, fixed, said_there in (("quick", 32768, False), ("standard", 32768, True), ("standard", 65536, False)):
+            name = "fixed-%s-%d" % (tier, fixed)
+            self.run_tier(tier, "--reply-limit", "gpqa_diamond=%d" % fixed, "--components", "gpqa_diamond", output="runs/" + name)
+            self.assertEqual("reply_limit_not_escalated" in [caveat["caveat"] for caveat in self.read(name)["components"][0]["caveats"]], said_there, name)
 
     SPARK = {"cache_mib_per_token": 0.03, "other_mib": 3000.0}  # an invented small model: 1,229 MiB for a question of 40,960 tokens
 
@@ -432,7 +441,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         finally:
             index.use(definition.load())
         self.assertEqual((code, looks, {(request.get("concurrency", 1), card_sampling.FIELD in request["server"]) for request in self.requests}), (0, [], {(4, False), (1, False)}), said)
-        self.assertEqual([self.read(name, "index-run.json")["setup"]["definition"]["index"][-2:] for name in ("old", "new")], ["11", "12"])
+        self.assertEqual([self.read(name, "index-run.json")["setup"]["definition"]["index"][-2:] for name in ("old", "new")], ["11", "13"])
         for order in (("old", "new"), ("new", "old")):
             code, said = self.said("pool", *(self.root / "runs" / name for name in order), "--json", self.root / "pool.json")
             found = json.loads((self.root / "pool.json").read_text())
@@ -488,9 +497,9 @@ class BatchRunTests(made.CandidateFiveRunTests):
             (self.root / "runs" / name / "index-run.json").write_text(json.dumps(saved))
         code, said = self.said("compare", self.root / "runs/card", self.root / "runs/processor", "--json", self.root / "compare.json")
         found = json.loads((self.root / "compare.json").read_text())
-        self.assertEqual((code, found["pairs"], found["components_left_out"], {note["what"] for note in found["notes"]}), (2, [], QUICK[:4], {"sampling"}), said)
-        self.assertEqual((said.count("left out of the differences"), "is higher" in said, index.NO_SHARED in said), (1, False, False), said)
-        self.assertIn("Each run's own index, not set against the others: card 48.3* (", said)
+        self.assertEqual((code, found["pairs"], found["components_left_out"], {note["what"] for note in found["notes"]}), (0, [], QUICK[:4], {"sampling"}), said)
+        self.assertEqual((said.count("left out of the differences"), "is higher" in said, index.NOT_MATCHED in said, index.OWN_INDEX in said), (1, False, True, True), said)
+        self.assertEqual(found["runs"][0]["index"]["value"], 48.3)
         for name in ("card", "processor"):
             (self.root / "runs" / name / "index-run.json").write_text(kept[name])
         setups = [self.read(name, "index-run.json")["setup"] for name in ("card", "processor")]
@@ -676,15 +685,15 @@ class BatchRunTests(made.CandidateFiveRunTests):
             return next(one for one in said.splitlines() if one.startswith(("Time: ", "No time estimate")))
         spark, lfm3 = ("--model", "spark-x2.6-4b"), ("--model", "lfm3-1.7b")
         # The whole commands took 81 minutes with sampling on the card, and 43 to 45 on the processor.
-        self.assertEqual(line(*spark), "Time: about 45 to 120 minutes, from 4 whole runs of files of 1.1 and 2.6 GB on one RTX 4090 with 24 GB.")
-        self.assertEqual(line(*lfm3), "Time: about 30 to 70 minutes, from 4 whole runs of files of 1.1 and 2.6 GB on one RTX 4090 with 24 GB.")
+        self.assertEqual(line(*spark), "Time: about 45 to 120 minutes, from 4 whole runs of files of 1.1 and 2.6 GB on one RTX 4090 with 24 GB. It depends mostly on how long the model's replies are: with short ones it can be under half the lower figure.")
+        self.assertEqual(line(*lfm3), "Time: about 30 to 70 minutes, from 4 whole runs of files of 1.1 and 2.6 GB on one RTX 4090 with 24 GB. It depends mostly on how long the model's replies are: with short ones it can be under half the lower figure.")
         for one in definition.load()["reply_limits"]["minutes"]["runs"]:  # every run that the range comes from lies in it
             name = "spark-x2.6-4b" if one["file_gb"] == 2.6 else "lfm3-1.7b"
             settings = {"temperature": 1.0, "top_k": 0 if one["sampling"] == "card" else 20}
             with mock.patch.dict(index.MODELS, {name: {**index.MODELS[name], "sampler": {**index.MODELS[name]["sampler"], "settings": settings}}}):
                 low, high = [int(word) for word in line("--model", name).split() if word.isdigit()][:2]
             self.assertTrue(all(low < value < high for value in one["minutes"]), one)
-        none = "No time estimate for this run. The whole quick tier takes about 79 minutes for a 4B model at Q4_K_M on one RTX 4090 (measured)."
+        none = "No time estimate for this run. The whole quick tier takes about 79 minutes for a 4B model at Q4_K_M on one RTX 4090 (measured). It depends mostly on how long a model's replies are, and less on its file."
         for words, named in (((*spark, "--slots", "4"), {}), (spark, {"free": 12000.0}), (spark, {"free": None}), (spark, {"kind": "metal"}), (("--model", "minicpm5-15b-a2.5b"), {}),
                              ((*spark, "--components", "ifbench"), {}), ((*spark, "--reply-limit", "ifbench=8192"), {}), ((*spark, "--tool-use-diagnostic"), {})):
             self.assertEqual(line(*words, **named), none, (words, named))
@@ -839,7 +848,7 @@ class PoolTests(made.MadeUpRuns):
         rising["identity"]["escalation"] = {"first_tokens": 8192, "factor": 2, "ceiling_tokens": 65536, "limits": [8192, 16384, 32768, 65536], "escalates": True}
         climbed = self.made("climbed", "quick", components=("gpqa_diamond",), label="m", panels={"gpqa_diamond": GPQA[1]}, batch=2, reports={"gpqa_diamond": rising})[0]
         code, said, found = self.pool(self.batch("fixed", 1), climbed)
-        self.assertIn("  climbed, GPQA Diamond: another setup than fixed: larger reply limits (none and [16384, 32768, 65536])", said)
+        self.assertIn("  climbed, GPQA Diamond: another setup than fixed: reply limit (8,192 and 65,536)", said)
 
     def test_a_run_with_another_setup_is_left_out_and_the_reason_names_what_differs(self):
         first = self.batch("first", 1, 0.6)
@@ -924,7 +933,7 @@ class PoolTests(made.MadeUpRuns):
             code, said = self.said("compare", folders[0], again, "--json", self.root / "compare.json")
             found = json.loads((self.root / "compare.json").read_text())
             notes = [(note["what"], note["done"]) for note in found["notes"]]
-            self.assertEqual((code, len(found["pairs"]), notes), (0, 1, [("sampling_place", "noted")] if apart else []) if alike else (2, 0, [("sampling", "left_out")]), (name, said))
+            self.assertEqual((code, len(found["pairs"]), notes), (0, 1, [("sampling_place", "noted")] if apart else []) if alike else (0, 0, [("sampling", "left_out")]), (name, said))
             self.assertEqual("is higher" in said, alike, name)
         self.assertIn("ways that are not known to be alike (on the processor; in a place that no log shows)", said)
         code, said = self.said("compare", self.root / "plain, card and processor 1", self.root / "plain, card and processor again")
@@ -940,11 +949,11 @@ class PoolTests(made.MadeUpRuns):
     def test_another_scoring_version_or_sandbox_is_neither_pooled_nor_compared(self):
         one, two = self.with_runner("v1", 1, scoring_version=1, lane_sha256="a" * 64), self.with_runner("v2", 1, scoring_version=2, lane_sha256="a" * 64)
         code, said = self.said("compare", one, two)
-        self.assertEqual((code, "GPQA Diamond is left out of the differences: v1 and v2 had other scoring versions (1 and 2)." in said), (2, True), said)
+        self.assertEqual((code, "GPQA Diamond is left out of the differences: v1 and v2 had other scoring versions (1 and 2)." in said, index.NOT_MATCHED in said), (0, True, True), said)
         same = self.with_runner("v1-other-code", 1, scoring_version=1, lane_sha256="b" * 64)
-        self.assertEqual(self.said("compare", one, same)[0], 0)  # the digest of the code decides nothing where a version is recorded
-        self.assertEqual([self.said("compare", self.with_runner("old-%s" % letter, 1, lane_sha256=letter * 64), self.with_runner("old-%s-2" % letter, 1, lane_sha256=other * 64))[0]
-                          for letter, other in (("a", "a"), ("b", "c"))], [0, 2])
+        self.assertNotIn(index.NOT_MATCHED, self.said("compare", one, same)[1])  # the digest of the code decides nothing where a version is recorded
+        self.assertEqual([index.NOT_MATCHED in self.said("compare", self.with_runner("old-%s" % letter, 1, lane_sha256=letter * 64), self.with_runner("old-%s-2" % letter, 1, lane_sha256=other * 64))[1]
+                          for letter, other in (("a", "a"), ("b", "c"))], [False, True])
         panels = [batches.panel_of(batches.plan(index.TIERS, declared())["livecodebench"], number) for number in (1, 2)]
         folders = [self.made(kind, "quick", components=("livecodebench",), label="m", panels={"livecodebench": panel}, batch=number,
                              reports={"livecodebench": made.report_of("livecodebench", panel, 0.5, kind=kind)})[0] for number, (kind, panel) in enumerate(zip(("linux_confine", "docker"), panels), 1)]
@@ -985,7 +994,7 @@ class PoolTests(made.MadeUpRuns):
         pair = json.loads((self.root / "compare.json").read_text())["pairs"][0]
         self.assertEqual((code, pair["questions"], pair["components"]["gpqa_diamond"]["difference"]), (0, 50, 20.0), said)
         code, said = self.said("compare", ours, self.batch("first", 1, 0.5, label="first"))
-        self.assertEqual((code, "asked panels that share no question (gpqa-diamond-batch-2-v1 and gpqa-diamond-50-v1)" in said), (2, True), said)
+        self.assertEqual((code, "asked panels that share no question (gpqa-diamond-batch-2-v1 and gpqa-diamond-50-v1)" in said), (0, True), said)
 
     def test_a_folder_of_an_earlier_definition_is_still_reported_compared_and_pooled(self):
         # A quick run as candidate.5 asked it: four benchmarks with one fixed limit each, tau2 retail counted, no MMLU-Pro.

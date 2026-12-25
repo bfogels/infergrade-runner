@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 from html import escape
-import itertools
 import math
 import re
 import time
@@ -511,11 +510,13 @@ def _names(summaries: Sequence[Mapping[str, Any]]) -> List[str]:
 
 
 def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
-                    no_shared: str = "", verified_note: Optional[str] = None, said: Sequence[str] = (), told: Sequence[str] = (), extension: Sequence[str] = ()) -> str:
+                    about_index: str = "", verified_note: Optional[str] = None, said: Sequence[str] = (), told: Sequence[str] = (), extension: Sequence[str] = (),
+                    sides: Optional[Sequence[Tuple[int, int]]] = None) -> str:
     """Several runs on the same panels: what is established between them first, then their index and each component as rows on one scale.
     The runs keep the order they were given in: sorted by score they would read as a ranking, which overlapping intervals do not carry.
     `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
-    Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so.
+    `used` are the components that some pair is compared on, and `sides` the places of each pair's two runs. Where a benchmark does not match
+    between all runs, or none does, each run's own index is drawn and `about_index` says that it describes that run alone.
     `verified_note` is the one sentence about which runs are verified; runs that are not are drawn and compared as any others.
     `said` are the sentences about what the runs differ in beyond their model, and what the comparison did about each.
     `told` are the caveats beside the scores that are compared: what counts as not right without a grade that says so, and what grades are not protected against.
@@ -524,38 +525,35 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     one_model = len(set(labels)) == 1 and len(labels) > 1
     colours = list(SERIES) if len(summaries) <= len(SERIES) else ["var(--series)"] * len(summaries)  # more than three colours would not stay apart
     parts = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
-    # The pairs come in the order of the runs: first and second, first and third, second and third.
-    sides = list(itertools.combinations(range(len(summaries)), 2)) if len(pairs) == len(summaries) * (len(summaries) - 1) // 2 else []
-    between = [(names[sides[place][0]], names[sides[place][1]]) if sides else (pair["first"], pair["second"]) for place, pair in enumerate(pairs)]
+    between = [(names[a], names[b]) for a, b in sides] if sides else [(pair["first"], pair["second"]) for pair in pairs]
     title = "Capability index: %d runs of %s" % (len(summaries), labels[0]) if one_model else "Capability index: %d models" % len(summaries)
     out: List[str] = [head(title, "InferGrade capability index · experimental candidate · comparison", title, "%s tier · %s · in the order given, not ranked" % (
         tier, "the same mode for every run" if said else "the same questions, limits and mode for every run"))]
     out.append('<section class="card"><h2>Index</h2>')
     estimated = any(one["index"].get("estimated") for one in summaries)
-    if not used:
-        out.append('<p class="note said">%s</p>' % escape(no_shared))
-    else:
-        for pair, (first, second) in zip(pairs, between):  # what is established, before any bar is looked at
-            verdict = "%s is higher" % (first if pair["higher"] == "first" else second) if pair.get("higher") in ("first", "second") else "No clear difference"
-            out.append('<p class="result">%s: %s <span class="note">%s − %s, index points</span></p>' % (
-                escape(verdict), minus("%+.1f (%+.1f to %+.1f)" % (pair["index_difference"], pair["interval"][0], pair["interval"][1])), escape(first), escape(second)))
-        out.append('<div class="rows">')
-        for one, name, colour in zip(summaries, names, colours):
-            index, maker = one["index"], provider_of(one["setup"]["model"])
-            value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
-            out.append(_row(name, ("over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial")
-                            + (" · quant by %s" % maker if maker else ""),
-                            _bar({"name": name, "score": value, "interval": interval}, colour), MISSING if value is None else "%.1f%s" % (index["value"], "*" if index.get("estimated") else ""),
-                            "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score", title=one["setup"]["model"]["label"], swatch=colour))
-        out.append(AXIS_ROW + "</div>")
-        spent = [_spent(one) for one in summaries]
-        lacking = ["%s: %s" % (name, "; ".join(part for part in ("no token count for %s" % ", ".join(found[2]) if found[2] else "", "no time for %s" % ", ".join(found[3]) if found[3] else "") if part))
-                   for name, found in zip(names, spent) if found[2] or found[3]]
-        out.append('<div class="scroll"><table><thead><tr><th>Run</th><th>Output tokens</th><th>Time of its benchmarks</th></tr></thead><tbody>%s</tbody></table></div>%s' % (
-            "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (escape(name), MISSING if found[0] is None else format(found[0], ","), _time(found[1])) for name, found in zip(names, spent)),
-            '<p class="note">Not recorded, and not in a sum: %s. A benchmark\'s own report.json in the run folder holds it.</p>' % escape(". ".join(lacking)) if lacking else ""))
-        lines = [other_providers([one["setup"]["model"] for one in summaries]), "* Estimated: not everything the index counts was measured." if estimated else ""]
-        out += ['<p class="note said">%s</p>' % escape(line) for line in lines if line]
+    for pair, (first, second) in zip(pairs, between):  # what is established, before any bar is looked at
+        verdict = "%s is higher" % (first if pair["higher"] == "first" else second) if pair.get("higher") in ("first", "second") else "No clear difference"
+        out.append('<p class="result">%s: %s <span class="note">%s − %s, index points</span></p>' % (
+            escape(verdict), minus("%+.1f (%+.1f to %+.1f)" % (pair["index_difference"], pair["interval"][0], pair["interval"][1])), escape(first), escape(second)))
+    if about_index:
+        out.append('<p class="note said">%s</p>' % escape(about_index.rstrip(".") + "."))
+    out.append('<div class="rows">')
+    for one, name, colour in zip(summaries, names, colours):
+        index, maker = one["index"], provider_of(one["setup"]["model"])
+        value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
+        out.append(_row(name, ("its own index" if about_index else "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial")
+                        + (" · quant by %s" % maker if maker else ""),
+                        _bar({"name": name, "score": value, "interval": interval}, colour), MISSING if value is None else "%.1f%s" % (index["value"], "*" if index.get("estimated") else ""),
+                        "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score", title=one["setup"]["model"]["label"], swatch=colour))
+    out.append(AXIS_ROW + "</div>")
+    spent = [_spent(one) for one in summaries]
+    lacking = ["%s: %s" % (name, "; ".join(part for part in ("no token count for %s" % ", ".join(found[2]) if found[2] else "", "no time for %s" % ", ".join(found[3]) if found[3] else "") if part))
+               for name, found in zip(names, spent) if found[2] or found[3]]
+    out.append('<div class="scroll"><table><thead><tr><th>Run</th><th>Output tokens</th><th>Time of its benchmarks</th></tr></thead><tbody>%s</tbody></table></div>%s' % (
+        "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (escape(name), MISSING if found[0] is None else format(found[0], ","), _time(found[1])) for name, found in zip(names, spent)),
+        '<p class="note">Not recorded, and not in a sum: %s. A benchmark\'s own report.json in the run folder holds it.</p>' % escape(". ".join(lacking)) if lacking else ""))
+    lines = [other_providers([one["setup"]["model"] for one in summaries]), "* Estimated: not everything the index counts was measured." if estimated else ""]
+    out += ['<p class="note said">%s</p>' % escape(line) for line in lines if line]
     out.append("</section>")
     out.append('<section class="card"><h2>By benchmark</h2><div class="rows">')
     for component, name, floor in parts:
@@ -580,7 +578,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
         for pair, (first, second) in zip(pairs, between):
             cells = "".join("<td>%s<br><span class=\"meta\">%s</span></td>" % (
                 minus("%+.1f" % pair["components"][component]["difference"]), minus("%+.1f to %+.1f" % tuple(pair["components"][component]["interval"])))
-                for component, _, _ in parts if component in used)
+                if component in pair["components"] else "<td>not compared</td>" for component, _, _ in parts if component in used)
             out.append('<tr><td>%s − %s</td><td>%s</td><td>%s</td><td class="words">%s</td>%s</tr>' % (
                 escape(first), escape(second), minus("%+.1f" % pair["index_difference"]), minus("%+.1f to %+.1f" % tuple(pair["interval"])), escape(pair["sentence"]), cells))
         out.append('</tbody></table></div><p class="note">In points. %s</p>' % (escape(widened[0].upper() + widened[1:] + ".") if widened else "The intervals are at 95%."))
@@ -592,7 +590,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     if before:  # what the runs differ in beyond their model, and the caveats beside the scores that are compared
         out.append(closed("Read before comparing", notes(before, capital=False), _questions(len(before), "note")))
     out.append(how_to_read([
-        *(["Only benchmarks that every run has a counted score for are compared: %s" % ", ".join(name for component, name, _ in parts if component in used)] if used else []),
+        *(["Two runs are compared on the benchmarks that both have a counted score for, asked and graded under the same conditions. Here: %s" % ", ".join(name for component, name, _ in parts if component in used)] if used else []),
         "A pair differs only when the interval of its difference, paired by question, excludes zero. Two overlapping bars decide nothing",
         "The line across a bar's end is its 95% interval. The dashed tick is the floor, the score without the skill",
         *(["* " + ESTIMATED.rstrip(".")] if estimated else []),

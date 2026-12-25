@@ -16,6 +16,12 @@ incremental changes only — see the git history.
     container from that log.
   - `prepare` tries a download five times over about a minute where the server is busy (429, 500, 502, 503, 504) or the connection
     broke, and waits up to 60 seconds where it says `Retry-After`. A run says before it asks anything which benchmarks it goes without.
+- Experimental, capability index: **`compare` always shows every run's index, and gives a difference for each pair that
+  matches.** One model that was asked otherwise no longer empties the table. With three or more runs each cause is one line.
+  - `capability-index-v1.0-candidate.13`: a run asked once with 32,768 tokens and one asked with 8,192 and then 32,768 are
+    pooled and compared, because every reply could run to the same last limit. That this makes little difference is a
+    judgement, not measured yet. A row has `reply_limits_count_as` beside `reply_limits_asked`.
+  - `compare` ends with 0 whenever it printed the table. It was 2 where nothing was shared.
 - Experimental, capability index: **`capability-index-v1.0-candidate.12`: the standard and full tiers ask as many at once
   as the cards hold,** at most 16, and sample on the card for a plain sampler, as the quick tier does.
   - The first standard run took 51 minutes for 100 GPQA Diamond questions at the first limit, with the card 26% busy.
