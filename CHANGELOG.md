@@ -7,6 +7,11 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: **`capability-index-v1.0-candidate.10`: a quick run samples on the graphics card only
+  for a model with a plain sampler:** top-k off and no penalty, mirostat or XTC. Others sample on the processor again.
+  - LFM3 1.7B, with a top-k and a repeat penalty, had a quick index of 59.2, 60.9 and 57.4 on the processor and 65.6,
+    67.2 and 64.4 on the card. Why is not tested.
+  - The setup and each row say so: `the_models_sampler_has_top_k_or_a_penalty`.
 - Experimental, capability index: **`capability-index-v1.0-candidate.9`: a quick run samples on the graphics card,**
   on NVIDIA, where `llama-server` can (`--backend-sampling`). The sampler settings are the same.
   - On one RTX 4090 with a 4B model and short replies: 916 tokens a second at 16 at once, where it was 532. The quick

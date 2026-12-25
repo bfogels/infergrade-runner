@@ -114,6 +114,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # that are therefore off. `sampler` stays what the card says. The lane's own record of each benchmark has it too, and `pool` compares that.
 # Added with capability-index-v1.0-candidate.9: a row's `sampling`, where its replies were sampled (`ran_on`) and why (`because`), read from the
 # server's log, and the setup's `sampling_on_card`, whether the run asked for the card. Like `at_once`, no part of what makes two runs the same setup.
+# Since candidate.10 `because` can also be `the_models_sampler_has_top_k_or_a_penalty`, in both.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -1198,7 +1199,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     return result
 
 
-def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any]) -> Dict[str, Any]:
+def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     spec = COMPONENTS[component]
     # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic, whatever the definition says.
     held = None if spec.get("agent") else lane.DIAGNOSTIC.get(lane.load_panel(panel)["benchmark"])
@@ -1292,7 +1293,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         generation_seconds=summary.get("generation_seconds"), wall_seconds=round(wall, 1),
         slots=report["identity"].get("concurrency", 1),
         sampling=report.get(card_sampling.SECTION) or {"asked": False, "ran_on": card_sampling.PROCESSOR,
-                                                       "because": card_sampling.TOOLS if offers_tools(component, panel) else card_sampling.NOT_ASKED},
+                                                       "because": card_sampling.TOOLS if offers_tools(component, panel) else
+                                                       card_sampling.SAMPLER if (on_card or {}).get("because") == card_sampling.SAMPLER else card_sampling.NOT_ASKED},
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
         # What the score would have been under a smaller reply limit: a reply counts only if it ended within the limit.
         # Sums as they are, so that the last step of a run without cut-off replies is the score itself; a display rounds them.
@@ -1921,7 +1923,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}))
+    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"))
              for component in COMPONENTS if component in setup["panels"]]
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
@@ -2184,10 +2186,17 @@ def offers_tools(component: str, panel: str) -> bool:
     return not COMPONENTS[component].get("agent") and lane.load_panel(panel)["benchmark"] in OFFER_TOOLS
 
 
-def asks_for_the_card(component: str, panel: str, tier: str, kind: str) -> bool:
-    """Whether this benchmark's server is asked to sample on the graphics card: where the tier's definition says so, on NVIDIA cards, for a
-    benchmark that could. Whether it did is read from the server's log."""
-    return definition.samples_on_card(DEFINITION, tier) and kind == "cuda" and not COMPONENTS[component].get("agent") and not offers_tools(component, panel)
+def card_for_sampling(tier: str, kind: str, model: Mapping[str, Any]) -> Dict[str, Any]:
+    """Whether a run of this model asks its servers to sample on the graphics card, and why: where the tier's definition says so, on NVIDIA cards."""
+    asked, because = definition.samples_on_card(DEFINITION, tier, lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}))
+    if kind != "cuda" and because != "the_tier_does_not_ask_for_it":
+        asked, because = False, "no_nvidia_card"
+    return {"asked": asked, "because": because}
+
+
+def asks_for_the_card(component: str, panel: str, tier: str, kind: str, model: Mapping[str, Any]) -> bool:
+    """The same for one benchmark, which has to be one that could. Whether its server did is read from the server's log."""
+    return card_for_sampling(tier, kind, model)["asked"] and not COMPONENTS[component].get("agent") and not offers_tools(component, panel)
 
 
 def default_slots(kind: str, model: Mapping[str, Any]) -> int:
@@ -2350,8 +2359,11 @@ def plan(args: argparse.Namespace) -> int:
     if minutes and not args.slots and not args.components:
         print("About %d minutes for %s (%s): %s." % (sum(minutes.values()), about["for"], about["is"], ", ".join(
             "%s %d" % (COMPONENTS[name]["name"], value) for name, value in minutes.items())))
-    if definition.samples_on_card(DEFINITION, args.tier) and kind == "cuda":
+    on_card = card_for_sampling(args.tier, kind, model)
+    if on_card["asked"]:
         print("Sampling runs on the graphics card where llama-server can do that, with the same settings. The report says where it ran.")
+    elif on_card["because"] == card_sampling.SAMPLER:
+        print("Sampling runs on the processor, because this model's sampler has a top-k or a penalty.")
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
     panels = with_a_sandbox(chosen(args, print), lane.default_cache(), bool(args.components), print)
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), print)
@@ -2609,8 +2621,7 @@ def run(args: argparse.Namespace) -> int:
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
              **({"at_once": {"chosen_by": "the_cards_free_memory", "most": by_memory}} if by_memory else {}),
-             "sampling_on_card": {"asked": definition.samples_on_card(DEFINITION, args.tier) and kind == "cuda", "because": "the_tier_does_not_ask_for_it" if not definition.samples_on_card(
-                 DEFINITION, args.tier) else "the_tier_asks_where_it_works" if kind == "cuda" else "no_nvidia_card"},
+             "sampling_on_card": card_for_sampling(args.tier, kind, model),
              **({"batch": args.batch} if args.batch else {}),  # only a run that asked a batch records one
              **({"round": args.batch_round} if args.batch and args.batch_round > 1 else {})}  # and which asking of that batch this is, from the second on
     rising = {name: ceilings[name] for name in panels if name in ceilings}
@@ -2684,7 +2695,7 @@ def run(args: argparse.Namespace) -> int:
                 at_once = min(slots, settled_slots(folder))
             chosen_by = notes.get(component, {}).get("at_once_chosen") if settled_slots(folder) else None
             decides = bool(by_memory) and not settled_slots(folder) and not COMPONENTS[component].get("one_at_a_time") and not COMPONENTS[component].get("agent")
-            on_card = asks_for_the_card(component, panel, args.tier, kind) if settled_on_card(folder) is None else settled_on_card(folder)  # a folder keeps what it began with
+            on_card = asks_for_the_card(component, panel, args.tier, kind, model) if settled_on_card(folder) is None else settled_on_card(folder)  # a folder keeps what it began with
             stopped = None
             if decides and not memory:
                 stopped = look_at_memory(memory, request_for(component, panel, model, found, kind, 1, args.seed, limits[component], args.hours), cards, say, cache, shared)

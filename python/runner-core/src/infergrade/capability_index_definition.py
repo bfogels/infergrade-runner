@@ -23,7 +23,7 @@ Since candidate.7 a file can also say which reply limits each tier asks with (`r
 place of a doubling, and whether a run may ask once with the list's last limit where the machine holds it. Since
 candidate.8 also the most questions at once, where the cards' memory decides how many (`most_at_once`), and about how
 long a tier takes (`minutes`). Since candidate.9 also that a tier samples on the graphics card where that works
-(`sampling_on_card`).
+(`sampling_on_card`), and since candidate.10 that it does so only for a model whose sampler is plain.
 """
 
 from __future__ import annotations
@@ -33,13 +33,15 @@ import json
 import re
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from . import public_harness_card_sampling as card_sampling
 from .paths import runner_root
 from .public_harness_documents import MAX_CONCURRENCY
 
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
-CURRENT = "capability-index-v1.0-candidate.9"
-WHERE_IT_WORKS = "where_it_works"  # the one value of a tier's `sampling_on_card`: a wish, never a condition of the run
+CURRENT = "capability-index-v1.0-candidate.10"
+# The values of a tier's `sampling_on_card`: for every model, or only for one with a plain sampler. A wish, never a condition of the run.
+WHERE_IT_WORKS, WHERE_PLAIN = "where_it_works", "where_the_sampler_is_plain"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
 ROLES = ("counted", "diagnostic")  # a diagnostic is asked and shown, and never part of the number
 EXTENSION = "extension"  # a third role: asked only on request, reported as its own number beside the index, and in no category's score
@@ -142,10 +144,10 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
         steps = one.get("limits") if isinstance(one, dict) else None
         if tier not in definition["tiers"] or not isinstance(steps, list) or len(steps) < 2 or not all(type(step) is int for step in steps) or steps != sorted(set(steps)) \
                 or type(one.get("one_limit_where_it_fits", False)) is not bool or set(one) - {"limits", "one_limit_where_it_fits", "most_at_once", "sampling_on_card"} \
-                or one.get("sampling_on_card", WHERE_IT_WORKS) != WHERE_IT_WORKS \
+                or one.get("sampling_on_card", WHERE_IT_WORKS) not in (WHERE_IT_WORKS, WHERE_PLAIN) \
                 or type(one.get("most_at_once", 2)) is not int or not 2 <= one.get("most_at_once", 2) <= MAX_CONCURRENCY:
-            return "the reply limits of the tier %s have to be a tier's, two or more, and rising; one_limit_where_it_fits is true or false, most_at_once 2 to %d, sampling_on_card %s" % (
-                tier, MAX_CONCURRENCY, WHERE_IT_WORKS)
+            return "the reply limits of the tier %s have to be a tier's, two or more, and rising; one_limit_where_it_fits is true or false, most_at_once 2 to %d, sampling_on_card %s or %s" % (
+                tier, MAX_CONCURRENCY, WHERE_IT_WORKS, WHERE_PLAIN)
     flags = [one.get("flag") for one in definition["on_request"].values()]
     for name, one in definition["on_request"].items():
         shape = r"--[a-z]+(-[a-z]+)*" if "panel" in one else r"--[a-z]+(-[a-z]+)* [A-Z]+" if "panels" in one else None  # a switch, or an option that takes the choice
@@ -246,7 +248,8 @@ def described(definition: Mapping[str, Any]) -> str:
                 lines.append("  %-9s %s" % (tier, "every doubling up to the benchmark's last limit" if not one else "%s%s" % (
                     ", ".join(format(step, ",") for step in one["limits"]), "; one asking with the last where the cards hold it" if one.get("one_limit_where_it_fits") else "") + (
                         "; at most %d at once, as many as the cards' free memory holds" % one["most_at_once"] if one.get("most_at_once") else "") + (
-                        "; sampling on the card where that works" if one.get("sampling_on_card") else "")))
+                        "" if not one.get("sampling_on_card") else "; sampling on the card where that works" + (
+                            ", for a model whose sampler has no top-k and no penalty" if one["sampling_on_card"] == WHERE_PLAIN else ""))))
         lines.append("")
     customer = definition.get("customer")
     if customer:
@@ -287,9 +290,14 @@ def most_at_once(definition: Mapping[str, Any], tier: str) -> Optional[int]:
     return (((definition.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("most_at_once")
 
 
-def samples_on_card(definition: Mapping[str, Any], tier: str) -> bool:
-    """Whether a run of this tier asks its server to sample on the graphics card, where that works."""
-    return (((definition.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("sampling_on_card") == WHERE_IT_WORKS
+def samples_on_card(definition: Mapping[str, Any], tier: str, sent: Mapping[str, Any]) -> Tuple[bool, str]:
+    """(whether a run of this tier asks its server to sample on the graphics card where that works, why), for a model with these sampler settings as sent."""
+    rule = (((definition.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("sampling_on_card")
+    if not rule:
+        return False, "the_tier_does_not_ask_for_it"
+    if rule == WHERE_PLAIN and not card_sampling.plain_sampler(sent):
+        return False, card_sampling.SAMPLER
+    return True, "the_tier_asks_where_the_sampler_is_plain" if rule == WHERE_PLAIN else "the_tier_asks_where_it_works"
 
 
 def left_out_by(definition: Mapping[str, Any], tier: str) -> List[str]:
