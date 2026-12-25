@@ -1476,7 +1476,9 @@ class LadderTests(Session):
         said = self.call("summary")[1]
         block = said[said.index("[1/1] ladder · reply-budget · done"):said.index("======== end")].splitlines()
         report = (folder / "budget-report.txt").read_text()
-        conclusion = next(line for line in report.splitlines() if line.startswith("  RESULT   "))[len("  RESULT   "):]
+        lines = report.splitlines()  # under RESULT the report has its one-sentence result, and under that the account that the session's text takes
+        conclusion = lines[next(number for number, line in enumerate(lines) if line.startswith("  RESULT   ")) + 1].strip()
+        self.assertEqual(conclusion, result["benchmarks"][0]["conclusion"])
         self.assertEqual(block[1:], ["    GPQA Diamond (gpqa-diamond-50-v1): " + conclusion, "    Full report: steps/%s/budget-report.txt" % folder.name, ""])
         self.assertIn("ran out", conclusion)
         with tarfile.open(self.where.bundle()) as bundle:

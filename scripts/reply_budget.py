@@ -56,10 +56,10 @@ DERIVED = ("A derived point is worked out from one run's token counts, as the in
            "same, and it says nothing above the run's own limit.")
 INTERVAL = ("An interval treats the questions as a random draw from questions like them. Where two rungs hold the same replies it covers the "
             "choice of questions alone; where they are separate draws it also holds the luck of both.")
-MANY_AT_ONCE = ("Questions were asked several at once (%s). The lane's guide says that replies are then not reproducible from the seed, so two "
+MANY_AT_ONCE = ("Questions were asked several at once (%s). The benchmark runner's guide says that replies are then not reproducible from the seed, so two "
                 "rungs are two draws, and a derived point need not be what a run at that limit scores.")
 FEW_CHECKED = 10  # below this many replies that could be checked, "the same replies" rests on little, and the report says so
-THINKING_UNIT = "The lane records the characters of a reply's thinking text, not its tokens."
+THINKING_UNIT = "A run records the characters of a reply's thinking text, not its tokens."
 
 
 class BudgetError(RuntimeError):
@@ -215,6 +215,23 @@ def differs_otherwise(first: Mapping[str, Any], second: Mapping[str, Any]) -> Op
     return pair.unfair(without_context(first), without_context(second), MAY_DIFFER)
 
 
+def sign_test(up: int, down: int) -> float:
+    """The exact two-sided sign test (McNemar's exact test) on the questions whose grade changed: the chance of a split at least
+    this uneven if a change were as likely up as down. It uses nothing but those questions, so it is stricter than the interval
+    and than exact_margin's check, which also count the questions that did not change: 4 up and none down is p = 0.125 here."""
+    changed = up + down
+    if not changed:
+        return 1.0
+    return min(1.0, 2 * sum(math.comb(changed, k) for k in range(min(up, down) + 1)) / 2 ** changed)
+
+
+def told_apart(found: Mapping[str, Any]) -> Optional[str]:
+    """"gain" or "loss" where a pair's difference is told apart from no change by the interval, by the exact check and, for right-or-wrong
+    grades, by the sign test as well: the sentence says no more than the strictest of them supports."""
+    test = found.get("sign_test")
+    return found["change"] if found["change"] and (test is None or test["p_value"] <= test["needed"]) else None
+
+
 def level_words(level: float) -> str:
     return "%s%%" % ("%.1f" % (100 * level)).rstrip("0").rstrip(".")
 
@@ -259,6 +276,8 @@ def between(low: Mapping[str, Any], high: Mapping[str, Any], spec: Mapping[str, 
         level=answer["confidence"], interval_from=how, no_interval_because=answer.get("withheld_because"), change=change,
         exact_check={"needed": check["needed"], "p_value": check["change_p_value"], "confirms": check["change"] is not None} if check and answer["change_detected"] else None,
         gained=len(gained), lost=len(lost), flipped={"gained": gained, "lost": lost},
+        # For right-or-wrong grades: the exact sign test on the questions that changed, two-sided, at the same error rate.
+        sign_test=None if spec.get("continuous") else {"p_value": sign_test(len(gained), len(lost)), "needed": alpha},
         ran_out_at_the_smaller_limit={"questions": len(out), "ended_at_the_larger": sum(not b["ran_out"] for _, b, _ in out),
                                       "gained": sum(change_ > 0 for _, _, change_ in out), "lost": sum(change_ < 0 for _, _, change_ in out), "cannot_be_the_same_reply": other},
         ended_at_the_smaller_limit={"questions": len(ended), "same_reply": same, "another_reply": len(ended) - same,
@@ -326,8 +345,14 @@ def difference_words(found: Mapping[str, Any]) -> str:
         return "%+.1f points on the same %d questions, with no interval: %s." % (found["difference_points"], found["questions"], found["no_interval_because"] or "too few scores changed")
     words = "%+.1f points (%s interval %+.1f to %+.1f) on the same %d questions" % (
         found["difference_points"], level_words(found["level"]), found["interval_points"][0], found["interval_points"][1], found["questions"])
-    if found["change"]:
+    if told_apart(found):
         return words + "."
+    if found["change"]:  # the interval and the exact check say a change, and the sign test on the questions that changed does not
+        check = found.get("exact_check") or {}
+        return words + ". The interval%s would call that a %s. An exact sign test on the %d question%s whose grade changed (%d up, %d down) gives p = %.3f, and %.2f is needed, so by the stricter test it is not told apart from no change." % (
+            " and the exact check (p = %.3f, and %.3f is needed)" % (check["p_value"], check["needed"]) if check.get("p_value") is not None else "",
+            "rise" if found["change"] == "gain" else "fall", found["gained"] + found["lost"], "" if found["gained"] + found["lost"] == 1 else "s",
+            found["gained"], found["lost"], found["sign_test"]["p_value"], found["sign_test"]["needed"])
     taken_back = found["exact_check"] and not found["exact_check"]["confirms"]
     return words + (". The interval alone would say a change; the exact check does not confirm it (p = %.3f, and %.3f is needed)." % (
         found["exact_check"]["p_value"], found["exact_check"]["needed"]) if taken_back else ", which is not told apart from no change.")
@@ -357,7 +382,7 @@ def conclusion(rungs: Sequence[Mapping[str, Any]], pairs: Sequence[Mapping[str, 
         else:
             inside = "difference %+.1f points, %s interval %+.1f to %+.1f on the same %d questions" % (
                 found["difference_points"], level_words(found["level"]), found["interval_points"][0], found["interval_points"][1], found["questions"])
-            inside += "" if found["change"] else "; not told apart from no change"
+            inside += "" if told_apart(found) else "; not told apart from no change"
         said.append("%s, and the score %s %s (%s)." % (start, moved, percent(rung["score"]), inside))
     if len(have) == 1:
         said.append("No other limit was measured, so what more budget gains is not known.")
@@ -367,6 +392,25 @@ def conclusion(rungs: Sequence[Mapping[str, Any]], pairs: Sequence[Mapping[str, 
         said.append("Below %s tokens nothing was measured. By the token counts of that run, a limit of %s (derived, not measured)." % (
             tokens(have[0]["limit"]), ", ".join("%s would have scored %s" % (tokens(point["limit"]), percent(point["share"])) for point in reversed(below))))
     return " ".join(said)
+
+
+def short_limit(limit: int) -> str:
+    return "%gK" % (limit / 1024) if limit % 1024 == 0 else format(limit, ",")
+
+
+def headline(rungs: Sequence[Mapping[str, Any]], whole: Optional[Mapping[str, Any]]) -> str:
+    """The ladder in one sentence: "More room helped: 48% at 8K, 56% at 16K, 62% at 32K; 12 of 50 still ran out."
+    `whole` is the smallest limit against the largest, question by question. "Helped" is said only where that pair is told apart from no change."""
+    have = [rung for rung in rungs if rung["state"] == "measured"]
+    if not have:
+        return "No limit has a finished run yet."
+    scores = ", ".join("%.0f%% at %s" % (100 * rung["score"], short_limit(rung["limit"])) for rung in have)
+    last = have[-1]
+    out = "%s of %d %s ran out" % ("none" if not last["ran_out"] else "%d" % last["ran_out"], last["questions"], "still" if len(have) > 1 and last["ran_out"] else "replies")
+    if len(have) == 1:
+        return "One limit measured: %s; %s." % (scores, out)
+    moved = told_apart(whole) if whole and whole["state"] == "compared" else None
+    return "%s: %s; %s." % ({"gain": "More room helped", "loss": "The score fell with more room", None: "No clear effect of more room"}[moved], scores, out)
 
 
 def about_derived(pairs: Sequence[Mapping[str, Any]]) -> str:
@@ -403,6 +447,8 @@ def one_benchmark(panel: str, component: str, folders: Mapping[int, Path], margi
         steps = sorted({step for step in (*index.LIMIT_STEPS, *limits) if step < rung["limit"]})
         rung["derived"] = [derived(rung["_rows"], step, bool(spec.get("continuous"))) for step in steps]
     pairs = [between(low, high, spec, margin, alpha) for low, high in zip(have, have[1:])]
+    # The smallest limit against the largest, on the same questions: what the one-sentence result rests on.
+    whole = between(have[0], have[-1], spec, margin, alpha) if len(have) > 1 else None
     below = have[0]["derived"] if have else []
     several = [rung for rung in have if rung["at_once"] > 1]
     notes = [MANY_AT_ONCE % ("%d at once at every limit" % several[0]["at_once"] if len(several) == len(have) and len({rung["at_once"] for rung in several}) == 1 else
@@ -418,6 +464,8 @@ def one_benchmark(panel: str, component: str, folders: Mapping[int, Path], margi
              "questions": index.scheduled(pinned), "index_reply_limit": spec["reply"], "index_reply_ceiling": spec.get("reply_ceiling"), "counted_in_the_index": not spec.get("diagnostic"),
              "floor": index.floor_of(component, panel), "floor_is": spec.get("without_the_skill", "guessing"),
              "rungs": rungs, "pairs": pairs, "derived_from": have[0]["limit"] if have else None, "derived": below,
+             "headline": headline(rungs, whole), "smallest_to_largest": None if whole is None else {key: whole.get(key) for key in (
+                 "from", "to", "state", "reason", "questions", "difference_points", "interval_points", "level", "change", "exact_check", "gained", "lost", "sign_test")},
              "conclusion": conclusion(rungs, pairs, below), "about_derived": about_derived(pairs), "notes": notes}
     for rung in rungs:
         rung.pop("_report", None)
@@ -475,7 +523,7 @@ def text_report(result: Mapping[str, Any]) -> str:
         lines += ["", "%s  (%s, %d questions; the index asks it with %s tokens and %s it)" % (
             one["name"], one["panel"], one["questions"], tokens(one["index_reply_limit"]) + (" first and up to %s" % tokens(one["index_reply_ceiling"]) if one.get("index_reply_ceiling") else ""),
             "counts" if one["counted_in_the_index"] else "shows"),
-            "  RESULT   %s" % one["conclusion"], "",
+            "  RESULT   %s" % one["headline"], "           %s" % one["conclusion"], "",
             "  %-11s %-22s %7s %15s %8s %8s %15s %9s %9s %10s %10s %14s" % (
                 "reply limit", "", "score", "95% interval", "ran out", "reached", "right of those*", "med. tok", "p90 tok", "tok/quest.", "time/quest.", "thinking chars")]
         have = [rung for rung in one["rungs"] if rung["state"] == "measured"]

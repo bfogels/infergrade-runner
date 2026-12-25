@@ -11,8 +11,14 @@ cancels out, and only the questions that changed count.
 
 ```
 m-q4_k_m  (another file, sha256 4a4bc916769115e0...)
-  RESULT   Against the reference: loses 3.3 points (0.9 to 6.1) over 420 questions. Whether that is more than the tolerated 3 points is open.
+  RESULT   Against the reference: loses 3.3 points (0.9 to 6.1) on MMLU-Pro, BFCL single-turn and IFBench, pooled (420 questions). Whether that is more than the tolerated 3 points is open. The capability index shows BFCL single-turn as a diagnostic and never counts it.
 ```
+
+The result names what it rests on and how many questions that is. Where only one benchmark could be pooled it
+names that one, "loses 16.7 points (9.1 to 25.1) on BFCL single-turn (120 questions)", and the table and the page
+show no "all, pooled" row, which would be that benchmark's row a second time. A benchmark that the capability
+index shows as a diagnostic and never counts is labelled so, in the result and beside its row (`index_role` in
+the JSON): a loss there is no loss of the index.
 
 ## What it is not
 
@@ -34,7 +40,12 @@ python3 scripts/setup_effects.py run --reference Model-Q8_0.gguf \
 
 The reference and every variant are asked the same three panels: 200 MMLU-Pro questions, 120 BFCL
 single-turn requests and 100 IFBench questions (`--panels` names others). Then the report is
-written to `effects-report.txt`, `.json` and `.html` in the output folder.
+written to `effects-report.txt`, `.json` and `.html` in the output folder. The page is one chart: the reference
+is the line in the middle, each benchmark is a group, and each variant is a row in it, so a ladder of
+quantizations reads downwards in one place. Over it stands each variant's result with its benchmark and number
+of questions. Each variant's table, its notes and how many questions would settle a loss of 1, 2 or 5 points
+are closed until you open them. After `run` the page also says what each file weighs (`file_bytes` in the
+JSON), since size is what a smaller quantization buys; `report` from run folders alone does not know it.
 
 - **Stop and continue.** Ctrl-C stops it, and the same command continues. A finished panel is not
   asked again. You can add a variant later with the same command. A folder takes no other reply

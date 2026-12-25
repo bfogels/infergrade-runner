@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 import capability_index as index  # noqa: E402
 import speed_grid as grid  # noqa: E402
+import speed_grid_html as page_of  # noqa: E402
 from infergrade import endpoint_performance as perf  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade.memory_fit import GIB, MIB  # noqa: E402
@@ -371,7 +372,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(one["estimate_check"], "as estimated; context cache 2,048 MiB by the server, 2,048 MiB estimated; 2.5 GiB on the cards at the peak, inside the estimated range")
         text = (self.root / "run" / "speed-grid-report.txt").read_text()
         self.assertRegex(text, r"8,192 +2 +yes +fits \(2\.3 to 3\.0 GiB\) +0\.40 s +0\.40 s +50\.0 +\d+\.\d +0\.55 s \* +6 of 6")
-        self.assertIn("8,192 x 2  6,000 tokens in 0.40 s, 15,000 tokens a second. At that rate the whole context takes 0.55 s.", text)
+        self.assertIn("8,192 x 2  6,000 tokens (73% of the context) in 0.40 s, 15,000 tokens a second. At that rate the whole context would take 0.55 s.", text)
         self.assertIn("They say nothing about how\ncapable the model is.", text)
         # The report names the policy that made the estimate.
         self.assertIn("Estimates are context_capacity's, from the file's header (context_cache_layout_v1)", text)
@@ -537,10 +538,48 @@ class RunTests(unittest.TestCase):
         page = (self.root / "run" / "speed-grid-report.html").read_text()
         for word in ("<script", "http://", "https://", "<link", "@import"):
             self.assertNotIn(word, page)
-        for word in ("stand-in on NVIDIA GeForce RTX 4090", "What fits, and how fast", "Did not fit", "Not tried", "15,000", "0.40 s", "2,048 MiB", "as estimated",
-                     "tokens/s in total", "They say nothing about how capable the model is"):
+        for word in ("stand-in on 2 × NVIDIA GeForce RTX 4090", "What fits, and how fast together", "One request at a time", "Did not fit", "Not tried", "15,000", "0.40 s", "2,048 MiB",
+                     "As estimated", "tokens/s over the whole load", "They say nothing about how capable the model is", 'class="ig-report"'):
             self.assertIn(word, page)
         self.assertEqual(page.count("<svg"), 2)  # one panel for each context that has a measured cell
+        # Why a cell has no number is said once, in the notes: no cell of a table holds a reason, which made rows hundreds of pixels tall.
+        self.assertEqual(page.count("the server gave up while loading"), 1)
+        self.assertIn('<td class="none"><div>Did not fit</div></td>', page)
+        self.assertNotRegex(page, r"<td[^>]*>(Did not fit|Not tried): ")
+        # What a reader looks for first is open; the tables of every figure are closed until asked for, without a script.
+        for title in ("How long reading takes", "The memory estimate against what happened", "All figures", "Setup"):
+            self.assertIn("<details class=\"card\"><summary><h2>%s</h2>" % title, page)
+        self.assertNotIn("<details open", page)
+        for word in ("context_capacity", "cards 0", "contract-chat-30-8k-v1</td>"):  # words of the code, not of a reader
+            self.assertNotIn(word, page)
+
+    def test_a_context_that_the_prompts_did_not_fill_is_a_memory_result_and_not_a_speed_at_that_context(self):
+        """The longest pinned load fills a window of 32,768 tokens. A longer context is asked with it, so its row says what fits, and its speed is named by its prompts."""
+        self.call(contexts="8192,32768", parallel="1")
+        cells = {cell["cell"]: cell for cell in self.summary()["cells"]}
+        self.assertEqual((cells["8192x1"]["state"], cells["32768x1"]["state"]), ("measured", "measured"))
+        # The stand-in's prompts are 6,000 tokens whatever the context: 73% of 8,192 and 18% of 32,768.
+        self.assertEqual([round(page_of.filled(cells[name]), 2) for name in ("8192x1", "32768x1")], [0.73, 0.18])
+        self.assertEqual([page_of.memory_only(cells[name]) for name in ("8192x1", "32768x1")], [False, True])
+        self.assertFalse(page_of.memory_only({**cells["32768x1"], "state": "did_not_fit", "figures": None}))
+        page = (self.root / "run" / "speed-grid-report.html").read_text()
+        row = page.split("<tr><td>32,768 tokens<div")[1].split("</tr>")[0]
+        self.assertIn("memory result: the prompts filled 18% of it", row)
+        self.assertIn('<div class="big">Fits', row)
+        self.assertIn("GiB on the cards at the peak", row)
+        self.assertIn("with 6k-token prompts: ", row)
+        self.assertNotIn("each request writes at", row)  # no speed stands in that row as the speed of that context
+        filled = page.split("<tr><td>8,192 tokens</td>")[2].split("</tr>")[0]  # its row of the grid, after its row of "One request at a time"
+        self.assertIn("each request writes at", filled)
+        self.assertNotIn("Fits", filled)
+        self.assertIn("<h3>32,768-token window, prompts of about 6,000 tokens</h3>", page)
+        self.assertIn("<td>Fits, memory result</td>", page)
+        self.assertNotIn("fill most of the window", page)  # what was measured is said: the prompts' length and their share of the context
+        self.assertIn("What was measured is the time to read prompts of the length shown", page)
+        text = (self.root / "run" / "speed-grid-report.txt").read_text()
+        self.assertRegex(text, r"32,768 +1 +yes .*‡\n")
+        self.assertNotRegex(text, r" 8,192 +1 +yes .*‡\n")
+        self.assertIn("32,768 tokens: the prompts were about 6,000 tokens, 18% of it. The row says that it fits; its speeds are those of 6,000-token prompts.", text)
         again = io.StringIO()
         with redirect_stdout(again):
             self.assertEqual(grid.main(["report", "--output", str(self.root / "run")]), 0)

@@ -28,6 +28,12 @@ thinking off, replies of up to 256 tokens. The prompts are that lane's own:
 | 4,096 and up | the `contract-chat` workload of the largest window that fits: whole contracts that fill 4K, 8K, 16K or 32K |
 
 A context above 32K is loaded in full and asked with the 32K contracts. No public workload here is longer.
+So such a row is **a memory result, not a speed at that context**: its prompts are about 24,000 tokens, which
+is 9% of a 262,144-token context. The reports say so wherever a cell's prompts filled less than half of its
+context. The page shows "Fits", what it took ("4.8 GiB on the cards at the peak") and the speed named by its
+prompts ("with 24k-token prompts: 171 tokens/s over the whole load"); the text report marks the row with ‡
+and says the same under the table. To measure a long context for real needs a longer pinned load: see the
+end of this page.
 
 | Machine | Contexts | At once | With `--quick` |
 |---|---|---|---|
@@ -98,11 +104,38 @@ tried`, or why the run stopped. `--retry-failed` asks such cells again.
   report opens with `NOT SPEED EVIDENCE` and the reasons. The path worked; the times say little.
 - **`fits` means it loaded and answered this load.** It does not promise room for longer replies,
   and with two cards the estimate treats their memory as one pool, which it is not.
-- **A reading time is that of requests that fill most of the window**, projected to the whole
-  context at the same rate.
+- **A reading time is that of the prompts that were sent.** The report gives their length and the share
+  of the context they filled: about three quarters with the contract load of that window, and far less in
+  a context above 32K. "The whole context at that rate" divides the context by the measured rate: a
+  projection, and for a context that was not filled one that reaches far beyond what was measured.
+- **The page** leads with one request at a time, because that is what most readers look for: how fast the
+  prompt is read (prompt processing) and how fast the reply is written (generation), with the prompt's
+  length beside them. Then the grid. "Tokens/s over the whole load" counts every reply token over the time
+  the load took, reading included, so with one request it is lower than the speed that request writes at.
+  The small charts share one vertical scale. Why a cell has no number is said once, in the notes; the
+  tables of every figure, of reading times and of the memory estimate are closed until you open them.
 
 Exit status: 0 when every cell is measured, did not fit or was not tried; 2 when a cell ended
 without a number for another reason, or the machine stayed busy; 3 when stopped.
 
 The run is rehearsed on a Linux processor by `.github/workflows/speed-grid-rehearsal.yml`. No NVIDIA
 card has run it yet.
+
+## What it would take to measure a long context
+
+Not built. Today the longest pinned load is `contract-chat-30-32k-v1`, so a context above 32,768 tokens is held and
+not filled. A real measurement needs:
+
+1. **Longer pinned loads**: contract conversations for windows of 65,536, 131,072 and 262,144 tokens, built as the
+   existing ones are (`infergrade.long_documents`, from the same public contracts, several joined to reach the
+   length), each with its file in `runtime/public_harness/workloads/`, its entry in `long_documents.WINDOWS` and
+   its counted lengths in `workloads/request_tokens.json`.
+2. **Their place in the grid**: an entry for each in `CONTRACTS` of `scripts/speed_grid.py`, so that
+   `workload_for` picks the longest that fits beside the reply.
+3. **Time and room**: at 20,000 tokens a second one prompt of 240,000 tokens takes 12 seconds to read, and a cell
+   sends at least 18 requests, of which 12 are new documents; on a processor it is minutes for each. The limit of
+   900 seconds for a request and of 90 minutes for a cell would have to hold, or a long cell would ask fewer
+   requests. A filled context also needs the memory that an empty one only reserves, so some cells that "fit"
+   today may not.
+4. **A model that was trained for it**: a prompt that fills 262,144 tokens is only a fair load for a file whose
+   header names that context.

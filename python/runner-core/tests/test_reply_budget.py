@@ -189,7 +189,10 @@ class LadderTests(Made):
         self.assertTrue(one["about_derived"].startswith("Checked on these rungs: 34 of the 34 replies that had ended under a smaller limit are the same reply under the next larger one"))
         self.assertIn("it is checked, not proven: llama-server does not log the seed", one["about_derived"])
         text = budget.text_report(found)
-        for needed in ("RESULT   At 16,384 tokens 16 of 50 replies ran out and the score was 62.0%.", "derived from 16,384", "31 of 34", "Ran out at 16,384: 16 of 16 while still thinking",
+        # One sentence first: "helped" is said because the smallest limit against the largest is told apart from no change, by every test.
+        self.assertEqual(one["headline"], "More room helped: 62% at 16K, 74% at 32K; 5 of 50 still ran out.")
+        self.assertEqual((one["smallest_to_largest"]["gained"], one["smallest_to_largest"]["lost"], one["smallest_to_largest"]["change"]), (6, 0, "gain"))
+        for needed in ("RESULT   More room helped: 62% at 16K, 74% at 32K; 5 of 50 still ran out.\n           At 16,384 tokens 16 of 50 replies ran out and the score was 62.0%.", "derived from 16,384", "31 of 34", "Ran out at 16,384: 16 of 16 while still thinking",
                        "It is biased by which questions got answered", "not a recommendation of a reply limit", "No model was asked at that limit",
                        "Higher at the larger limit: %s" % ", ".join(lane.load_panel(GPQA)["item_ids"][34:40])):
             self.assertIn(needed, text)
@@ -224,6 +227,38 @@ class LadderTests(Made):
         self.assertIn("which is not told apart from no change", two["pairs"][0]["words"][0])
 
 
+class SignTestTests(Made):
+    """A rise that rests on a few questions is said as no more than the strictest of the tests supports."""
+
+    def test_the_exact_sign_test_is_two_sided_and_uses_only_the_questions_that_changed(self):
+        self.assertEqual([budget.sign_test(up, down) for up, down in ((4, 0), (0, 4), (5, 0), (6, 0), (3, 1), (0, 0), (2, 2))], [0.125, 0.125, 0.0625, 0.03125, 0.625, 1.0, 1.0])
+        self.assertEqual(budget.sign_test(7, 0), 2 / 2 ** 7)
+
+    def test_four_questions_up_and_none_down_is_not_said_as_a_rise(self):
+        # From 8,192 to 16,384 ten more replies end. Here four of them are right: 4 up, 0 down, of 50.
+        one = self.one(8192, 16384, right=RIGHT - {25, 26, 27, 28})
+        found = one["pairs"][0]
+        self.assertEqual((found["gained"], found["lost"], found["change"]), (4, 0, "gain"))  # the interval and exact_margin's check both call it a gain, and that is kept as data
+        self.assertTrue(found["interval_points"][0] > 0 and found["exact_check"]["confirms"] and found["exact_check"]["p_value"] <= 0.025)
+        self.assertEqual(found["sign_test"], {"p_value": 0.125, "needed": 0.05})
+        self.assertIsNone(budget.told_apart(found))
+        self.assertIn("An exact sign test on the 4 questions whose grade changed (4 up, 0 down) gives p = 0.125, and 0.05 is needed, so by the stricter test it is not told apart "
+                      "from no change.", found["words"][0])
+        self.assertIn("would call that a rise", found["words"][0])
+        self.assertIn("on the same 50 questions; not told apart from no change)", one["conclusion"])
+        self.assertTrue(one["headline"].startswith("No clear effect of more room: "), one["headline"])
+        self.assertNotIn("helped", one["headline"] + one["conclusion"])
+
+    def test_a_rise_that_every_test_supports_is_said_plainly(self):
+        found = self.one(8192, 16384)["pairs"][0]  # eight up and none down
+        self.assertEqual((found["gained"], found["lost"], found["sign_test"]["p_value"], budget.told_apart(found)), (8, 0, 2 / 2 ** 8, "gain"))
+        self.assertTrue(found["words"][0].endswith("on the same 50 questions."), found["words"][0])
+
+    def test_one_limit_alone_says_nothing_about_more_room(self):
+        one = self.one(16384)
+        self.assertEqual((one["headline"], one["smallest_to_largest"]), ("One limit measured: 62% at 16K; 16 of 50 replies ran out.", None))
+
+
 class AnotherDrawTests(Made):
     def test_a_reply_that_is_not_the_same_at_the_larger_limit_is_seen_and_said(self):
         # At 32,768, question 2 is another reply and wrong now, and question 45, which had run out, ends after 12,000 tokens: shorter than the smaller limit allows.
@@ -252,7 +287,7 @@ class AnotherDrawTests(Made):
     def test_several_questions_at_once_are_said_with_the_report(self):
         found = budget.build_report(self.rungs(8192, 16384, slots=4))
         self.assertEqual(found["at_once"], [4])
-        self.assertTrue(found["benchmarks"][0]["notes"][0].startswith("Questions were asked several at once (4 at once at every limit). The lane's guide says that replies are then not reproducible from the seed"))
+        self.assertTrue(found["benchmarks"][0]["notes"][0].startswith("Questions were asked several at once (4 at once at every limit). The benchmark runner's guide says that replies are then not reproducible from the seed"))
         self.assertEqual(found["notes"], [])
         self.assertIn("Asked     thinking on, the makers' sampler (reference_v1) · seed 1 · 4 questions at once", budget.text_report(found))
 
@@ -365,15 +400,27 @@ class PageTests(Made):
         saved = json.loads((self.work / "out/budget-report.json").read_text())
         self.assertEqual((saved["version"], [rung["limit"] for rung in saved["benchmarks"][0]["rungs"]]), (budget.VERSION, [8192, 16384, 32768]))
         self.assertEqual((self.work / "out/budget-report.txt").read_text(), budget.text_report(saved))
-        for needed in ("Reply budget of m-q4_k_m", "GPQA Diamond", "At 8,192 tokens 26 of 50 replies ran out and the score was 46.0%.", "Score by reply limit", "Replies that ran out, by reply limit",
+        for needed in ("Reply budget of m-q4_k_m", "GPQA Diamond", "At 8,192 tokens 26 of 50 replies ran out and the score was 46.0%.", "Score by reply limit",
+                       '<p class="result">More room helped: 46% at 8K, 62% at 16K, 74% at 32K; 5 of 50 still ran out.</p>', ">guessing</text>", "[data-theme=dark]", "Replies that ran out, by reply limit",
                        "Measured: a run with that reply limit", "Derived from the run at 8,192 tokens, not asked", "What the next larger run says about this limit",
                        "Measured at 32,768 tokens: 74.0%, 95% interval", "Derived from the run at 8,192 tokens, not asked: a limit of 4,096 would have scored 24.0%",
                        "<td>16,384 → 32,768</td><td>+12.0</td><td>+4.0 to +23.8</td><td>6</td><td>0</td><td>16</td><td>11</td><td>34</td><td>34</td><td>62.0%</td><td>62.0%</td>",
-                       "31 of 34 (91.2%)", "It is biased by which questions got answered", "Floor, what guessing scores: 25.0%", "prefers-color-scheme: dark", "one question at a time"):
+                       "31 of 34 (91.2%)", "It is biased by which questions got answered", "What guessing scores: 25.0%", "prefers-color-scheme:dark", "one question at a time"):
             self.assertIn(needed, page)
         for unwanted in ("<script", "http://", "https://", "<link", "<img"):
             self.assertNotIn(unwanted, page)
         self.assertEqual(page.count("<svg"), page.count("</svg>"))
+        # The charts are open. The account of each step, the table of every figure and the setup are closed until asked for.
+        for title in ("GPQA Diamond: step by step", "GPQA Diamond: all figures", "GPQA Diamond: how far a derived point can be trusted", "Setup"):
+            self.assertIn('<details class="card"><summary><h2>%s</h2>' % title, page)
+        self.assertNotIn("<details open", page)
+        self.assertLess(page.index("<h3>Score by reply limit</h3>"), page.index('<details class="card">'))
+        # The questions whose grade changed are in the JSON and the text report by their ids. A page for readers does not print record ids.
+        ids = lane.load_panel(GPQA)["item_ids"]
+        self.assertTrue(saved["benchmarks"][0]["pairs"][0]["flipped"]["gained"])
+        self.assertFalse([name for name in ids if name in page])
+        self.assertNotIn(">floor<", page)
+        self.assertNotIn("(reference_v1)</p>", page)  # the mode in words where the page begins; its name is in the closed Setup
         self.assertEqual(page.count('<h3>Score by reply limit</h3>'), 1)  # one chart for each benchmark, and the share that ran out in a chart of its own beneath it
         # A measured point is filled and a derived one is hollow: three of each in the score chart, and a ring at both limits that a larger run speaks about.
         score = page.split("<h3>Score by reply limit</h3>")[1].split("<h3>")[0]
@@ -466,7 +513,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual((saved["setup"]["seed"], saved["setup"]["slots"], saved["setup"]["commit"]), (1, 1, "abc"))
         self.assertIn("[3 of 3] gpqa-diamond-50-v1, replies of up to 32,768 tokens", said)
         self.assertIn("74.0%, 5 of 50 replies ran out", said)
-        self.assertIn("RESULT   At 8,192 tokens 26 of 50 replies ran out and the score was 46.0%.", said)
+        self.assertIn("RESULT   More room helped: 46% at 8K, 62% at 16K, 74% at 32K; 5 of 50 still ran out.\n           At 8,192 tokens 26 of 50 replies ran out and the score was 46.0%.", said)
         code, _ = self.call("run")  # nothing is asked again
         self.assertEqual((code, len(self.asked)), (0, 3))
         out = io.StringIO()

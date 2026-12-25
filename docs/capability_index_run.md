@@ -99,7 +99,7 @@ LiveCodeBench (124 MB), the pinned server (0.8 GB), the model, and the model tha
 1 GB of SciCode test data. Then it works through the components, the counted ones first and what is only shown after them, writes the report
 anew after each, and prints it at the end. Results are in `~/infergrade-4090/index-runs/<model>-<tier>/`:
 `index-report.txt` to read in the terminal, `index-report.html` as one page with charts that opens anywhere without a
-network, and `index-report.json` for programs. Questions, replies and logs stay in
+network (see "The page" below), and `index-report.json` for programs. Questions, replies and logs stay in
 `runs/<component>/private/`.
 
 **Python.** The command itself runs under the system's `python3`, 3.9 or later. The benchmark tools are another
@@ -830,12 +830,33 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   distance from each score down to the low end of its interval is weighted, squared and added, and the root is
   the index's distance down; the same upwards. So an index of one component has exactly that component's
   interval, and an index of scores near 0% reaches further up than down.
-- **The page draws a spider chart:** one spoke for each benchmark from 0 to 100%, the model's scores as an
-  outline, each floor as a short dashed tick across its spoke, a gap where a benchmark was not measured. A score
-  that is not in the index is labelled "not counted", whatever the reason. A comparison draws up to three models
-  on it. It shows the shape at a glance and no intervals, so it decides nothing: with 30 questions a spoke is
-  uncertain by 15 to 20 points. The rows with intervals below it, and for several models the differences on the
-  same questions, are where a conclusion comes from.
+- **The page** (`index-report.html`) is one file with no script: it opens from a folder, offline, on a phone, in
+  light and dark. Under the model's name its first line says what was measured, where and when: "Measured on
+  this model file, on this machine: NVIDIA GeForce RTX 4090 · 24 Dec 2026 · quick tier". Then one block: the
+  index on the left, and on the right a bar for each category on one scale from 0 to 100%, with the benchmark
+  under its name, its number of questions in words ("GPQA Diamond · 50 questions"), its 95% interval as a line
+  across the end of the bar and its floor as a dashed tick. A category of several benchmarks has a line with its
+  value and a bar for each benchmark; one that is shown and not counted says "diagnostic, not counted".
+  - *The headline is a whole number:* "59*, likely 50 to 66 · 122 questions". Its interval is many points wide,
+    so a decimal would promise more than it holds. The decimal is one hover away, on the number, and in the
+    first row of "All figures". Every other figure on the page, the text report and the JSON keep one decimal.
+  - *Where replies hit the reply limit, the row says so beside the score:* "21 of 30 hit the reply limit", in
+    strong type where that is more than a tenth of the replies and quietly where it is fewer, and not at all
+    where none did. With escalating limits it counts the replies that ran out even at the last limit.
+  - *Closed until you open them:* "Read before using a score" (the index's own lines, then one line for each
+    benchmark), the reply-limit curves, "All figures" (every number with its decimal, the shares that reached
+    an answer and that ran out, times and speeds) and "Setup" (model file and its sha256, machine, sampler and
+    where it is from, seed, questions at once, the customer model, the question sets by name, server build,
+    Runner version, index definition).
+  - *No spider chart of one run.* With four spokes it is a kite whose area depends on the order of the spokes,
+    and it cannot show intervals, which are the main fact. A comparison of two or three runs draws one, small,
+    under the bars and by category; it shows the shape at a glance and decides nothing.
+  - The look is `runtime/capability_index/report.css`, which the page writers of the index report, its
+    comparison, the setup effects, the speed grid and the reply budget all inline. It holds the design system's
+    colours, shapes and type stacks (Bricolage Grotesque and Inter Tight where they are installed or served,
+    the system's typeface elsewhere: no font file is embedded and no font service is linked), and answers both
+    the system's light or dark setting and a `data-theme` attribute. The Hub serves a copy of it; a test here
+    holds the pages, the list of files an installed Runner carries and the desktop bundle to the file's sha256.
 - **`state`** is `ok, verified` when the run finished, the offline regrade of its answers gave the same grades
   and no answer holds thinking text. It is `ok` when the regrade matched and answers hold thinking text, and
   `ok, regrade failed: ...`, `ok, not regraded`, `ok, regrade of another run` or `ok, graded once` otherwise:
@@ -946,8 +967,17 @@ python3 scripts/capability_index.py compare index-runs/model-a-standard index-ru
 Prints the models in the order of their index, each score with its interval, and for every pair the difference
 on the same questions: for the index and for each component, with an interval and how many questions only one
 of the two got right. A pair counts as different only when that interval excludes zero. Otherwise it says "no
-clear difference", which is the usual answer on the quick tier. `--html` writes the same as one page with the
-models as rows on one scale, and `--json` the differences for programs.
+clear difference", which is the usual answer on the quick tier. `--json` writes the differences for programs.
+
+`--html` writes one page. It begins with what is established, for each pair: "No clear difference: +0.2 (−12.1
+to +12.5)", the first run minus the second in index points. Then the runs as rows on one scale, **in the order
+you named them** and not ranked, because bars sorted by score read as a ranking that overlapping intervals do
+not carry. Each run has its own colour, in the index rows and in every benchmark's rows (up to three runs;
+more are drawn in one colour). Under the index rows a small table says what each run cost: the output tokens
+and the time, summed over its benchmarks as its report records them; a benchmark whose report holds no figure
+is named and left out of the sum. Two or three runs that each count three or more categories also get a small
+spider chart by category under the bars. Several runs of one model file are titled "2 runs of <model>" and
+called Run 1 and Run 2, in the order given.
 
 - **It reads the runs, not the reports.** Each folder's report is built again in memory from its saved runs, as
   `report` would build it with this version's index, and nothing is written into the folders. So two folders

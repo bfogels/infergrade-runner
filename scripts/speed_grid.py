@@ -43,10 +43,14 @@ from infergrade.process_locks import file_lock  # noqa: E402
 
 VERSION = "infergrade.speed_grid.experimental_1"
 RECORD, REPORT = "speed-grid-run.json", "speed-grid-report"
-# The lane's own workloads. A contract workload fills one context window; the short prompts fill none.
+# The lane's own workloads. A contract workload fills most of the window it is named for; the short prompts fill none. The longest
+# is for 32,768 tokens, so a longer context is asked with that load and its prompts fill little of it: such a cell says what fits,
+# and its speed is the speed of those prompts. The reports say so, by the share of the context that the prompts filled
+# (speed_grid_html.filled, memory_only).
 SHORT = "short-chat-30-v1"
 CONTRACTS = {4096: "contract-chat-30-4k-v2", 8192: "contract-chat-30-8k-v1", 16384: "contract-chat-30-16k-v1", 32768: "contract-chat-30-32k-v1"}
 REPLY_TOKENS = 256
+MEMORY_MARK = "  ‡"  # after a row of the text report whose prompts filled less than half of its context
 LIMIT = "limit"  # the context the model was trained for
 # What is measured when nothing is named: (contexts, requests in parallel), for the whole grid and for --quick.
 DEFAULTS = {"cuda": {False: ((8192, 32768, LIMIT), (1, 2, 4, 8)), True: ((8192, 32768), (1, 4))},
@@ -133,7 +137,8 @@ def resolved(contexts: Sequence[Any], trained: Optional[int]) -> List[int]:
 
 
 def workload_for(context: int, reply: int) -> str:
-    """The lane's contract workload for the largest window that fits beside the reply, or its short prompts."""
+    """The lane's contract workload for the largest window that fits beside the reply, or its short prompts.
+    Beyond 32,768 tokens that is still the 32k load: the context is held, and not filled."""
     fitting = [window for window, name in CONTRACTS.items() if perf.CHATS[name] + reply <= context]
     return CONTRACTS[max(fitting)] if fitting else SHORT
 
@@ -502,7 +507,14 @@ def text_report(summary: Mapping[str, Any]) -> str:
                       "%s *" % seconds(reading["full_context_seconds"]) if reading and reading.get("full_context_seconds") else "-",
                       "%d of %d" % (found["answered"], found["scheduled"]) if found else "-"))
     widths = [max(len(row[column]) for row in table) for column in range(len(head))]
-    lines += ["  ".join(value.rjust(width) if column != 3 else value.ljust(width) for column, (value, width) in enumerate(zip(row, widths))).rstrip() for row in table]
+    lines += ["  ".join(value.rjust(width) if column != 3 else value.ljust(width) for column, (value, width) in enumerate(zip(row, widths))).rstrip()
+              + (MEMORY_MARK if place and speed_grid_html.memory_only(summary["cells"][place - 1]) else "") for place, row in enumerate(table)]
+    partly = {cell["context"]: cell for cell in summary["cells"] if speed_grid_html.memory_only(cell)}
+    if partly:
+        lines += ["", "%s A memory result, not a speed at that context. The longest pinned load fills a context of 32,768 tokens:" % MEMORY_MARK.strip()]
+        lines += ["  %s tokens: the prompts were about %s tokens, %.0f%% of it. The row says that it fits; its speeds are those of %s-token prompts." % (
+            format(context, ","), format(round(speed_grid_html.prompt_tokens(cell)), ","), 100 * speed_grid_html.filled(cell), format(round(speed_grid_html.prompt_tokens(cell)), ","))
+            for context, cell in partly.items()]
     if summary["notes"]:
         lines += ["", "Cells without a number, and what to know about the others:"]
         lines += ["  %s: %s" % (note["cells"], note["note"]) for note in summary["notes"]]
@@ -511,9 +523,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines += ["", "* Reading. A request the server had not seen before took this long to its first token (the median of such requests):"]
         for cell in read:
             reading = cell["figures"]["reading"]
-            lines.append("  %7s x %-2d %s tokens in %s, %s tokens a second. At that rate the whole context takes %s." % (
-                format(cell["context"], ","), cell["parallel"], format(round(reading["prompt_tokens"]), ","), seconds(reading["seconds"]),
-                format(round(reading["tokens_per_second"]), ","), seconds(reading["full_context_seconds"])))
+            lines.append("  %7s x %-2d %s tokens (%.0f%% of the context) in %s, %s tokens a second. At that rate the whole context would take %s." % (
+                format(cell["context"], ","), cell["parallel"], format(round(reading["prompt_tokens"]), ","), 100 * reading["prompt_tokens"] / cell["context"],
+                seconds(reading["seconds"]), format(round(reading["tokens_per_second"]), ","), seconds(reading["full_context_seconds"])))
     checks = [(cell, cell["estimate_check"]) for cell in summary["cells"] if cell.get("estimate_check")]
     said = [cell for cell in summary["cells"] if not cell.get("estimate_check") and (cell.get("server_said") or {}).get("buffers_total_mib")]
     if checks or said:
@@ -524,7 +536,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
             "of which %s MiB of context cache" % format(round(cell["server_said"]["kv_cache_mib"]), ",") if cell["server_said"].get("kv_cache_mib") is not None
             else "and no context cache yet") for cell in said]
     lines += ["", "How to read it. `at once` is the number of requests in parallel, each with `context` tokens of its own, so the server holds",
-              "context x at once. `first token` is the median time from sending a request to its first token. `tok/s one` is what one request gets",
+              "context x at once; how much of a context the prompts filled is said under Reading. `first token` is the median time from sending a",
+              "request to its first token. `tok/s one` is what one request gets",
               "while it writes; `tok/s all` is every reply token over the time the whole load took, reading included.",
               "These numbers belong to this machine, this server build, this model file and this load. They say nothing about how",
               "capable the model is. One run of each cell names no winner: repeat before choosing between two close setups.", ""]

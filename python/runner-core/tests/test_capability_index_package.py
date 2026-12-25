@@ -223,8 +223,8 @@ class Files(unittest.TestCase):
     def test_a_missing_file_is_named_and_a_missing_definition_ends_the_list(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            self.assertEqual(files.needed(root=root), [files.current(), files.SERVERS, files.PINS])
-            self.assertEqual(files.missing(root=root), [files.current(), files.SERVERS, files.PINS])
+            self.assertEqual(files.needed(root=root), [files.current(), files.SERVERS, files.PINS, files.STYLE])
+            self.assertEqual(files.missing(root=root), [files.current(), files.SERVERS, files.PINS, files.STYLE])
             install(root)
             self.assertEqual(files.missing(root=root), [])
             panel = sorted(index.TIERS["quick"].values())[0]
@@ -234,6 +234,61 @@ class Files(unittest.TestCase):
             self.assertIn(files.LANE + "livecodebench/macos.sb", files.missing(on_request=False, root=root))
             with mock.patch.object(index_job, "runner_root", return_value=root):
                 self.assertEqual((index_job.not_carried(), index_job.offer_problem({"a": {index_job.SETUP_KEY: {}}})), (index_job.NOT_CARRIED, index_job.NOT_CARRIED))
+
+    def test_one_stylesheet_is_what_every_page_inlines_and_what_every_copy_of_runner_carries(self):
+        """The report pages share one look, from one file. Its digest is what a page inlines, what the file list names and what the app bundles."""
+        import hashlib
+        from infergrade import capability_index_html as page
+        import reply_budget_html
+        import setup_effects_html
+        import speed_grid_html
+        text = (ROOT / files.STYLE).read_bytes()
+        digest = hashlib.sha256(text).hexdigest()
+        self.assertEqual((files.STYLE, page.STYLE_FILE), ("runtime/capability_index/report.css",) * 2)
+        self.assertEqual((page.STYLE_SHA256, hashlib.sha256(page.STYLE.encode("utf-8")).hexdigest()), (digest, digest))  # read and inlined as it is, byte for byte
+        self.assertIn(files.STYLE, files.needed())
+        self.assertIn(files.STYLE, files.needed(on_request=False))  # a job of the worker writes the page too
+        self.assertEqual(bundled().get("../../../" + files.STYLE), files.STYLE)
+        # Every page begins with the same head, which holds the file whole. The other three writers take it from the index page's module and have no style of their own.
+        head = page.head("A title", "What it is", "Whose", "One line")
+        self.assertEqual(head.count("<style>%s</style>" % page.STYLE), 1)
+        self.assertIn('<body class="ig-report">', head)
+        for module in (reply_budget_html, setup_effects_html, speed_grid_html):
+            source = Path(module.__file__).read_text(encoding="utf-8")
+            self.assertIn("from capability_index_html import ", source)
+            self.assertIn("head(", source)
+            self.assertNotIn("<style", source)
+            self.assertNotIn("STYLE =", source)
+        # It needs nothing from a network and names no font service: the stacks fall back to the system's typeface.
+        style = text.decode("utf-8")
+        for word in ("http://", "https://", "@import", "url(", "@font-face"):
+            self.assertNotIn(word, style)
+        self.assertLess(len(text), 12 * 1024)  # a few KB: tokens and a handful of classes, not an app's stylesheet
+        # The tokens answer the system's setting and a data-theme attribute, on the root element or on the report itself.
+        for rule in ("@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .ig-report:not([data-theme=light]){", ":root[data-theme=dark] .ig-report:not([data-theme=light]),.ig-report[data-theme=dark]{"):
+            self.assertIn(rule, style)
+        light, dark = style.split("@media (prefers-color-scheme:dark)")[0], style.split(".ig-report[data-theme=dark]{")[1].split("}")[0]
+        for token, (day, night) in {"--bg": ("#fffaf1", "#141626"), "--surface": ("#fffcf7", "#1a1b30"), "--text": ("#1c1c34", "#eef0f8"), "--muted": ("#525368", "#b4bad2"),
+                                    "--line": ("#e3ded5", "#2a2d48"), "--accent": ("#253fbc", "#99afff"), "--hot": ("#ef5b25", "#ff8657")}.items():
+            self.assertIn("%s:%s;" % (token, day), light)
+            self.assertIn("%s:%s;" % (token, night), dark)
+            self.assertEqual(style.count("%s:%s;" % (token, night)), 2)  # once for the system's setting, once for the attribute
+        self.assertIn("--r:6px; --rc:4px;", light)  # cards 6, controls and tiles 4
+        self.assertNotIn("#00b894", style)  # no green: a third series takes the text colour
+        self.assertIn("--series-3:var(--text)", light)
+        self.assertIn('--display:"Bricolage Grotesque","Inter Tight",', light)
+        self.assertIn('--ui:"Inter Tight",', light)
+        self.assertIn("--mono:ui-monospace,", light)
+        # A phone: at 640 px and below the bar leaves its column and takes the whole width under the name and the figures, as on the Hub.
+        phone = style.split("@media (max-width:640px){")[1].split("\n}")[0]
+        self.assertIn(".ig-report .ci-row,.ig-report .rows.wide .ci-row{grid-template-columns:minmax(0,1fr) auto;", phone)
+        self.assertIn(".ig-report .ci-plot{grid-column:1/-1;grid-row:2}", phone)
+        self.assertIn(".ig-report .block{grid-template-columns:minmax(0,1fr)}", phone)
+        # A long digest breaks anywhere and never makes a page scroll sideways.
+        self.assertIn(".ig-report .mono{font-family:var(--mono);font-size:.92em;overflow-wrap:anywhere}", style)
+        # Without the file a report is still written, and can be read.
+        with mock.patch.object(page, "runner_root", return_value=Path("/nowhere")):
+            self.assertEqual(page._style(), page._PLAIN)
 
     def test_the_desktop_app_carries_the_package_and_every_file_of_the_run(self):
         resources = bundled()

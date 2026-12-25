@@ -9,10 +9,15 @@ It asks the same questions under several reply limits, a ladder, and sets the ru
 
 ```
 GPQA Diamond  (gpqa-diamond-50-v1, 50 questions; the index asks it with 8,192 tokens first and up to 65,536 and counts it)
-  RESULT   At 16,384 tokens 16 of 50 replies ran out and the score was 62.0%. At 32,768 tokens 5 ran out, and the
+  RESULT   More room helped: 62% at 16K, 74% at 32K; 5 of 50 still ran out.
+           At 16,384 tokens 16 of 50 replies ran out and the score was 62.0%. At 32,768 tokens 5 ran out, and the
            score rose to 74.0% (difference +12.0 points, 95% interval +4.0 to +23.8 on the same 50 questions).
            More budget than 32,768 tokens was not measured.
 ```
+
+The first sentence is the whole ladder (`headline` in the JSON, and the first line of the page). It says "More
+room helped" only when the smallest limit against the largest, on the same questions, is told apart from no
+change by every test below (`smallest_to_largest`); otherwise "No clear effect of more room".
 
 Those figures are from a stand-in, not from a model.
 
@@ -86,15 +91,25 @@ For each rung:
 | reached, right of those | Replies that ended on their own, and how many of those were right. **A diagnostic, biased by which questions got answered**: the replies that ran out are not a random part of the questions, so this is not what a larger limit would score |
 | med. tok, p90 tok, tok/quest. | The median and the 90th percentile of a reply's length, and all tokens written divided by the questions. Thinking is included |
 | time/quest. | The run's time divided by the questions, on this machine |
-| thinking chars | The median length of a reply's thinking text. The lane records its characters, not its tokens |
+| thinking chars | The median length of a reply's thinking text. A run records its characters, not its tokens |
 
 Between two neighbouring rungs, on the same questions: the difference with its interval, the questions that
 changed, and where the change came from. Of the replies that had run out, how many ended under the larger
 limit and how many became right. Of the replies that had ended, how many are the same reply under the larger
 limit: same text, same length, same thinking. A changed grade among those is not the limit's doing.
 
-A difference is "not told apart from no change" when its interval includes zero, or when the exact check
-does not confirm what the interval says.
+A difference is "not told apart from no change" when its interval includes zero, when the exact check does not
+confirm what the interval says, or, for right-or-wrong grades, when the exact sign test on the questions whose
+grade changed does not either (`sign_test` in the JSON: two-sided, at the same 5%). The sentence says no more
+than the strictest of the three supports. The sign test is the strictest with few changes: 4 questions up and
+none down is p = 0.125 there, where the interval excludes zero and the exact check gives p = 0.024 against the
+0.025 it needs. Five up and none down is still p = 0.0625; six are needed. The pair's `change` keeps what the
+interval and the exact check say, so nothing that a program reads has moved.
+
+The page shows the charts first and keeps the account of each step, the table of every limit and the note on
+derived points closed until you open them. The dashed line across the score chart is labelled with what scores
+it ("guessing"). The questions whose grade changed are listed by their ids in the text report and the JSON,
+and not on the page.
 
 ## Measured and derived
 
@@ -154,7 +169,8 @@ limit, are refused altogether. A rung without a finished and regraded run has no
 Nothing here is new statistics, and nothing here reads a reply or grades. A rung's score, interval and counts
 are the index run's own reading of the lane's report. The interval of a difference is Tango's score interval
 for paired answers ([paired difference](paired_difference.md)), and a gain or a loss counts only if the exact
-p-value carries it too, as in [setup effects](setup_effects.md).
+p-value carries it too, as in [setup effects](setup_effects.md). In a sentence it is called a rise or a fall only
+if the exact sign test (McNemar's exact test) on the changed questions agrees.
 
 An interval treats the questions as a random draw from questions like them. Where two rungs hold the same
 replies it covers the choice of questions alone. Where they are separate draws it also holds the luck of
