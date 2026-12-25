@@ -1315,7 +1315,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             "re_asks_why": told.get("re_asks_why"), "re_asks_checked": told.get("re_asks_checked"), "re_asks_in_words": RE_ASKS.get(told.get("re_asks")),
             "not_ended_at_the_ceiling": told.get("not_ended_at_the_ceiling"), "output_tokens": told.get("output_tokens"),
             "output_tokens_asked_again": told.get("output_tokens_asked_again"),
-            # Every token generated and all the time, on every limit: a row's own tokens and tokens per second are of each question's last reply and of the whole time.
+            # Every token generated and all the time, on every limit: so are the row's time and tokens per second. The row's own tokens are of each question's last reply.
             "wall_seconds": told.get("wall_seconds"), "stopped_by": told.get("stopped_by"),
             "rungs": [{"limit": rung.get("limit"), "state": rung.get("state"), "asked": rung.get("asked"), "ended": rung.get("ended"), "ran_out": rung.get("ran_out"),
                        # How many were asked at once at this limit, and where that was worked out for it, from what: a larger limit needs a larger context for each.
