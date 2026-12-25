@@ -426,7 +426,7 @@ class Session(made_index.WithTheEarlierDefinition, unittest.TestCase):
 
     def index_run(self, folder, label, passed, tier="quick"):
         setup = {"tier": tier, "panels": {name: index.TIERS[tier][name] for name in passed}, "seed": 1, "slots": 4, "cards": "0", "runtime": "llama-cpp-b13368-linux-x86_64-cuda",
-                 "commit": "abc", "protocol": "reference_v1", "reply_limits": dict.fromkeys(passed, 8192), "model": {"label": label, "sha256": "2" * 64},
+                 "commit": "abc", "definition": {"index": index.INDEX, "sha256": index.DEFINITION["sha256"]}, "protocol": "reference_v1", "reply_limits": dict.fromkeys(passed, 8192), "model": {"label": label, "sha256": "2" * 64},
                  "machine": {"gpus": [{"name": "NVIDIA GeForce RTX 4090"}], "system": "Linux"}}
         for component, right in passed.items():
             panel = setup["panels"][component]
