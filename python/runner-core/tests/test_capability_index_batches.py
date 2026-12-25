@@ -739,14 +739,13 @@ class PoolTests(made.MadeUpRuns):
         first = self.batch("first", 1, 0.6)
         longer = self.made("longer", "quick", components=("gpqa_diamond",), label="m", panels={"gpqa_diamond": GPQA[1]}, batch=2,
                            reports={"gpqa_diamond": made.report_of("gpqa_diamond", GPQA[1], 0.7, limit=32768)})[0]
-        other_file = self.batch("other-file", 3, model={"label": "m", "sha256": "9" * 64})
         other_server = self.batch("other-server", 4, runtime="llama-cpp-b14000-linux-x86_64-cuda")
         unfinished = self.made("unfinished", "quick", components=("gpqa_diamond",), label="m", panels={"gpqa_diamond": GPQA[1]}, batch=2,
                                reports={"gpqa_diamond": made.report_of("gpqa_diamond", GPQA[1], state="incomplete", outcome="wall_time_limit")})[0]
-        code, said, found = self.pool(first, longer, other_file, other_server, unfinished)
+        code, said, found = self.pool(first, longer, other_server, unfinished)
         self.assertEqual((code, found["pooled_runs"], found["components"][0]["questions"], [one["run"] for one in found["separated"]]),
-                         (0, ["first"], 50, ["longer", "other-file", "other-server", "unfinished"]))
-        for words in ("  longer, GPQA Diamond: another setup than first: reply limit (8,192 and 32,768)", "  other-file, GPQA Diamond: another setup than first: model file (" + "2" * 16 + "... and " + "9" * 16 + "...)",
+                         (0, ["first"], 50, ["longer", "other-server", "unfinished"]))
+        for words in ("  longer, GPQA Diamond: another setup than first: reply limit (8,192 and 32,768)",
                       "  other-server, GPQA Diamond: another setup than first: server build (llama and b14000)", "  unfinished, GPQA Diamond: it has no counted score there: "):
             self.assertIn(words, said)
         # Another machine, another seed and another number at once are no other setup: they are named, and pooled.
@@ -757,6 +756,25 @@ class PoolTests(made.MadeUpRuns):
                          (0, [], 100, {"machine": ["RTX 4090", "RTX 3090"], "seed": [1, 7], "at once": [4, 1]}))
         self.assertIn("These runs differ in machine (RTX 4090; RTX 3090), seed (1; 7), at once (4; 1), and are pooled all the same", said)
         self.assertEqual(self.said("pool", unfinished)[0], 2)
+
+    def test_folders_of_two_models_or_two_modes_are_refused_whatever_they_asked_and_in_any_order(self):
+        ours, other = self.batch("ours", 1), {"label": "theirs", "sha256": "9" * 64}
+        disjoint = self.batch("disjoint", 1, component="ifbench", model=other)
+        same = self.batch("same", 2, model=other)
+        both = self.made("both", "quick", components=("gpqa_diamond", "ifbench"), label="theirs", model=other)[0]
+        another_mode = self.batch("another-mode", 1, component="ifbench", protocol="no_thinking_v1")
+        for theirs, what, values in ((disjoint, "model file", ("2" * 16, "9" * 16)), (same, "model file", ("2" * 16, "9" * 16)), (both, "model file", ("2" * 16, "9" * 16)),
+                                     (another_mode, "mode", ("reference_v1", "no_thinking_v1"))):
+            for one, two, shown in ((ours, theirs, values), (theirs, ours, values[::-1])):
+                code, said = self.said("pool", one, two, "--json", self.root / "refused.json")
+                self.assertEqual((code, (self.root / "refused.json").exists(), "INDEX" in said), (2, False, False), said)
+                self.assertIn("%s and %s are runs of another %s (%s" % (one.name, two.name, what, shown[0]), said)
+                self.assertIn(shown[1], said)
+        # One of several is enough, and one model's runs of different benchmarks are still one index.
+        self.assertEqual(self.said("pool", ours, self.batch("ours-2", 2), disjoint)[0], 2)
+        code, said, found = self.pool(ours, self.batch("ours-too", 1, component="ifbench"))
+        self.assertEqual((code, found["model"]["sha256"], [one["component"] for one in found["components"]]), (0, "2" * 64, ["gpqa_diamond", "ifbench"]))
+        self.assertIn("does not record its model file, so it cannot be pooled", self.said("pool", ours, self.batch("nameless", 2, model={"label": "m", "sha256": ""}))[1])
 
     def test_a_batch_far_from_the_others_is_said(self):
         code, said, found = self.pool(self.batch("a", 1, 0.6), self.batch("b", 2, 0.6), self.batch("c", 3, 0.1))

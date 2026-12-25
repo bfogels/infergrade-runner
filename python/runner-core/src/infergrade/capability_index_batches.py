@@ -328,14 +328,20 @@ def distance(mine: Sequence[float], others: Sequence[float]) -> Optional[float]:
 def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     """Several run folders of one setup as one report: each question counts once, whichever run asked it.
 
-    `index` is the index run's module, which reads each folder as `report` would. The first folder named says what the
-    setup is. A benchmark's run in a later folder that was asked with another setup is left out, with the parts that
+    `index` is the index run's module, which reads each folder as `report` would. Folders of two model files or two modes are
+    refused, whatever they asked: an index is one model's. Beyond that the first folder named says what the setup is. A benchmark's run in a later folder that was asked with another setup is left out, with the parts that
     differ, and so is one without a counted score. Nothing is written into the folders.
     """
     summaries = [(folder, index.read_run(folder)) for folder in folders]
     names = [folder.name for folder in folders]
     if len(set(names)) != len(names):
         names = [str(folder) for folder in folders]
+    for what, held in (("model file", [summary["setup"]["model"].get("sha256") for _, summary in summaries]), ("mode", [summary["setup"].get("protocol") for _, summary in summaries])):
+        for name, value in zip(names, held):
+            if not value:
+                raise index.IndexError_("%s does not record its %s, so it cannot be pooled" % (name, what))
+            if value != held[0]:
+                raise index.IndexError_("%s and %s are runs of another %s (%s and %s). A pooled index is one model's in one mode" % (names[0], name, what, _short(held[0]), _short(value)))
     batches = plan(index.TIERS, index.DEFINITION.get("batches"))
     components: List[Dict[str, Any]] = []
     separated: List[Dict[str, Any]] = []

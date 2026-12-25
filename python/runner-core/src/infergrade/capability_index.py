@@ -1243,7 +1243,9 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     return result
 
 
-def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None, tier: Optional[str] = None) -> Dict[str, Any]:
+def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None, tier: Optional[str] = None,
+                     setup: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """One row of a report. With the run's `setup`, a saved run of another model file or in another mode has no score here."""
     spec = COMPONENTS[component]
     # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic, whatever the definition says.
     held = None if spec.get("agent") else lane.DIAGNOSTIC.get(lane.load_panel(panel)["benchmark"])
@@ -1273,6 +1275,13 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     if asked and asked != panel:
         result["problem"] = "its saved run asked %s, and this run asks %s. Ask it again in a new folder" % (asked, panel)
         return result
+    if setup is not None:
+        recorded = (identity.get("request") or {}) if spec.get("agent") else identity
+        result["model_sha256"] = (recorded.get("model") or {}).get("sha256")
+        for what, theirs, ours in (("the model file", result["model_sha256"], setup["model"].get("sha256")), ("the mode", recorded.get("protocol"), setup.get("protocol"))):
+            if theirs and theirs != ours:
+                result["problem"] = "its saved run asked %s %s, and this run's setup names %s. It is not this run's score" % (what, str(theirs)[:16], str(ours)[:16])
+                return result
     if spec.get("agent"):
         return agent_result(result, report)
     # The lane writes the floor under a tau2 score into its report. The one used here is read from the panel, and the two have to agree.
@@ -1502,6 +1511,8 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
         found.append(("regrade_failed", "the offline regrade %s" % regrade))
     elif regrade != "matches":
         found.append(("regrade_missing", "the offline regrade has not run"))
+    if "model_sha256" in one and not one["model_sha256"] and regrade != "graded once":
+        found.append(("model_not_recorded", "its saved run does not record which model file it asked"))
     if one.get("thinking_in_answers"):
         found.append(("thinking_in_answers", thinking_words(one)))
     return [{"reason": reason, "words": words} for reason, words in found]
@@ -1967,7 +1978,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"])
+    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"], setup)
              for component in COMPONENTS if component in setup["panels"]]
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]

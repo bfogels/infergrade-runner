@@ -587,6 +587,7 @@ def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished
         report = report_of(component, request["panel"], 0.5, limit=request["limits"]["output_tokens_per_item"], state="complete" if ending == "finished" else "incomplete",
                            outcome=ending, where=request.get("model_code"))
         (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
+        report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
         left_by_the_lane(folder, report, regrade=None)  # with the digest of its settings, which every report of the lane carries
         return report
     return run

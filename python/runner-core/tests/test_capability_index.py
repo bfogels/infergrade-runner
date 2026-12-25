@@ -70,7 +70,7 @@ def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1,
               "grading_note": "invalid_response_format" if number >= len(tokens) - unread else None,
               "scores": {metric: 1.0 if number < passed else 0.0}} for number, length in enumerate(tokens)]
     total = len(ids)
-    return {"state": state, "identity": {"panel_id": panel, "limits": {"output_tokens_per_item": limit}, **({"concurrency": slots} if slots > 1 else {})},
+    return {"state": state, "identity": {"panel_id": panel, "model": {"sha256": "2" * 64}, "limits": {"output_tokens_per_item": limit}, **({"concurrency": slots} if slots > 1 else {})},
             "thinking": {"verdict": "thinking_seen"}, "attempts": [{"outcome": "finished", "wall_seconds": wall}], "items": items,
             "summary": {"hit_token_cap": sum(item["hit_token_cap"] for item in items), "output_tokens": sum(tokens), "generation_seconds": wall,
                         "empty_answers": 0, "items_with_reasoning": len(items) if thought is None else thought,
@@ -318,7 +318,7 @@ def tau2_report(samples, outcome="finished", limit=8192, wall=1200.0, panel="tau
     if state != "complete":  # as the lane does: no score for a run that did not end as it should
         summary["scores"] = None
     return {"state": state, "model_label": "lfm3-1.7b-q4_k_m", "thinking": {"verdict": "thinking_observed"}, "attempts": [{"outcome": outcome, "wall_seconds": wall}],
-            "identity": {"panel_id": panel, "limits": request["limits"], "customer": tau2.identity(request, 4321)}, "items": items, "summary": summary,
+            "identity": {"panel_id": panel, "model": {"sha256": "2" * 64}, "limits": request["limits"], "customer": tau2.identity(request, 4321)}, "items": items, "summary": summary,
             **({"caveats": lane.caveats(summary)} if lane.caveats(summary) else {}), **tau2.report_fields(pinned)}  # the floor under the score, as the lane writes it beside it
 
 
@@ -2804,7 +2804,7 @@ def scicode_report(panel, share=0.5, limit=16384):
                  "scores": {"passed": float(number < passed)}} for number in range(steps)]
         items.append({"item_id": problem, "status": "graded", "steps": rows, "scores": {"subproblems": passed, "main_problem": float(passed == steps)}})
     done, total = sum(item["scores"]["subproblems"] for item in items), sum(pinned["steps"])
-    return {"state": "complete", "identity": {"panel_id": panel, "limits": {"output_tokens_per_item": limit}}, "thinking": {"verdict": "thinking_observed"},
+    return {"state": "complete", "identity": {"panel_id": panel, "model": {"sha256": "2" * 64}, "limits": {"output_tokens_per_item": limit}}, "thinking": {"verdict": "thinking_observed"},
             "attempts": [{"outcome": "finished", "wall_seconds": 600.0}], "items": items,
             "summary": {"output_tokens": total * 900, "items_with_reasoning": len(items), "scores": {
                 "subproblems": {"passed": done, "steps": total, "rate": done / total, "interval_95_by_problem": None},
@@ -2870,6 +2870,8 @@ class MadeUpRuns(unittest.TestCase):
         folder, setup = self.root / name, self.setup_of(tier, components, label=more.pop("label", name), **more)
         for component, panel in setup["panels"].items():
             report = (reports or {}).get(component) or report_of(component, panel, {**self.SHARES, **(shares or {})}.get(component, 0.5))
+            if not index.COMPONENTS[component].get("agent"):
+                report["identity"]["model"] = {"sha256": setup["model"]["sha256"]}
             (folder / "runs" / component).mkdir(parents=True)
             left_by_the_lane(folder / "runs" / component, report)
         (folder / "index-run.json").write_text(json.dumps({"version": index.VERSION, "setup": setup, "notes": notes or {}}))
@@ -3525,6 +3527,29 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
                 self.assertNotIn(mark, said + page, (name, mark))
             # `run` would end such a run as done: the index is complete.
             self.assertEqual(batch.how_it_ended(0, folder), "complete, not verified: GPQA Diamond (see its report)", name)  # the batch's one line for the model
+
+    def test_a_saved_run_of_another_model_file_or_mode_is_no_score_of_this_run(self):
+        folder, before = self.made("m", "quick")
+        path = folder / "runs/gpqa_diamond/report.json"
+        report = json.loads(path.read_text())
+        for change, words in (({"model": {"sha256": "3" * 64}}, "the model file 3333333333333333, and this run's setup names 2222222222222222"),
+                              ({"protocol": "no_thinking_v1"}, "the mode no_thinking_v1, and this run's setup names reference_v1")):
+            other = {**report, "identity": {**report["identity"], **change}}
+            other["identity_sha256"] = lane._digest(other["identity"])
+            path.write_text(json.dumps(other))
+            regraded(path.parent)  # a regrade that matches: report and regrade agree with each other, and not with the run
+            summary, rows, _, _ = self.reported(folder)
+            one = rows["gpqa_diamond"]
+            self.assertEqual((one["score"], one["counted"], one["verified"], words in one["problem"]), (None, False, False, True), one.get("problem"))
+            self.assertEqual((summary["index"]["components_missing"], summary["index"]["complete"]), (["gpqa_diamond"], False))
+        # A saved run that names no model file is no other model's: its score is shown and counted, and not verified.
+        del report["identity"]["model"]
+        report["identity_sha256"] = lane._digest(report["identity"])
+        path.write_text(json.dumps(report))
+        regraded(path.parent)
+        summary, rows, _, _ = self.reported(folder)
+        self.assertEqual((rows["gpqa_diamond"]["counted"], [why["reason"] for why in rows["gpqa_diamond"]["not_verified"]], summary["index"]["value"], summary["index"]["verified"]),
+                         (True, ["model_not_recorded"], before["index"]["value"], False))
 
     def test_a_regrade_that_gave_other_grades_takes_the_score_out_and_says_on_how_many_questions(self):
         folder, _ = self.made("m", "standard")

@@ -848,7 +848,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     the regrade failed (`regrade_failed`, with the lane's own words, for example that it ran out of time), the
     regrade has not run (`regrade_missing`), the regrade in the folder is of another run or of other answers
     (`regrade_of_another_run`), the benchmark has no offline regrade (`regrade_not_supported`), answers hold
-    thinking text (`thinking_in_answers`, with the count and the share), the regrade gave other grades
+    thinking text (`thinking_in_answers`, with the count and the share), the saved run does not record which model
+    file it asked (`model_not_recorded`), the regrade gave other grades
     (`regrade_differs`), or it found that the report is not what its own saved files say (`regrade_contradicted`).
   - **Only the last two take a score out of the index,** because then the number itself is in doubt. The row says
     `NOT COUNTED`, and the score is still shown. For other grades it says on how many questions they differed, for
@@ -873,6 +874,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     about its own: the row then reads "regrade of another run". A note from an earlier call that the regrade
     matched does not stand in for the file. `run` grades again in that case, and `report` and `compare`, which ask
     no harness, say that the score is not verified.
+  - **A saved run of another model file or mode is no score of this run.** Each benchmark's own record names the file
+    it asked (`model_sha256` in the row). Where that is not the setup's, the row has no score and says so.
   - **Which benchmarks have an offline regrade.** Every benchmark of `candidate.6` that runs through the public
     benchmark lane: GPQA Diamond, MMLU-Pro, IFBench (the harness and the authors' own scorer), OpenAI MRCR,
     LiveCodeBench v6 (the saved programs run again, in the sandbox and nowhere else), tau2 retail (the harness plays
@@ -1295,6 +1298,8 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
   number that the lane keeps by hand for each benchmark and changes only when a change can move a score. The digest
   of the lane's code is in every report for an audit and decides only for a run from before the lane recorded a
   scoring version. A run with another setup is left out with the part that differs.
+- **Folders of two model files or two modes are refused,** whatever benchmarks they asked and in whatever order they
+  are named: a pooled index is one model's.
 - **tau2 retail is counted in a pool of 36 conversations,** as in the standard tier: its first three batches are,
   question for question, the standard tier's panel.
 - **A pooled interval narrows with batches, and not to nothing.** One setup asked twice on the same questions
