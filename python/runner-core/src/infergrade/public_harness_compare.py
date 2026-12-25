@@ -107,6 +107,10 @@ def check_parity(report: Report, again: Optional[Mapping[str, Any]], vllm: bool 
     """
     if report.get("report_version") != lane.REPORT_VERSION or report["state"] != "complete":
         raise lane.HarnessError("only complete runs can be compared")
+    steps = report["identity"].get(lane.ESCALATION) if isinstance(report.get("identity"), dict) else None
+    if (isinstance(steps, dict) and steps.get("escalates")) or "rung" in report["identity"]:
+        # Its items hold replies under several limits and from several servers, and the checks below know one of each.
+        raise lane.HarnessError("a run with escalating reply limits, or one rung of it, cannot be compared question by question yet")
     if regraded and (not isinstance(again, dict) or again.get("report_sha256") != lane._digest(report)):
         raise lane.HarnessError("the report is not the one that was regraded; run `rescore` again")
     # A matching digest binds the files but cannot resolve conflicting top-level labels.

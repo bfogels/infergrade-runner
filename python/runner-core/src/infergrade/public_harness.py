@@ -53,6 +53,7 @@ from infergrade import public_harness_livecodebench as lcb
 from infergrade import public_harness_mrcr as mrcr
 from infergrade import public_harness_sandbox as sandbox
 from infergrade import public_harness_scicode as scicode
+from infergrade import public_harness_scoring as scoring
 from infergrade import public_harness_tau2 as tau2
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
@@ -121,6 +122,7 @@ _KINDS = {"no_reply_saved": "without a saved reply", "no_usable_reply": "whose s
           "reply_not_graded": "whose reply the harness gave no grade", **lcb.NOT_GRADED}
 # The two kinds of a regrade that did not end with grades. Only the first says that a score is wrong.
 REGRADE_CONTRADICTED, REGRADE_NOT_RUN = "report_contradicts_its_saved_files", "could_not_run"
+ESCALATION = "escalation"  # the request's field for escalating reply limits. See public_harness_escalate.py
 REGRADE_FAILED = "rescore-failed.json"  # what `rescore` leaves in a run's folder when it ends with neither
 NOT_REGRADABLE = "not_regradable"  # in place of an item's grades in a regrade: why the harness could not grade this one again
 # Runs in the harness's own environment, which has a Parquet reader. Prints the row count, then the chosen rows.
@@ -210,7 +212,8 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
     `vllm` allows the managed vLLM container. Only a caller that can start it may, or it would be taken for an attached server.
     """
     request = _exact(payload, "request", {
-        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool, lcb.FIELD: str, "customer": dict})
+        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict},
+        {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool, lcb.FIELD: str, "customer": dict, ESCALATION: dict})
     if "customer" in request:  # the second model of a tau2 conversation. Whether the panel takes one is checked when it is loaded
         request["customer"] = tau2.checked_customer(request["customer"])
     if request["request_version"] != REQUEST_VERSION:
@@ -264,7 +267,31 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
         raise HarnessError("server.mode must be managed or attach" if not vllm else "server.mode must be managed, managed_vllm or attach")
     if not _LABEL.fullmatch(model["label"]):
         raise HarnessError("model.label may use letters, digits, dots, dashes and underscores only")
-    return {**request, "model": model, "server": server, "limits": limits}
+    request = {**request, "model": model, "server": server, "limits": limits}
+    if ESCALATION in request:
+        request[ESCALATION] = _checked_escalation(request)
+    return request
+
+
+def _checked_escalation(request: Mapping[str, Any]) -> Dict[str, Any]:
+    """Escalating reply limits: ask at limits.output_tokens_per_item, then ask only what ran out again with more room, up to a ceiling.
+
+    The factor is always spelled out in what comes back, so that a request with the default and one that names it are one run.
+    """
+    asked = _exact(request[ESCALATION], ESCALATION, {"ceiling_tokens": int}, {"factor": int})
+    first, ceiling, factor = request["limits"]["output_tokens_per_item"], asked["ceiling_tokens"], asked.get("factor", 2)
+    if not first < ceiling <= LIMITS["output_tokens_per_item"][1]:
+        raise HarnessError("%s.ceiling_tokens must be more than limits.output_tokens_per_item and at most %d" % (ESCALATION, LIMITS["output_tokens_per_item"][1]))
+    if not 2 <= factor <= 8:
+        raise HarnessError("%s.factor must be between 2 and 8" % ESCALATION)
+    server = request["server"]
+    if server["mode"] == _VLLM:
+        raise HarnessError("a run on managed vLLM cannot be continued, so it takes no %s" % ESCALATION)
+    if "prompt_cache" in request:
+        raise HarnessError("a run with prompt_cache takes no %s" % ESCALATION)
+    if server["mode"] == "managed" and server["context_tokens"] + ceiling - first + 255 > 1_048_576:  # a rung's context is rounded up to a multiple of 256
+        raise HarnessError("the context for %s.ceiling_tokens would be out of range" % ESCALATION)
+    return {"ceiling_tokens": ceiling, "factor": factor}
 
 
 def _check_sampler(value: Any) -> None:
@@ -320,6 +347,10 @@ IFBENCH_PILOT = "ifbench-all-pilot-v1"
 IFBENCH_DATA_SHA = "a2bf7b8e7ed11d39c65b4ec781da8b99663ed0121f97033d70fcecb61f8a9d85"
 
 
+# The fields of a panel that hold one entry for each item.
+PER_ITEM = ("item_ids", "strata", "steps", "item_sha256", "sent_sha256", "prompt_tokens", "contest_dates", "tests")
+
+
 def load_panel(panel_id: str) -> Dict[str, Any]:
     path = _resources() / "panels" / (panel_id + ".json")
     if not path.is_file():
@@ -329,8 +360,7 @@ def load_panel(panel_id: str) -> Dict[str, Any]:
         whole, count = load_panel(panel["first_of"]), panel["count"]
         if not 0 < count < len(whole["item_ids"]):
             raise HarnessError("panel %s is not a part of %s" % (panel_id, panel["first_of"]))
-        listed = ("item_ids", "strata", "steps", "item_sha256", "sent_sha256", "prompt_tokens", "contest_dates", "tests")
-        panel = {**whole, **{key: whole[key][:count] for key in listed if key in whole}, **panel}
+        panel = {**whole, **{key: whole[key][:count] for key in PER_ITEM if key in whole}, **panel}
     if len(set(panel["item_ids"])) != len(panel["item_ids"]) or not panel["item_ids"]:
         raise HarnessError("panel %s has repeated or no item ids" % panel_id)
     return panel
@@ -1465,6 +1495,7 @@ class _Stop:
 
 
 def _over_limit(request: Mapping[str, Any], wall: float, tokens: int) -> Optional[str]:
+    """`request` is the request, or anything else that holds the `limits` to keep."""
     if wall > request["limits"]["wall_seconds"]:
         return "wall_time_limit"
     if tokens > request["limits"]["total_output_tokens"]:
@@ -1487,7 +1518,9 @@ def _wait_ready(url: str, process: Any, stop: _Stop, deadline: float, tick: Call
         time.sleep(0.5)
 
 
-def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Mapping[str, Any], port: Optional[int], second: Optional[int] = None) -> Dict[str, Any]:
+def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Mapping[str, Any], port: Optional[int], second: Optional[int] = None,
+              rung: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """`rung` is for one rung of a run with escalating reply limits: the escalation it belongs to and the items it asks."""
     server = {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")}
     engine: List[str] = []
     if server["mode"] == _VLLM:
@@ -1502,11 +1535,18 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
                else gpqa if panel["benchmark"] == gpqa.BENCHMARK else _OWN.get(panel["benchmark"]))
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else []), *([sandbox.__file__] if lcb.applies(panel) and lcb.confined(request) else [])]
+    steps: Dict[str, Any] = {}
+    if ESCALATION in request or rung:  # only there, so that every other run keeps its exact fields
+        from infergrade import public_harness_escalate as escalate  # here, because it builds on this module
+        code.append(escalate.__file__)
+        steps = {**({ESCALATION: escalate.named(request, panel)} if ESCALATION in request else {}), **({"rung": dict(rung)} if rung else {})}
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), **lcb.where(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
-            **({"customer": tau2.identity(request, second)} if second else {}),
+            **({"customer": tau2.identity(request, second)} if second else {}), **steps,
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
-            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache, *engine]])}}
+            # The digest says which code exactly. The scoring version is kept by hand and says whether results may be pooled.
+            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache, *engine]]),
+                       "scoring_version": scoring.version(panel["benchmark"])}}
 
 
 def _libraries_digest(binary: Path) -> str:
@@ -1592,6 +1632,9 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
     # Both locks come before anything is read: one per machine cache, one per run folder.
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message=busy), \
             file_lock(output / ".lock", blocking=False, busy_message=busy):
+        if ESCALATION in request:
+            from infergrade import public_harness_escalate  # here, because it builds on this module
+            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
         return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
 
 
@@ -1604,8 +1647,12 @@ def check_files(request: Mapping[str, Any]) -> None:
 
 
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
-                say: Callable[[str], None], poll_seconds: float, beside_others: bool = False) -> Dict[str, Any]:
+                say: Callable[[str], None], poll_seconds: float, beside_others: bool = False, rung: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """`rung` makes this one rung of a run with escalating reply limits (public_harness_escalate.py): `asks` names the items of the
+    panel that are asked, `left` the wall time and output tokens that the whole run has left for this rung, and `names` is what its
+    identity says about it."""
     panel = load_panel(request["panel"])
+    allowed = {"limits": {**request["limits"], **(rung["left"] if rung else {})}}
     if lcb.request_problem(request, panel):  # before anything else: this panel runs the model's code here
         raise HarnessError(lcb.request_problem(request, panel))
     request, problem = documents.with_load(request, panel)
@@ -1624,6 +1671,10 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
     harness = _verified(home, spec, panel, cache, request)
+    part: Optional[List[Dict[str, Any]]] = None
+    if rung:  # only the items that this rung asks, with the digest of their rows. Before the identity, which names the panel as it is asked
+        from infergrade import public_harness_escalate
+        panel, part = public_harness_escalate.part(home, panel, rung["asks"])
     managed = request["server"]["mode"] == "managed"
     confined = lcb.applies(panel) and lcb.confined(request)  # the harness never sees the model's programs outside a sandbox
     record_path = output / "run.json"
@@ -1646,7 +1697,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     second = None  # the port of a tau2 run's customer, which a continued run has to use again as well
     while "customer" in request and second in (None, port):
         second = previous["identity"]["customer"]["port"] if previous else _free_port()
-    identity = _identity(request, panel, harness, port, second)
+    identity = _identity(request, panel, harness, port, second, rung["names"] if rung else None)
     if previous and previous["identity"] != identity:
         changed = sorted(k for k in identity if previous["identity"].get(k) != identity[k])
         raise HarnessError("the earlier run used a different %s; start a new folder" % ", ".join(changed))
@@ -1663,7 +1714,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 attempt["server_logged"] = _without_lengths(_server_evidence(server_log, offset))
             attempt["outcome"] = "killed"
     spent = sum(attempt["wall_seconds"] for attempt in attempts)
-    if spent >= request["limits"]["wall_seconds"]:
+    if spent >= allowed["limits"]["wall_seconds"]:
         raise HarnessError("the wall time limit for this run is already used up")
     before = machine_sample()
     problem = readiness_problem(before, not beside_others and competing_benchmark(servers=managed or container))
@@ -1671,7 +1722,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         raise HarnessError("not started: %s" % problem)
     own = _OWN.get(panel["benchmark"])
     # Read before any folder is made, so a missing dataset leaves nothing behind. Inspect loads its own pinned dataset.
-    rows: List[Dict[str, Any]] = read_rows(home, panel) if panel["harness"] == "evalscope" else []
+    rows: List[Dict[str, Any]] = part if part is not None else read_rows(home, panel) if panel["harness"] == "evalscope" else []
     private = output / "private"
     for folder in (private, private / "dataset", private / "harness", private / "home"):
         folder.mkdir(exist_ok=True, mode=0o700)
@@ -1696,7 +1747,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                       ingest(asking, label, panel, rows, request["limits"]["output_tokens_per_item"]))
     base = "http://127.0.0.1:%d/v1" % port if port else request["server"]["url"].rstrip("/")
     started, reason, seen = time.monotonic(), None, None
-    deadline = started + request["limits"]["wall_seconds"] - spent  # covers loading and probes too
+    deadline = started + allowed["limits"]["wall_seconds"] - spent  # covers loading and probes too
     peak = {"pressure_level": before["pressure_level"], "swap_used_mb": before["swap_used_mb"]}
     # Recorded first, so even a killed Runner leaves a resumable record.
     attempt: Dict[str, Any] = {"number": len(attempts) + 1, "started_unix": int(time.time()), "wall_seconds": 0.0,
@@ -1793,8 +1844,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     reason = "server_exited"
                 elif customer is not None and customer.problem():
                     reason = customer.problem()
-                elif _over_limit(request, spent + attempt["wall_seconds"], tokens):
-                    reason = _over_limit(request, spent + attempt["wall_seconds"], tokens)
+                elif _over_limit(allowed, spent + attempt["wall_seconds"], tokens):
+                    reason = _over_limit(allowed, spent + attempt["wall_seconds"], tokens)
                 elif now["pressure_level"] == 4:
                     reason = "memory_pressure_critical"
             if reason is None:
@@ -1812,8 +1863,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                             return stop.reason
                         if process is not None and process.poll() is not None:
                             return "server_exited"
-                        if _over_limit(request, spent + attempt["wall_seconds"], 0):
-                            return _over_limit(request, spent + attempt["wall_seconds"], 0)
+                        if _over_limit(allowed, spent + attempt["wall_seconds"], 0):
+                            return _over_limit(allowed, spent + attempt["wall_seconds"], 0)
                         if machine_sample()["pressure_level"] == 4:
                             return "memory_pressure_critical"
                     return None
@@ -1846,7 +1897,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     items = _logged(private, label, panel, rows, request["limits"]["output_tokens_per_item"], request)
     summary = summarize(items, METRICS[panel["benchmark"]])
     # A harness that ends between two checks must not slip past a limit.
-    reason = _over_limit(request, spent + attempt["wall_seconds"], summary["output_tokens"] or 0) or reason  # unknown tokens never score
+    reason = _over_limit(allowed, spent + attempt["wall_seconds"], summary["output_tokens"] or 0) or reason  # unknown tokens never score
     # Over the whole log, so replies carried from any earlier attempt need evidence too.
     if managed and reason == "finished":
         reason = evidence_problem(request, _server_evidence(server_log), items) or reason
@@ -1906,9 +1957,16 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         report["caveats"] = caveats(summary)
     if reason in (TOO_MANY_WITHOUT_A_GRADE, RECORDED_TWICE):
         report["no_score"] = no_score(summary, reason)
+    if ESCALATION in identity:  # asked for on a benchmark that keeps a fixed limit: the report says that it did, and why
+        report[ESCALATION] = public_harness_escalate_fixed(identity)
     write_json_atomic(str(output / "report.json"), report)
     write_json_atomic(str(record_path), record)
     return report
+
+
+def public_harness_escalate_fixed(identity: Mapping[str, Any]) -> Dict[str, Any]:
+    from infergrade import public_harness_escalate  # here, because it builds on this module
+    return public_harness_escalate.fixed(identity)
 
 
 # Offline regrading -------------------------------------------------------------------------
@@ -1985,7 +2043,7 @@ def _regrade_step(kind: str):
 def _made_by_this_code(identity: Mapping[str, Any], panel: Mapping[str, Any]) -> bool:
     """Whether the lane code that made a run is the code that reads it now. If it is not, a report that this code reads another way proves nothing."""
     try:
-        return _identity(_asked(identity), panel, {}, None)["runner"]["lane_sha256"] == identity["runner"]["lane_sha256"]
+        return _identity(_asked(identity), panel, {}, None, rung=identity.get("rung"))["runner"]["lane_sha256"] == identity["runner"]["lane_sha256"]
     except (HarnessError, LookupError, TypeError, AttributeError, OSError):
         return False
 
@@ -2032,21 +2090,31 @@ def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dic
     if report.get("report_version") != REPORT_VERSION or report["state"] != "complete":
         raise RescoreError("only a complete run can be regraded", REGRADE_NOT_RUN)
     private, label, identity = output / "private", report["model_label"], report["identity"]
+    if (identity.get(ESCALATION) or {}).get("escalates"):  # its replies and their grades are in the folders of its rungs
+        from infergrade import public_harness_escalate
+        return public_harness_escalate.regrade(output, cache, report, model_code_on_this_machine)
     for name, digest in report["native_logs"].items():
         if not (private / name).is_file() or _sha256_file(private / name) != digest:
             raise RescoreError("saved log changed since the run: %s" % name, REGRADE_CONTRADICTED)
     panel = load_panel(identity["panel_id"])
-    if _digest(panel) != identity["panel_sha256"]:
+    if "rung" not in identity and _digest(panel) != identity["panel_sha256"]:
         raise RescoreError("the panel changed since the run", REGRADE_NOT_RUN)
     problem = lcb.request_problem(identity, panel) or lcb.regrade_problem(identity, panel, model_code_on_this_machine)  # a regrade runs the saved programs again
     if problem:
         raise RescoreError(problem, REGRADE_NOT_RUN)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
+    part: Optional[List[Dict[str, Any]]] = None
+    if "rung" in identity:  # one rung of a run with escalating reply limits: the items that it asked, whose rows the prepared harness holds
+        from infergrade import public_harness_escalate
+        with _regrade_step(REGRADE_NOT_RUN):
+            panel, part = public_harness_escalate.part(home, panel, identity["rung"]["asks"])
+        if _digest(panel) != identity["panel_sha256"]:
+            raise RescoreError("the panel changed since the run", REGRADE_NOT_RUN)
     with _regrade_step(REGRADE_NOT_RUN):  # a harness that is not prepared, or damaged
         if _verified(home, spec, panel, cache, identity) != identity["harness"]:
             raise HarnessError("the prepared harness is not the one that produced this run")
-        rows = read_rows(home, panel) if panel["harness"] == "evalscope" else []
+        rows = part if part is not None else read_rows(home, panel) if panel["harness"] == "evalscope" else []
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
     # A report that this code reads another way contradicts its files only if this code also wrote it.
     reads_as = REGRADE_CONTRADICTED if _made_by_this_code(identity, panel) else REGRADE_NOT_RUN
@@ -2193,7 +2261,8 @@ def _replay(replies: Mapping[str, Any], key: Callable[[List[Mapping[str, Any]]],
 
 def _asked(identity: Mapping[str, Any]) -> Dict[str, Any]:
     """The finished run's request, as far as its settings depend on it."""
-    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity), **lcb.where(identity)}
+    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity), **lcb.where(identity),
+            **({ESCALATION: {name: identity[ESCALATION][name] for name in ("ceiling_tokens", "factor")}} if ESCALATION in identity else {})}
 
 
 def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
@@ -2443,5 +2512,5 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a saved or harness file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
-    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", lcb.FIELD, "grade_integrity", "thinking", kv_cache.FIELD, "summary", "caveats", "no_score", "load", "observed") if key in report}, indent=2, sort_keys=True))
+    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", lcb.FIELD, "grade_integrity", "thinking", kv_cache.FIELD, "summary", ESCALATION, "caveats", "no_score", "load", "observed") if key in report}, indent=2, sort_keys=True))
     return EXIT_CODES[report["state"]]
