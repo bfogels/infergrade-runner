@@ -230,7 +230,12 @@ class PinTests(unittest.TestCase):
                           "livecodebench-v6-30-v1": 30, "livecodebench-v6-90-v1": 90, "livecodebench-v6-168-v1": 168,
                           "tau2-retail-12-v1": 12, "tau2-retail-36-v1": 36, "tau2-retail-114-v1": 114,
                           "gpqa-diamond-50-v1": 50, "gpqa-diamond-100-v1": 100, "gpqa-diamond-198-v1": 198,
-                          "gpqa-diamond-batch-2-v1": 50, "gpqa-diamond-batch-3-v1": 50, "gpqa-diamond-batch-4-v1": 48,  # a prototype: capability_index_batches
+                          # The batches of the capability index (capability_index_batches): each a stretch of its benchmark's fixed order.
+                          "gpqa-diamond-batch-2-v1": 50, "gpqa-diamond-batch-3-v1": 50, "gpqa-diamond-batch-4-v1": 48,
+                          **{"mmlu-pro-compare-batch-%d-v1" % number: 50 for number in range(1, 5)}, "mmlu-pro-compare-batches-1-2-v1": 100,
+                          **{"ifbench-batch-%d-v1" % number: 30 for number in range(2, 11)}, "ifbench-batches-1-3-v1": 90,
+                          **{"livecodebench-v6-batch-%d-v1" % number: 30 for number in range(2, 6)}, "livecodebench-v6-batch-6-v1": 18,
+                          **{"tau2-retail-batch-%d-v1" % number: 12 for number in range(2, 10)}, "tau2-retail-batch-10-v1": 6,
                           "automation-bench-12-v1": 12, "automation-bench-30-v1": 30, "automation-bench-102-v1": 102})
         pins = lane.load_pins()
         for name, panel in panels.items():

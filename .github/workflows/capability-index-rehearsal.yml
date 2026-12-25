@@ -3,6 +3,7 @@ name: Capability Index Rehearsal
 # Runs the capability index command from a clean checkout on a Linux CPU: real downloads, the real
 # harnesses, a real small model with very short replies and two questions at once. Proves that the
 # command works on Linux from start to report. It proves nothing about GPUs, speed or scores.
+# The runs name one fixed reply limit each (--reply-limit), so nothing here escalates a limit: that is the lane's own rehearsal.
 # MRCR is left out: its conversations of 16K to 32K tokens take hours to read on a CPU.
 # tau2 retail is left out too: each reply of a conversation reads the conversation again, and a second model plays the
 # customer on the same processors. LiveCodeBench is left out as well: on this image its programs would be tested in a
@@ -43,7 +44,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Plan
-        run: python3 scripts/capability_index.py plan --model lfm3-1.7b --tier standard
+        run: |
+          python3 scripts/capability_index.py plan --model lfm3-1.7b --tier standard
+          # A batch is planned from the panel files alone: the second 50, 30 and 12 of each benchmark of the quick tier.
+          python3 scripts/capability_index.py plan --model lfm3-1.7b --tier quick --batch 2 | tee "$RUNNER_TEMP/batch.txt"
+          grep -q "gpqa-diamond-batch-2-v1" "$RUNNER_TEMP/batch.txt" && grep -q "tau2-retail-batch-2-v1" "$RUNNER_TEMP/batch.txt"
       - name: Stop the run in the middle of IFBench, its second component
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \

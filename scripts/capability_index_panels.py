@@ -18,9 +18,13 @@ The AutomationBench panels are drawn in another way, because the harness cannot 
 the first tasks of each domain after EvalScope's own shuffle. They need that harness (`prepare --harness automation`)
 and are left alone where it is not prepared.
 
-A prototype: batches 2 and later of GPQA Diamond (`--only gpqa-diamond-batch`), each a part of the complete panel that the
-batches before it do not hold (docs/capability_index_batches.md). They need no harness: the complete panel lists a digest of
-every question.
+The batch panels of the current index's definition (`--only gpqa-diamond-batch`, `--only ifbench-batch` and so on): each a
+stretch of a benchmark's fixed order that the batches before it do not hold, and the standard tier's panel where no panel
+of that many batches was there (docs/capability_index_batches.md). GPQA Diamond's need no harness: the complete panel lists
+a digest of every question. The others take one figure each from the benchmark's own pinned data, so they are made and
+checked only where that data is prepared, and are left alone elsewhere: IFBench, MRCR and LiveCodeBench a digest of the
+batch's rows in the data file, MMLU-Pro what guessing scores on the batch's questions, tau2 retail how many of the batch's
+tasks pass when nothing is done.
 """
 
 from __future__ import annotations
@@ -43,7 +47,7 @@ from infergrade import public_harness_gpqa  # noqa: E402
 from infergrade import public_harness_automation as automation_bench  # noqa: E402
 
 PANELS = ROOT / "runtime/public_harness/panels"
-LISTED = ("item_ids", "strata", "item_sha256", "sent_sha256")
+LISTED = ("item_ids", "strata", "item_sha256", "sent_sha256", "prompt_tokens", "contest_dates", "tests")  # what a panel lists for each of its items
 SCHEMA = "infergrade.public_panel.experimental_v1"
 # GPQA Diamond: the authors' own archive at a fixed commit, the one file of it that the pinned harness reads, and the
 # password that the authors' README gives for the archive. The second digest is also the one inspect_evals carries.
@@ -196,32 +200,143 @@ def automation(sizes: tuple = (2, 5, 17), seed: int = 42) -> Dict[str, Dict[str,
     return made
 
 
-# A prototype. The benchmarks whose batches can be written from the complete panel's file alone: it lists a digest of every
-# question, and what guessing scores is the same on every part (four answers to each question). The others need more, from a
-# machine where their harness is prepared: IFBench, LiveCodeBench and MRCR a digest of the batch's rows in the pinned data
-# file, and tau2 retail the number of the batch's tasks that pass when nothing is done.
-BATCHED = ("gpqa_diamond",)
+# The batch panels ------------------------------------------------------------------------------------
+# What a batch's file needs beyond the complete panel's own lists, and where it is taken from. Each of these reads a pinned
+# file of the benchmark, checks it against its pin, and returns None where that file is not prepared on this machine.
+
+def _home(harness: str) -> Path:
+    return lane.harness_home(lane.harness_pins(lane.load_pins(), harness), lane.default_cache())
 
 
-def batch_panels() -> Dict[str, Dict[str, Any]]:
-    """Batches 2 and later: batch 1 is the quick tier's panel, which is there already."""
+def _rows_digest(whole: Dict[str, Any], items: List[Any]) -> Any:
+    """IFBench, MRCR and LiveCodeBench: the digest of these items' rows in the pinned data file, as the lane checks it before a run."""
+    home = _home("evalscope")
+    if not (home / "scorers" / whole["benchmark"] / whole["dataset"]["file"]).is_file() or not (home / "venv/bin/python").exists():
+        return None
+    key = lane._ROW_ID[whole["benchmark"]]
+    if lane.lcb.applies(whole):  # its rows hold megabytes of tests, so they are read and digested in the harness's own environment
+        source = home / "scorers" / whole["benchmark"] / whole["dataset"]["file"]
+        if lane._sha256_file(source) != lane.data_pin(whole)["sha256"]:
+            raise lane.HarnessError("the prepared data of %s is not the pinned file" % whole["panel_id"])
+        done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", lane.lcb.ROWS, str(source), key, json.dumps(items)],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+        found = done.stdout.split()
+        if done.returncode or len(found) != 2 or int(found[0]) != whole["dataset"]["rows"]:
+            raise lane.HarnessError("the rows of %s could not be read" % whole["panel_id"])
+        return found[1]
+    rows = {row[key]: row for row in lane.read_rows(home, whole)}  # checked against the complete panel's own digest
+    return hashlib.sha256("".join(lane._canonical_row(rows[item]) for item in items).encode()).hexdigest()
+
+
+def _mmlu_floor(whole: Dict[str, Any], items: List[Any]) -> Any:
+    """MMLU-Pro: what guessing scores on these questions, the mean of one over the number of choices each offers."""
+    home, pin = _home("inspect"), next(one for one in whole["dataset"]["files"] if one["path"].endswith(".parquet") and "test" in one["path"])
+    found = sorted((home / "hf/hub").glob("datasets--%s/snapshots/%s/%s" % (whole["dataset"]["repository"].replace("/", "--"), whole["dataset"]["revision"], pin["path"])))
+    if not found or not (home / "venv/bin/python").exists():
+        return None
+    if lane._sha256_file(found[0]) != pin["sha256"]:
+        raise lane.HarnessError("the prepared data of MMLU-Pro is not the pinned file")
+    done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c",
+                           "import json,sys,pyarrow.parquet as pq\nrows=pq.read_table(sys.argv[1],columns=['question_id','options']).to_pylist()\n"
+                           "print(json.dumps({str(row['question_id']):len(row['options']) for row in rows}))", str(found[0])],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+    if done.returncode:
+        raise lane.HarnessError("MMLU-Pro's data could not be read")
+    choices = json.loads(done.stdout)
+    return round(sum(1 / choices[str(item)] for item in items) / len(items), 4)
+
+
+# The pinned inspect-evals package's own task file for tau2 retail. The three first panels' counts were made by playing every task
+# through the harness with a stand-in that does nothing. The rule below gives the same 0, 3 and 7 from that file, and is checked
+# against them before it is used for a batch: a task passes when nothing is done if doing nothing passes the harness's database
+# check (the complete panel's own stratum) and the task wants nothing said.
+TAU2_TASKS = {"file": "inspect_evals/tau2/data/domains/retail/tasks.json", "sha256": "b8bfb7a5bf636d263b34bde94283a09e4380c816770bd29e21f067f98f21358c"}
+
+
+def _tau2_nothing_done(whole: Dict[str, Any], items: List[Any]) -> Any:
+    found = sorted((_home("inspect") / "venv/lib").glob("python*/site-packages/" + TAU2_TASKS["file"]))
+    if not found:
+        return None
+    if lane._sha256_file(found[0]) != TAU2_TASKS["sha256"]:
+        raise lane.HarnessError("the prepared harness holds another tau2 retail task file than the one this rule was checked on")
+    wants_text = {str(task["id"]): bool(task["evaluation_criteria"].get("communicate_info")) for task in json.loads(found[0].read_text(encoding="utf-8"))}
+    stays = dict(zip(whole["item_ids"], whole["strata"]))
+
+    def count(names: List[Any]) -> int:
+        return sum(stays[name] == "database_stays" and not wants_text[str(name)] for name in names)
+
+    for panel in ("tau2-retail-12-v1", "tau2-retail-36-v1", "tau2-retail-114-v1"):  # the counts that were made by playing the tasks
+        played = lane.load_panel(panel)
+        if count(played["item_ids"]) != played["passes_when_nothing_is_done"]:
+            raise lane.HarnessError("the rule for tasks that pass when nothing is done does not give %s's own count" % panel)
+    return count(items)
+
+
+# For each benchmark's complete panel, the figure a part of it carries and how it is made. A benchmark that is not here needs none.
+BATCH_FIGURES = {"ifbench": ("rows_sha256", _rows_digest), "openai_mrcr": ("rows_sha256", _rows_digest), "live_code_bench": ("rows_sha256", _rows_digest),
+                 "mmlu_pro": ("floor", _mmlu_floor), "tau2_retail": ("passes_when_nothing_is_done", _tau2_nothing_done)}
+# How a batch panel's rule ends. GPQA Diamond's batches were cut before any model was asked one of its panels. Models had been asked
+# the complete panels of the others, or parts of them, so theirs say what is true of them: the cut follows the rule and no answer.
+FIXED = {"gpqa_diamond": "Fixed before any model was run on this panel."}
+BY_THE_RULE = "Cut by this rule alone, after models had been asked other panels of this benchmark: no model's answers were looked at."
+ORDERS = {batches.OWN_ORDER: "in its order", batches.FIRST_THEN_HASH: "after the items of %(first)s, by the sha256 of '%(stem)s-batches-v1:<id>'",
+          batches.WITHIN_STRATA: "by how far through its own %(stratum)s each item stands, and inside a %(stratum)s by the sha256 of '%(stem)s-batches-v1:<id>', "
+                                 "so that every batch holds each %(stratum)s by its share"}
+
+
+def _stretch(whole: Dict[str, Any], name: str, items: List[Any], rule: str, more: Dict[str, Any]) -> Any:
+    """One panel that holds these items of a complete panel, in this order, or None where its figure cannot be made here."""
+    base = {key: value for key, value in whole.items() if key not in ("first_of", "count")}  # a part of the first 200 of a larger panel names its own items
+    place = {item: index for index, item in enumerate(whole["item_ids"])}
+    made = {**part(base, name, [place[item] for item in items], rule), **more}
+    if whole["benchmark"] in BATCH_FIGURES:
+        key, figure = BATCH_FIGURES[whole["benchmark"]]
+        made[key] = figure(whole, items)
+        if made[key] is None:
+            return None
+    return made
+
+
+def batch_panels(only: str = "") -> Dict[str, Dict[str, Any]]:
+    """Batches 2 and later of each benchmark that the current definition gives batches, batch 1 where it is a panel of its own, and
+    the standard tier's panel where it is a number of batches that no earlier panel holds. A panel that is there already under another
+    rule (the quick panels, and the first 100, 90 and 36) is not written here."""
     made: Dict[str, Dict[str, Any]] = {}
-    tiers = definition.tables(definition.load())[1]
-    for component, one in batches.plan(tiers).items():
+    found = definition.load()
+    tiers = definition.tables(found)[1]
+    unprepared = set()
+    for component, one in batches.plan(tiers, found.get("batches")).items():
         whole = lane.load_panel(one["whole"])
-        if component not in BATCHED:
-            continue
-        if list(whole["item_ids"]) != [item for items in one["batches"] for item in items]:
-            raise lane.HarnessError("the batches of %s do not follow its order" % one["whole"])
-        start = len(one["batches"][0])
-        for number, items in enumerate(one["batches"][1:], 2):
+        ordered = [item for items in one["batches"] for item in items]
+        if sorted(map(str, ordered)) != sorted(map(str, whole["item_ids"])):
+            raise lane.HarnessError("the batches of %s do not hold each of its items once" % one["whole"])
+        how = ORDERS[one.get("order", batches.OWN_ORDER)] % {"first": one["first"], "stem": one.get("stem") or batches.stem(one["whole"]), "stratum": whole.get("stratum_key", "stratum")}
+        wanted: Dict[str, Any] = {}
+        start, closing = 0, FIXED.get(whole["benchmark"], BY_THE_RULE)
+        for number, items in enumerate(one["batches"], 1):
             name = batches.panel_of(one, number)
-            made[name] = {**part(whole, name, list(range(start, start + len(items))),
-                                 "Batch %d of %d of %s: its items %d to %d, in its order. Batch 1 is %s. No batch holds an item of another, and together "
-                                 "they are the complete panel. Fixed before any model was run on this panel." % (
-                                     number, len(one["batches"]), one["whole"], start + 1, start + len(items), one["first"])),
-                          "batch": number, "batches": len(one["batches"]), "first_item": start + 1}
+            if number > 1 or not (PANELS / (name + ".json")).is_file() or lane._load(PANELS / (name + ".json")).get("batch") == 1:
+                wanted[name] = (items, "Batch %d of %d of %s: its items %d to %d, %s. Batch 1 is %s. No batch holds an item of another, and together "
+                                "they are the complete panel. %s" % (
+                                    number, len(one["batches"]), one["whole"], start + 1, start + len(items), how, one["first"], closing),
+                                {"batch": number, "batches": len(one["batches"]), "first_item": start + 1})
             start += len(items)
+        several = tiers.get("standard", {}).get(component)
+        if several and several.startswith("%s-batches-1-" % (one.get("stem") or batches.stem(one["whole"]))):
+            count = int(several.split("-")[-2])
+            items = [item for part_ in one["batches"][:count] for item in part_]
+            wanted[several] = (items, "Batches 1 to %d of %d of %s, in the order of its batches: %d items. %s" % (
+                count, len(one["batches"]), one["whole"], len(items), closing), {"batches_held": list(range(1, count + 1)), "batches": len(one["batches"])})
+        for name, (items, rule, more) in wanted.items():
+            if not name.startswith(only):
+                continue
+            panel = _stretch(whole, name, items, rule, more)
+            if panel is None:
+                unprepared.add(whole["benchmark"])
+            else:
+                made[name] = panel
+    for benchmark in sorted(unprepared):
+        print("%s: its batch panels are not made or checked here, because the benchmark's pinned data is not prepared on this machine" % benchmark)
     return made
 
 
@@ -234,7 +349,7 @@ def planned(only: str = "") -> Dict[str, Dict[str, Any]]:
         made.update({name: panel for name, panel in gpqa_diamond().items() if name.startswith(only)})
     if "automation-bench".startswith(only) or only.startswith("automation-bench"):  # left alone where its harness is not prepared
         made.update({name: panel for name, panel in automation().items() if name.startswith(only)})
-    made.update({name: panel for name, panel in batch_panels().items() if name.startswith(only)})
+    made.update(batch_panels(only))
     return made
 
 

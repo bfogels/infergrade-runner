@@ -19,9 +19,9 @@
    "one-sampler"
   ],
   "capability_index": {
-   "report_format": "infergrade.capability_index_run.candidate_6",
+   "report_format": "infergrade.capability_index_run.candidate_7",
    "indexes": {
-    "capability-index-v1.0-candidate.5": {
+    "capability-index-v1.0-candidate.6": {
      "protocol": "reference_v1",
      "tiers": [
       "quick",
@@ -52,7 +52,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "any-sampler",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
     "protocol": "reference_v1",
     "sampler": {
@@ -74,7 +74,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "any-sampler",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "full",
     "protocol": "reference_v1",
     "sampler": {
@@ -95,7 +95,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "one-sampler",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "standard",
     "protocol": "reference_v1",
     "sampler": {
@@ -117,7 +117,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "one-sampler",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
     "protocol": "reference_v1",
     "sampler": {
@@ -141,7 +141,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "any-sampler",
-    "index": "capability-index-v1.0-candidate.4",
+    "index": "capability-index-v1.0-candidate.5",
     "tier": "quick",
     "protocol": "reference_v1",
     "sampler": {
@@ -163,7 +163,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "any-sampler",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "deep",
     "protocol": "reference_v1",
     "sampler": {
@@ -185,7 +185,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "no-index",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
     "protocol": "reference_v1",
     "sampler": {
@@ -207,7 +207,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "somewhere-else",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
     "protocol": "reference_v1",
     "sampler": {
@@ -229,7 +229,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "one-sampler",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
     "protocol": "reference_v1",
     "sampler": {
@@ -251,7 +251,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "one-sampler",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
     "protocol": "reference_v1",
     "sampler": {
@@ -274,7 +274,7 @@
     "job_version": 1,
     "type": "capability-index",
     "setup": "one-sampler",
-    "index": "capability-index-v1.0-candidate.5",
+    "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
     "protocol": "reference_v1",
     "sampler": {
