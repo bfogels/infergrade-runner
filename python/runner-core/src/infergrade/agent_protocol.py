@@ -60,13 +60,21 @@ def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Map
     shown = False if set(unproven) & set(ANOTHER_SAMPLER) or any(row.get("another_sampler") for row in tries) else True if managed and proven and not unproven else None
     versions = {version for gate in gates for version in agent_pi.versions_seen(gate)}
     multiplier, room = limits["time_multiplier"], own["summarizes_below_free_tokens"]
+    # The most seconds an agent gets for one task, where the task allows more: the request's, else the benchmark's default here.
+    cap = limits.get("agent_seconds_per_task", pins.get("agent_seconds_per_task"))
+    deadlines = {task["name"]: min(task["agent_seconds"], cap or float("inf")) * multiplier for task in tasks}
+    cut = any(deadlines[task["name"]] != task["agent_seconds"] for task in tasks)
+    # A task whose tests get a container of their own: Harbor starts that one without the guard and without this run's label.
+    apart = any(task.get("verifier_mode") == "separate" for task in tasks)
     return {
         "record_version": VERSION, "rehearsal": bool(identity.get("rehearsal")), "for_rankings": False,
         "benchmark": {"name": pins["benchmark"], "repository": pins["source"]["repository"], "commit": pins["source"]["commit"], "tasks_sha256": identity["tasks_sha256"], "time_multiplier": multiplier,
                       # The guard gives a task another network and takes raw packets away. No task file, test or prompt is changed.
-                      "changed_by_runner": ["network", "container_capabilities"] + (["agent_deadline"] if multiplier != 1 else []), "trials_per_task": request["trials"],
+                      "changed_by_runner": ["network", "container_capabilities"] + (["agent_deadline"] if cut else []), "trials_per_task": request["trials"],
+                      **({"agent_seconds_per_task_at_most": cap, "tasks_left_out": [task["name"] for task in pins.get("left_out", ())]} if cap is not None or pins.get("left_out") else {}),
                       "tasks": [{"name": task["name"], "digest": task["digest"], "image": task["image"], "image_digest": task["image_digest"], "cpus": task["cpus"], "memory_mb": task["memory_mb"],
-                                 "agent_deadline_seconds": task["agent_seconds"] * multiplier, "tests_deadline_seconds": task["verifier_seconds"]} for task in tasks]},
+                                 "agent_deadline_seconds": deadlines[task["name"]], "tests_deadline_seconds": task["verifier_seconds"],
+                                 **({"tests_images": list(task["more_images"]), "the_tasks_own_agent_seconds": task["agent_seconds"]} if apart else {})} for task in tasks]},
         "harness": {"name": "harbor", "installed": identity["harness"], "retries": 0},
         "agent": {"name": agent["name"], "version_asked": agent["version"],
                   # Harbor repeats the version of an installed agent that it was asked for. That is not a look at the program.
@@ -100,6 +108,8 @@ def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Map
                     "tries_started": len(tries) + pending + summary["interrupted_tries"] - sum(bool(row.get("interrupted")) for row in set_aside),
                     "interrupted_tries": summary["interrupted_tries"], "cut_short_after_replies": summary["cut_short_after_replies"]},
         "network": {"internet": "open", "private_addresses": "refused", "guard_sha256": identity["guard_sha256"],
+                    # The guard owns the network of the agent's container only.
+                    **({"tests_container": "its_own_without_the_guard", "private_addresses_for_the_tests": "not_refused"} if apart else {}),
                     "model_route": "gate_and_relay" if own["goes_on_after_its_deadline"] else "from_harbors_process", "relay_sha256": identity.get("relay_sha256"),
                     # An agent in the container can go on after its deadline. Then only the gate's own times show that it
                     # was handed nothing of the model while its work was tested. For an agent in Harbor's process nobody looks.
