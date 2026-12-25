@@ -18,6 +18,7 @@ from collections import Counter
 import concurrent.futures
 import contextlib
 import csv
+import email.utils
 import hashlib
 import http.server
 import json
@@ -498,11 +499,28 @@ def harness_home(spec: Mapping[str, Any], cache: Path) -> Path:
     return cache / ("%s-%s-%s" % (spec["name"], spec["packages"][0]["version"], _digest(spec)[:12]))
 
 
+_LONGEST_RETRY_AFTER = 30  # seconds. `prepare` waits this long for a server that asks for it, and no longer
+
+
+def _asked_wait(error: OSError) -> Optional[float]:
+    """The seconds for which a server asked to be left alone in `Retry-After`, a number or a date. 0 if it did not ask, None if it cannot be read."""
+    said = (error.headers or {}).get("Retry-After") if isinstance(error, urllib.error.HTTPError) else None
+    if said is None:
+        return 0
+    if re.fullmatch(r"\s*[0-9]{1,9}\s*", said):
+        return int(said)
+    try:
+        return max(0.0, email.utils.parsedate_to_datetime(said).timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _transient_download_error(error: OSError) -> bool:
     if isinstance(error, urllib.error.HTTPError):
         error.close()
-        # Leave any server-directed backoff to a later prepare, never retry sooner.
-        return error.code in (408, 429, 500, 502, 503, 504) and (error.headers or {}).get("Retry-After") is None
+        # A longer wait is left to a later prepare. Never ask again sooner than the server said.
+        asked = _asked_wait(error)
+        return error.code in (408, 429, 500, 502, 503, 504) and asked is not None and asked <= _LONGEST_RETRY_AFTER
     reason = error.reason if isinstance(error, urllib.error.URLError) else error
     return isinstance(reason, (TimeoutError, ConnectionResetError, ConnectionAbortedError)) or (
         isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN)
@@ -519,7 +537,7 @@ def _download(url: str, sha256: str, limit: int) -> bytes:
         except OSError as error:
             if not _transient_download_error(error) or attempt == 2:
                 raise HarnessError("could not download %s: %s" % (url, error)) from None
-            time.sleep(2 ** attempt)
+            time.sleep(max(2 ** attempt, _asked_wait(error) or 0))
     if len(data) > limit or hashlib.sha256(data).hexdigest() != sha256:
         raise HarnessError("%s is not the pinned file" % url)
     return data
