@@ -844,12 +844,13 @@ class SummaryTests(Session):
         self.assertIn("[3/6] versus · compare · not run yet: after pair", lines)
         # The model, the setup, the whole INDEX block and the whole table, each line as it stands in the report.
         start, table = next(n for n, line in enumerate(report) if line.startswith("INDEX")), next(n for n, line in enumerate(report) if line.startswith("component "))
-        wanted = [report[2], report[4], *report[start:report.index("", start)], *report[table:report.index("", table)]]
+        wanted = [report[2], report[4], *report[start:report.index("", start)], *[line for line in report if line.startswith("  The index") and "erified: " in line[:40]],
+                  *report[table:report.index("", table)]]
         self.assertEqual(block[:len(wanted)], ["    " + line for line in wanted])
         self.assertTrue(block[0].startswith("    Model     spark-x2.6-4b-q4_k_m"))
-        self.assertTrue(any(line.split()[:3] == ["IFBench", "ifbench-30-v1", "50.0%"] for line in block))
+        self.assertTrue(any(line.split()[0] == "IFBench" and line.split()[2] == "50.0%" and "ifbench-30-v1" in line for line in block))
         self.assertTrue(any(line.startswith("    At the speed and reply lengths seen here, the components of this run would need about: quick ") for line in block[-3:-1]))  # what decides the next tier
-        self.assertEqual(block[-1], "    3 lines under \"Read before using a score\" are in the full report. Full report: steps/%s/index-report.txt" % steps["quick"]["key"])
+        self.assertEqual(block[-1], "    6 lines under \"Read before using a score\" are in the full report. Full report: steps/%s/index-report.txt" % steps["quick"]["key"])
         self.assertLessEqual(len(block), session.MOST_LINES)
         self.assertNotIn("Read this as a candidate", said)  # the report's standing text stays in the report
         self.assertNotIn(str(Path.home()), said.replace(str(self.root), ""))
@@ -1489,22 +1490,24 @@ class LadderTests(Session):
         said = self.call("summary")[1]
         block = [line[4:] for line in said[said.index("[1/1] quick · index · done"):said.index("======== end")].splitlines()[1:]]
         # The line under the index that says it is verified, and the table with the two shares for each benchmark, both as the report has them.
-        verified = "          Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text."
+        verified = "  The index        Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text."
         self.assertIn(verified, report)
         self.assertIn(verified, block)
         table = next(n for n, line in enumerate(report) if line.startswith("component "))
-        self.assertEqual(report[table].split()[5:8], ["questions", "answered", "ran"])
+        self.assertEqual(report[table].split()[:3] + report[table].split()[5:7], ["component", "answered", "score", "questions", "ran"])  # each row begins with the share that answered
         self.assertEqual([line for line in block if line.startswith(("component ", "GPQA Diamond ", "IFBench "))], report[table:table + 3])
-        self.assertEqual([line.split()[-8:-6] for line in block if line.startswith(("GPQA Diamond ", "IFBench "))], [["90%", "10%"], ["83%", "17%"]])  # answered, ran out
+        self.assertEqual([[line[19:27].strip(), line[62:69].strip()] for line in block if line.startswith(("GPQA Diamond ", "IFBench "))], [["90%", "10%"], ["83%", "17%"]])  # answered, ran out
         self.assertIn("Not in those figures, because this run did not ask them: quick LiveCodeBench v6, tau2 retail;", " ".join(block))
-        self.assertEqual(block[-2], "1 line under \"Read before using a score\" is in the full report. Full report: steps/%s/index-report.txt" % steps["quick"]["key"])
+        self.assertEqual(block[-2], "3 lines under \"Read before using a score\" are in the full report. Full report: steps/%s/index-report.txt" % steps["quick"]["key"])
         # A score that is not verified is said in the same place, with the reason.
         (folder / "runs/ifbench/rescore.json").unlink()
         with redirect_stdout(io.StringIO()):
             self.assertEqual(index.main(["report", "--output", str(folder)]), 0)
         said = self.call("summary")[1]
-        self.assertIn("              Not verified: IFBench: ", said)
-        self.assertNotIn("              Verified: ", said)
+        self.assertIn("      The index        Not verified: IFBench: ", said)
+        # With the number stand two caveats and no more, here that it is an estimate and that replies never answered: this third one is among the rest.
+        self.assertNotIn("              Not verified: IFBench\n", said)
+        self.assertNotIn("The index        Verified: ", said)
 
 
 if __name__ == "__main__":

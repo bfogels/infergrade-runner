@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
-from . import capability_index_definition as definition, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, public_harness as lane
 from .paths import runner_root
 
 SERVERS = "runtime/llama_cpp_native_releases.json"  # where the run reads which llama-server to fetch
@@ -41,12 +41,20 @@ def _folder(folder: str, names: Any) -> List[str]:
     return [LANE + "%s/%s" % (folder, name) for name in names]
 
 
-def asked(found: Mapping[str, Any], on_request: bool) -> Dict[str, List[str]]:
-    """The panels each component can be asked with: in any tier, and with `on_request` also what runs only when it is named."""
+def asked(found: Mapping[str, Any], on_request: bool, root: Optional[Path] = None) -> Dict[str, List[str]]:
+    """The panels each component can be asked with: in any tier, and with `on_request` also what runs only when it is named
+    and the batches of each benchmark after the first, which `run --batch` asks and a job of the worker does not."""
     panels: Dict[str, List[str]] = {}
+    root = root or runner_root()
     for tier in found["tiers"].values():
         for component, panel in tier["panels"].items():
             panels.setdefault(component, []).append(panel)
+    for component, one in ((found.get("batches") or {}).get("components") or {}).items() if on_request else ():
+        total = lane._load(root / (LANE + "panels/%s.json" % one["whole"]))
+        while "first_of" in total:  # the first 200 of a larger panel: the count is its own
+            total = {**lane._load(root / (LANE + "panels/%s.json" % total["first_of"])), "item_ids": [None] * total["count"]}
+        count = batches.bounds(len(total["item_ids"]), one["size"])
+        panels.setdefault(component, []).extend([one["first"]] + ["%s-batch-%d-v1" % (one.get("stem") or batches.stem(one["whole"]), number) for number in range(2, len(count) + 1)])
     for component, one in found["on_request"].items() if on_request else ():
         panels.setdefault(component, []).extend([one["panel"]] if "panel" in one else list(one.get("panels", {}).values()))
     return panels
@@ -64,11 +72,12 @@ def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
     if found is None or pins is None:
         return files
     try:
-        for component, panels in asked(found, on_request).items():
+        for component, panels in asked(found, on_request, root).items():
             spec = found["components"][component]
             files.append(LANE + pins["harnesses"][spec["harness"]]["lock_file"])
-            if spec.get("agent"):
+            if spec.get("agent"):  # its tasks are named in the task list, and a tier's word for them (terminal-bench-2.1:sample_30) is no panel file
                 files += _folder(*AGENT_TASKS)
+                continue
             for panel in panels:
                 while panel and LANE + "panels/%s.json" % panel not in files:  # the first questions of a larger panel need that panel's file too
                     files.append(LANE + "panels/%s.json" % panel)
@@ -76,8 +85,8 @@ def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
                     if whole.get("benchmark") in FOLDERS:
                         files += _folder(*FOLDERS[whole["benchmark"]])
                     panel = whole.get("first_of")
-    except (KeyError, TypeError, AttributeError):
-        pass  # a definition or a pin file of another shape: the run says what is wrong with it
+    except (KeyError, TypeError, AttributeError, OSError, ValueError):
+        pass  # a definition or a pin file of another shape, or a panel that is not there: the run says what is wrong with it
     return list(dict.fromkeys(files))
 
 

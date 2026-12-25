@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib
 import itertools
 import json
 import math
@@ -44,7 +45,7 @@ from infergrade.paths import runner_root
 
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place: runtime/ is below it
 from infergrade import capability_index_definition as definition  # noqa: E402
-from infergrade import capability_index_batches as batches  # noqa: E402 - a prototype: `run --batch` and `pool`
+from infergrade import capability_index_batches as batches  # noqa: E402 - `run --batch` and `pool`
 from infergrade import capability_index_html  # noqa: E402
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
@@ -86,7 +87,15 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # Added to candidate_6 before anything released read it, so without a new name: a row of LiveCodeBench has `grade_integrity`, what its
 # grades are protected against (null for a run from before the lane said so), and a caveat `grades_not_protected` beside every score, whose
 # count is all of its questions. And `without_a_grade.kinds` can name why a problem's own sandbox gave no grade.
-VERSION = "infergrade.capability_index_run.candidate_6"
+# candidate_7, with the definition capability-index-v1.0-candidate.6: four changes to what a number means, and new parts. (a) Whether a row is
+# counted can depend on how many questions the run asked of it: tau2 retail counts from 36 conversations on, and a run that asked fewer shows it
+# (`too_few_to_count`, with `diagnostic` true and `counted` false in that run), so `tier_leaves_out` and `not_measured` can name a benchmark that
+# the run did ask. (b) A row's `reply_limit` is the first of several where the limit escalates: `reply_ceiling` is the last, `escalation` holds what
+# each limit gave, `cut_off` and `reply_budget.ran_out_of_tokens` then count the replies that ran out at the last limit asked, and `passed_within`
+# is about each question's last reply. (c) The index has `questions`, `says_first` (at most two caveats, the ones a reader needs with the number)
+# and `never_answered`; the report has `measured_on`. (d) `batch` is part of this format: a run that asked a batch no longer has a format name
+# of its own, and its setup can name a `round`. The setup also holds `reply_ceilings` and `escalation`.
+VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 
 # What is asked ---------------------------------------------------------------------------------------
@@ -109,7 +118,9 @@ PROTOCOL = DEFINITION["protocol"]  # reference_v1: thinking on, the sampler from
 PROMPT_ROOM = 8192  # context beside the reply, for the question and the chat template
 LONG_PROMPT_MARGIN = 1.2  # a panel that records its lengths counts them with o200k_base; a model's own tokenizer may need more
 REQUEST_SECONDS = 3600  # the longest silence of one request
-LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768)
+LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768, 65536)
+NEVER_ANSWERED_MUCH = 0.10  # above this share of a counted benchmark's replies without an answer, the report says so with the index itself
+MOST_FIRST = 2  # how many caveats stand with the index number. The rest is under "Read before using a score"
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
@@ -143,6 +154,46 @@ def use(found: Mapping[str, Any]) -> None:
 def expected() -> List[str]:
     """The counted components that the index is meant to hold: every one that some tier asks. One that runs only on request is not."""
     return [name for name, spec in COMPONENTS.items() if not spec.get("diagnostic") and any(name in panels for panels in TIERS.values())]
+
+
+def too_few(component: str, panel: str) -> bool:
+    """Whether this panel asks fewer questions of a benchmark than it counts from: tau2 retail's 12 conversations of the quick tier.
+    Such a run asks and shows the benchmark, and its index is without it."""
+    least = COMPONENTS[component].get("counted_from")
+    try:
+        return bool(least) and size_of(component, panel) < least
+    except lane.HarnessError:  # a panel that this copy of Runner does not have: the row says so itself
+        return False
+
+
+def counts(component: str, panel: Optional[str]) -> bool:
+    """Whether a run that asks this panel of a component can count it: it is no diagnostic, and the panel is large enough."""
+    return not COMPONENTS[component].get("diagnostic") and not (panel is not None and too_few(component, panel))
+
+
+def lane_escalates() -> bool:
+    """Whether this copy of the lane asks again, with a larger limit, a reply that ran out. It does from the version that has
+    `public_harness_escalate`; an older lane refuses a request that names an escalation."""
+    try:
+        importlib.import_module("infergrade.public_harness_escalate")
+    except ImportError:
+        return False
+    return True
+
+
+# ---- The one place where the index hands escalating reply limits to the lane ---------------------------------------------------
+# The fields are the lane's (its `public_harness_escalate`): `limits.output_tokens_per_item` is the first limit, `escalation` names
+# the last one and the factor between two, `server.context_tokens` is sized for the first limit and the lane adds the difference for
+# each later one, and `limits.total_output_tokens` and `limits.wall_seconds` are for all limits together. Where this copy of the
+# lane does not escalate yet, the request stays one with a fixed limit, and the run's setup and report say so.
+def with_escalation(request: Dict[str, Any], component: str, first: int, ceiling: Optional[int], count: int) -> Dict[str, Any]:
+    if not ceiling or ceiling <= first or not lane_escalates():
+        return request
+    factor = (DEFINITION.get("reply_limits") or {}).get("factor", 2)
+    request["escalation"] = {"ceiling_tokens": ceiling, "factor": factor}
+    # A reply that never ends is asked at every limit: first, first x factor, ... and the ceiling. Their sum is under twice the ceiling.
+    request["limits"]["total_output_tokens"] = min(50_000_000, (count + 8) * 2 * ceiling)
+    return request
 
 
 def flag_of(name: str) -> str:
@@ -377,7 +428,8 @@ def context_for(reply: int, panel: Optional[Mapping[str, Any]] = None) -> int:
 
 
 def request_for(component: str, panel: str, model: Mapping[str, Any], found: Mapping[str, str], kind: str,
-                slots: int, seed: int, reply: int, hours: float, turns: Optional[int] = None, free_disk: int = 30) -> Dict[str, Any]:
+                slots: int, seed: int, reply: int, hours: float, turns: Optional[int] = None, free_disk: int = 30, ceiling: Optional[int] = None) -> Dict[str, Any]:
+    hours = max(hours, COMPONENTS[component].get("hours") or 0)  # a benchmark can have a longer time budget than the others: Terminal-Bench's 30 tasks
     if COMPONENTS[component].get("agent"):
         spec, tasks = COMPONENTS[component], size_of(component, panel)
         return {"request_version": agent_tasks.REQUEST_VERSION, "tasks": panel[len(TERMINAL_BENCH):], "trials": 1, "protocol": PROTOCOL,
@@ -409,7 +461,7 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
                                "context_tokens": CUSTOMER["context_tokens"], "threads": CUSTOMER["threads"]}
     if COMPONENTS[component].get("model_code"):  # graded by running programs that the model wrote: the index only ever asks for a sandbox
         request[lcb.FIELD] = lcb.IN_A_SANDBOX
-    return request
+    return with_escalation(request, component, reply, ceiling, count)
 
 
 def bytes_of(model: Mapping[str, Any]) -> int:
@@ -1032,6 +1084,11 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                               "diagnostic": bool(spec.get("diagnostic")) or held is not None, "remarks": [], **note}
     if result["diagnostic"]:
         result["why_diagnostic"] = spec.get("why_diagnostic") or "the public benchmark lane holds it back: %s" % held
+    elif spec.get("counted_from") and result["questions"] < spec["counted_from"]:
+        # A benchmark that counts only from a number of questions on: this run asks fewer, so it is asked and shown, as a diagnostic is.
+        result.update(diagnostic=True, too_few_to_count={"questions": result["questions"], "counted_from": spec["counted_from"]},
+                      why_diagnostic="this run asks %d %ss of it, and it counts from %d on: %s" % (
+                          result["questions"], unit_of(component), spec["counted_from"], spec.get("shown_below_that_because") or "fewer say too little"))
     path = folder / "report.json"
     if not path.is_file():
         return result
@@ -1087,6 +1144,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result["regrade"] = ANOTHER_RUN if (folder / "rescore.json").is_file() else None
     summary, rows, silent = report["summary"], replies_of(report, spec), without_a_reply(report, spec)
     limit = report["identity"]["limits"]["output_tokens_per_item"]
+    # With escalating limits that is the first one: a reply that ran out was asked again with a larger limit, up to the ceiling, and
+    # everything the lane says of a question is about its last reply. Without them `ceiling` is None and the limit is the only one.
+    rising = identity.get("escalation") if (identity.get("escalation") or {}).get("escalates") else None
+    ceiling = rising.get("ceiling_tokens") if rising else None
     tokens = sorted(row["tokens"] for row in rows)
     wall = sum(attempt.get("wall_seconds") or 0 for attempt in report["attempts"])
     notes: Dict[str, int] = {}
@@ -1094,7 +1155,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         if row["note"]:
             notes[row["note"]] = notes.get(row["note"], 0) + 1
     result.update(
-        state=report["state"], answered=len(rows), reply_limit=limit, thinking=(report.get("thinking") or {}).get("verdict"),
+        state=report["state"], answered=len(rows), reply_limit=limit, reply_ceiling=ceiling, thinking=(report.get("thinking") or {}).get("verdict"),
         cut_off=sum(row["cut_off"] for row in rows), cut_off_and_passed=round(sum(row["points"] for row in rows if row["cut_off"]), 1),
         ended=sum(not row["cut_off"] for row in rows), ended_points=round(sum(row["points"] for row in rows if not row["cut_off"]), 1),
         output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
@@ -1104,11 +1165,24 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         # What the score would have been under a smaller reply limit: a reply counts only if it ended within the limit.
         # Sums as they are, so that the last step of a run without cut-off replies is the score itself; a display rounds them.
         passed_within={} if spec.get("no_limit_curve") else {
-            str(step): round(math.fsum(row["points"] for row in rows if row["tokens"] <= step and not row["cut_off"]), 9) for step in LIMIT_STEPS if step <= limit},
+            str(step): round(math.fsum(row["points"] for row in rows if row["tokens"] <= step and not row["cut_off"]), 9) for step in LIMIT_STEPS if step <= (ceiling or limit)},
         thinking_in_answers=sum(row["thinking_inside"] for row in rows), empty_answers=summary.get("empty_answers"), reply_budget=reply_budget(rows, spec),
         replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes,
         # BFCL: requests that the server answered with an error and that the harness then asked again.
         failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
+    if rising:  # what each limit gave, in the lane's own figures: the score had the run stopped there, and how many replies ran out
+        told = report.get("escalation") or {}
+        if told.get("wall_seconds") and told.get("output_tokens"):  # the time is all limits' together, so the speed is over every token generated in it
+            result.update(wall_seconds=round(told["wall_seconds"], 1), tokens_per_second=round(told["output_tokens"] / told["wall_seconds"], 1))
+        result["escalation"] = {
+            "limits": list(rising.get("limits") or told.get("limits") or []), "re_asks": told.get("re_asks"), "re_asks_why": told.get("re_asks_why"),
+            "not_ended_at_the_ceiling": told.get("not_ended_at_the_ceiling"), "output_tokens": told.get("output_tokens"),
+            "output_tokens_asked_again": told.get("output_tokens_asked_again"),
+            # Every token generated and all the time, on every limit: a row's own tokens and tokens per second are of each question's last reply and of the whole time.
+            "wall_seconds": told.get("wall_seconds"), "stopped_by": told.get("stopped_by"),
+            "rungs": [{"limit": rung.get("limit"), "state": rung.get("state"), "asked": rung.get("asked"), "ended": rung.get("ended"), "ran_out": rung.get("ran_out"),
+                       "score_up_to_here": next((value.get("rate", value.get("mean")) for name, value in (rung.get("scores_up_to_here") or {}).items() if name == spec["metric"]), None)}
+                      for rung in told.get("rungs") or []]}
     if spec.get("needs_customer"):  # a conversation with a customer: who played it, and what the lane saw of both sides
         talks = summary.get("conversations") or {}
         result["customer"] = {"label": (identity.get("customer") or {}).get("label"), "replies_cut_off": (talks.get("customer") or {}).get("replies_cut_off"),
@@ -1176,6 +1250,12 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                     held["conversations"], result["questions"])).rstrip(".")})
         if spec.get("model_code"):
             result["caveats"].append(protection_caveat(result))
+        if spec.get("reply_ceiling") and not rising:
+            # The definition asks this benchmark with escalating limits, and this run had one fixed limit: --reply-limit named it, the
+            # folder is from an earlier definition, or this copy of the lane does not escalate yet. The score is counted, and is another measurement.
+            result["caveats"].append({"caveat": "reply_limit_not_escalated", "items": result["questions"], "of": result["questions"], "words": (
+                "asked with one fixed reply limit of %s tokens, where the index's definition asks again, with up to %s, a reply that ran out. "
+                "That is another measurement than the definition's" % (format(limit, ","), format(spec["reply_ceiling"], ",")))})
         if lost or (held and held.get("conversations")):
             bound = ((lost or {}).get("scores_if_all_were_right") or {}).get(spec["metric"]) or {}
             result["score_if_all_right"] = min(1.0, bound.get("rate", bound.get("mean", told)) + (held or {}).get("conversations", 0) / result["questions"])
@@ -1256,7 +1336,9 @@ def not_verified_words(entries: Iterable[Mapping[str, Any]]) -> str:
 def remarks(one: Mapping[str, Any]) -> List[str]:
     """What a reader has to know before trusting or comparing this score. Each line is a fact of this run."""
     said, questions = [], one["questions"]
-    if one.get("diagnostic"):
+    if one.get("too_few_to_count"):
+        said.append("shown and not counted in this run: %s" % one["why_diagnostic"])
+    elif one.get("diagnostic"):
         said.append("a diagnostic, shown and never counted in the index: %s" % one["why_diagnostic"])
     if one["thinking_in_answers"]:  # a caveat at any share: the score is shown and counted, and can be off by that many
         said.append("%s, %s. The score can be off by that many %ss" % (
@@ -1284,8 +1366,12 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         ended = ""  # what the replies that were not cut off scored tells how much the limit may hide
         if one.get("ended") and not COMPONENTS[one["component"]].get("conversations") and one.get("passed") is not None:
             ended = "; of the %d that ended on their own, %g passed" % (one["ended"], one["ended_points"])
-        said.append("%d of %d %s cut off at %s tokens, so the reply limit may decide this score%s" % (
-            one["cut_off"], questions, "%ss had a reply" % unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "replies were", format(one["reply_limit"], ","), ended))
+        said.append("%d of %d %s cut off at %s tokens, %sso the reply limit may decide this score%s" % (
+            one["cut_off"], questions, "%ss had a reply" % unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "replies were",
+            format(one.get("reply_ceiling") or one["reply_limit"], ","), "the last of the limits they were asked with, " if one.get("reply_ceiling") else "", ended))
+    if (one.get("escalation") or {}).get("re_asks") == "asked_again" and not any(caveat.get("caveat") == "re_asks_did_not_continue" for caveat in one.get("caveats") or []):  # the lane's own caveat says it where there is one
+        said.append("a reply that ran out was asked again with a larger limit, and the new reply did not begin with the old one: for those questions the score is of "
+                    "a new draw%s" % (". %s" % str(one["escalation"]["re_asks_why"]).rstrip(".") if one["escalation"].get("re_asks_why") else ""))
     if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all
         said.append("%g replies were cut off before any call and still pass, because their requests want no call. Without them the score is %.1f%%" % (
             one["cut_off_and_passed"], 100 * (one["score"] - one["cut_off_and_passed"] / questions)))
@@ -1448,6 +1534,8 @@ def why_not_counted(one: Mapping[str, Any]) -> str:
         return str(one["problem"])
     if one["score"] is None:
         return "not run" if one["state"] == "not_run" else "no score: %s" % in_words(one)
+    if one.get("too_few_to_count"):
+        return "asked and shown: it counts from %d %ss on" % (one["too_few_to_count"]["counted_from"], unit_of(one["component"]))
     if one["diagnostic"]:
         return "a diagnostic"
     if one.get("regrade") == "differs":
@@ -1526,9 +1614,32 @@ def other_versions(summary: Mapping[str, Any]) -> List[str]:
     return ["%s asked by another version, %s" % (", ".join(names), version) for version, names in others.items()]
 
 
+def about_the_index(summary: Mapping[str, Any]) -> List[str]:
+    """Everything that is true of the index beyond its first lines, in full sentences: for the block "Read before using a score"."""
+    index, lines = summary["index"], []
+    if index["value"] is None:
+        return lines
+    if index.get("estimated"):
+        lines.append("* Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
+    if index.get("cut_off_much"):
+        lines.append("REPLY LIMIT: %s. %s" % ("; ".join(index["cut_off_much"]), CUT_OFF_WORDS))
+    if index.get("thinking_much"):
+        lines.append("THINKING TEXT: %s. %s" % ("; ".join(index["thinking_much"]), THINKING_WORDS))
+    # Verified is more than measured, and said when it holds. An index that is not is shown as it is, with what lacks it:
+    # no mark on the number, which is the asterisk's place and means that the number stands for less than the index.
+    if index.get("verified"):
+        lines.append(capability_index_html.VERIFIED)
+    elif index.get("verified") is False:
+        lines.append("Not verified: %s" % not_verified_words(index["not_verified"]))
+    lines += list(index["beside"])
+    lines.append("Compare it only with an index from the same tier and the same components. Where two models' intervals overlap, the indexes decide nothing between them: "
+                 "`compare` pairs their answers question by question.")
+    return lines
+
+
 def text_report(summary: Mapping[str, Any]) -> str:
     index, setup = summary["index"], summary["setup"]
-    lines = ["InferGrade capability index, experimental candidate (%s)" % index["index"], "",
+    lines = ["InferGrade capability index, experimental candidate (%s): %s" % (index["index"], (summary.get("measured_on") or {}).get("words") or "measured on this model file, on this machine"), "",
              "Model     %s  (sha256 %s...)" % (setup["model"]["label"], setup["model"]["sha256"][:16]),
              "Machine   %s" % (", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]),
              "Setup     tier %s · thinking on, the makers' sampler · seed %s · %d at once · cards %s · %s%s" % (
@@ -1543,22 +1654,11 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if index["value"] is None:
         lines.append("INDEX     none: no component is counted (%s)" % "; ".join("%s: %s" % (one["name"], one["why_not_counted"]) for one in summary["components"]))
     else:
-        lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f)   %s" % (
+        lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f)   %s · %s" % (
             index["value"], "*" if index.get("estimated") else " ", index["interval"][0], index["interval"][1],
-            index["holds"]))
-        if index.get("estimated"):
-            lines.append("          * Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
-        if index.get("cut_off_much"):
-            lines.append("          REPLY LIMIT: %s. %s" % ("; ".join(index["cut_off_much"]), CUT_OFF_WORDS))
-        if index.get("thinking_much"):
-            lines.append("          THINKING TEXT: %s. %s" % ("; ".join(index["thinking_much"]), THINKING_WORDS))
-        # Verified is more than measured, and said when it holds. An index that is not is shown as it is, with one line of what lacks it:
-        # no mark on the number, which is the asterisk's place and means that the number stands for less than the index.
-        if index.get("verified"):
-            lines.append("          %s" % capability_index_html.VERIFIED)
-        elif index.get("verified") is False:
-            lines.append("          Not verified: %s" % not_verified_words(index["not_verified"]))
-        lines += ["          " + line for line in index["beside"]]
+            "%d question%s" % (index.get("questions") or 0, "" if index.get("questions") == 1 else "s"), index["holds"]))
+        # With the number: at most two caveats, the ones a reader needs before the number is used. The rest is said in full under "Read before using a score".
+        lines += ["          " + one["words"] for one in index.get("says_first") or []]
         lines.append("          Mean of %d of the draft index's %d categories, each the mean of its components:" % (index["categories_measured"], len(CATEGORIES)))
         for name, label in CATEGORIES.items():
             if name in index["categories"]:
@@ -1576,9 +1676,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
                     + NOT_IN_THIS_RUN.get(name, [])
                 lines.append("            %-26s     -   not measured (%s)%s" % (
                     label, "no counted score: " + ", ".join(here) if here else ", ".join(missing),
-                    ". Diagnostic only, not counted: %s" % ", ".join(shown) if shown else ""))
-        lines.append("          Compare it only with an index from the same tier and the same components.")
-    lines += ["", "%-16s %-26s %7s %15s %9s %8s %7s %9s %8s %8s  %s" % ("component", "panel", "score", "95% interval", "questions", "answered", "ran out", "med.tok", "time", "tok/s", "state")]
+                    ". %s: %s" % ("Shown, not counted in this run" if any(one.get("too_few_to_count") for one in summary["components"] if one["category"] == name)
+                                  else "Diagnostic only, not counted", ", ".join(shown)) if shown else ""))
+    lines += ["", "%-18s %8s %7s %15s %9s %7s  %-31s %9s %8s %8s  %s" % ("component", "answered", "score", "95% interval", "questions", "ran out", "panel", "med.tok", "time", "tok/s", "state")]
     for one in summary["components"]:
         interval = "%4.1f to %4.1f" % (100 * one["interval"][0], 100 * one["interval"][1]) if one.get("interval") else "-"
         state = one["state"] if one["state"] != "complete" else "ok, verified" if one.get("verified") else "ok" if one.get("regrade") == "matches" \
@@ -1592,19 +1692,27 @@ def text_report(summary: Mapping[str, Any]) -> str:
         elif one["state"] == "incomplete":
             state = "no score: %s (%s of %d answered)" % (in_words(one), one.get("answered", 0), one["questions"])
         budget = one.get("reply_budget") or {}
-        lines.append("%-16s %-26s %7s %15s %9d %8s %7s %9s %8s %8s  %s" % (
-            one["name"], one["panel"], percent(one["score"]), interval, one["questions"],
-            share(budget.get("reached_an_answer_share")), share(budget.get("ran_out_of_tokens_share")), one.get("median_tokens") or "-",
+        lines.append("%-18s %8s %7s %15s %9d %7s  %-31s %9s %8s %8s  %s" % (
+            one["name"], share(budget.get("reached_an_answer_share")), percent(one["score"]), interval, one["questions"],
+            share(budget.get("ran_out_of_tokens_share")), one["panel"], one.get("median_tokens") or "-",
             duration(one.get("wall_seconds")), one.get("tokens_per_second") or "-", state))
     if any(one.get("reply_budget") for one in summary["components"]):
         without = ["%s: %s" % (one["name"], one["reply_budget"]["no_reached_an_answer_because"]) for one in summary["components"]
                    if one.get("reply_budget") and one["reply_budget"]["no_reached_an_answer_because"]]
         lines += ["", "answered: the share of replies that reached an answer: the reply ended on its own with text outside its thinking, or for programs the harness found one.",
-                  "ran out: the share that the reply limit cut off, or for conversations the share with such a reply. A reply cut off in its thinking has no answer at all."]
+                  "ran out: the share that the reply limit cut off, or for conversations the share with such a reply. A reply cut off in its thinking has no answer at all.",
+                  "Every score stands with its 95% interval and the number of questions it rests on."]
         lines += ["No share that reached an answer for %s." % "; ".join(without)] if without else []
-    noted = [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])]
+    noted = [("The index", line) for line in index.get("read_before") or []] + [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])]
     if noted:
         lines += ["", "Read before using a score:"] + ["  %-16s %s" % pair for pair in noted]
+    climbed = [one for one in summary["components"] if (one.get("escalation") or {}).get("rungs") and one["score"] is not None]
+    if climbed:
+        lines += ["", "What each reply limit gave: the score had the run stopped after that limit, and the replies that ran out there and were asked again with the next."]
+        lines += ["  %-18s %s" % (one["name"], "   ".join("%s: %s%s" % (
+            format(rung["limit"], ","), "-" if rung.get("score_up_to_here") is None else "%.1f%%" % (100 * rung["score_up_to_here"]),
+            "" if rung.get("ran_out") is None else " (%d of %d ran out)" % (rung["ran_out"], rung.get("asked") or 0)) for rung in one["escalation"]["rungs"]
+            if rung.get("state") not in ("not_needed", "not_asked_yet"))) for one in climbed]
     if any(one.get("passed_within") and one["score"] is not None for one in summary["components"]):
         scored = [one["name"] for one in summary["components"] if one.get("passed_within") and one["score"] is not None and COMPONENTS[one["component"]].get("continuous")]
         lines += ["", "Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens",
@@ -1613,7 +1721,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         if one.get("passed_within") and one["score"] is not None:  # of a run that broke off, such figures would be of a part
             lines.append("  %-16s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
                 one["name"], "  ".join("%s: %g" % (step, round(count, 1)) for step, count in one["passed_within"].items()),
-                format(one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
+                format(one.get("reply_ceiling") or one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
     if summary.get("projected_hours"):
         lines += ["", "At the speed and reply lengths seen here, the components of this run would need about: " +
                   ", ".join("%s %.1f h" % (name, hours) for name, hours in summary["projected_hours"].items())]
@@ -1630,7 +1738,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
     lines += ["", "Read this as a candidate. An interval treats each question as one draw, so it covers the choice of questions and the",
               "luck of this one run together. More seeds would narrow it. The index's interval is put together from the intervals",
               "of the rows above and from nothing else.",
-              "Scores belong to this model file, this sampler and this reply limit. A cut-off reply counts as the harness graded it."]
+              "Scores belong to this model file, this sampler, these reply limits and this machine's setup. A cut-off reply counts as the harness graded it."]
     differs = [COMPONENTS[one["component"]]["published_differs"] for one in summary["components"] if COMPONENTS[one["component"]].get("published_differs")]
     lines += ["They are not comparable with published numbers%s" % (":" if differs else ".")] + ["  %s%s" % (words, ";" if number < len(differs) - 1 else ".") for number, words in enumerate(differs)]
     lines += ["", STAYS_HERE, ""]
@@ -1647,10 +1755,12 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
     # Only counted components are parts of the index. Diagnostics are named apart, so that no count of the index holds one.
     tier = TIERS.get(setup["tier"], {})
-    counted_in_tier = [name for name in tier if not COMPONENTS[name].get("diagnostic")]
+    counted_in_tier = [name for name in tier if counts(name, tier[name])]
     summary["index"]["tier_also_has"] = [COMPONENTS[name]["name"] for name in counted_in_tier if name not in setup["panels"]]
-    # What the index counts and this tier does not ask, by design. A folder from an older definition may hold such a component all the same.
-    summary["index"]["tier_leaves_out"] = [COMPONENTS[name]["name"] for name in expected() if name not in tier and name not in setup["panels"]]
+    # What the index counts and this tier does not ask, by design, or asks too few questions of to count it. A folder from an older
+    # definition may hold such a component all the same.
+    summary["index"]["tier_leaves_out"] = [COMPONENTS[name]["name"] for name in expected() if (name not in tier and name not in setup["panels"]) or (
+        name in tier and too_few(name, tier[name]) and too_few(name, setup["panels"].get(name, tier[name])))]
     here = [name for name in summary["index"]["components_counted"] if name in counted_in_tier]
     asked_for = [COMPONENTS[name]["name"] for name in summary["index"]["components_counted"] if name not in counted_in_tier and name in DEFINITION["on_request"]]
     older = [COMPONENTS[name]["name"] for name in summary["index"]["components_counted"] if name not in counted_in_tier and name not in DEFINITION["on_request"]]
@@ -1662,9 +1772,12 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         + (". Also counted, though this tier no longer asks it: %s" % ", ".join(older) if older else ""))
     summary["index"]["diagnostics_unfinished"] = ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one)))
                                                   for one in results if one["diagnostic"] and (one["state"] != "complete" or one["score"] is None)]
-    shown = ["%s %s" % (one["name"], percent(one["score"]).strip()) for one in results if one["diagnostic"] and one["score"] is not None]
+    shown = ["%s %s" % (one["name"], percent(one["score"]).strip()) for one in results if one["diagnostic"] and one["score"] is not None and not one.get("too_few_to_count")]
+    short = ["%s %s of %d %ss (it counts from %d on)" % (one["name"], percent(one["score"]).strip(), one["questions"], unit_of(one["component"]), one["too_few_to_count"]["counted_from"])
+             for one in results if one.get("too_few_to_count") and one["score"] is not None]
     absent = [COMPONENTS[name]["name"] for name in tier if COMPONENTS[name].get("diagnostic") and name not in setup["panels"]]
     summary["index"]["beside"] = (["Shown beside the index and never counted: %s" % ", ".join(shown)] if shown else []) \
+        + (["Shown and not counted in this run: %s" % ", ".join(short)] if short else []) \
         + (["A diagnostic did not finish: %s" % ", ".join(summary["index"]["diagnostics_unfinished"])] if summary["index"]["diagnostics_unfinished"] else []) \
         + (["A diagnostic of this tier is not in this run: %s" % ", ".join(absent)] if absent else [])
     # A counted score in which more than a quarter of the replies were cut off may say how often the model stops in time, and
@@ -1684,11 +1797,52 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         if one.get("outcome") in ENDINGS:  # the page prints these words; `outcome` keeps the lane's own
             one["outcome_in_words"] = in_words(one)
     summary["other_versions"] = other_versions(summary)
-    if setup.get("batch"):  # a prototype: a run that asked a batch says which questions these are, under a format name of its own
-        summary["version"], summary["batch"] = batches.VERSION, batches.described(TIERS, setup["batch"], setup["panels"])
+    if setup.get("batch"):  # a run that asked a batch says which questions these are
+        summary["batch"] = batches.described(TIERS, setup["batch"], setup["panels"], DEFINITION.get("batches"), setup.get("round", 1))
         for one in results:
             one["batch"] = summary["batch"]["components"].get(one["component"])
+    first_things(summary)
     return summary
+
+
+def first_things(summary: Dict[str, Any]) -> None:
+    """What a reader is told with the number, and what waits under "Read before using a score".
+
+    The first line of a report says what was measured: this model file, on this machine. With the index stand its interval, the number of
+    questions it rests on, and at most two caveats, in this order of weight: the number is an estimate, replies never reached an answer,
+    the scores are not verified. Whatever else is true of the index is said further down, in full.
+    """
+    index, setup, results = summary["index"], summary["setup"], summary["components"]
+    where = ", ".join(gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]
+    summary["measured_on"] = {"model_file": setup["model"].get("file"), "model_sha256": setup["model"]["sha256"], "machine": where,
+                              "words": "measured on this model file, on this machine"}
+    index["questions"] = sum(one["questions"] for one in results if one["counted"])
+    # A reply that never reached an answer is graded as wrong, whatever the model would have said. Where the lane's rows cannot say
+    # whether a reply reached one (conversations), the share with a reply that ran out stands in, from a quarter on as before.
+    never = []
+    for one in results:
+        budget = one.get("reply_budget") or {}
+        if not one["counted"] or not budget.get("replies"):
+            continue
+        if budget.get("reached_an_answer") is not None:
+            lacking = budget["replies"] - budget["reached_an_answer"]
+            if lacking > NEVER_ANSWERED_MUCH * budget["replies"]:
+                never.append({"component": one["component"], "name": one["name"], "replies": budget["replies"], "never_answered": lacking})
+        elif (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]:
+            never.append({"component": one["component"], "name": one["name"], "replies": one["questions"], "never_answered": None, "ran_out": one["cut_off"]})
+    index["never_answered"] = never
+    found = []
+    if index.get("estimated"):
+        found.append({"caveat": "estimated", "words": "* Estimated: not everything that the index counts was measured. Missing: %s" % ", ".join(
+            entry.split(" (")[0] for entry in index["not_measured"])})
+    if never and index["value"] is not None:
+        found.append({"caveat": "never_answered", "words": "Never answered, and so graded as wrong: %s" % ", ".join(
+            "%s %d of %d replies" % (one["name"], one["never_answered"], one["replies"]) if one["never_answered"] is not None else
+            "%s %d of %d %ss with a reply that ran out" % (one["name"], one["ran_out"], one["replies"], unit_of(one["component"])) for one in never)})
+    if index.get("verified") is False:
+        found.append({"caveat": "not_verified", "words": "Not verified: %s" % ", ".join(dict.fromkeys(why["name"] for why in index["not_verified"]))})
+    index["says_first"], index["says_below"] = found[:MOST_FIRST], [one["caveat"] for one in found[MOST_FIRST:]]
+    index["read_before"] = about_the_index(summary)  # the same, and everything else about the index, in full: the text report and the page print it lower down
 
 
 def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
@@ -1721,8 +1875,10 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
     """The components of this run. Without --components: all that this machine can run, and a line about any that it cannot."""
     panels = dict(TIERS[args.tier])
     number = getattr(args, "batch", None)
-    if number:  # a prototype: this batch's panel in place of the tier's, for each benchmark that has one (capability_index_batches)
-        panels, gone = batches.asked(TIERS, number, getattr(args, "batch_held", None))
+    wanted = [name.strip() for name in args.components.split(",")] if args.components else []
+    if number:  # this batch's panel in place of the tier's, for each benchmark that has one (capability_index_batches)
+        # A batch run asks the benchmarks of the quick tier. One with batches that the quick tier leaves out, MRCR, is asked when it is named.
+        panels, gone = batches.asked(TIERS, number, getattr(args, "batch_held", None), DEFINITION.get("batches"), also=wanted)
         for name, why in gone.items():
             say("%s is not asked in batch %d: %s" % (COMPONENTS[name]["name"], number, why))
         if not panels:
@@ -1734,7 +1890,18 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
         agent_tasks.chosen_tasks(agent_tasks.load_tasks(), asked_for_agent)  # refuses an unknown sample or task
         if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
             raise IndexError_("Terminal-Bench needs Linux on x86_64: its task containers are built for it")
-        panels["terminal_bench"] = TERMINAL_BENCH + asked_for_agent
+        panels["terminal_bench"] = TERMINAL_BENCH + asked_for_agent  # also in place of the sample that a tier asks
+    # A tier can ask a benchmark that an agent works on. Its task containers are built for Linux on x86_64: elsewhere it is left out, as
+    # a benchmark without Docker is, unless it was named.
+    elsewhere = [name for name in panels if COMPONENTS[name].get("agent") and name not in done] if (platform.system(), platform.machine()) != ("Linux", "x86_64") else []
+    if elsewhere:
+        if any(name in wanted for name in elsewhere):
+            raise IndexError_("Terminal-Bench needs Linux on x86_64: its task containers are built for it")
+        if not wanted:
+            say("%s: its task containers are built for Linux on x86_64, and this machine is another" % left_out_words(elsewhere, panels))
+            if left is not None:
+                left.update({name: "it needs Linux on x86_64 with Docker, and this machine is another" for name in elsewhere})
+        panels = {name: panel for name, panel in panels.items() if name not in elsewhere}
     for name, panel in ON_REQUEST.items():  # what has one fixed panel and runs only with its own option
         if getattr(args, flag_of(name), False):
             panels[name] = panel
@@ -1744,7 +1911,7 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
             raise IndexError_("%s takes one of: %s" % (one["flag"].split()[0], ", ".join(one["panels"])))
         if size:
             panels[name] = one["panels"][str(size)]
-    names = [name.strip() for name in args.components.split(",")] if args.components else sorted(panels, key=RUN_ORDER.index)
+    names = wanted or sorted(panels, key=RUN_ORDER.index)
     flags = {name: one["flag"] for name, one in DEFINITION["on_request"].items()}
     for name, flag in flags.items():
         if name in names and name not in panels:
@@ -1778,6 +1945,12 @@ def reply_limits(args: argparse.Namespace) -> Dict[str, int]:
     return limits
 
 
+def reply_ceilings(args: argparse.Namespace) -> Dict[str, int]:
+    """For each benchmark whose reply limit escalates: the last limit. One that --reply-limit names has that one fixed limit and is not here."""
+    fixed = {entry.partition("=")[0] for entry in args.reply_limit or []}
+    return {name: spec["reply_ceiling"] for name, spec in COMPONENTS.items() if spec.get("reply_ceiling") and name not in fixed}
+
+
 def default_slots(kind: str, model: Mapping[str, Any]) -> int:
     """Questions at once when --slots is not given. Each one needs its own context, which costs memory beside the weights:
     a file of 16 GB or more leaves room for two on two 24 GB cards. Apple's GPUs gain nothing from more than one."""
@@ -1788,48 +1961,68 @@ def default_slots(kind: str, model: Mapping[str, Any]) -> int:
 
 
 def batch_folder(args: argparse.Namespace, model: Mapping[str, Any]) -> str:
-    """The default folder of a run: one for each tier, and one for each batch."""
-    return "index-runs/%s-%s%s" % (model["label"], args.tier, "-batch-%d" % args.batch if getattr(args, "batch", None) else "")
+    """The default folder of a run: one for each tier, one for each batch, and one for each asking of a batch."""
+    again = getattr(args, "batch_round", 1) or 1
+    return "index-runs/%s-%s%s%s" % (model["label"], args.tier, "-batch-%d" % args.batch if getattr(args, "batch", None) else "", "-round-%d" % again if again > 1 else "")
+
+
+MOST_ROUNDS = 20  # how often `--batch next` begins again at batch 1 with another seed before it says that there is nothing left to ask
 
 
 def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapping[str, int], say: Callable[[str], None]) -> None:
-    """A prototype. Turns --batch into a number, and for `next` finds it from the run folders on this machine.
+    """Turns --batch into a number, and for `next` finds it from the run folders on this machine.
 
     `next` looks at the folders beside this run's own (index-runs/ unless --output names another place) for finished runs
     of the same model label, sampler, mode and reply limits, and takes the lowest batch of which something is still to be
     asked. What such a run already holds is not asked again. A number asks that batch of every benchmark that has it.
+    When every batch is held, `next` begins again at batch 1 with the next seed: the same questions, answered anew.
     """
     try:
         word = batches.parsed(getattr(args, "batch", None))
     except ValueError as error:
         raise IndexError_(str(error)) from None
-    args.batch, args.batch_held = word, None
+    args.batch, args.batch_held, args.batch_round = word, None, 1
     if word is None:
         return
     if args.tier != batches.FIRST:
         raise IndexError_("--batch goes with --tier %s: a batch is a part of each benchmark of that tier's size" % batches.FIRST)
     if word != "next":
         return
+    declared = DEFINITION.get("batches")
     named = Path(args.output).resolve() if getattr(args, "output", None) else None
     folders = named.parent if named else Path("index-runs").resolve()
     mine = {"model": {"label": model["label"], "sampler": model["sampler"]}, "protocol": PROTOCOL, "reply_limits": limits}
-    args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named))
+    first_seed = getattr(args, "seed", 1)
+    for again in range(1, MOST_ROUNDS + 1):
+        args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named, declared=declared, round_=again), declared)
+        if args.batch is not None:
+            args.batch_round = again
+            break
+        if not declared or "wrap" not in declared:  # a definition from before batches began again: there is nothing left to ask
+            break
     if args.batch is None:
         raise IndexError_("every batch that can be asked here is in a finished run of this setup in %s. `pool` reports them together" % folders)
     # A run of this batch that was stopped is continued: what its own folder holds is not a reason to leave anything out.
-    args.batch_held = batches.held_here(folders, mine, TIERS, finished_here, skip=named or Path(batch_folder(args, model)).resolve())
-    say("batch %d is the next for this setup, by the finished runs in %s" % (args.batch, folders))
+    args.batch_held = batches.held_here(folders, mine, TIERS, finished_here, skip=named or Path(batch_folder(args, model)).resolve(), declared=declared, round_=args.batch_round)
+    if args.batch_round > 1:
+        if hasattr(args, "seed"):
+            args.seed = first_seed + args.batch_round - 1
+        say("every batch is in a finished run of this setup in %s, so this begins again: batch %d, asking %d, with seed %d" % (
+            folders, args.batch, args.batch_round, first_seed + args.batch_round - 1))
+    else:
+        say("batch %d is the next for this setup, by the finished runs in %s" % (args.batch, folders))
 
 
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
+    ceilings = reply_ceilings(args)
     choose_batch(args, model, limits, print)
     slots = args.slots or default_slots(kind, model)
     print("%s, tier %s, on %s, %d question%s at once" % (model["label"], args.tier, kind, slots, "" if slots == 1 else "s"))
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
     panels = with_a_sandbox(chosen(args, print), lane.default_cache(), bool(args.components), print)
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), print)
-    print("%-16s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
+    print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
     total, guessed = 0, []
     for component, panel in panels.items():
         spec, count = COMPONENTS[component], size_of(component, panel)
@@ -1839,7 +2032,8 @@ def plan(args: argparse.Namespace) -> int:
         total += guess
         if spec.get("tokens_guess_is_a_guess"):  # the definition says where a figure is no measurement, and why
             guessed.append(component)
-        print("%-16s %-26s %9d %11s %s%s" % (spec["name"], panel, count, format(limits[component], ","), format(guess, ","), "  (a guess)" if component in guessed else ""))
+        limit = "%s to %s" % (format(limits[component], ","), format(ceilings[component], ",")) if component in ceilings else format(limits[component], ",")
+        print("%-18s %-31s %9d %16s %s%s" % (spec["name"], panel, count, limit, format(guess, ","), "  (a guess)" if component in guessed else ""))
     print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
     print("that is %.1f hours. A run measures the real figure, and its report projects the other tiers for the components it asked." % (total / 500 / 3600))
     for component in guessed:
@@ -1848,9 +2042,28 @@ def plan(args: argparse.Namespace) -> int:
         if COMPONENTS[component].get("diagnostic"):
             print("%s is a diagnostic: shown beside the index, never counted.%s" % (
                 COMPONENTS[component]["name"], " Each of its replies reads the whole conversation again." if COMPONENTS[component].get("conversations") else ""))
+    rising = [component for component in panels if component in ceilings]
+    rule = DEFINITION.get("reply_limits") or {}
+    if rising:
+        print("Reply limits escalate for %s: every question is asked with the first limit, and a reply that ran out is asked again with %d times as many tokens, up to the last." % (
+            ", ".join(COMPONENTS[component]["name"] for component in rising), rule.get("factor", 2)))
+        print("So the time depends on how long this model thinks, and no figure above knows that: a question whose reply runs out is asked more than once.")
+        seconds = rule.get("seconds_a_question") or {}
+        steps = [(int(step), value) for step, value in seconds.items() if step.isdigit()]
+        if steps:
+            print("Measured (%s): %s." % (seconds.get("measured_on"), ", ".join("%d seconds a question at %s tokens" % (value, format(step, ",")) for step, value in sorted(steps))))
+        if not lane_escalates():
+            print("This copy of Runner's benchmark lane does not escalate reply limits yet: a run here asks with the first limit alone, and its report says so beside each score.")
     left = [COMPONENTS[name]["name"] for name in definition.left_out_by(DEFINITION, args.tier)]
     if left and not args.components:
         print("The %s tier does not ask %s, which the index counts: its index is an estimate and says so." % (args.tier, ", ".join(left)))
+    for component, panel in panels.items():
+        if too_few(component, panel):
+            print("%s is asked and shown, not counted: it counts from %d %ss on, and this run asks %d. So this run's index has no %s." % (
+                COMPONENTS[component]["name"], COMPONENTS[component]["counted_from"], unit_of(component), size_of(component, panel), CATEGORIES[COMPONENTS[component]["category"]].lower()))
+    if getattr(args, "batch", None):
+        print("This is batch %d%s. `pool` reports the batches of one setup together; a model's index narrows with each batch, and not to nothing." % (
+            args.batch, "" if getattr(args, "batch_round", 1) == 1 else ", asking %d" % args.batch_round))
     for component, panel in panels.items():
         spec = COMPONENTS[component]
         if spec.get("model_code"):
@@ -1869,7 +2082,8 @@ def plan(args: argparse.Namespace) -> int:
     if any(COMPONENTS[component]["harness"] == automation.HARNESS for component in panels):
         print("AutomationBench's tools are an environment of their own, about 0.8 GB more, and need Python 3.13 to be installed.")
     if "terminal_bench" in panels:
-        print("Terminal-Bench is not in that estimate: each task runs until it is done or its own time is up, from 15 minutes to hours.")
+        print("Terminal-Bench is not in that estimate: each task runs until it is done or its own time is up, from 15 minutes to hours, one task at a time.")
+        print("Models under about 8B pass almost none of its tasks: for them it adds hours and little else.")
     fetched_too = customer and any(COMPONENTS[component].get("needs_customer") for component in panels) and customer["file"] != model.get("file")
     if not model.get("path") or fetched_too:
         files = (["the model (%.1f GB)" % (model["bytes"] / 1e9)] if not model.get("path") else []) + (["the customer model (%.1f GB)" % (customer["bytes"] / 1e9)] if fetched_too else [])
@@ -1994,7 +2208,7 @@ def run(args: argparse.Namespace) -> int:
 
     left: Dict[str, str] = {}
     model = load_model(args.model, args.sampler, args.sampler_source, args.label)
-    limits = reply_limits(args)
+    limits, ceilings = reply_limits(args), reply_ceilings(args)
     choose_batch(args, model, limits, say)
     output = Path(args.output or batch_folder(args, model)).resolve()
     done = finished_here(output)  # what an earlier call finished here keeps its score, also where this machine could not ask it today
@@ -2031,17 +2245,28 @@ def run(args: argparse.Namespace) -> int:
              **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
-             **({"batch": args.batch} if args.batch else {})}  # a prototype: only a run that asked a batch records one
-    version = batches.VERSION if args.batch else VERSION
+             **({"batch": args.batch} if args.batch else {}),  # only a run that asked a batch records one
+             **({"round": args.batch_round} if args.batch and args.batch_round > 1 else {})}  # and which asking of that batch this is, from the second on
+    rising = {name: ceilings[name] for name in panels if name in ceilings}
+    if rising:  # the last limit of each benchmark whose limit escalates, and whether this copy of the lane can do that
+        setup["reply_ceilings"] = rising
+        setup["escalation"] = {"factor": (DEFINITION.get("reply_limits") or {}).get("factor", 2), "by_the_lane": lane_escalates()}
+        if not lane_escalates():
+            say("this copy of Runner's benchmark lane does not escalate reply limits yet: %s asked with the first limit alone, which the report says beside each score" % (
+                ", ".join("%s is" % COMPONENTS[name]["name"] for name in rising) if len(rising) == 1 else ", ".join(COMPONENTS[name]["name"] for name in rising) + " are"))
+    version = VERSION
     saved, earlier = output / "index-run.json", None
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
         earlier = before.get("commit")  # the version of the last call in this folder
-        same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch")
+        same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch", "round")
         # A folder from before `hours` was saved may continue. Every other key counts also when it is absent.
         changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
         changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
+        # One fixed limit and limits that escalate are two measurements. A benchmark that this folder has not asked yet may come with either.
+        changed += ["escalating reply limits of %s" % name for name in panels if name in before["panels"] and (before.get("reply_ceilings") or {}).get(name) != rising.get(name)]
+        changed += ["escalating reply limits"] if before.get("escalation") and setup.get("escalation") and before["escalation"] != setup["escalation"] else []
         changed += ["panel of %s" % name for name, panel in panels.items() if before["panels"].get(name) not in (None, panel)]
         # Another customer is another benchmark. A call that asks nothing with a customer keeps the folder's record of it.
         changed += ["customer model"] if before.get("customer") and setup.get("customer") and before["customer"] != setup["customer"] else []
@@ -2057,6 +2282,9 @@ def run(args: argparse.Namespace) -> int:
         # or is finished. One that has its score is never left out.
         setup["left_out"] = {name: why for name, why in {**(before.get("left_out") or {}), **left}.items() if name not in panels and name not in done}
         setup["reply_limits"] = {**before["reply_limits"], **setup["reply_limits"]}
+        if before.get("reply_ceilings") or rising:
+            setup["reply_ceilings"] = {**(before.get("reply_ceilings") or {}), **rising}
+            setup["escalation"] = setup.get("escalation") or before.get("escalation")
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
     notes = {name: note for name, note in notes.items() if name in setup["panels"]}  # a note of what is left out now, such as that the machine was busy, is no row's
     # A folder can be continued after an update. Then each component names the version that asked it last. A component that
@@ -2078,7 +2306,8 @@ def run(args: argparse.Namespace) -> int:
             if settled_slots(folder):  # an earlier call found that the cards hold fewer at once
                 at_once = min(slots, settled_slots(folder))
             while True:
-                request = request_for(component, panel, model, found, kind, at_once, args.seed, limits[component], args.hours, args.terminal_bench_turns, args.terminal_bench_free_disk)
+                request = request_for(component, panel, model, found, kind, at_once, args.seed, limits[component], args.hours, args.terminal_bench_turns,
+                                      args.terminal_bench_free_disk, ceiling=ceilings.get(component))
                 notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(folder, request, cards, say, cache, shared)
                 if request.get("concurrency", 1) < 2 or not str(notes[component].get("problem") or "").startswith(NO_ROOM) or asked_before(folder):
                     break
@@ -2234,6 +2463,9 @@ def note_words(note: Mapping[str, Any]) -> str:
                 "They are compared all the same" % (runs, name, *(SANDBOXES.get(kind, kind) for kind in values)))
     if note["what"] == "reply_limit":
         what = "other reply limits (%s and %s tokens), which is another measurement" % tuple("none" if value is None else format(value, ",") for value in values)
+    elif note["what"] == "reply_ceiling":
+        what = "the same first reply limit and asked again what ran out up to other limits (%s and %s), which is another measurement" % tuple(
+            "not at all" if value is None else "%s tokens" % format(value, ",") for value in values)
     elif note["what"] == "terminal_bench_turns":
         what = "another most number of turns (%s and %s), which is another measurement" % tuple("the default" if value is None else value for value in values)
     else:
@@ -2284,6 +2516,11 @@ def compare(args: argparse.Namespace) -> int:
             spec, about = COMPONENTS[name], {"component": name, "name": COMPONENTS[name]["name"], "runs": list(both)}
             if one["reply_limits"].get(name) != other["reply_limits"].get(name):
                 notes.append({**about, "what": "reply_limit", "values": [one["reply_limits"].get(name), other["reply_limits"].get(name)], "done": "left_out"})
+            elif (one.get("reply_ceilings") or {}).get(name) != (other.get("reply_ceilings") or {}).get(name) or (
+                    name in (one.get("reply_ceilings") or {}) and (one.get("escalation") or {}).get("by_the_lane") != (other.get("escalation") or {}).get("by_the_lane")):
+                # The same first limit, and only one of the two asked again what ran out, or up to another last limit: another measurement.
+                tops = [(side.get("reply_ceilings") or {}).get(name) if (side.get("escalation") or {}).get("by_the_lane") else None for side in (one, other)]
+                notes.append({**about, "what": "reply_ceiling", "values": tops, "first": one["reply_limits"].get(name), "done": "left_out"})
             if spec.get("agent") and one.get("terminal_bench_turns") != other.get("terminal_bench_turns"):
                 notes.append({**about, "what": "terminal_bench_turns", "values": [one.get("terminal_bench_turns"), other.get("terminal_bench_turns")], "done": "left_out"})
             if spec.get("needs_customer") and one.get("customer") != other.get("customer"):  # another customer is another benchmark
@@ -2431,7 +2668,7 @@ def compare(args: argparse.Namespace) -> int:
 
 
 def pool(args: argparse.Namespace) -> int:
-    """A prototype: several run folders of one setup as one report (capability_index_batches). Reads the folders and writes nothing into them."""
+    """Several run folders of one setup as one report (capability_index_batches). Reads the folders and writes nothing into them."""
     found = batches.pooled([Path(name).resolve() for name in args.runs], sys.modules[__name__])
     print(batches.pooled_text(found), end="")
     if args.json:
@@ -2471,9 +2708,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         sub.add_argument("--tier", choices=sorted(TIERS), default="quick")
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
         sub.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default on NVIDIA cards: 4, or 2 for a file of 16 GB or more. Otherwise 1.")
-        sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="Another reply limit for one component.")
-        sub.add_argument("--batch", metavar="N", help="A prototype, with --tier quick: ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "
-                                                      "Batch 1 is the quick tier itself. `next` takes the lowest batch that the finished runs of this setup beside this one lack.")
+        sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="One fixed reply limit for one component, in place of the definition's, "
+                                                                                             "which for most benchmarks escalates. Another measurement.")
+        sub.add_argument("--batch", metavar="N", help="With --tier quick: ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "
+                                                      "Batch 1 is the quick tier itself. `next` takes the lowest batch that the finished runs of this setup beside this one lack, "
+                                                      "and after the last one begins again at batch 1 with the next seed.")
         for component, one in DEFINITION["on_request"].items():  # each benchmark that runs only when asked for, with one panel or a choice of them
             if "panel" in one:
                 sub.add_argument(one["flag"], action="store_true", help=one.get("help") or "Also run %s, %s.%s" % (
@@ -2481,8 +2720,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             elif "panels" in one:
                 sub.add_argument(one["flag"].split()[0], choices=list(one["panels"]), metavar=one["flag"].split()[1], help=one.get("help") or "Also run %s: %s." % (
                     COMPONENTS[component]["name"], ", ".join(one["panels"])))
-        sub.add_argument("--terminal-bench", metavar="TASKS", help="Also run Terminal-Bench 2.1: sample_12, sample_30, all, or one task's name. "
-                                                                   "Takes hours. Needs Linux on x86_64 with Docker.")
+        sub.add_argument("--terminal-bench", metavar="TASKS", help=(DEFINITION["on_request"].get("terminal_bench") or {}).get("help") or (
+            "Also run Terminal-Bench 2.1: sample_12, sample_30, all, or one task's name. Takes hours. Needs Linux on x86_64 with Docker."))
         if name == "run":
             sub.add_argument("--output", help="Folder of this run. Default: index-runs/<model>-<tier>")
             sub.add_argument("--files", help="Folder for the model and the server. Default: beside the run folder.")
@@ -2503,7 +2742,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits.")
     both.add_argument("--json", help="Also write the differences to this file.")
     both.add_argument("--html", help="Also write one page with the models side by side to this file.")
-    together_ = commands.add_parser("pool", help="A prototype: one report over several runs of one setup that asked different batches, each question counted once.")
+    together_ = commands.add_parser("pool", help="One report over several runs of one setup that asked different batches, each question counted once.")
     together_.add_argument("runs", nargs="+", metavar="RUN", help="Run folders of one model file and setup. The first one says what the setup is.")
     together_.add_argument("--json", help="Also write the pooled report to this file.")
     commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")

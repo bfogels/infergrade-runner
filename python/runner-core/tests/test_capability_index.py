@@ -19,6 +19,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(Path(__file__).resolve().parent)]
 import capability_index as index  # noqa: E402
 import capability_index_batch as batch  # noqa: E402
 import capability_index_definition as definition  # noqa: E402
+from infergrade import capability_index_batches as batches  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
@@ -92,16 +93,16 @@ def left_by_the_lane(target, report, regrade=True, authors=None):
         regraded(target, regrade, authors)
 
 
-class DefinitionTests(unittest.TestCase):
-    """The index is one data file. What the run works with comes from it, and a file that does not hang together is refused."""
+class CandidateFiveDefinitionTests(WithCandidateFive, unittest.TestCase):
+    """The index is one data file. What the run works with comes from it, and a file that does not hang together is refused.
+    These are the tests of candidate.5 as it stands: `DefinitionTests` below has the current definition."""
 
     COUNTED = ["gpqa_diamond", "ifbench", "mrcr", "livecodebench", "tau2_retail"]  # in every index of the standard and the full tier
     SHOWN = ["mmlu_pro", "bbeh_mini", "scicode"]  # asked in the full tier, shown and never counted
 
     def test_the_run_asks_what_the_definition_says(self):
-        found = definition.load()
-        self.assertEqual((found["index"], found["protocol"], index.INDEX, index.PROTOCOL), (definition.CURRENT, "reference_v1", definition.CURRENT, "reference_v1"))
-        self.assertEqual(definition.CURRENT, "capability-index-v1.0-candidate.5")
+        found = definition.load(CANDIDATE_5)
+        self.assertEqual((found["index"], found["protocol"], index.INDEX, index.PROTOCOL), (CANDIDATE_5, "reference_v1", CANDIDATE_5, "reference_v1"))
         self.assertEqual(index.index_of([])["definition_sha256"], found["sha256"])  # every report names the definition it was made with
         self.assertEqual(list(index.CATEGORIES), ["reasoning_and_knowledge", "context_and_instructions", "coding", "tool_use"])
         self.assertEqual(index.NOT_IN_THIS_RUN, {})  # every category has a counted benchmark
@@ -185,7 +186,7 @@ class DefinitionTests(unittest.TestCase):
         self.assertTrue(all(index.COMPONENTS[name].get("published_differs") for name in ("gpqa_diamond", "ifbench", "livecodebench", "tau2_retail", "mmlu_pro")))
 
     def test_the_count_of_model_cards_is_in_the_definition_with_its_date(self):
-        found = definition.load()
+        found = definition.load(CANDIDATE_5)
         count = found["citation_count"]
         self.assertEqual((count["counted_on"], count["releases"], count["of"]), ("24 Dec 2026", 31, "open-weight releases since 14 Oct 2026"))
         self.assertEqual(count["cited_by"], {"automation_bench": 17, "gpqa_diamond": 11, "ifbench": 10, "livecodebench": 7, "mmlu_pro": 5, "scicode": 5, "mrcr": 2, "tau2_retail": 2, "bbeh_mini": 0})
@@ -202,6 +203,7 @@ class DefinitionTests(unittest.TestCase):
         # A report names its definition and that file's digest, so a file is never edited. Run folders made under them are still read.
         self.assertEqual(definition.load("capability-index-v1.0-candidate.3")["sha256"], "8ca10a8cd4de7d765b5be2a3fcc74a1c5e59dccf5a20f6ee943f044089a7ca1c")
         self.assertEqual(definition.load(EARLIER)["sha256"], "b5bf23cbfb44ab26e5ab463cb9e3b6379a4a9e65c48157bb66ea0ded507e1b61")
+        self.assertEqual(definition.load(CANDIDATE_5)["sha256"], "d8501b044eceb56b52ebd35ff0bb2739417132691c9c5b42ffa7e33872b51beb")
         # They say nothing of what scores a floor or how published numbers were made: those words were in the code then, and still reach them.
         earlier = definition.tables(definition.load(EARLIER))[0]
         self.assertEqual((earlier["tau2_retail"]["without_the_skill"], earlier["mrcr"]["without_the_skill"], earlier["bfcl_single"]["without_the_skill"]),
@@ -209,18 +211,18 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(earlier["ifbench"]["published_differs"], "IFBench's authors run at temperature 0")
         self.assertNotIn("without_the_skill", earlier["mmlu_pro"])
         # Every component of an earlier definition is still one today, so no saved component is dropped from an older folder's report.
-        for name in ("capability-index-v1.0-candidate.3", EARLIER):
-            self.assertLessEqual(set(definition.load(name)["components"]), set(index.COMPONENTS), name)
+        for name in ("capability-index-v1.0-candidate.3", EARLIER, CANDIDATE_5):
+            self.assertLessEqual(set(definition.load(name)["components"]), set(definition.load(definition.CURRENT)["components"]), name)
 
     def test_a_definition_that_does_not_hang_together_is_refused(self):
-        good = json.loads((definition.FOLDER / (definition.CURRENT + ".json")).read_text())
-        self.assertEqual(definition.problem_in(good, definition.CURRENT), "")
+        good = json.loads((definition.FOLDER / (CANDIDATE_5 + ".json")).read_text())
+        self.assertEqual(definition.problem_in(good, CANDIDATE_5), "")
         self.assertIn("not the definition", definition.problem_in(good, "capability-index-v9"))
 
         def broken(change):
             copy = json.loads(json.dumps(good))
             change(copy)
-            return definition.problem_in(copy, definition.CURRENT)
+            return definition.problem_in(copy, CANDIDATE_5)
 
         self.assertIn("which the index does not have", broken(lambda d: d["components"]["ifbench"].update(category="speed")))
         self.assertIn("a diagnostic with the reason why", broken(lambda d: d["components"]["ifbench"].update(role="diagnostic")))
@@ -455,12 +457,12 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         # With room, the plan says who plays the customer and what that needs, and counts a conversation's tokens as a conversation's.
         code, text = planned(64.0, kind="cuda")
         self.assertEqual(code, 0)
-        self.assertIn("tau2 retail      tau2-retail-12-v1                 12       8,192 120,000\n", text)  # 12 conversations of about 10,000 tokens, not 12 replies
+        self.assertIn("tau2 retail        tau2-retail-12-v1                      12            8,192 120,000\n", text)  # 12 conversations of about 10,000 tokens, not 12 replies
         self.assertIn("tau2 retail is whole conversations with a customer, one at a time. A second model plays the customer: spark-x2.6-4b-q4_k_m, on the processor with 4 threads,\n"
                       "in about 5 GB of memory beside the model.", text)
         self.assertIn("Downloads: the model (9.1 GB), the customer model (2.6 GB), the pinned llama-server", text)
         code, text = planned(64.0, "--tool-use-diagnostic", kind="cuda")
-        self.assertIn("BFCL multi-turn  bfcl-multi-turn-40-v1             40       8,192 600,000\n", text)
+        self.assertIn("BFCL multi-turn    bfcl-multi-turn-40-v1                  40            8,192 600,000\n", text)
         self.assertIn("BFCL multi-turn is a diagnostic: shown beside the index, never counted. Each of its replies reads the whole conversation again.", text)
         # When the model under test is the customer's own file, it is fetched once.
         out = io.StringIO()
@@ -715,7 +717,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual(both["index"]["categories"]["context_and_instructions"], {"value": 50.0, "components": ["ifbench", "mrcr"]})
             self.assertEqual(both["index"]["value"], 56.2)
             self.assertNotIn("not in this run: MRCR", (folder / "index-report.txt").read_text())
-            self.assertNotIn("Read before using a score", text)
+            # Nothing doubtful about a row: what stands under "Read before using a score" is about the index alone.
+            self.assertEqual({line.split()[0] for line in text.split("Read before using a score:\n")[1].split("\n\n")[0].splitlines()}, {"The"})
 
     def test_a_component_without_a_score_is_named_and_never_counted_as_zero(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -790,7 +793,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((one["measured"], one["verified"], one["not_verified"]), (True, False, [
                 {"reason": "regrade_not_supported", "words": "this benchmark has no offline regrade: it was graded once, by each task's own tests in its container"}]))
             self.assertEqual((summary["index"]["verified"], [why["component"] for why in summary["index"]["not_verified"]]), (False, ["terminal_bench"]))
-            self.assertIn("          Not verified: Terminal-Bench: this benchmark has no offline regrade: it was graded once", (folder / "index-report.txt").read_text())
+            self.assertIn("  The index        Not verified: Terminal-Bench: this benchmark has no offline regrade: it was graded once", (folder / "index-report.txt").read_text())
             # A stopped run, and one with tasks left, have no score.
             for report in (agent_report(rows, stopped_by="wall_time_limit"), agent_report(rows[:8])):
                 self.write(folder / "x", "terminal_bench", report, regrade=None)
@@ -827,7 +830,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertIn("* Estimated: the mean of what was measured stands in for the whole. Not measured: ", text)
             page = (folder / "index-report.html").read_text()
             self.assertIn('<div class="value">50.0*</div>', page)
-            self.assertIn("* Estimated. The mean of what was measured stands in for the whole.", page)
+            self.assertIn("* Estimated: not everything that the index counts was measured. Missing: ", page)
+            self.assertIn("<strong>The index.</strong> * Estimated: the mean of what was measured stands in for the whole. Not measured: ", page)
             # Two benchmarks make no spider chart; three do, with a spoke for each and the diagnostic marked.
             self.assertNotIn("Across the benchmarks", page)
             self.write(folder / "three", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
@@ -896,8 +900,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertIn("Tool use                       -   not measured (tau2 retail). Diagnostic only, not counted: BFCL multi-turn 75.0%", text)
             # The headline counts what is counted: one of the tier's six. Diagnostics are named apart.
             self.assertIn("1 of the tier's 6 counted components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode, tau2 retail\n", text)
-            self.assertIn("          Shown beside the index and never counted: BFCL multi-turn 75.0%\n", text)
-            self.assertIn("          A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
+            self.assertIn("  The index        Shown beside the index and never counted: BFCL multi-turn 75.0%\n", text)
+            self.assertIn("  The index        A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
             self.assertIn("diagnostic, not counted", text)
             self.assertIn("a diagnostic, shown and never counted in the index", text)
             self.assertIn("Diagnostic, not counted: BFCL multi-turn 75.0%", (folder / "index-report.html").read_text())
@@ -955,7 +959,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                     self.assertEqual((one["not_verified"][0]["words"], one["remarks"][0]), (said, said + ", which the harness then grades as answer. The score can be off by that many questions"))
                     self.assertIn("Not verified: IFBench: " + said, text)
                 # Above a tenth of the answers the index itself says so, as it does for replies cut off.
-                self.assertEqual((summary["index"]["thinking_much"], "THINKING TEXT: IFBench: " in text, "<strong>Thinking text.</strong> IFBench: " in (
+                self.assertEqual((summary["index"]["thinking_much"], "THINKING TEXT: IFBench: " in text, "<strong>The index.</strong> THINKING TEXT: IFBench: " in (
                     folder / str(leaked) / "index-report.html").read_text()), (["IFBench: " + said] if beside else [], beside, beside), leaked)
             # On the 30 questions of the quick tier a single such answer is counted too.
             self.write(folder / "quick", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=1))
@@ -1024,7 +1028,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 "no reply shows any thinking, although it was switched on"])
             text = (folder / "index-report.txt").read_text()
             self.assertIn("· llama · customer spark-x2.6-4b-q4_k_m\n", text)
-            self.assertIn("tau2 retail      tau2-retail-12-v1            75.0%    46.8 to 91.1        12        -     17%", text)  # 2 of 12 had a reply cut off
+            self.assertIn("tau2 retail               -   75.0%    46.8 to 91.1        12     17%  tau2-retail-12-v1", text)  # 2 of 12 had a reply cut off
             self.assertIn("            Tool use                    75.0   from tau2 retail\n", text)
             self.assertNotIn("tau2 retail      1024:", text)  # nothing is said per reply of a conversation
             page = (folder / "index-report.html").read_text()
@@ -2019,20 +2023,20 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             # A machine without Docker, and with too little memory for the customer: four of the tier's six counted components, and the diagnostic.
             found, text, page = reported("no-docker", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), True)
             self.assertEqual((found["holds"], found["complete"]), ("4 of the tier's 6 counted components. Not in this run: SciCode, tau2 retail", True))
-            self.assertIn("   4 of the tier's 6 counted components. Not in this run: SciCode, tau2 retail\n", text)
-            self.assertIn("          Shown beside the index and never counted: BFCL single-turn 75.0%\n", text)
-            words = "It holds 4 of the tier's 6 counted components. Not in this run: SciCode, tau2 retail. Shown beside the index and never counted: BFCL single-turn 75.0%."
-            self.assertTrue(words in __import__("html").unescape(page), words)
+            self.assertIn(" · 4 of the tier's 6 counted components. Not in this run: SciCode, tau2 retail\n", text)
+            self.assertIn("  The index        Shown beside the index and never counted: BFCL single-turn 75.0%\n", text)
+            for words in ("It holds 4 of the tier's 6 counted components. Not in this run: SciCode, tau2 retail.", "<strong>The index.</strong> Shown beside the index and never counted: BFCL single-turn 75.0%"):
+                self.assertTrue(words in __import__("html").unescape(page), words)
             for words in ("of the tier's 7", "5 of the tier's", "all components of this run"):
                 self.assertNotIn(words, text + page)
             # The diagnostic did not finish: the index is complete all the same, and the report says what did not finish.
             found, text, page = reported("broke", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), False)
             self.assertEqual((found["complete"], found["diagnostics_unfinished"]), (True, ["BFCL single-turn (harness_failed)"]))
-            self.assertIn("          A diagnostic did not finish: BFCL single-turn (harness_failed)\n", text)
-            self.assertIn("A diagnostic did not finish: BFCL single-turn (harness_failed).", page)
+            self.assertIn("  The index        A diagnostic did not finish: BFCL single-turn (harness_failed)\n", text)
+            self.assertIn("<strong>The index.</strong> A diagnostic did not finish: BFCL single-turn (harness_failed)", page)
             # Without the diagnostic in the run at all, that is said too, apart from what the index holds.
             found, text, page = reported("counted-only", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), None)
-            self.assertIn("          A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
+            self.assertIn("  The index        A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
             # Terminal-Bench is counted and belongs to no tier.
             self.write(folder / "agent", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
             names = [task["name"] for task in __import__("infergrade.agent_tasks", fromlist=["x"]).chosen_tasks(
@@ -2069,7 +2073,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
         # together from the rows' intervals, candidate_5 since a comparison pairs the questions that two runs both asked where it used to refuse them, and a row has its reply budget. candidate_4 since a score is measured and beyond that verified or not, and thinking text in answers takes no score out. Before that, candidate_3 since an index is an estimate also when its tier does not ask a counted
         # component. candidate_6 since a tau2 score holds conversations counted as not passed and a score can stand with a few questions without a grade.
         # A new index definition alone does not change it.
-        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_6")
+        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_7")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runs = [self.quick_run(root / name, name, {"ifbench": right, "mmlu_pro": 14}, components=("ifbench", "mmlu_pro")) for name, right in (("a", 20), ("b", 10))]
@@ -2086,7 +2090,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertEqual(index.main(["report", "--output", str(runs[0])]), 0)
             again = json.loads((runs[0] / "index-report.json").read_text())
             self.assertEqual((again["version"], again["experimental"], again["index"]["index"], again["index"]["value"]),
-                             ("infergrade.capability_index_run.candidate_6", True, EARLIER, 58.3))
+                             ("infergrade.capability_index_run.candidate_7", True, EARLIER, 58.3))
             # The saved run keeps the name of the version that made it: `report` writes reports, not runs.
             self.assertEqual(json.loads((runs[0] / "index-run.json").read_text())["version"], "infergrade.capability_index_run.candidate_1")
 
@@ -2324,7 +2328,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((rows["mmlu_pro"], rows["ifbench"], found["value"], found["verified"]), (("of another run", True, False), ("matches", True, True), value, False))
             self.assertEqual(found["not_verified"], [{"component": "mmlu_pro", "name": "MMLU-Pro", "reason": "regrade_of_another_run",
                                                       "words": "the regrade in its folder is of another run, or of other answers than this report's"}])
-            self.assertIn("          Not verified: MMLU-Pro: the regrade in its folder is of another run, or of other answers than this report's", said)
+            self.assertIn("  The index        Not verified: MMLU-Pro: the regrade in its folder is of another run, or of other answers than this report's", said)
             self.assertIn("ok, regrade of another run", said)
             # A `run` that asks only IFBench writes the same about MMLU-Pro, which an earlier call asked: one rule for both commands.
             graded.clear()
@@ -2366,7 +2370,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertEqual((by_name["tau2_retail"]["measured"], by_name["tau2_retail"]["verified"], by_name["tau2_retail"]["not_verified"]),
                          (True, False, [{"reason": "regrade_failed", "words": "the offline regrade failed: " + ran_out}]))
         self.assertEqual((by_name["ifbench"]["verified"], summary["index"]["verified"]), (True, False))
-        self.assertIn("          Not verified: tau2 retail: the offline regrade failed: " + ran_out, said)
+        self.assertIn("  The index        Not verified: tau2 retail: the offline regrade failed: " + ran_out, said)
         self.assertIn("tau2 retail      the offline regrade failed: %s, so the score rests on the run's own grading alone" % ran_out, said)
         self.assertIn("ok, regrade failed: " + ran_out, said)
         # Other grades: shown and not counted, so the index is not complete and the run ends with 2.
@@ -2736,7 +2740,13 @@ def scicode_report(panel, share=0.5, limit=16384):
 
 def report_of(component, panel, share=0.5, limit=None, state="complete", outcome="finished", where="runs_in_a_sandbox", kind="macos_sandbox_exec", programs=None):
     """A run of one component of the index as the lane writes it, with this share of its questions right. No model, no harness."""
-    spec, count = index.COMPONENTS[component], len(lane.load_panel(panel)["item_ids"])
+    spec = index.COMPONENTS[component]
+    if spec.get("agent"):  # Terminal-Bench: this share of the sample's tasks passed their own tests, each graded once in its container
+        names = [task["name"] for task in index.agent_tasks.chosen_tasks(index.agent_tasks.load_tasks(), panel[len(index.TERMINAL_BENCH):])]
+        return {"state": state, "stopped_by": None, "wall_seconds": 7200.0, "identity": {"request": {"limits": {"output_tokens_per_reply": limit or spec["reply"]}, "tasks": panel[len(index.TERMINAL_BENCH):]}},
+                "trials": [{"task": name, "trial": 0, "status": "graded", "passed": number < round(share * len(names)), "ending": "finished", "output_tokens": 40000} for number, name in enumerate(names)],
+                "summary": {"scheduled": len(names), "output_tokens": 40000 * len(names), "out_of_time": 0, "turns": 20 * len(names)}}
+    count = len(lane.load_panel(panel)["item_ids"])
     if spec.get("clustered"):
         return scicode_report(panel, share, limit or spec["reply"])
     report = lane_report(panel, spec["metric"], round(share * count), [500] * (count if state == "complete" else count // 3), limit or spec["reply"], state=state)
@@ -2831,9 +2841,9 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
     def test_plan_says_what_each_tier_asks_what_it_leaves_out_and_what_is_a_guess(self):
         code, quick = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "quick")
         self.assertEqual(code, 0)
-        for words in ("GPQA Diamond     gpqa-diamond-50-v1                50      16,384 300,000  (a guess)\n",
-                      "LiveCodeBench v6 livecodebench-v6-30-v1            30      16,384 240,000  (a guess)\n",
-                      "IFBench          ifbench-30-v1                     30      16,384 330,000  (a guess)\n", "tau2 retail      tau2-retail-12-v1                 12       8,192 120,000\n",
+        for words in ("GPQA Diamond       gpqa-diamond-50-v1                     50           16,384 300,000  (a guess)\n",
+                      "LiveCodeBench v6   livecodebench-v6-30-v1                 30           16,384 240,000  (a guess)\n",
+                      "IFBench            ifbench-30-v1                          30           16,384 330,000  (a guess)\n", "tau2 retail        tau2-retail-12-v1                      12            8,192 120,000\n",
                       "GPQA Diamond's figure is a guess: no model has been asked these panels through this command.\n",
                       "IFBench's figure is a guess: it is the median reply of one 4B model in one run, 10,852 tokens, at a limit that cut off 11 of its 30 replies, so a floor for that model and no measurement of others.\n",
                       "The quick tier does not ask MRCR, which the index counts: its index is an estimate and says so.",
@@ -2844,12 +2854,12 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         for words in ("mrcr", "MMLU-Pro", "BBEH", "SciCode", "BFCL", "is a diagnostic"):
             self.assertNotIn(words, quick)
         code, standard = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "standard")
-        self.assertIn("MRCR             mrcr-8needle-32k-48-v1            48       8,192 288,000\n", standard)
+        self.assertIn("MRCR               mrcr-8needle-32k-48-v1                 48            8,192 288,000\n", standard)
         self.assertNotIn("does not ask", standard)
         self.assertIn("fetched once, on first use: GPQA Diamond (2 MB), LiveCodeBench v6 (124 MB), MRCR (192 MB).", standard)
         code, full = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
-        for words in ("MMLU-Pro         mmlu-pro-compare-200-v1          200       8,192 600,000\n", "BBEH mini        bbeh-mini-115-v1                 115      16,384 1,610,000\n",
-                      "SciCode          scicode-20-v1                     83      16,384 539,500\n", "MMLU-Pro is a diagnostic: shown beside the index, never counted.",
+        for words in ("MMLU-Pro           mmlu-pro-compare-200-v1               200            8,192 600,000\n", "BBEH mini          bbeh-mini-115-v1                      115           16,384 1,610,000\n",
+                      "SciCode            scicode-20-v1                          83           16,384 539,500\n", "MMLU-Pro is a diagnostic: shown beside the index, never counted.",
                       "BBEH mini is a diagnostic: shown beside the index, never counted.", "SciCode is a diagnostic: shown beside the index, never counted."):
             self.assertIn(words, full)
         # What counts is asked first, and what is only shown after it.
@@ -2868,8 +2878,8 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(self.said("plan", "--model", "minicpm5-15b-a2.5b", "--bfcl-single-turn", "--components", "ifbench")[0], 2)
         code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--bfcl-single-turn", "--tool-use-diagnostic")
         self.assertEqual(code, 0)
-        self.assertIn("BFCL single-turn bfcl-single-turn-40-v1            40       8,192 32,000\n", text)
-        self.assertIn("BFCL multi-turn  bfcl-multi-turn-40-v1             40       8,192 600,000\n", text)
+        self.assertIn("BFCL single-turn   bfcl-single-turn-40-v1                 40            8,192 32,000\n", text)
+        self.assertIn("BFCL multi-turn    bfcl-multi-turn-40-v1                  40            8,192 600,000\n", text)
         self.assertIn("BFCL single-turn is a diagnostic: shown beside the index, never counted.", text)
 
     def test_the_quick_tier_asks_the_anchors_and_its_index_is_an_estimate_that_says_why(self):
@@ -2887,15 +2897,20 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
                          (True, True, ["MRCR (not part of the quick tier)"], "all counted components of this tier", ["MRCR"], [], []))
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
         self.assertIn("InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.5)", text)
-        self.assertIn("INDEX     50.0*  (95%% interval %.1f to %.1f)   all counted components of this tier\n" % tuple(found["interval"]), text)
-        self.assertIn("          * Estimated: the mean of what was measured stands in for the whole. Not measured: MRCR (not part of the quick tier)\n", text)
+        self.assertIn("INDEX     50.0*  (95%% interval %.1f to %.1f)   122 questions · all counted components of this tier\n" % tuple(found["interval"]), text)
+        # With the number, one short line of what it lacks. The reasons are further down, in full.
+        self.assertIn("          * Estimated: not everything that the index counts was measured. Missing: MRCR\n", text)
+        self.assertEqual((found["questions"], [one["caveat"] for one in found["says_first"]], found["says_below"]), (122, ["estimated"], []))
+        self.assertEqual(text.splitlines()[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.5): measured on this model file, on this machine")
+        self.assertIn("  The index        * Estimated: the mean of what was measured stands in for the whole. Not measured: MRCR (not part of the quick tier)\n", text)
         self.assertIn("          Mean of 4 of the draft index's 4 categories, each the mean of its components:\n", text)
         self.assertIn("            Reasoning and knowledge     60.0   from GPQA Diamond\n", text)
         self.assertIn("            Context and instructions    50.0   from IFBench   (not in this run: MRCR)\n", text)
         self.assertIn("            Coding                      40.0   from LiveCodeBench v6   (not in this run: Terminal-Bench)\n", text)
         self.assertNotIn("PARTIAL", text)
         self.assertIn('<div class="label">Index, estimated, verified</div><div class="value">50.0*</div>', page)
-        self.assertIn("* Estimated. The mean of what was measured stands in for the whole. Not measured: MRCR (not part of the quick tier).", page)
+        self.assertIn("* Estimated: not everything that the index counts was measured. Missing: MRCR.</p>", page)
+        self.assertIn("<strong>The index.</strong> * Estimated: the mean of what was measured stands in for the whole. Not measured: MRCR (not part of the quick tier)</div>", page)
         self.assertIn("It holds all counted components of this tier.", page)
         self.assertNotIn("partial", page)
         # The page's spokes are the four benchmarks, in the index's order, and each floor says in the definition's words what scores it.
@@ -2906,7 +2921,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         # The file for programs says the same, under the format's new name.
         saved = json.loads((folder / "index-report.json").read_text())
         self.assertEqual((saved["version"], saved["index"]["index"], saved["index"]["estimated"], saved["index"]["not_measured"], saved["index"]["tier_leaves_out"]),
-                         ("infergrade.capability_index_run.candidate_6", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
+                         ("infergrade.capability_index_run.candidate_7", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
         self.assertEqual({one["component"]: one["floor_is"] for one in saved["components"]},
                          {"gpqa_diamond": "guessing", "ifbench": "guessing", "livecodebench": "guessing", "tau2_retail": "doing nothing at all"})
         # A quick run that also lost a benchmark to its machine names both, each with its own reason.
@@ -2941,7 +2956,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertIn("MMLU-Pro         a diagnostic, shown and never counted in the index: it no longer tells the larger open models apart", text)
         self.assertIn("            Reasoning and knowledge     60.1   from GPQA Diamond\n", text)  # 119 of 198, and no share of what is shown beside it
         self.assertIn("(right answers, or for MRCR the sum of its scores):", text)
-        self.assertIn("MMLU-Pro         mmlu-pro-compare-200-v1      75.0%", text)
+        self.assertRegex(text, r"MMLU-Pro +100% +75\.0% .* mmlu-pro-compare-200-v1 ")
         self.assertIn("diagnostic, not counted", text)
         self.assertIn("75.0% · not counted", page)
         self.assertIn("  Inspect's MMLU-Pro uses no worked examples and another answer reader than the benchmark's authors.\n", text)
@@ -3221,7 +3236,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertNotIn("automation_bench", index.DEFINITION["on_request"])  # and its option is gone with its entry
         code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "quick")
         self.assertEqual(code, 0)
-        self.assertIn("AutomationBench  automation-bench-12-v1            12       8,192 84,000  (a guess)\n", text)
+        self.assertIn("AutomationBench    automation-bench-12-v1                 12            8,192 84,000  (a guess)\n", text)
         for words in ("tau2", "customer", "is a diagnostic"):
             self.assertNotIn(words, text)
         for tier, panel in ((tier, index.TIERS[tier]["automation_bench"]) for tier in index.TIERS):
@@ -3258,10 +3273,15 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
                 "measures, and it is part of this index. A larger --reply-limit is another measurement.")
         lines = text.splitlines()
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
-        self.assertEqual([line.strip()[:11] for line in lines[first:first + 3]], ["INDEX     5", "* Estimated", "REPLY LIMIT"])  # with the index, above everything else
-        self.assertIn("          " + said, lines)
-        self.assertIn("<strong>Reply limit.</strong> 20 of 30 IFBench replies were cut off at 16,384 tokens. Such a score may say how often the model stops in time", page)
-        self.assertLess(page.index("<strong>Reply limit.</strong>"), page.index("Across the benchmarks"))
+        # With the index, above everything else: that it is an estimate, and that replies never reached an answer. Two lines and no more.
+        self.assertEqual([line.strip()[:14] for line in lines[first:first + 4]], ["INDEX     50.0", "* Estimated: n", "Never answered", "Mean of 4 of t"])
+        self.assertEqual(lines[first + 2].strip(), "Never answered, and so graded as wrong: IFBench 20 of 30 replies")
+        self.assertEqual(([one["caveat"] for one in summary["index"]["says_first"]], summary["index"]["never_answered"], plain["index"]["never_answered"]),
+                         (["estimated", "never_answered"], [{"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 20}], []))
+        self.assertIn("  The index        " + said, lines)  # the standing sentence about a reply limit, in full, where the rest is
+        self.assertIn("Never answered, and so graded as wrong: IFBench 20 of 30 replies.</p>", page)
+        self.assertLess(page.index("Never answered, and so graded as wrong"), page.index("Across the benchmarks"))
+        self.assertIn("<strong>The index.</strong> REPLY LIMIT: 20 of 30 IFBench replies were cut off at 16,384 tokens. Such a score may say how often the model stops in time", page)
         # The row's own remark is still among what to read before using a score, with what the replies that ended scored.
         self.assertIn("  IFBench          20 of 30 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 10 that ended on their own, 10 passed", text)
         self.assertNotIn("REPLY LIMIT", (self.root / "plain/index-report.txt").read_text())
@@ -3294,9 +3314,10 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
     def test_an_index_whose_every_counted_score_was_regraded_with_the_same_grades_is_verified_and_says_so(self):
         folder, _ = self.made("m", "standard")
         summary, rows, said, page = self.reported(folder)
-        self.assertEqual((summary["version"], summary["index"]["verified"], summary["index"]["not_verified"]), ("infergrade.capability_index_run.candidate_6", True, []))
+        self.assertEqual((summary["version"], summary["index"]["verified"], summary["index"]["not_verified"]), ("infergrade.capability_index_run.candidate_7", True, []))
         self.assertEqual({(one["measured"], one["verified"], tuple(one["not_verified"]), one["regrade"]) for one in rows.values()}, {(True, True, (), "matches")})
-        self.assertIn("          " + index.capability_index_html.VERIFIED, said)
+        self.assertIn("  The index        " + index.capability_index_html.VERIFIED, said)  # no caveat, so not with the number: it is said where the rest is
+        self.assertEqual(summary["index"]["says_first"], [])
         self.assertEqual((said.count("ok, verified"), "Not verified" in said + page), (5, False))
         self.assertIn('<div class="label">Index, verified</div><div class="value">50.0</div>', page)
         self.assertIn(index.capability_index_html.VERIFIED, page)
@@ -3352,11 +3373,13 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
             self.assertEqual([one["verified"] for one in rows.values()], [False, True, True, True, True], name)
             # One short line under the number, which itself carries no mark: the asterisk is for an estimate, and this is none.
             self.assertIn("INDEX     50.0   (95% interval", said, name)
-            self.assertIn("          Not verified: GPQA Diamond: %s\n" % words, said, name)
+            self.assertIn("  The index        Not verified: GPQA Diamond: %s\n" % words, said, name)
             self.assertIn("GPQA Diamond     %s, so the score rests on the run's own grading alone" % words, said, name)
             self.assertNotIn(index.capability_index_html.VERIFIED, said + page, name)
             self.assertIn('<div class="label">Index</div><div class="value">50.0</div>', page, name)
-            self.assertIn('<p class="note">Not verified: GPQA Diamond: %s.</p>' % __import__("html").escape(words), page, name)
+            self.assertIn("          Not verified: GPQA Diamond\n", said, name)  # with the number, the name alone
+            self.assertIn('<p class="note" style="color:var(--ink)">Not verified: GPQA Diamond.</p>', page, name)
+            self.assertIn('<div class="flag"><strong>The index.</strong> Not verified: GPQA Diamond: %s</div>' % __import__("html").escape(words), page, name)
             for mark in ("‡", "NOT VERIFIED", "unverified", "50.0*"):
                 self.assertNotIn(mark, said + page, (name, mark))
             # `run` would end such a run as done: the index is complete.
@@ -3417,11 +3440,12 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual([rows["tau2_retail"][key] for key in ("reached_an_answer", "reached_an_answer_share", "reached_an_answer_means", "no_reached_an_answer_because", "ran_out_of_tokens",
                                                                "ran_out_before_an_answer")], [None, None, None, "a conversation is many replies and has no single answer", 2, None])
         text, page = (folder / "index-report.txt").read_text(), __import__("html").unescape((folder / "index-report.html").read_text())
-        self.assertIn("%-16s %-26s %7s %15s %9s %8s %7s " % ("component", "panel", "score", "95% interval", "questions", "answered", "ran out"), text)
-        for row in ("GPQA Diamond     gpqa-diamond-50-v1           62.0%    48.2 to 74.1        50      68%     32%",
-                    "IFBench          ifbench-30-v1                50.0%    33.2 to 66.8        30      87%     10%",
-                    "LiveCodeBench v6 livecodebench-v6-30-v1       40.0%    24.6 to 57.7        30      83%     13%",
-                    "tau2 retail      tau2-retail-12-v1            50.0%    25.4 to 74.6        12        -     17%"):
+        # Each row begins with the share of its replies that reached an answer: before the score, because it says what the score is of.
+        self.assertIn("%-18s %8s %7s %15s %9s %7s  %-31s" % ("component", "answered", "score", "95% interval", "questions", "ran out", "panel"), text)
+        for row in ("GPQA Diamond            68%   62.0%    48.2 to 74.1        50     32%  gpqa-diamond-50-v1",
+                    "IFBench                 87%   50.0%    33.2 to 66.8        30     10%  ifbench-30-v1",
+                    "LiveCodeBench v6        83%   40.0%    24.6 to 57.7        30     13%  livecodebench-v6-30-v1",
+                    "tau2 retail               -   50.0%    25.4 to 74.6        12     17%  tau2-retail-12-v1"):
             self.assertIn(row, text)
         self.assertIn("No share that reached an answer for tau2 retail: a conversation is many replies and has no single answer.", text)
         self.assertIn("A reply cut off in its thinking has no answer at all.", text)
@@ -3441,7 +3465,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         code, said = self.said("compare", strong, weak, "--json", self.root / "both.json", "--html", self.root / "both.html")
         both, page = json.loads((self.root / "both.json").read_text()), (self.root / "both.html").read_text()
         self.assertEqual((code, both["version"], both["all_verified"], both["pairs"][0]["verified"], both["pairs"][0]["not_verified"]),
-                         (0, "infergrade.capability_index_run.candidate_6", True, {"first": True, "second": True, "both": True}, {"first": [], "second": []}))
+                         (0, "infergrade.capability_index_run.candidate_7", True, {"first": True, "second": True, "both": True}, {"first": [], "second": []}))
         self.assertEqual((said.count(index.capability_index_html.ALL_VERIFIED), page.count(index.capability_index_html.ALL_VERIFIED), "Not verified" in said + page), (1, 1, False))
         # The weak run's GPQA Diamond loses its regrade, and its MRCR has thinking text in two answers.
         (weak / "runs/gpqa_diamond/rescore.json").unlink()
@@ -3789,7 +3813,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(summary["index"]["beside"], ["Shown beside the index and never counted: AutomationBench 25.0%"])
         self.assertEqual(row["remarks"][:2], ["a diagnostic, shown and never counted in the index: " + index.COMPONENTS["automation_bench"]["why_diagnostic"],
                                               "the benchmark's partial_credit is 62.5%. It is shown here, and pass_rate is the number of this row"])
-        self.assertIn("AutomationBench  automation-bench-12-v1       25.0%", said)
+        self.assertRegex(said, r"AutomationBench +- +25\.0% .* automation-bench-12-v1 ")
         self.assertNotIn("AutomationBench  1024:", said)  # nothing is said per reply of a task
         self.assertIn("  published AutomationBench scores are made on held-out private tasks, and these are the public ones.\n", said)
         # A task is called a task: where many had a reply cut off, and where one ended in a way the lane cannot continue.
@@ -4008,6 +4032,260 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual([line.split(" (")[0] for line in summary["index"]["not_measured"]], ["MRCR", "Coding", "Tool use"])
 
 
+class DefinitionTests(MadeUpRuns):
+    """The current definition, capability-index-v1.0-candidate.6: what it counts and where it asks it, and what it says of itself."""
+
+    COUNTED = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "terminal_bench", "tau2_retail"]
+    SHOWN = ["mrcr", "bbeh_mini", "scicode"]  # asked in a tier, shown and never counted
+
+    def test_the_run_asks_what_the_definition_says(self):
+        found = definition.load()
+        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.6",) * 3 + ("reference_v1",))
+        self.assertEqual(index.index_of([])["definition_sha256"], found["sha256"])
+        sizes = {tier: {name: index.size_of(name, panel) for name, panel in panels.items()} for tier, panels in index.TIERS.items()}
+        self.assertEqual(sizes, {
+            "quick": {"gpqa_diamond": 50, "mmlu_pro": 50, "ifbench": 30, "livecodebench": 30, "tau2_retail": 12},
+            "standard": {"gpqa_diamond": 100, "mmlu_pro": 100, "ifbench": 90, "mrcr": 48, "livecodebench": 90, "tau2_retail": 36},
+            "full": {"gpqa_diamond": 198, "mmlu_pro": 200, "ifbench": 300, "mrcr": 98, "livecodebench": 168, "terminal_bench": 30, "tau2_retail": 114, "bbeh_mini": 115, "scicode": 83}})
+        self.assertEqual((index.expected(), index.NOT_IN_THIS_RUN), (self.COUNTED, {}))
+        self.assertEqual([name for name, spec in index.COMPONENTS.items() if spec.get("diagnostic") and any(name in panels for panels in index.TIERS.values())], self.SHOWN)
+        # Reasoning and knowledge counts two benchmarks, context and instructions IFBench alone, coding two in the full tier.
+        self.assertEqual({category: [name for name in self.COUNTED if index.COMPONENTS[name]["category"] == category] for category in index.CATEGORIES},
+                         {"reasoning_and_knowledge": ["gpqa_diamond", "mmlu_pro"], "context_and_instructions": ["ifbench"], "coding": ["livecodebench", "terminal_bench"], "tool_use": ["tau2_retail"]})
+        # What each tier leaves out of the index: Terminal-Bench in the two shorter ones, and in the quick tier tau2 retail, which it asks and shows.
+        self.assertEqual({tier: (definition.left_out_by(found, tier), definition.shown_by(found, tier)) for tier in index.TIERS},
+                         {"quick": (["terminal_bench"], ["tau2_retail"]), "standard": (["terminal_bench"], []), "full": ([], [])})
+        tools = index.COMPONENTS["tau2_retail"]
+        self.assertEqual((tools["counted_from"], bool(tools.get("diagnostic")), [index.too_few("tau2_retail", index.TIERS[tier]["tau2_retail"]) for tier in index.TIERS]), (36, False, [True, False, False]))
+        self.assertIn("a 1.7B model passed 10 of 12 where a 35B model passed 6", tools["shown_below_that_because"])
+        # OpenAI's MRCR is shown since this definition, with the reason, and the quick tier still does not ask it.
+        recall = index.COMPONENTS["mrcr"]
+        self.assertEqual((recall["name"], recall["diagnostic"], "mrcr" in index.TIERS["quick"]), ("OpenAI MRCR", True, False))
+        for words in ("by the retirement rule", "a 4B model scored 20.7% against a floor of 0.19"):
+            self.assertIn(words, recall["why_diagnostic"])
+        self.assertIn("published by Google DeepMind on 19 Feb 2026", recall["note"])
+        # Terminal-Bench: counted, in the full tier, on its sample of 30, with a time budget of its own; the option still asks for other tasks.
+        agent = index.COMPONENTS["terminal_bench"]
+        self.assertEqual((agent["name"], bool(agent.get("diagnostic")), index.TIERS["full"]["terminal_bench"], agent["hours"], found["on_request"]["terminal_bench"]["flag"]),
+                         ("Terminal-Bench 2.1", False, "terminal-bench-2.1:sample_30", 30, "--terminal-bench TASKS"))
+        self.assertIn("Models under about 8B pass almost none of its tasks", agent["note"])
+        self.assertEqual(sorted(found["on_request"]), ["automation_bench", "bfcl", "bfcl_single", "terminal_bench"])
+        self.assertIn("it passed no task with a 4B model, its tools need a C++ compiler", index.COMPONENTS["automation_bench"]["why_diagnostic"])
+        self.assertEqual(set(index.RUN_ORDER), set(index.COMPONENTS))
+        self.assertLess(max(index.RUN_ORDER.index(name) for name in self.COUNTED), min(index.RUN_ORDER.index(name) for name in self.SHOWN))  # what counts is asked first
+        # MMLU-Pro's floor is named for every panel a run can have asked, and is what each batch's own file says.
+        for panel, floor in found["components"]["mmlu_pro"]["floor_by_panel"].items():
+            self.assertEqual(lane._load(ROOT / "runtime/public_harness/panels" / (panel + ".json")).get("floor", floor), floor, panel)
+            self.assertEqual(index.floor_of("mmlu_pro", panel), floor)
+        self.assertLessEqual({panels["mmlu_pro"] for panels in index.TIERS.values()}, set(found["components"]["mmlu_pro"]["floor_by_panel"]))
+        self.assertEqual([index.floor_of("tau2_retail", index.TIERS[tier]["tau2_retail"]) for tier in ("quick", "standard", "full")], [0.0, 3 / 36, 7 / 114])
+        # What changed is said with its evidence, the earlier entries are as they were, and the equal weights are a known limit.
+        for words in ("35B 80.0%, 30B 73.5%, 4B 57.5%, 1.7B 54.0%", "16 of 112 releases cite it", "23 of 112 releases cite it", "a 1.7B model passed 10 of 12 where a 35B model passed 6",
+                      "IFBench alone, in every tier", "It adds little for models under about 8B"):
+            self.assertIn(words, found["changes"]["candidate.6"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name != "candidate.6"}, definition.load(CANDIDATE_5)["changes"])
+        self.assertTrue(any("Weights are equal by category" in limit and "30 to 60 models" in limit and "not built" in limit for limit in found["known_limits"]))
+        self.assertTrue(any("A counted long-context benchmark is wanted and none qualifies today" in limit for limit in found["known_limits"]))
+        self.assertEqual(found["customer"], definition.load(CANDIDATE_5)["customer"])
+
+    def test_the_count_of_model_cards_is_the_tools_own_with_one_correction_that_is_said(self):
+        found = definition.load()
+        snapshot = json.loads((ROOT / "runtime/capability_index/citations/2026-10-14_2026-12-24/citations.json").read_text())["definition"]["citation_count"]
+        count = json.loads(json.dumps(found["citation_count"]))
+        self.assertEqual((count["releases"], count["releases_that_cite_a_benchmark"]["all"], sorted(count["cited_by"])), (112, 58, sorted(found["components"])))
+        # One figure is not the tool's: its one match for MRCR was a mention of training data. The definition says so and names no other difference.
+        self.assertEqual((snapshot["cited_by"]["mrcr"]["all"], count["cited_by"]["mrcr"], sorted(count.pop("corrected"))), (1, {"all": 0, "small": 0, "medium": 0, "large": 0}, ["mrcr"]))
+        count["cited_by"]["mrcr"] = snapshot["cited_by"]["mrcr"]
+        self.assertEqual(count, snapshot)
+        for name, one in found["components"].items():
+            self.assertEqual(one["cited_in_2026_cards"], [definition.cited_line(found["citation_count"], name)], name)
+        self.assertEqual(found["components"]["mmlu_pro"]["cited_in_2026_cards"][0][:28], "24 Dec 2026: 16 of 112 relea")
+        self.assertEqual(found["components"]["mrcr"]["cited_in_2026_cards"][0][:27], "24 Dec 2026: 0 of 112 relea")
+
+    def test_the_tiers_are_numbers_of_batches_of_each_benchmark(self):
+        found = definition.load()
+        plan = batches.plan(index.TIERS, found["batches"])
+        self.assertEqual({name: [len(items) for items in one["batches"]] for name, one in plan.items()}, {
+            "gpqa_diamond": [50, 50, 50, 48], "mmlu_pro": [50] * 4, "ifbench": [30] * 10, "mrcr": [24, 24, 24, 26], "livecodebench": [30] * 5 + [18], "tau2_retail": [12] * 9 + [6]})
+        for name, one in plan.items():
+            declared = found["batches"]["components"][name]
+            for tier, held in (("quick", [1]), ("standard", list(range(1, declared["standard"] + 1))), ("full", list(range(1, len(one["batches"]) + 1)))):
+                if name in index.TIERS[tier]:  # quick is batch 1, standard the first two or three, full all of them
+                    self.assertEqual(batches.covers(one, index.TIERS[tier][name]), held, (name, tier))
+            for number in range(1, len(one["batches"]) + 1):  # every batch has its panel, which holds that batch's questions and nothing else
+                self.assertEqual(sorted(map(str, lane.load_panel(batches.panel_of(one, number))["item_ids"])), sorted(map(str, one["batches"][number - 1])), (name, number))
+        # A batch of a benchmark with categories holds each category by its share: within one question for each of MMLU-Pro's fourteen subjects.
+        whole = lane.load_panel("mmlu-pro-compare-200-v1")
+        subject = dict(zip(whole["item_ids"], whole["strata"]))
+        for items in plan["mmlu_pro"]["batches"]:
+            for name in set(whole["strata"]):
+                self.assertLessEqual(abs(sum(subject[item] == name for item in items) - whole["strata"].count(name) / 4), 1, name)
+        for key in ("next", "pooled", "repeat", "wrap", "within_strata", "evidence", "limit"):
+            self.assertTrue(found["batches"][key], key)
+        self.assertIn("changed 14 to 23% of its grades", found["batches"]["limit"])
+        self.assertIn("scoring version", found["batches"]["pooled"])
+
+    def test_reply_limits_escalate_for_benchmarks_of_one_reply_and_the_request_is_the_lanes(self):
+        found = definition.load()
+        rising = {name: (spec["reply"], spec["reply_ceiling"]) for name, spec in index.COMPONENTS.items() if spec.get("reply_ceiling")}
+        self.assertEqual(rising, {"gpqa_diamond": (8192, 65536), "mmlu_pro": (8192, 65536), "ifbench": (8192, 65536), "mrcr": (8192, 32768), "livecodebench": (8192, 65536),
+                                  "bbeh_mini": (8192, 32768), "bfcl_single": (8192, 65536)})
+        for name, spec in index.COMPONENTS.items():  # conversations, SciCode's steps and agent tasks keep one fixed limit
+            self.assertFalse(spec.get("reply_ceiling") and (spec.get("conversations") or spec.get("clustered") or spec.get("agent")), name)
+        self.assertEqual((found["reply_limits"]["factor"], {key: value for key, value in found["reply_limits"]["seconds_a_question"].items() if key.isdigit()}),
+                         (2, {"8192": 31, "16384": 53, "32768": 90}))
+        self.assertIn("48.0% at 8,192 tokens, 56.0% at 16,384 and 62.0% at 32,768, with 24, 19 and 12 replies running out", found["reply_limits"]["why"])
+        model = index.MODELS["minicpm5-15b-a2.5b"]
+        # This copy of the lane does not escalate yet: the request is one with a fixed limit, which the lane accepts as it always did.
+        self.assertFalse(index.lane_escalates())
+        plain = index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 8192, 12, ceiling=65536)
+        self.assertEqual(("escalation" in plain, plain["limits"]["output_tokens_per_item"]), (False, 8192))
+        # With a lane that does, the request names the last limit and the factor, the context stays the first limit's, and the tokens are for all limits together.
+        with mock.patch.object(index, "lane_escalates", lambda: True):
+            asked = index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 8192, 12, ceiling=65536)
+            fixed = index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 16384, 12)  # --reply-limit: one limit and no escalation
+            talks = index.request_for("tau2_retail", "tau2-retail-12-v1", model, FOUND, "cuda", 4, 1, 8192, 12)
+        self.assertEqual((asked["escalation"], asked["limits"]["output_tokens_per_item"], asked["server"]["context_tokens"], asked["limits"]["total_output_tokens"]),
+                         ({"ceiling_tokens": 65536, "factor": 2}, 8192, plain["server"]["context_tokens"], (50 + 8) * 2 * 65536))
+        self.assertEqual({key: value for key, value in asked.items() if key not in ("escalation", "limits")}, {key: value for key, value in plain.items() if key != "limits"})
+        self.assertEqual(("escalation" in fixed, "escalation" in talks), (False, False))
+
+    def test_a_definition_of_this_kind_that_does_not_hang_together_is_refused(self):
+        good = json.loads((definition.FOLDER / (definition.CURRENT + ".json")).read_text())
+        self.assertEqual(definition.problem_in(good, definition.CURRENT), "")
+
+        def broken(change):
+            copy = json.loads(json.dumps(good))
+            change(copy)
+            return definition.problem_in(copy, definition.CURRENT)
+
+        self.assertIn("it has to be counted and say why it is only shown below that", broken(lambda d: d["components"]["tau2_retail"].pop("shown_below_that_because")))
+        self.assertIn("the tier quick shows ifbench without counting it", broken(lambda d: d["tiers"]["quick"].update(shown=["ifbench"])))
+        self.assertIn("only to a larger one, and only if one question is one reply", broken(lambda d: d["components"]["ifbench"].update(reply_limit_escalates_to=8192)))
+        self.assertIn("only to a larger one, and only if one question is one reply", broken(lambda d: d["components"]["tau2_retail"].update(reply_limit_escalates_to=65536)))
+        self.assertIn("the batches of ifbench need a component, a size, an order", broken(lambda d: d["batches"]["components"]["ifbench"].update(order="by_chance")))
+        self.assertIn("the quick tier asks gpqa_diamond with gpqa-diamond-50-v1, and its batches name gpqa-diamond-100-v1 as their first panel",
+                      broken(lambda d: d["batches"]["components"]["gpqa_diamond"].update(first="gpqa-diamond-100-v1")))
+        self.assertIn("both in a tier and on request", broken(lambda d: d["on_request"].update(ifbench={"flag": "--x"})))  # only an agent's benchmark may be both
+        self.assertIn("gpqa_diamond does not say what citation_count says about it: 24 Dec 2026: 19 of 112", broken(lambda d: d["citation_count"]["cited_by"]["gpqa_diamond"].update(all=19)))
+        self.assertEqual(broken(lambda d: [d.pop(key) for key in ("batches", "reply_limits", "known_limits")] and None), "")  # as the earlier definitions are
+
+    def test_the_index_can_be_read_as_a_tree(self):
+        code, text = self.said("describe")
+        self.assertEqual(code, 0)
+        for words in ("capability-index-v1.0-candidate.6 (candidate)", "  MMLU-Pro           counted\n", "  Terminal-Bench 2.1 counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
+                      "full terminal-bench-2.1:sample_30\n", "  counted and not asked in this tier: Terminal-Bench 2.1\n",
+                      "  asked and shown, not counted in this tier: tau2 retail, which counts from 36 conversations on\n", "Batches: A benchmark's questions are put in one fixed order",
+                      "  IFBench            batches of 30, the standard tier asks 3 of them\n", "Reply limits: A benchmark with reply_limit_escalates_to asks every question",
+                      "Escalating: GPQA Diamond 8,192 to 65,536; MMLU-Pro 8,192 to 65,536;", "Known limits:\n  - Weights are equal by category"):
+            self.assertIn(words, text)
+
+    def test_a_quick_run_shows_tau2_retail_and_says_with_the_number_what_matters_most(self):
+        folder, summary = self.made("quick", "quick")
+        found, rows = summary["index"], {one["component"]: one for one in summary["components"]}
+        # Twelve conversations are asked and shown. The index holds three categories and no tool use, and the tier is said to leave that out.
+        tools = rows["tau2_retail"]
+        self.assertEqual((tools["score"], tools["counted"], tools["diagnostic"], tools["too_few_to_count"]), (0.5, False, True, {"questions": 12, "counted_from": 36}))
+        self.assertEqual((found["components_counted"], found["categories_measured"], found["complete"], found["estimated"], found["tier_leaves_out"], found["holds"]),
+                         (["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"], 3, True, True, ["Terminal-Bench 2.1", "tau2 retail"], "all counted components of this tier"))
+        self.assertEqual(found["not_measured"], ["Terminal-Bench 2.1 (not part of the quick tier)", "Tool use (tau2 retail, asked and shown: it counts from 36 conversations on)"])
+        self.assertEqual(found["beside"], ["Shown and not counted in this run: tau2 retail 50.0% of 12 conversations (it counts from 36 on)"])
+        self.assertEqual(tools["remarks"][0][:66], "shown and not counted in this run: this run asks 12 conversations ")
+        text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
+        lines = text.splitlines()
+        # First what was measured, then the number with its interval and its questions, then at most two caveats.
+        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.6): measured on this model file, on this machine")
+        first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
+        self.assertRegex(lines[first], r"^INDEX     \d+\.\d\*  \(95% interval \d+\.\d to \d+\.\d\)   160 questions · all counted components of this tier$")
+        self.assertEqual([line.strip() for line in lines[first + 1:first + 3]], [
+            "* Estimated: not everything that the index counts was measured. Missing: Terminal-Bench 2.1, Tool use", "Not verified: " if False else lines[first + 2].strip()])
+        self.assertEqual((found["questions"], [one["caveat"] for one in found["says_first"]], lines[first + 2].strip()[:10]), (160, ["estimated"], "Mean of 3 "))
+        self.assertIn("            Tool use                       -   not measured (tau2 retail). Shown, not counted in this run: tau2 retail 50.0%\n", text)
+        self.assertIn("  The index        * Estimated: the mean of what was measured stands in for the whole. Not measured: Terminal-Bench 2.1 (not part of the quick tier), Tool use (tau2 retail, asked and shown", text)
+        self.assertIn("measured on this model file, on this machine", page)
+        self.assertIn("· 160 questions</div>", page)
+        # The made-up replies had one fixed limit, where the definition escalates: each such score says that it is another measurement.
+        self.assertEqual([caveat["caveat"] for caveat in rows["gpqa_diamond"]["caveats"]], ["reply_limit_not_escalated"])
+        self.assertIn("GPQA Diamond     asked with one fixed reply limit of 8,192 tokens, where the index's definition asks again, with up to 65,536, a reply that ran out", text)
+        self.assertEqual([caveat["caveat"] for caveat in tools.get("caveats") or []], [])
+        # Three such runs with three caveats would still say two with the number: the third is named, and said in full below.
+        for name in ("gpqa_diamond", "mmlu_pro"):
+            (folder / "runs" / name / "rescore.json").unlink()
+        cut = report_of("ifbench", "ifbench-30-v1")
+        for item in cut["items"][:20]:
+            item.update(hit_token_cap=True, empty_answer=True)
+        cut["summary"]["hit_token_cap"] = 20
+        left_by_the_lane(folder / "runs" / "ifbench", cut)
+        again = index.write_report(folder, summary["setup"], {})["index"]
+        self.assertEqual(([one["caveat"] for one in again["says_first"]], again["says_below"]), (["estimated", "never_answered"], ["not_verified"]))
+        self.assertIn("  The index        Not verified: GPQA Diamond: the offline regrade has not run; MMLU-Pro: the offline regrade has not run", (folder / "index-report.txt").read_text())
+
+    def test_a_row_whose_limit_escalated_says_what_each_limit_gave(self):
+        report = report_of("gpqa_diamond", "gpqa-diamond-50-v1", 0.62)
+        for item in report["items"][:12]:  # twelve replies ran out at the last limit as well
+            item.update(hit_token_cap=True, empty_answer=True, output_tokens=32768)
+        report["summary"]["hit_token_cap"] = 12
+        report["identity"]["escalation"] = {"first_tokens": 8192, "factor": 2, "ceiling_tokens": 32768, "limits": [8192, 16384, 32768], "escalates": True}
+        report["escalation"] = {"escalates": True, "limits": [8192, 16384, 32768], "re_asks": "continued", "re_asks_why": "one at a time on every rung", "not_ended_at_the_ceiling": 12,
+                                "output_tokens": 1230000, "output_tokens_asked_again": 505000, "wall_seconds": 12300.0,
+                                "rungs": [{"limit": limit, "state": "complete", "asked": asked, "ended": asked - out, "ran_out": out, "scores_up_to_here": {"correct": {"passed": passed, "rate": passed / 50}}}
+                                          for limit, asked, out, passed in ((8192, 50, 24, 24), (16384, 24, 19, 28), (32768, 19, 12, 31))]}
+        folder, summary = self.made("climbed", "quick", components=("gpqa_diamond",), reports={"gpqa_diamond": report})
+        row = summary["components"][0]
+        self.assertEqual((row["score"], row["reply_limit"], row["reply_ceiling"], row["cut_off"], row["caveats"], row["reply_budget"]["reached_an_answer"]), (0.62, 8192, 32768, 12, [], 38))
+        self.assertEqual([(rung["limit"], rung["ran_out"], rung["score_up_to_here"]) for rung in row["escalation"]["rungs"]], [(8192, 24, 0.48), (16384, 19, 0.56), (32768, 12, 0.62)])
+        self.assertEqual(list(row["passed_within"]), ["1024", "2048", "4096", "8192", "16384", "32768"])
+        self.assertEqual((row["wall_seconds"], row["tokens_per_second"], row["escalation"]["output_tokens_asked_again"]), (12300.0, 100.0, 505000))  # all limits' time and tokens
+        text = (folder / "index-report.txt").read_text()
+        self.assertIn("  GPQA Diamond       8,192: 48.0% (24 of 50 ran out)   16,384: 56.0% (19 of 24 ran out)   32,768: 62.0% (12 of 19 ran out)\n", text)
+        self.assertIn("12 of 50 replies were cut off at 32,768 tokens, the last of the limits they were asked with, so the reply limit may decide this score", text)
+        self.assertIn("          Never answered, and so graded as wrong: GPQA Diamond 12 of 50 replies\n", text)
+        # A reply that was asked again and did not begin as before is a new draw, and the row says so in the lane's words.
+        report["escalation"].update(re_asks="asked_again", re_asks_why="four questions were asked at once on the first rung")
+        left_by_the_lane(folder / "runs" / "gpqa_diamond", report)
+        said = index.write_report(folder, summary["setup"], {})["components"][0]["remarks"]
+        self.assertTrue(any("the score is of a new draw. four questions were asked at once on the first rung" in line for line in said), said)
+        report["caveats"] = [{"caveat": "re_asks_did_not_continue", "items": 2, "of": 50, "words": "2 replies that were asked again do not begin as before"}]  # the lane's own caveat: said once
+        left_by_the_lane(folder / "runs" / "gpqa_diamond", report)
+        said = index.write_report(folder, summary["setup"], {})["components"][0]["remarks"]
+        self.assertEqual((sum("asked again" in line for line in said), any("new draw" in line for line in said)), (1, False), said)
+        # Two runs of which only one asked again what ran out are two measurements: a comparison leaves the benchmark out and says why.
+        fixed = self.made("fixed", "quick", components=("gpqa_diamond",))[0]
+        record = json.loads((folder / "index-run.json").read_text())
+        record["setup"].update(reply_ceilings={"gpqa_diamond": 32768}, escalation={"factor": 2, "by_the_lane": True})
+        (folder / "index-run.json").write_text(json.dumps(record))
+        code, said = self.said("compare", folder, fixed)
+        self.assertEqual(code, 2, said)
+        self.assertIn("GPQA Diamond is left out of the differences: climbed and fixed had the same first reply limit and asked again what ran out up to other limits (32,768 tokens and not at all)", said)
+
+    def test_the_full_tier_leaves_terminal_bench_out_where_it_cannot_run_and_says_so(self):
+        # This machine is a Mac in these tests. The full tier brings Terminal-Bench, which is left out with a line; named, it is refused.
+        code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
+        self.assertEqual(code, 0, text)
+        self.assertIn("Terminal-Bench 2.1 is left out and the index is an estimate without it: its task containers are built for Linux on x86_64, and this machine is another\n", text)
+        self.assertNotIn("terminal-bench-2.1:sample_30", text)
+        code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full", "--components", "terminal_bench")
+        self.assertEqual((code, text.splitlines()[-1]), (2, "capability index: Terminal-Bench needs Linux on x86_64: its task containers are built for it"))
+        left: dict = {}
+        with mock.patch.object(index.platform, "system", lambda: "Linux"), mock.patch.object(index.platform, "machine", lambda: "x86_64"):
+            args = index.argparse.Namespace(tier="full", components=None, terminal_bench=None, **{index.flag_of(name): None for name in index.DEFINITION["on_request"] if name != "terminal_bench"})
+            self.assertEqual(index.chosen(args)["terminal_bench"], "terminal-bench-2.1:sample_30")
+            args.terminal_bench = "sample_12"  # the option asks for other tasks than the tier's
+            self.assertEqual(index.chosen(args)["terminal_bench"], "terminal-bench-2.1:sample_12")
+            self.docker = False  # Linux without Docker: left out too, with SciCode, and the report's index is an estimate that says why
+            args.terminal_bench = None
+            self.assertEqual(("terminal_bench" in index.chosen(args, left=left), left["terminal_bench"]), (False, "Docker is not running here"))
+        # A full run without it: complete for what it asked, an estimate, and coding is LiveCodeBench alone.
+        folder, summary = self.made("mac", "full", components=[name for name in index.TIERS["full"] if name != "terminal_bench"],
+                                    left_out={"terminal_bench": "it needs Linux on x86_64 with Docker, and this machine is another"})
+        found = summary["index"]
+        self.assertEqual((found["estimated"], found["not_measured"], found["categories"]["coding"]["components"], found["categories"]["tool_use"]["components"]),
+                         (True, ["Terminal-Bench 2.1 (it needs Linux on x86_64 with Docker, and this machine is another)"], ["livecodebench"], ["tau2_retail"]))
+        # With it, the full tier's index lacks nothing and coding is the mean of the two.
+        whole = self.made("linux", "full")[1]["index"]
+        self.assertEqual((whole["estimated"], whole["not_measured"], whole["categories"]["coding"]["components"]), (False, [], ["livecodebench", "terminal_bench"]))
+
+
 class TodaysIndexTests(MadeUpRuns):
     """Whatever the current definition is: every tier can be planned, asked and added up. Nothing here names a benchmark."""
 
@@ -4018,11 +4296,18 @@ class TodaysIndexTests(MadeUpRuns):
     def test_every_tier_can_be_planned_and_every_request_is_one_the_lane_accepts(self):
         model = index.MODELS["minicpm5-15b-a2.5b"]
         for tier, panels in index.TIERS.items():
-            code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", tier)
+            with mock.patch.object(index.platform, "system", lambda: "Linux"), mock.patch.object(index.platform, "machine", lambda: "x86_64"), \
+                    mock.patch.object(index, "accelerator", lambda: "cuda"):
+                code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", tier)
             self.assertEqual(code, 0, tier)
             for component, panel in panels.items():
-                self.assertIn("%-16s %-26s" % (index.COMPONENTS[component]["name"], panel), text)
-                checked = lane.validate_request(index.request_for(component, panel, model, FOUND, "cuda", 4, 1, index.COMPONENTS[component]["reply"], 12))
+                self.assertIn("%-18s %-31s" % (index.COMPONENTS[component]["name"], panel), text)
+                request = index.request_for(component, panel, model, FOUND, "cuda", 4, 1, index.COMPONENTS[component]["reply"], 12, ceiling=index.COMPONENTS[component].get("reply_ceiling"))
+                if index.COMPONENTS[component].get("agent"):  # the agent-tasks lane has its own request
+                    checked = index.agent_tasks.validate_request(request)
+                    self.assertEqual((checked["tasks"], checked["limits"]["wall_seconds"]), (panel[len(index.TERMINAL_BENCH):], int(index.COMPONENTS[component]["hours"] * 3600)))
+                    continue
+                checked = lane.validate_request(request)
                 self.assertIsNone(index.lcb.request_problem(checked, lane.load_panel(panel)), component)
                 self.assertNotEqual(checked.get("model_code"), "runs_on_this_machine")  # whatever a definition asks, never that
         chosen = [(component, panel) for component, one in index.DEFINITION["on_request"].items() for panel in one.get("panels", {}).values()]
@@ -4034,15 +4319,27 @@ class TodaysIndexTests(MadeUpRuns):
     def test_a_finished_run_of_every_tier_has_an_index_that_is_an_estimate_exactly_when_the_tier_leaves_something_out(self):
         for tier in index.TIERS:
             folder, summary = self.made(tier, tier)
-            found, left = summary["index"], [index.COMPONENTS[name]["name"] for name in definition.left_out_by(index.DEFINITION, tier)]
-            counted = [name for name in index.TIERS[tier] if not index.COMPONENTS[name].get("diagnostic")]
+            found = summary["index"]
+            # What a tier leaves out of the index: a counted benchmark that it does not ask, and one of which it asks too few questions to count it.
+            not_asked, shown = definition.left_out_by(index.DEFINITION, tier), definition.shown_by(index.DEFINITION, tier)
+            self.assertEqual(shown, [name for name, panel in index.TIERS[tier].items() if index.too_few(name, panel)], tier)  # the file's list and the sizes of its panels agree
+            left = [index.COMPONENTS[name]["name"] for name in index.COMPONENTS if name in not_asked or name in shown]
+            counted = [name for name in index.TIERS[tier] if index.counts(name, index.TIERS[tier][name])]
             self.assertEqual((found["components_counted"], found["components_missing"], found["complete"]), ([name for name in index.COMPONENTS if name in counted], [], True), tier)
-            self.assertEqual((found["estimated"], found["tier_leaves_out"], found["not_measured"]), (bool(left), left, ["%s (not part of the %s tier)" % (name, tier) for name in left]), tier)
+            self.assertEqual((found["estimated"], found["tier_leaves_out"]), (bool(left), left), tier)
+            self.assertEqual(len(found["not_measured"]), len(left), tier)
+            for name in not_asked:
+                self.assertIn("%s (not part of the %s tier)" % (index.COMPONENTS[name]["name"], tier), found["not_measured"], tier)
+            for name in shown:  # its category has no counted score, and the reason names the benchmark that was asked and shown
+                self.assertIn("%s (%s, asked and shown: it counts from %d %ss on)" % (index.CATEGORIES[index.COMPONENTS[name]["category"]], index.COMPONENTS[name]["name"],
+                                                                                      index.COMPONENTS[name]["counted_from"], index.unit_of(name)), found["not_measured"], tier)
             self.assertEqual(found["categories_measured"], len({index.COMPONENTS[name]["category"] for name in counted}), tier)
-            self.assertEqual(found["diagnostics"], [name for name in index.COMPONENTS if name in index.TIERS[tier] and index.COMPONENTS[name].get("diagnostic")], tier)
+            self.assertEqual(found["diagnostics"], [name for name in index.COMPONENTS if name in index.TIERS[tier] and name not in counted], tier)
+            self.assertEqual(found["questions"], sum(index.size_of(name, index.TIERS[tier][name]) for name in counted), tier)
+            self.assertLessEqual(len(found["says_first"]), 2, tier)
             text = (folder / "index-report.txt").read_text()
             self.assertEqual("* Estimated" in text, bool(left), tier)
-            self.assertIn("(%s)" % definition.CURRENT, text)
+            self.assertIn("(%s): measured on this model file, on this machine\n" % definition.CURRENT, text)
             # Two runs of one tier are compared on what that tier counts.
             other = self.made(tier + "-other", tier, shares={name: 0.25 for name in counted})[0]
             code, said = self.said("compare", folder, other, "--json", self.root / "pairs.json")

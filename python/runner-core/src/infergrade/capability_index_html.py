@@ -238,7 +238,7 @@ def page(summary: Mapping[str, Any]) -> str:
     out: List[str] = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
                       "<title>Capability index: %s</title><style>%s</style></head><body class=\"viz-root\"><div class=\"wrap\">" % (escape(setup["model"]["label"]), STYLE),
                       '<h1 title="%s">%s</h1>' % (escape(setup["model"]["label"]), escape(setup["model"]["label"])),
-                      '<p class="sub">InferGrade capability index, experimental candidate · tier %s · %s · thinking on, the makers\' sampler · seed %s%s · written %s</p>' % (
+                      '<p class="sub">InferGrade capability index, experimental candidate, measured on this model file, on this machine · tier %s · %s · thinking on, the makers\' sampler · seed %s%s · written %s</p>' % (
                           escape(setup["tier"]), escape(machine), escape(str(setup["seed"])),
                           escape(" · customer %s" % setup["customer"]["label"]) if setup.get("customer") else "", escape(summary["written"]))]
     # The headline number and its categories.
@@ -247,9 +247,10 @@ def page(summary: Mapping[str, Any]) -> str:
         out.append('<div><div class="label">Index</div><div class="value">-</div></div><p class="note">None: no component is counted. %s.</p>' % escape(
             "; ".join("%s: %s" % (one["name"], one.get("why_not_counted") or "not counted") for one in components)))
     else:
-        out.append('<div><div class="label">Index%s%s</div><div class="value">%.1f%s</div><div class="label">95%% interval %.1f to %.1f</div></div>' % (
+        out.append('<div><div class="label">Index%s%s</div><div class="value">%.1f%s</div><div class="label">95%% interval %.1f to %.1f%s</div></div>' % (
             ", estimated" if index.get("estimated") else "" if index.get("complete") else ", partial", ", verified" if index.get("verified") else "", index["value"],
-            "*" if index.get("estimated") else "", index["interval"][0], index["interval"][1]))
+            "*" if index.get("estimated") else "", index["interval"][0], index["interval"][1],
+            " · %d questions" % index["questions"] if index.get("questions") else ""))
     out.append('<div class="tiles" style="flex:1 1 420px">')
     for name, label in CATEGORIES.items():
         found = index["categories"].get(name)
@@ -261,28 +262,14 @@ def page(summary: Mapping[str, Any]) -> str:
             escape(", ".join(parts)) if found else escape(
                 ("no counted score: %s" % ", ".join(here) if here else "not measured" + "".join(": " + why for why in NO_COUNTED.get(name, []))) + (". Diagnostic, not counted: " + ", ".join(beside) if beside else ""))))
     out.append("</div></div>")
-    if index.get("estimated"):
-        out.append('<p class="note" style="color:var(--ink)">* Estimated. The mean of what was measured stands in for the whole. Not measured: %s.</p>' % escape(
-            ", ".join(index.get("not_measured") or [])))
-    if index.get("cut_off_much") and index["value"] is not None:
-        out.append('<p class="note" style="color:var(--ink)"><strong>Reply limit.</strong> %s. Such a score may say how often the model stops in time and not what its '
-                   "benchmark measures, and it is part of this index.</p>" % escape("; ".join(index["cut_off_much"])))
-    if index.get("thinking_much") and index["value"] is not None:
-        out.append('<p class="note" style="color:var(--ink)"><strong>Thinking text.</strong> %s. The harness grades that text as part of the answer, so such a score '
-                   "can be off by that share, and it is part of this index.</p>" % escape("; ".join(index["thinking_much"])))
-    if index.get("verified") and index["value"] is not None:  # said where it holds; an index without it is shown as it is, with what lacks it
-        out.append('<p class="note">%s</p>' % escape(VERIFIED))
-    elif index.get("verified") is False and index["value"] is not None:
-        named: dict = {}
-        for why in index.get("not_verified") or []:
-            named.setdefault(why["name"], []).append(why["words"])
-        out.append('<p class="note">Not verified: %s.</p>' % escape("; ".join("%s: %s" % (name, ", and ".join(words)) for name, words in named.items())))
-    out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components. Compare it only with an index '
-               "from the same tier and the same components.%s</p></section>" % (
+    # With the number: at most two caveats, the ones a reader needs before the number is used. Everything else that is true of the
+    # index is under "Read before using a score", in full, as in the text report.
+    if index["value"] is not None:
+        out += ['<p class="note" style="color:var(--ink)">%s.</p>' % escape(one["words"].rstrip(".")) for one in index.get("says_first") or []]
+    out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components.%s</p></section>' % (
                    ("" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
                        ", ".join(one["name"] for one in components if not one["counted"] and not one.get("diagnostic"))))
-                   + (" It holds %s." % escape(index["holds"].rstrip(".")) if index.get("holds") and index.get("complete") and index["value"] is not None else "")
-                   + "".join(" %s." % escape(line) for line in index.get("beside") or [])))
+                   + (" It holds %s." % escape(index["holds"].rstrip(".")) if index.get("holds") and index.get("complete") and index["value"] is not None else "")))
     # The shape across the benchmarks.
     drawn = _radar([(one["component"], one["name"], one.get("floor") or 0.0, _mark([one])) for one in _by_category(components)],
                    [(setup["model"]["label"], {one["component"]: one for one in components})])
@@ -303,7 +290,7 @@ def page(summary: Mapping[str, Any]) -> str:
     out.append('</div><p class="note">The thin line across the end of each bar is the 95%% interval.%s</p></section>' % escape(
         " A dashed tick marks the floor where it is not zero, which is what scores: %s." % "; ".join(floors) if floors else ""))
     # What a reader must know first.
-    noted = [(one["name"], line) for one in components for line in one.get("remarks", [])] + [
+    noted = [("The index", line) for line in index.get("read_before") or []] + [(one["name"], line) for one in components for line in one.get("remarks", [])] + [
         (one["name"], _state(one)) for one in components if one["score"] is None]
     if noted:
         out.append('<section class="card"><h2>Read before using a score</h2>')
@@ -345,7 +332,7 @@ def page(summary: Mapping[str, Any]) -> str:
         escape(setup["model"]["sha256"]), escape(setup["runtime"]), setup["slots"], escape(setup["commit"] or "unknown"),
         escape("".join(" · " + line for line in summary.get("other_versions") or []))))
     out.append('<p class="note">An interval treats each question as one draw, so it covers the choice of questions and the luck of this one run together. '
-               "Scores belong to this model file, this sampler and this reply limit, and are not comparable with published numbers.</p>"
+               "Scores belong to this model file, this sampler, these reply limits and this machine's setup, and are not comparable with published numbers.</p>"
                '<p class="note">%s</p></div></body></html>' % STAYS_HERE)
     return "\n".join(out)
 

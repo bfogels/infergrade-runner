@@ -7,6 +7,30 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: **`capability-index-v1.0-candidate.6`, whose tiers are numbers of batches.**
+  The index run follows it, and its report's format is `infergrade.capability_index_run.candidate_7`.
+  - **What is counted.** Reasoning and knowledge: GPQA Diamond and, again, MMLU-Pro. Context and instructions:
+    IFBench alone; OpenAI's MRCR is shown in the standard and full tiers and no longer counted, because no recent
+    release cites it as an evaluation. Coding: LiveCodeBench v6, and Terminal-Bench 2.1 in the full tier on Linux
+    with Docker. Tool use: tau2 retail from 36 conversations on, so the quick tier asks 12 and shows them.
+    AutomationBench, both BFCL panels and Terminal-Bench in the shorter tiers run on request.
+  - **Every quick and standard index is an estimate,** and so is a full one from a machine that cannot run
+    Terminal-Bench. The report names what is missing.
+  - **Batches.** `run --batch next` asks the next stretch of each benchmark for a setup and, after the last one,
+    begins again with the next seed. `pool` reports the runs of one setup together, each question counted once, by
+    each benchmark's scoring version where the lane records one. Every benchmark with batches has its panels:
+    GPQA Diamond, MMLU-Pro (drawn within its subjects), IFBench, LiveCodeBench v6, tau2 retail and OpenAI MRCR.
+  - **Reply limits escalate** for the benchmarks of one reply and for LiveCodeBench: 8,192 tokens first, and a
+    reply that ran out is asked again with twice as many, up to 65,536. The run hands this to a lane that has
+    escalating limits; with a lane that has not, it asks with the first limit and every such score says so.
+    `--reply-limit` asks with one fixed limit.
+  - **The report says first what matters most.** Its first line says that this is measured on this model file on
+    this machine. The index stands with its interval, the number of its questions and at most two caveats, and the
+    rest is under "Read before using a score". Each row begins with the share of replies that reached an answer.
+  - **The count of model cards** in the definition is the one `scripts/benchmark_citations.py` made of 112
+    releases, with one correction that the definition names.
+  - Folders of `candidate.3` to `candidate.5` are still read by `report`, `compare` and `pool`, by today's
+    definition. A worker offers `candidate.6` and the report format `candidate_7`.
 - Experimental, `public-benchmark` lane: **a score is held back only where the number itself is wrong.** What
   used to cost a run or a comparison its result is now a caveat beside it, as a named field and in words.
   - **A few items without a grade no longer cost a run its score.** Each counts as not right, as a reply cut off

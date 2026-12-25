@@ -10,22 +10,26 @@ python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier standard
 python3 scripts/capability_index.py run --model spark-x2.6-4b --tier quick
 python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-q4_k_m-quick
 python3 scripts/capability_index.py compare index-runs/model-a-quick index-runs/model-b-quick
+python3 scripts/capability_index.py run --model spark-x2.6-4b --batch next
+python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick index-runs/spark-x2.6-4b-q4_k_m-quick-batch-2
 ```
 
 `plan` shows what would be asked and changes nothing. `run` begins, or continues a run that was stopped.
-`report` writes the report again from the saved runs.
+`report` writes the report again from the saved runs. `run --batch next` asks the next part of each benchmark, and
+`pool` reports the runs of one setup together ([batches](#batches)).
 
 Questions, prompts, answer reading and grading are the pinned public harnesses' own: EvalScope 1.16.0 for IFBench,
-[MRCR](mrcr.md) and [LiveCodeBench](livecodebench.md), Inspect 0.3.298 with inspect-evals 0.30.0 for
-[GPQA Diamond](public_harness_lane.md#gpqa-diamond) and [tau2 retail](tau2.md), and for MMLU-Pro, BBEH mini,
-[SciCode](public_harness_lane.md#scicode) and [BFCL](bfcl_single_turn.md) where they are asked. The command starts the pinned llama-server,
+[OpenAI MRCR](mrcr.md) and [LiveCodeBench](livecodebench.md), Inspect 0.3.298 with inspect-evals 0.30.0 for
+[GPQA Diamond](public_harness_lane.md#gpqa-diamond), MMLU-Pro and [tau2 retail](tau2.md), and for BBEH mini,
+[SciCode](public_harness_lane.md#scicode) and [BFCL](bfcl_single_turn.md) where they are asked, and Harbor 0.30.0 for
+[Terminal-Bench 2.1](agent_tasks.md). The command starts the pinned llama-server,
 hands each panel to the [public benchmark lane](public_harness_lane.md), has every finished panel graded again
 offline, and adds up what the lane reports. It holds no prompt, parser or scorer.
 
 ## From an installed Runner
 
 The run is part of Runner's Python package (`infergrade.capability_index`), and the script above only calls it.
-An installed Runner has the same five commands with the same options under `infergrade capability-index`:
+An installed Runner has the same commands with the same options under `infergrade capability-index`:
 
 ```bash
 infergrade capability-index plan --model /models/my-model-Q4_K_M.gguf --sampler temperature=0.6,top_p=0.95,top_k=20 \
@@ -89,10 +93,10 @@ the pinned server work there.
 )
 ```
 
-The first call fetches about 1.2 GB of benchmark tools, the questions of GPQA Diamond (2 MB) and of LiveCodeBench
-(124 MB), the pinned server (0.8 GB), the model, and the model that plays the customer in tau2 retail (2.6 GB).
-The standard and full tiers also fetch 0.2 GB of MRCR conversations, and the full tier 1 GB of SciCode test data
-where Docker runs. Then it works through the components, the counted ones first and what is only shown after them, writes the report
+The first call fetches about 1.2 GB of benchmark tools, the questions of GPQA Diamond (2 MB), of MMLU-Pro and of
+LiveCodeBench (124 MB), the pinned server (0.8 GB), the model, and the model that plays the customer in tau2 retail
+(2.6 GB). The standard and full tiers also fetch 0.2 GB of MRCR conversations, and the full tier, where Docker runs,
+1 GB of SciCode test data and the task images of Terminal-Bench, for which it keeps 30 GB of disk free. Then it works through the components, the counted ones first and what is only shown after them, writes the report
 anew after each, and prints it at the end. Results are in `~/infergrade-4090/index-runs/<model>-<tier>/`:
 `index-report.txt` to read in the terminal, `index-report.html` as one page with charts that opens anywhere without a
 network, and `index-report.json` for programs. Questions, replies and logs stay in
@@ -116,8 +120,9 @@ run.
 
 Start with `--tier quick`. Its report gives the hours that `standard` and `full` would take for this model
 on this machine, from the time per question it just measured. That figure covers the components that ran, and
-the report names what it lacks: the quick tier asks no MRCR and none of the three benchmarks that the full tier
-shows, so their time is in no figure.
+the report names what it lacks: the quick tier asks no MRCR, no Terminal-Bench and neither of the two benchmarks
+that only the full tier shows, so their time is in no figure. Terminal-Bench alone can take longer than everything
+else together.
 
 ### Two models at once, one on each card
 
@@ -141,34 +146,60 @@ cards runs alone.
 ## The index is a definition file
 
 `runtime/capability_index/<index name>.json` is the index: its four categories and the question each answers, the
-benchmarks in each, whether a benchmark is counted or only shown and why, its reply limit, context and floor, and the
-panel each tier asks. The run reads it and holds no list of its own. `describe` prints it as a tree:
+benchmarks in each, whether a benchmark is counted or only shown and why, its reply limits, context and floor, the
+panel each tier asks, and the batches of each benchmark. The run reads it and holds no list of its own. `describe`
+prints it as a tree:
 
 ```bash
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.5`:
+The current definition is `capability-index-v1.0-candidate.6`:
 
-| Category | Counted | Shown in the full tier, never counted | On request |
+| Category | Counted | Shown, never counted | On request |
 |---|---|---|---|
-| Reasoning and knowledge | GPQA Diamond | MMLU-Pro, BBEH mini | |
-| Context and instructions | IFBench, and MRCR from the standard tier on | | |
-| Coding | LiveCodeBench v6 | SciCode | Terminal-Bench, counted when asked |
-| Tool use | tau2 retail | | AutomationBench, BFCL single-turn and BFCL multi-turn, shown |
+| Reasoning and knowledge | GPQA Diamond and MMLU-Pro | BBEH mini, in the full tier | |
+| Context and instructions | IFBench | OpenAI MRCR, in the standard and full tiers | |
+| Coding | LiveCodeBench v6, and Terminal-Bench 2.1 in the full tier where the machine is Linux on x86_64 with Docker | SciCode, in the full tier | Terminal-Bench in the shorter tiers |
+| Tool use | tau2 retail from the standard tier on. The quick tier asks 12 conversations and shows them | | AutomationBench, BFCL single-turn and BFCL multi-turn, shown |
 
-Against `candidate.4`: GPQA Diamond is counted in place of MMLU-Pro and BBEH mini, and LiveCodeBench v6 in place of
-SciCode; those three are still asked in the full tier and shown beside the index. BFCL single-turn runs only on
-request. The quick tier asks one counted benchmark for each category and leaves out MRCR. The agent of tau2 retail
-gets a context of 49,152 tokens in place of 32,768. IFBench keeps its reply limit of 16,384 tokens, and its entry
-now records the runs that show why. AutomationBench, which came into the lane on the day of this definition, runs
-on request and is shown. The file's `changes` says the same.
+Against `candidate.5`, each with what it rests on. The file's `changes` says the same.
+
+- **Tiers are numbers of batches.** A batch is a stretch of a benchmark's fixed order, of the size of the quick
+  tier's panel. `quick` is batch 1, `standard` the first two or three, `full` all of them. See [Batches](#batches).
+- **MMLU-Pro is counted again,** beside GPQA Diamond. On 200 questions it put four models in the order of their size
+  (35B 80.0%, 30B 73.5%, 4B 57.5%, 1.7B 54.0%) in under half an hour for a small model, and 16 of 112 recent releases
+  cite it. The count of 5 of 31 that had it shown only in `candidate.5` was an undercount.
+- **Terminal-Bench 2.1 is counted in the full tier,** on its fixed sample of 30 tasks. 23 of 112 releases cite it,
+  as many as cite AutomationBench and more than cite any other benchmark here, and a published item-response fit has
+  it among the benchmarks that separate models best. **It adds little for models under about 8B,** which pass almost
+  none of its tasks. On a machine without Docker, or one that is not Linux on x86_64, it is not measured and the
+  index is an estimate, as for any counted benchmark that was not measured.
+- **tau2 retail counts from 36 conversations on,** which is the standard tier. In the quick tier it is asked and
+  shown. At 12 conversations it was a quarter of the quick index, a 1.7B model passed 10 of 12 where a 35B model
+  passed 6, and a published fit gives it about a tenth of the information of the quick tier. So a quick index has
+  no tool-use category, and says so.
+- **OpenAI MRCR is shown and no longer counted,** by the definition's own retirement rule. None of the 112 releases
+  cites it as an evaluation, two cards list "MRCR 200k" under synthetic training data, and in the one real run here
+  a 4B model scored 20.7% against a floor of 0.19. What we run is OpenAI's MRCR (`openai/mrcr` at `f4c69fae`, its
+  current head). "MRCR v2", which three recent cards cite, is not a newer version of it: it is another benchmark, by
+  Google DeepMind, with one text prompt in place of chat messages and another scoring rule. Those three citations
+  are at 128K tokens or longer, and its 8-needle bin of 16K to 32K has two conversations behind its rows. So
+  **context and instructions counts IFBench alone, in every tier,** and nothing that needs a long context. A counted
+  long-context benchmark is wanted and none qualifies today; LongBench v2's short bucket and MRCR v2 at longer
+  lengths are the ones to assess.
+- **Reply limits escalate** for the benchmarks of one reply and for LiveCodeBench. See [Reply limits](#reply-limits).
+- **AutomationBench stays on request and shown.** It passed no task with a 4B model, its tools need a C++ compiler
+  to install, and the pinned server fails on one large model's chat template with it.
+- **IFBench's standard panel is 90 questions,** its batches 1 to 3, in place of the 100 that cut across batches.
 
 **Why these.** The counted benchmarks are ones that current model cards cite. The definition holds a count
-(`citation_count`): on 24 December 2026, of 31 open-weight releases since 14 October 2026, 11 cited GPQA Diamond,
-10 IFBench, 7 LiveCodeBench v6, 5 MMLU-Pro, 5 SciCode, 2 MRCR, 2 tau2-bench and none BBEH. Each benchmark's entry
-carries its own line of that count, and `describe` prints it. 17 cited AutomationBench. It is the most cited and
-not counted yet: no model has run it here, so it is [asked on request](#automationbench-shown-on-request) and shown.
+(`citation_count`), made by `scripts/benchmark_citations.py` on 24 December 2026: of 112 releases of open-weight text
+models since 14 October 2026, 58 cite a benchmark the tool knows. 23 cite Terminal-Bench 2.1, 23 AutomationBench,
+18 GPQA Diamond, 16 IFBench, 16 MMLU-Pro, 14 LiveCodeBench v6, 13 SciCode, 10 BFCL v4, 6 tau2-bench, 1 BBEH and none
+OpenAI's MRCR. The block also counts by size of model. It is the tool's own block with one correction, which the
+definition names (`corrected`): the tool counted one evaluation citation of MRCR that is a mention of training data.
+Each benchmark's entry carries its own line of that count, and `describe` prints it.
 
 Benchmarks age: models reach the top of them, or learn their questions, or model cards stop citing them. So a
 benchmark can be replaced without touching the rest. A change is a new file with a new index name, never an edit,
@@ -177,69 +208,79 @@ in current model cards, room at both ends, one machine without the network, grad
 harness, affordable, no prompt or scorer of our own) and when it is retired. A retired benchmark stays as a
 diagnostic for one version, so the old and the new number can be set side by side.
 
-What a definition can say without new code: which benchmarks a tier asks, also if that leaves a counted one out;
-that a benchmark is graded by running the model's programs, which the run then only does in a sandbox; that a
-floor is read from the panel file; in words, what scores a benchmark's floor and how published numbers of it were
-made; that a benchmark reports a second number beside the one that counts; and which benchmark runs only with an
-option of its own, on one panel or on a choice of several.
+**What the index does not do yet** is in the file too (`known_limits`). Categories have equal weight, and so have
+the benchmarks inside one. A published item-response fit suggests weighting each benchmark by how well it separates
+models; we have no fit of our own, which would need 30 to 60 models run on every benchmark. That is planned and not
+built.
 
-The files of `candidate.3` and `candidate.4` are still there, unchanged, for the reports that name them. A folder
-that was begun under one of them is still reported and compared, by today's definition: its MMLU-Pro, BBEH mini,
-SciCode and BFCL single-turn scores are shown and not counted, so such a folder has no counted score for reasoning
-or for coding, and its index is an estimate from the rest. Start a run of `candidate.5` in a new folder.
+What a definition can say without new code: which benchmarks a tier asks, also if that leaves a counted one out;
+that a benchmark counts only from a number of questions on; that a benchmark is graded by running the model's
+programs, which the run then only does in a sandbox; that a floor is read from the panel file; in words, what scores
+a benchmark's floor and how published numbers of it were made; that a benchmark reports a second number beside the
+one that counts; that a reply limit is the first of several; the batches of each benchmark; and which benchmark runs
+only with an option of its own, on one panel or on a choice of several.
+
+The files of `candidate.3` to `candidate.5` are still there, unchanged, for the reports that name them. A folder
+that was begun under one of them is still reported, compared and pooled, by today's definition. For a quick run of
+`candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
+score that had one fixed reply limit says that this is another measurement than today's. Start a run of
+`candidate.6` in a new folder.
 
 ## Tiers
 
-A tier is a time budget. Every panel is fixed, and each is a draw from the same benchmark by a hash or by even
-shares per task, never by what a model answered.
+A tier is a number of batches. Every panel is fixed, and each is a stretch of one fixed order of its benchmark,
+never chosen by what a model answered.
 
-| Tier | GPQA Diamond | IFBench | MRCR | LiveCodeBench v6 | tau2 retail | Shown, never counted | Interval of one score at 50%, about | What it is for |
-|---|---|---|---|---|---|---|---|---|
-| `quick` | 50 | 30 | not asked | 30 | 12 conversations | none | ±13 to 25 points | The anchors only: one counted benchmark for each category. Does it run, how long are the replies, how fast is it. Not for comparing models |
-| `standard` | 100 | 100 | 48 | 90 | 36 conversations | none | ±10 to 15 points | A usable first number: every counted benchmark |
-| `full` | 198 | 300 | 98 | 168 | 114 conversations | MMLU-Pro 200, BBEH mini 115, SciCode 20 problems with 83 steps | ±6 to 9 points | Every counted benchmark on its complete panel, and what is shown beside the index |
+| Tier | GPQA Diamond | MMLU-Pro | IFBench | LiveCodeBench v6 | Terminal-Bench 2.1 | tau2 retail | Shown, never counted | Interval of one score at 50%, about | What it is for |
+|---|---|---|---|---|---|---|---|---|---|
+| `quick` | 50 | 50 | 30 | 30 | not asked | 12 conversations, shown | none | ±13 to 17 points | Batch 1. Does it run, how long does the model think, how fast is it. Not for comparing models |
+| `standard` | 100 | 100 | 90 | 90 | not asked | 36 conversations | OpenAI MRCR 48 | ±10 to 15 points | A usable first number: the first two or three batches |
+| `full` | 198 | 200 | 300 | 168 | 30 tasks, on Linux with Docker | 114 conversations | OpenAI MRCR 98, BBEH mini 115, SciCode 20 problems with 83 steps | ±6 to 9 points, Terminal-Bench ±17 | Every batch, and what is shown beside the index |
 
-**The quick tier's index is an estimate.** The index counts five benchmarks, and the quick tier asks four of them.
-MRCR is left out by design: the quick tier is one benchmark for each category. A benchmark that a tier does not ask is treated like any other counted benchmark that
-was not measured: the index of a quick run carries `*`, and the line below it says "Not measured: MRCR (not part
-of the quick tier)". There is one kind of index, not two. The standard and full tiers ask all five.
+**The quick and the standard tier's index are estimates.** The index counts six benchmarks. The quick tier counts
+four of them: it does not ask Terminal-Bench, and it asks too few tau2 retail conversations to count them, so it
+has three categories. The standard tier counts five and lacks Terminal-Bench. A benchmark that a tier leaves out is
+treated like any other counted benchmark that was not measured: the index carries `*`, and the report names what
+is missing and why. There is one kind of index, not two. Only a full run on a machine that can run Terminal-Bench
+has an index without an asterisk. Because Terminal-Bench is far harder than LiveCodeBench, a full run's coding
+score, and so its index, will be lower than the same model's standard one: compare indexes of one tier.
 
-**What is only shown costs time and never moves the index.** MMLU-Pro, BBEH mini and SciCode are asked in the full
-tier, after the counted benchmarks. If one of them fails, cannot be prepared or is left out, the index is the same
-number, is not marked as an estimate, and the run still ends as complete; the report names what did not finish.
+**What is only shown costs time and never moves the index.** OpenAI MRCR is asked in the standard and full tiers,
+BBEH mini and SciCode in the full tier, after the counted benchmarks. If one of them fails, cannot be prepared or
+is left out, the index is the same number, is not marked as an estimate for it, and the run still ends as complete;
+the report names what did not finish.
 
-**What a run in hours gives up.** The tiers ask 122, 374 and 1,276 questions, a conversation counted as one and
-SciCode by its steps. That is a sample of each benchmark, not the benchmark. The price of the sample is the
-interval in the table, which is Wilson's for a score of 50% on that many questions; MRCR's depends on the spread
-of its scores. Every score is printed with its interval, and a difference between two models that lies inside it
-is not a finding.
+**What a run in hours gives up.** A tier is a sample of each benchmark, not the benchmark. The price of the sample
+is the interval in the table, which is Wilson's for a score of 50% on that many questions. Every score is printed
+with its interval and the number of questions it rests on, and a difference between two models that lies inside
+the interval is not a finding.
 
-**How long a tier takes is not known yet.** What is known:
+**How long a tier takes is not known: no whole run of `candidate.6` exists.** What is known:
 
-- One real quick-tier run of `candidate.4`, for a 4B model on an RTX 3090, took 110 minutes of benchmark time:
-  IFBench 23, MRCR 22, BBEH mini 20, SciCode 19, tau2 retail 18, MMLU-Pro 5 and BFCL single-turn 3. Of those,
-  the quick tier of `candidate.5` asks IFBench and tau2 retail on the same panels, which were 41 of the 110
-  minutes, and tau2 retail then had a context of 32,768 tokens.
-- **No model has run `candidate.5` through this command.** GPQA Diamond and LiveCodeBench have no measured time
-  and no measured reply length here.
-- `plan` prints a guess in tokens: about 1.0, 3.1 and 10.3 million for the three tiers, which is 0.6, 1.7 and 5.7
-  hours at 500 tokens a second and five times that at 100. The figures for GPQA Diamond, IFBench and LiveCodeBench
-  in it are guesses, and `plan` marks each and says why; the others are what small models wrote when measured. Not in it: the customer's
-  replies in tau2 retail, and the time to test LiveCodeBench's programs. For that, the lane measured 922 seconds
-  for a run and 455 for its regrade with 168 stand-in answers on a busy Mac, which `plan` turns into about 4, 12
-  and 22 minutes for the three tiers.
-- How long a model takes depends mostly on how much it writes while it thinks, which differs fourfold between
-  models of similar size. A run replaces the guess with a measurement.
+- **MMLU-Pro:** its 200 questions took under half an hour for a small model, with a fixed limit of 8,192 tokens.
+- **GPQA Diamond:** one 4B model at Q4_K_M on one RTX 4090 took 31, 53 and 90 seconds a question on the first 50,
+  with fixed limits of 8,192, 16,384 and 32,768 tokens. With escalating limits the time depends on how long the
+  model thinks: a question whose reply runs out is asked more than once. `plan` prints these figures.
+- **A quick tier of `candidate.4`,** for a 4B model on an RTX 3090, took 110 minutes of benchmark time; IFBench's 30
+  questions were 23 of them and tau2 retail's 12 conversations 18.
+- **Not yet run:** LiveCodeBench's and IFBench's time with escalating limits, the standard and full tiers of any
+  model, and Terminal-Bench through this command. Its 30 tasks allow up to 12 hours of agent time and as long again
+  for their tests, so it has a time budget of 30 hours where one benchmark otherwise has 12.
+- `plan` prints a guess in tokens for the first asking of each question. The figures for GPQA Diamond, IFBench and
+  LiveCodeBench in it are guesses, and `plan` marks each and says why. Not in it: replies that are asked again with
+  a larger limit, the customer's replies in tau2 retail, the time to test LiveCodeBench's programs (about 4, 12 and
+  22 minutes for the three tiers, by a guess from stand-in answers), and Terminal-Bench.
 
-**The panels.** GPQA Diamond's 198 questions are in one fixed hash order, and the smaller tiers take the first 50
-and 100. `ifbench-30-v1` and `ifbench-100-v1` are each chosen from the 300 by a hash of each item's id, so both
-lie inside the complete panel, and the 30 are a draw of their own, not the start of the 100. LiveCodeBench's 168 problems are in one hash
-order; the smaller tiers take the first 30 and 90. MRCR is OpenAI's set with 8 needles in conversations of 16,385
-to 32,768 tokens, 98 in all, in a fixed hash order; the standard tier takes its first 48. tau2 retail's 114 tasks
-are in one hash order, and the smaller tiers take the first 12 and 36. Of what the full tier shows,
-`mmlu-pro-compare-200-v1` is the first 200 of the fixed order of `mmlu-pro-compare-1000-v1`, `bbeh-mini-115-v1`
-is five questions in each of BBEH mini's 23 tasks, chosen by a hash (`scripts/capability_index_panels.py`), and
-`scicode-20-v1` is the first 20 of the 59 problems of `scicode-59-v1`, which are in a hash order too.
+**The panels.** GPQA Diamond's 198 questions are in one fixed hash order, cut into batches of 50, 50, 50 and 48.
+MMLU-Pro's 200 are the first 200 of the hash order of `mmlu-pro-compare-1000-v1`, cut into four batches of 50 that
+each hold every subject by its share. IFBench's 30 are batch 1, a draw of their own from the 300, and the other
+270 follow by a hash in nine more batches. LiveCodeBench's 168 problems are in one hash order, in five batches of
+30 and one of 18. tau2 retail's 114 tasks are in one hash order, in nine batches of 12 and one of 6. OpenAI MRCR is
+the set with 8 needles in conversations of 16,385 to 32,768 tokens, 98 in all, in a fixed hash order, in batches of
+24, 24, 24 and 26. Terminal-Bench's 30 tasks are its fixed sample (`sample_30`), drawn at even steps through the 89
+tasks sorted by difficulty and category. Of what the full tier shows, `bbeh-mini-115-v1` is five questions in each
+of BBEH mini's 23 tasks, chosen by a hash, and `scicode-20-v1` is the first 20 of the 59 problems of
+`scicode-59-v1`, which are in a hash order too. `scripts/capability_index_panels.py` writes and checks them.
 
 **Coding needs a sandbox.** LiveCodeBench is graded by running the programs that the model writes. The index asks
 the lane to do that in a sandbox and nowhere else (`"model_code": "runs_in_a_sandbox"`), and never on the open
@@ -257,9 +298,10 @@ The report names the sandbox that tested the programs. Another sandbox is anothe
 `compare` says so for two runs whose programs were tested in different kinds, and names beside their difference
 each side's sandbox and the programs that the tests' time limit stopped there. It compares them all the same.
 
-**SciCode needs Docker**, because the model's code is tested in a container without network. Only the full tier
-asks it, and it is not counted. Where Docker is not running, the command says so and leaves SciCode out, which the
-index does not need. Its first use fetches 1 GB of test data and builds the container.
+**SciCode and Terminal-Bench need Docker.** SciCode's code is tested in a container without network; only the full
+tier asks it, and it is not counted. Terminal-Bench's tasks each run in a container of their own. Where Docker is
+not running, the command says so and leaves both out: the index does not need SciCode, and without Terminal-Bench
+it is an estimate that says why. SciCode's first use fetches 1 GB of test data and builds the container.
 
 `--components gpqa_diamond,ifbench` runs only some, and only ones that the tier asks: the quick tier refuses
 `mrcr`. With `--terminal-bench`, `--automation-bench`, `--bfcl-single-turn` or `--tool-use-diagnostic`, name
@@ -271,13 +313,13 @@ agree, and the command says so if they do not.
 | | |
 |---|---|
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
-| Reply limit | GPQA Diamond 16,384 tokens, IFBench 16,384, MRCR 8,192, LiveCodeBench 16,384, tau2 retail 8,192 for each reply of a conversation. In the full tier also MMLU-Pro 8,192, BBEH mini 16,384 and SciCode 16,384 for each step. See below. `--reply-limit ifbench=32768` changes one |
-| Context | The reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress: 24,576 for GPQA Diamond and IFBench. LiveCodeBench: the reply limit plus 1.2 times its longest question, 18,432. MRCR: the reply limit plus 1.2 times its longest conversation, about 47,000 tokens. tau2 retail: 49,152, where its panels need 32,768 for a whole conversation. SciCode: 49,152, for a whole problem with all its steps |
-| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes. It applies to GPQA Diamond and IFBench, and to MMLU-Pro and BBEH mini. MRCR's long conversations, LiveCodeBench's problems, whose tests have time limits, tau2 retail's conversations and SciCode's problems are always asked one at a time |
+| Reply limit | Escalating, from 8,192 tokens: GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench up to 65,536, OpenAI MRCR and BBEH mini up to 32,768. Fixed: tau2 retail 8,192 for each reply of a conversation, SciCode 16,384 for each step, Terminal-Bench 8,192 for each reply. See below. `--reply-limit ifbench=32768` asks one benchmark with one fixed limit |
+| Context | For the first limit: the reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress: 16,384 for GPQA Diamond, MMLU-Pro and IFBench. LiveCodeBench and MRCR: the reply limit plus 1.2 times the longest question or conversation. The lane adds the difference for each larger limit. tau2 retail: 49,152, where its panels need 32,768 for a whole conversation. SciCode: 49,152. Terminal-Bench: 65,536 |
+| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes. It applies to GPQA Diamond, MMLU-Pro, IFBench and BBEH mini, and to the first asking only: what is asked again with a larger limit is asked one at a time. MRCR's long conversations, LiveCodeBench's problems, whose tests have time limits, tau2 retail's conversations, SciCode's problems and Terminal-Bench's tasks are always asked one at a time |
 | Programs | For LiveCodeBench only: the model's programs are tested in a sandbox, never on the open machine. See [Tiers](#tiers) |
 | Customer | For tau2 retail only: `spark-x2.6-4b` at Q4_K_M, the same for every model under test, on the processor with 4 threads and a context of 16,384 tokens. See [Tool use](#tool-use) |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
-| Time | `--hours`: at most 12 for one component. A run that reaches it has no score |
+| Time | `--hours`: at most 12 for one component, all its limits together; Terminal-Bench has 30. A run that reaches it has no score |
 
 **Several questions at once** shorten a run without changing a question, a limit or a score rule. They cost one
 thing: a reply can no longer be reproduced from its seed, because the server batches differently each time.
@@ -287,75 +329,89 @@ Each question in progress needs its own context on the cards. When the server ca
 asked, the run tries that component again with half as many, down to one, and the report names the components
 that were asked fewer at once. Their scores are untouched and their times are longer.
 
-**Reply limits.** A small limit saves time and can cost right answers; a large one mostly pays for replies that
-never end. On the earlier 16,384-token runs of three small models on this lane's short panels:
+### Reply limits
 
-| Panel | Right answers that needed more than 8,192 tokens | Replies that ran to 16,384 without an answer |
+**A fixed limit decides a thinking model's score.** One 4B model on the first 50 GPQA Diamond questions, with one
+fixed limit each time:
+
+| Reply limit | Score | Replies that ran out |
 |---|---|---|
-| MMLU-Pro, 28 questions, 3 models | 0 of 57 | 9 of 84, none right |
-| IFBench, 30 questions, 2 models | 6 of 39 | 6 of 60, none right |
+| 8,192 | 48.0% | 24 of 50 |
+| 16,384 | 56.0% | 19 of 50 |
+| 32,768 | 62.0% | 12 of 50 |
 
-So MMLU-Pro gets 8,192 and IFBench 16,384. Three later runs of the 30 IFBench questions say the same more
-plainly. Spark-X2.6-4B at Q4_K_M, under thinking and with its makers' sampler, at a limit of 8,192 tokens: 11 of
-30 replies cut off in the first run, a number that was not recorded in the second, and 20 of 30 in the third,
-each while the model was still thinking. The scores were 40.0%, 50.0% and 26.7%, and the median reply of the first
-run had 10,852 tokens, above that limit. A score that mostly counts how often a model stops thinking in time is
-not what the benchmark measures. The limits of BBEH mini, SciCode and MRCR rest on one small model so
-far, LFM3-1.7B with thinking on, on the quick panels of the earlier definitions:
+Every reply that had ended at a smaller limit was the same reply under the larger one. Another model, whose
+published 4-bit score on that benchmark is 89%, scored 68% here at a fixed 16,384. Earlier runs said the same of
+IFBench: at a fixed 8,192, one 4B model had 11 and 20 of 30 replies cut off while it was still thinking, and scored
+40.0%, 50.0% and 26.7% in three runs. A score that mostly counts how often a model stops thinking in time is not
+what a benchmark measures.
 
-| Panel | What the limit did |
-|---|---|
-| BBEH mini, the 46 questions of the quick tier until `candidate.3`, at 16,384 | 32 replies cut off. Of the 14 that ended, 5 were right, and 4 of those 5 needed more than 8,192 tokens |
-| SciCode, 23 steps, at 8,192 and at 16,384 | At 8,192: 12 steps cut off, 6 passed. At 16,384: 3 cut off, 9 passed, in 42 minutes instead of 32 |
-| MRCR, 24 conversations, at 8,192 | 9 cut off. The 15 replies that ended scored 0.10 on average, below the 0.19 of repeating a wrong answer |
+**So the limits escalate.** Every question of a benchmark of one reply, and of LiveCodeBench, is asked with 8,192
+tokens. A reply that ran out is asked again with twice as many, and again, up to 65,536 or to what the model's
+context allows. The replies that end cost nothing more, and only the others are asked again. The score is of each
+question's last reply. OpenAI MRCR and BBEH mini stop at 32,768: MRCR's conversation already takes up to 39,000
+tokens of the context, and on BBEH mini small models write to the limit on most questions, where a reply that never
+ends costs every limit on the way. Conversations (tau2 retail, AutomationBench, BFCL multi-turn), SciCode's steps
+and Terminal-Bench's replies keep one fixed limit: one item of theirs is many replies.
 
-The cut-off replies on BBEH mini and SciCode are not loops. Read one by one, they are step-by-step work on tasks
-that are long by design, and they repeat themselves no more than the replies that ended. So BBEH mini keeps
-16,384, which is already most of a run's time for a small model, and SciCode gets 16,384 for each step. MRCR
-keeps 8,192: its longest answer has 867 tokens, and this model failed with or without the limit. A larger
-model may need less.
+- **The row says what each limit gave.** Under the table, a line for each such benchmark: the score had the run
+  stopped after each limit, and how many replies ran out there (`escalation.rungs` in the JSON). A reply that still
+  ran out at the last limit is graded as the harness grades it, and is counted under `ran out`.
+- **A reply that is asked again should begin as the cut-off one did.** The lane checks that. Where it did not, the
+  row says that those questions were a new draw.
+- **`--reply-limit COMPONENT=TOKENS` asks with one fixed limit.** That is another measurement: the row says so, and
+  `compare` leaves the benchmark out of the differences of two runs of which only one escalated.
+- **This copy of the lane may not escalate yet.** Escalating limits are the lane's, from the version that has
+  `public_harness_escalate`. With an older lane, `plan` and `run` say so, each request has the first limit alone,
+  the run's setup records it (`escalation.by_the_lane` is false), and each such score carries the caveat
+  `reply_limit_not_escalated`. A folder is not continued across that difference.
+- **Not yet run:** a whole benchmark with escalating limits through this command.
 
-GPQA Diamond and LiveCodeBench have 16,384 without a measurement of their own, because no model has been asked
-them through this command. GPQA Diamond's harness asks for step-by-step work before a last line with the answer,
-and a reply that is cut off before that line is wrong; LiveCodeBench's takes the program from the reply's last
-fenced block, and a reply that is cut off before its closing fence fails. So both get the limit that IFBench, BBEH
-mini and SciCode needed. The first runs will show whether that is too much or too little.
+Every report still prints, for its own run, how many replies passed and ended within 1,024, 2,048 … tokens, by each
+question's last reply.
 
-Every report prints the same table for its own run:
-how many replies passed and ended within 1,024, 2,048 … tokens. That shows whether a limit was too small (many
-replies cut off) or could be smaller (nothing gained in the last step) without a second run.
+## Terminal-Bench
 
-## Terminal-Bench, on request
+[Terminal-Bench 2.1](agent_tasks.md) is the second counted coding benchmark: Harbor starts each task in its own
+container, its Terminus 2 agent works there with the model, and the task's own tests decide. **The full tier asks
+its fixed sample of 30 tasks,** and coding is then the mean of LiveCodeBench and Terminal-Bench. The quick and
+standard tiers do not ask it, because of its cost: a task runs until it is done or its own time is up, from 15
+minutes to hours, one task at a time.
 
 ```bash
+python3 scripts/capability_index.py run --model spark-x2.6-4b --tier full
 python3 scripts/capability_index.py run --model spark-x2.6-4b --tier standard --terminal-bench sample_12
 ```
 
-`--terminal-bench` adds [Terminal-Bench 2.1](agent_tasks.md) to the coding category: `sample_12`, `sample_30`,
-`all` (89 tasks) or one task's name. Harbor starts each task in its own container, its Terminus 2 agent works
-there with the model, and the task's own tests decide. It is in no tier because of its cost: a task runs until
-it is done or its own time is up, from 15 minutes to hours, one task at a time. Small models pass few tasks
-or none. It needs Linux on x86_64 with Docker, and about 30 GB of free disk for task images. When it is asked,
-coding is the mean of LiveCodeBench and Terminal-Bench.
+`--terminal-bench` asks for it in a shorter tier, or for other tasks than the full tier's: `sample_12`,
+`sample_30`, `all` (89 tasks) or one task's name.
 
+- **It needs Linux on x86_64 with Docker,** and about 30 GB of free disk for task images. On any other machine the
+  full tier leaves it out with a line, coding is LiveCodeBench alone, and the index is an estimate that says why.
+  Asked for by name there, it is refused in a sentence.
+- **Small models pass few tasks or none.** For a model under about 8B it adds hours and little else, which `plan`
+  says.
 - The score is the share of tasks whose tests passed, out of all scheduled tasks. A task that ended without
   its tests running counts as not passed, as in Harbor's own result, and the report says how many there were.
   The agent-tasks lane itself is stricter and gives such a run no score at all.
 - A run that was stopped, or that has tasks left, has no score. The same command continues it.
 - Tasks are graded once, in their containers. There is no offline regrade, and the report says so: the score is
-  measured and counted, and it is never verified (see [the report](#the-report)).
+  measured and counted, and it is never verified (see [the report](#the-report)). So a full run that asks it has
+  an index that is not verified.
+- Its tasks are not cut into batches and are not pooled.
 - **This path has not run on real hardware from this command yet.** The lane under it ran one task on a Mac
   under emulation. Treat the first run as a test of the path.
 
 ## Tool use
 
-**Tool use is counted with tau2 retail**, since `candidate.4`. [tau2-bench retail](tau2.md) is whole customer
+**Tool use is counted with tau2 retail** from 36 conversations on, which is the standard tier; the quick tier asks
+12 and shows them (see [the definition](#the-index-is-a-definition-file)). [tau2-bench retail](tau2.md) is whole customer
 service conversations in a simulated online shop. The model under test is the agent: it has the shop's policy,
 15 tools, and a customer who wants an order cancelled, changed, returned or exchanged. The harness writes both
 sides' instructions, runs the shop and grades. One conversation is one question. It passes when the shop's
 database ends as the task's own solution leaves it, and the agent said what it had to say.
 
-The tiers ask the first 12, 36 or all 114 tasks of one hash order. Conversations are asked one at a time, each
+The tiers ask the first 12, 36 or all 114 tasks of one hash order: one, three or all ten of its batches. Conversations are asked one at a time, each
 reply of the model may have 8,192 tokens, the model's context is 49,152 tokens, and the lane ends a conversation
 after 200 replies of both sides together. The panels need 32,768, which was the context until `candidate.4`; the
 room above it is there because a conversation that outgrows the context counts as not passed.
@@ -424,9 +480,10 @@ server has to come back on the port of the first start. If another program holds
 and starts nothing.
 
 **What real models have shown so far:** one conversation with a small agent ran to its end and regraded to the
-same grade, and in one quick-tier run of `candidate.4` (a 4B model on an RTX 3090, with the context of 32,768
-tokens that it had then) the 12 conversations took 18 minutes. **Not verified yet:** a run with the context of
-49,152 tokens, the larger panels, and how well this customer plays its part across many tasks.
+same grade. In one quick-tier run of `candidate.4` (a 4B model on an RTX 3090, with the context of 32,768 tokens
+that it had then) the 12 conversations took 18 minutes. On those 12 a 1.7B model passed 10 and a 35B model 6, which
+is why 12 are shown and not counted. **Not yet run:** the panels of 36 and 114, and how well this customer plays
+its part across many tasks.
 
 ### AutomationBench, shown on request
 
@@ -436,10 +493,11 @@ python3 scripts/capability_index.py run --model spark-x2.6-4b --tier quick --aut
 
 `--automation-bench 12`, `30` or `102` adds [AutomationBench](automation_bench.md): business tasks in simulated
 apps, which the model does by calling their APIs with three tools, within 50 replies. Code then checks the state
-the apps are left in. The report shows it beside the index and does not count it. More current model cards cite
-it than any other benchmark here, and it is to take tau2 retail's place as the counted benchmark for tool use in
-a later definition. It is not counted now because it came into the lane on the day of this definition and **no
-model has run it**, here or in the lane.
+the apps are left in. The report shows it beside the index and does not count it. As many current model cards cite
+it as cite Terminal-Bench 2.1, more than any other benchmark here. It is not counted because it does not run
+everywhere and has not told models apart here: **it passed no task with a 4B model,** its tools need a C++
+compiler to install, and the pinned server fails on one large model's chat template with it. Its tasks also cannot
+be cut into batches: its harness takes a seed and a number of tasks for each domain, not which tasks.
 
 - **Two numbers.** The row's score is the pass rate: a task passes only if every one of its checks holds, which
   is rare. The share of checks that hold (`partial_credit`) is reported beside it, in the row's remarks and as
@@ -451,16 +509,17 @@ model has run it**, here or in the lane.
   and is not asked again: remove `runs/automation_bench` for that. After a server that kept failing on one reply
   there is no score either, and the same command continues from that task.
 - No second model, no Docker, and no code of the model's is run.
-- **Its tools are an environment of their own,** about 0.8 GB, and need Python 3.13. Where there is none, the
-  command says so before it fetches anything, as for the other tools. One of its packages needs a compiler, and
-  its install was tried on Linux in containers only: see [the lane's guide](automation_bench.md).
+- **Its tools are an environment of their own,** about 0.8 GB, and need Python 3.13 and a C++ compiler. Where
+  there is no such Python, the command says so before it fetches anything, as for the other tools: see
+  [the lane's guide](automation_bench.md).
 - A score from these public tasks is not a published AutomationBench score: those are made on held-out private
   tasks.
 
 ### BFCL single-turn, a diagnostic on request
 
 `--bfcl-single-turn` adds [BFCL single-turn](bfcl_single_turn.md), 40 requests, and shows its score beside the
-index. Until `candidate.2` it was counted, and until `candidate.4` every tier asked it. It is not counted because
+index. Until `candidate.2` it was counted, and until `candidate.4` every tier asked it. Its reply limit
+escalates like the other benchmarks of one reply. It is not counted because
 it does not tell models apart: on the benchmark's own leaderboard (April 2026) a 1.7B model has 83% of the classic
 single requests and the best model 91%, and our panel of 40 gave a 1.7B model 82.5%.
 
@@ -522,40 +581,48 @@ to the server.
 The layout, with made-up numbers:
 
 ```
+InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.6): measured on this model file, on this machine
+
+Model     my-model-q4_k_m  (sha256 2222222222222222...)
+Machine   NVIDIA GeForce RTX 4090
 Setup     tier standard · thinking on, the makers' sampler · seed 1 · 4 at once · cards 0 · llama-cpp-b13368-linux-x86_64-cuda · customer spark-x2.6-4b-q4_k_m
 
-INDEX     50.0   (95% interval 45.2 to 54.8)   all counted components of this tier
-          Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text.
+INDEX     51.9*  (95% interval 46.4 to 57.4)   416 questions · all counted components of this tier
+          * Estimated: not everything that the index counts was measured. Missing: Terminal-Bench 2.1
+          Never answered, and so graded as wrong: IFBench 12 of 90 replies
           Mean of 4 of the draft index's 4 categories, each the mean of its components:
-            Reasoning and knowledge     60.0   from GPQA Diamond
-            Context and instructions    50.0   from IFBench, MRCR
-            Coding                      40.0   from LiveCodeBench v6   (not in this run: Terminal-Bench)
+            Reasoning and knowledge     67.5   from GPQA Diamond, MMLU-Pro
+            Context and instructions    50.0   from IFBench
+            Coding                      40.0   from LiveCodeBench v6   (not in this run: Terminal-Bench 2.1)
             Tool use                    50.0   from tau2 retail
-          Compare it only with an index from the same tier and the same components.
 
-component        panel                        score    95% interval questions answered ran out   med.tok     time    tok/s  state
-GPQA Diamond     gpqa-diamond-100-v1          60.0%    50.2 to 69.1       100      97%      3%      4100   38 min    180.2  ok, verified
+component          answered   score    95% interval questions ran out  panel                             med.tok     time    tok/s  state
+GPQA Diamond            97%   60.0%    50.2 to 69.1       100      3%  gpqa-diamond-100-v1                  4100   38 min    180.2  ok, verified
 ...
-LiveCodeBench v6 livecodebench-v6-90-v1       40.0%    30.5 to 50.3        90      84%     13%      6200    1.2 h    130.4  ok, verified
-tau2 retail      tau2-retail-36-v1            50.0%    34.5 to 65.5        36        -      0%        28    1.5 h      0.2  ok, verified
+IFBench                 87%   50.0%    39.9 to 60.1        90     13%  ifbench-batches-1-3-v1               9800   55 min    210.0  ok, verified
+OpenAI MRCR             92%   50.0%    42.7 to 57.3        48      8%  mrcr-8needle-32k-48-v1                900   40 min     20.1  diagnostic, not counted
+tau2 retail               -   50.0%    34.5 to 65.5        36      0%  tau2-retail-36-v1                      28    1.5 h      0.2  ok, verified
 
 answered: the share of replies that reached an answer: the reply ended on its own with text outside its thinking, or for programs the harness found one.
 ran out: the share that the reply limit cut off, or for conversations the share with such a reply. A reply cut off in its thinking has no answer at all.
+Every score stands with its 95% interval and the number of questions it rests on.
 No share that reached an answer for tau2 retail: a conversation is many replies and has no single answer.
 
 Read before using a score:
+  The index        * Estimated: the mean of what was measured stands in for the whole. Not measured: Terminal-Bench 2.1 (not part of the standard tier)
+  The index        Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text.
+  The index        Shown beside the index and never counted: OpenAI MRCR 50.0%
+  The index        Compare it only with an index from the same tier and the same components. Where two models' intervals overlap, the indexes decide nothing between them: `compare` pairs their answers question by question.
+  IFBench          12 of 90 replies were cut off at 65,536 tokens, the last of the limits they were asked with, so the reply limit may decide this score; of the 78 that ended on their own, 45 passed
   LiveCodeBench v6 A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the result. Nobody independent has checked this arrangement. Do not use these grades as a trusted public score
   LiveCodeBench v6 the model's programs were tested in Linux's own sandbox. Compare this score only with runs whose programs were tested in the same kind of sandbox
-  LiveCodeBench v6 3 programs were stopped by the time limit of their tests, which depends on this machine's speed and on what else it was doing
-  LiveCodeBench v6 12 of 90 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 78 that ended on their own, 36 passed
   tau2 retail      the customer was played by spark-x2.6-4b-q4_k_m on the processor. A score depends on the customer, so compare it only with runs that had the same one, and not with published numbers, whose customer is a larger model
 
-Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens
-(right answers, or for MRCR the sum of its scores):
-  GPQA Diamond     1024: 4  2048: 21  4096: 48  8192: 58  16384: 60   (limit used: 16,384, cut off there: 3, points they earned: 0)
+What each reply limit gave: the score had the run stopped after that limit, and the replies that ran out there and were asked again with the next.
+  GPQA Diamond       8,192: 48.0% (24 of 100 ran out)   16,384: 56.0% (11 of 24 ran out)   32,768: 59.0% (5 of 11 ran out)   65,536: 60.0% (3 of 5 ran out)
 ...
 At the speed and reply lengths seen here, the components of this run would need about: quick 1.4 h, standard 4.1 h, full 9.0 h
-Not in those figures, because this run did not ask them: full MMLU-Pro, BBEH mini, SciCode
+Not in those figures, because this run did not ask them: full Terminal-Bench 2.1, BBEH mini, SciCode
 ...
 They are not comparable with published numbers:
   GPQA Diamond is asked once for each question, where a published score can be the average of several askings;
@@ -564,35 +631,47 @@ They are not comparable with published numbers:
 This report is experimental. The run uploads nothing: only a worker that took the run as a job from a Hub sends the report there.
 ```
 
-A quick run, which asks everything its tier has and still lacks MRCR, reads, again with made-up numbers:
+A quick run, which asks everything its tier has, counts four benchmarks in three categories and shows tau2 retail:
 
 ```
-INDEX     50.0*  (95% interval 40.9 to 59.2)   all counted components of this tier
-          * Estimated: the mean of what was measured stands in for the whole. Not measured: MRCR (not part of the quick tier)
+INDEX     52.7*  (95% interval 44.4 to 61.2)   160 questions · all counted components of this tier
+          * Estimated: not everything that the index counts was measured. Missing: Terminal-Bench 2.1, Tool use
+          Mean of 3 of the draft index's 4 categories, each the mean of its components:
+            ...
+            Tool use                       -   not measured (tau2 retail). Shown, not counted in this run: tau2 retail 50.0%
 ```
 
-A run without a counted benchmark of its tier, here a standard run on a machine without a sandbox, reads:
+Further down, in full: `Not measured: Terminal-Bench 2.1 (not part of the quick tier), Tool use (tau2 retail, asked
+and shown: it counts from 36 conversations on)`.
 
-```
-INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted components. Not in this run: LiveCodeBench v6
-          * Estimated: the mean of what was measured stands in for the whole. Not measured: Coding (no sandbox for the model's programs: LiveCodeBench's sandbox is a container here, and it is not prepared; ...)
-```
-
+- **The first line says what was measured: this model file, on this machine.** Another file of the model, another
+  quantization, another server build or another machine's setup is another measurement. `measured_on` holds it in
+  the JSON, and the page says it under the model's name.
+- **With the number stand its interval, the number of questions it rests on, and at most two caveats.** In this
+  order of weight: the index is an estimate (with what is missing, by name), replies never reached an answer (a
+  counted benchmark with more than a tenth of its replies without one, with the counts), the scores are not
+  verified (by name). A third one is not dropped: everything that is true of the index is said in full under
+  "Read before using a score", in lines that begin with `The index`, with the reasons. The JSON has `says_first`,
+  `says_below`, `read_before`, `never_answered` and `questions`. The page shows the same two lines under the number.
+- **Every score carries its interval and its number of questions,** in the table, on the page and in a pooled
+  report. One run's report sets no two models in an order. Where two models' intervals overlap, their indexes
+  decide nothing between them, and the report says where a conclusion comes from: `compare`.
 - **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
   category the mean of its counted components. The draft has four categories of equal weight:
-  reasoning and knowledge (GPQA Diamond), context and instructions (IFBench, and MRCR from the standard tier on),
-  coding (LiveCodeBench where there is a sandbox, and Terminal-Bench on request) and tool use (tau2 retail, where
-  there is memory for its customer; see [Tool use](#tool-use)). Without Terminal-Bench the number says nothing
-  about agentic coding.
+  reasoning and knowledge (GPQA Diamond and MMLU-Pro), context and instructions (IFBench), coding (LiveCodeBench
+  where there is a sandbox, and Terminal-Bench in the full tier where the machine can run it) and tool use (tau2
+  retail from 36 conversations on, where there is memory for its customer; see [Tool use](#tool-use)). Without
+  Terminal-Bench the number says nothing about agentic coding.
 - **A score is measured, and beyond that verified or not.** Measured means that the harness graded the replies
   and the run has a score. Verified is more, and two things together: an offline regrade of exactly those saved
   answers gave the same grades, and no answer holds thinking text. It is extra assurance. A score without it is
   not a worse score: it is shown, counted and compared like any other, and the report says in one line what it
   lacks. Nothing is hidden or left out for it.
-  - **The index is verified when every score counted in it is.** Then a line under the number says "Verified:
-    ...", and the page says "Index, verified". Otherwise the line reads, for example, `Not verified: tau2 retail:
-    the offline regrade failed: ...; IFBench: 3 of 300 replies hold thinking text inside the answer (1.0%)`. The
-    number carries no mark for it. The asterisk is another thing: there the number stands for less than the index
+  - **The index is verified when every score counted in it is.** Then a line under "Read before using a score"
+    says "Verified: ...", and the page says "Index, verified". Otherwise the benchmarks that lack it are named with
+    the number where there is room among its two caveats, and the line further down reads, for example, `Not
+    verified: tau2 retail: the offline regrade failed: ...; IFBench: 3 of 300 replies hold thinking text inside the
+    answer (1.0%)`. The number carries no mark for it. The asterisk is another thing: there the number stands for less than the index
     is meant to hold. An index can be estimated and verified, or neither.
   - **Why a score is not verified,** each in the row's `not_verified` with a word for programs and a sentence:
     the regrade failed (`regrade_failed`, with the lane's own words, for example that it ran out of time), the
@@ -623,18 +702,19 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
     about its own: the row then reads "regrade of another run". A note from an earlier call that the regrade
     matched does not stand in for the file. `run` grades again in that case, and `report` and `compare`, which ask
     no harness, say that the score is not verified.
-  - **Which benchmarks have an offline regrade.** Every benchmark of `candidate.5` that runs through the public
-    benchmark lane: GPQA Diamond, IFBench (the harness and the authors' own scorer), MRCR, LiveCodeBench v6
-    (the saved programs run again, in the sandbox and nowhere else), tau2 retail (the harness plays the saved
-    conversations again, with a time limit that grows with their length), AutomationBench, SciCode (in its
-    container), MMLU-Pro and BBEH mini, and both BFCL diagnostics. Terminal-Bench has none: its tasks are graded
-    once in their containers, so a run that asks it has an index that is never verified.
-- **An asterisk marks an estimated index.** The index is meant to cover its four categories with its five counted
-  benchmarks. Where one was not measured, whatever the reason (the tier does not ask it, the machine has no
-  sandbox or no memory for the customer, a model did not fit, a component was left out), the number is the mean of
-  what was measured and carries `*`, and the line below it names what is missing and why. It stands in for the
-  whole only if the model is about as good at what was not measured. So every index of the quick tier has an
-  asterisk, and a standard or full run with all five counted benchmarks has none.
+  - **Which benchmarks have an offline regrade.** Every benchmark of `candidate.6` that runs through the public
+    benchmark lane: GPQA Diamond, MMLU-Pro, IFBench (the harness and the authors' own scorer), OpenAI MRCR,
+    LiveCodeBench v6 (the saved programs run again, in the sandbox and nowhere else), tau2 retail (the harness plays
+    the saved conversations again, with a time limit that grows with their length), AutomationBench, SciCode (in its
+    container), BBEH mini, and both BFCL diagnostics. Terminal-Bench has none: its tasks are graded once in their
+    containers, so a full run that asks it has an index that is never verified.
+- **An asterisk marks an estimated index.** The index is meant to cover its four categories with its six counted
+  benchmarks. Where one was not measured, whatever the reason (the tier does not ask it or asks too few questions
+  of it to count it, the machine has no sandbox, no Docker or no memory for the customer, a model did not fit, a
+  component was left out), the number is the mean of what was measured and carries `*`, the line below it names
+  what is missing, and the reasons are further down. It stands in for the whole only if the model is about as good
+  at what was not measured, which for Terminal-Bench it usually is not. So every index of the quick and the
+  standard tier has an asterisk, and only a full run with all six counted benchmarks has none.
 - **Each row says how its replies used the reply limit:** `answered`, the share that reached an answer, and
   `ran out`, the share that the limit cut off. Nothing is measured for it: both are read from the rows that the
   score is read from, and no score changes. For a model that thinks before it answers the first is the more
@@ -642,9 +722,12 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   as wrong. A score of 62% with 68% answered says something else about a model than 62% with all answered. The
   report does not turn the two into a third number: the share right among the replies that answered is not a
   score, since the questions that a model answers in time are not a fair draw of all of them.
+  - **It is the first figure of a row,** before the score, because it says what the score is a score of. With
+    escalating limits it is about each question's last reply, and `ran out` counts the replies that ran out at the
+    last limit they were asked with.
   - **What "reached an answer" means** is in each row's `reply_budget`, as `reached_an_answer_means`. For a
-    benchmark of single replies (GPQA Diamond, IFBench, MRCR, MMLU-Pro, BBEH mini, BFCL single-turn): the reply
-    ended on its own, within the limit, and holds an answer outside its thinking, which is text or for a request
+    benchmark of single replies (GPQA Diamond, MMLU-Pro, IFBench, OpenAI MRCR, BBEH mini, BFCL single-turn): the
+    reply ended on its own, within the limit, and holds an answer outside its thinking, which is text or for a request
     with tools a call. It does not say that the harness could read the answer; replies that it could not read are
     counted under "Read before using a score". For LiveCodeBench: the harness found a program in the reply.
   - **Where it has no clear meaning there is no figure,** and `no_reached_an_answer_because` says why. A
@@ -655,12 +738,13 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
     `ran_out_of_tokens`, each with its `_share`, and `ran_out_before_an_answer`, the replies that were cut off
     with no answer at all (still thinking, or for programs without one). The page shows both shares under each
     benchmark's name and both counts in its table.
-- **A reply limit that may decide a counted score is said with the index.** Every row with more than a tenth of
-  its replies cut off says so under "Read before using a score", with what the replies that ended scored. Where
-  more than a quarter of a counted benchmark's replies were cut off, a line `REPLY LIMIT:` stands directly under
-  the index, in the text report and on the page, and `cut_off_much` holds it in the JSON: such a score may say how
-  often the model stops in time and not what its benchmark measures, and it is part of the index. No number is
-  changed by it.
+- **Replies that never reached an answer are said with the index.** Where more than a tenth of a counted
+  benchmark's replies reached none, the line `Never answered, and so graded as wrong:` stands with the number, with
+  the counts (`never_answered` in the JSON). Every row with more than a tenth of its replies cut off says so under
+  "Read before using a score", with what the replies that ended scored. Where more than a quarter of a counted
+  benchmark's replies were cut off, a line `REPLY LIMIT:` stands among the index's lines there, and `cut_off_much`
+  holds it in the JSON: such a score may say how often the model stops in time and not what its benchmark measures,
+  and it is part of the index. No number is changed by any of it.
 - **The words after the interval say what the index holds of its tier,** and count only counted components: "all
   counted components of this tier", or "4 of the tier's 5 counted components. Not in this run: LiveCodeBench v6",
   with Terminal-Bench named apart when it was asked for. Diagnostics have lines of their own: what is shown
@@ -714,7 +798,8 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   nothing count as not passed ([above](#tool-use)).
   - The row has `caveats`, a list of what the lane says beside the score, each with a name (`caveat`), a count
     (`items` of `of`) and a sentence (`words`): `items_without_a_grade`, `conversations_counted_as_not_passed`,
-    `tasks_graded_where_the_context_ended` and `grades_not_protected`. The sentences are also among the row's remarks.
+    `tasks_graded_where_the_context_ended`, `grades_not_protected`, `reply_limit_not_escalated` and, from the lane,
+    `replies_not_ended_at_the_ceiling`. The sentences are also among the row's remarks.
   - A LiveCodeBench problem that its own sandbox could not grade falls under the same rule, and
     `without_a_grade.kinds` and the sentence name the reason
     ([where the line is](livecodebench.md#problems-without-a-grade)).
@@ -731,15 +816,15 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   - thinking text left inside answers, with the count and the share: "3 of 300 replies hold thinking text inside
     the answer (1.0%)". The harness grades that text as part of the answer, so the score can be off by that many
     questions. The score stays shown and counted at any share, and is not verified. Where more than a tenth of a
-    counted benchmark's answers hold such text, a line `THINKING TEXT:` stands directly under the index, in the
-    text report and on the page, and `thinking_much` holds it in the JSON, as `REPLY LIMIT:` does for replies cut
-    off. Until `candidate_3` more than 1% took the component out of the index, which on the 30 questions of the
+    counted benchmark's answers hold such text, a line `THINKING TEXT:` stands among the index's lines under "Read
+    before using a score", in the text report and on the page, and `thinking_much` holds it in the JSON, as
+    `REPLY LIMIT:` does for replies cut off. Until `candidate_3` more than 1% took the component out of the index, which on the 30 questions of the
     quick tier was one reply;
   - more than 10% of replies cut off at the reply limit;
   - a score that is not clearly above its floor. Guessing scores 25% on GPQA Diamond, whose questions have four
-    answers each, 8.4% on BBEH mini and 11.6% on the 200 MMLU-Pro questions of the full tier. Repeating any one
-    of MRCR's eight answers scores about 19%, and doing nothing at all passes 3 of tau2 retail's 36 and 7 of its
-    114 conversations. What scores a floor is the definition's own word for each benchmark;
+    answers each, 8.4% on BBEH mini and 11.6% on MMLU-Pro's 200 questions, where each batch has its own figure
+    (13.0% on batch 1). Repeating any one of MRCR's eight answers scores about 19%, and doing nothing at all passes
+    3 of tau2 retail's 36 and 7 of its 114 conversations. What scores a floor is the definition's own word for each benchmark;
   - replies in which the harness could not read an answer. Inspect's reader for GPQA Diamond and MMLU-Pro wants
     a last line of the form `ANSWER: B` and counts anything else as wrong, also a right answer in bold or in a box;
   - for LiveCodeBench, the sandbox that tested the programs, replies without a program, and programs that the
@@ -747,15 +832,15 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   - SciCode steps that passed although their code can end the program before the tests run, and steps stopped
     by the 5-minute test clock;
   - no thinking in any reply although it was switched on.
-- A score belongs to this model file, this sampler, this reply limit and this one draw. It is not comparable with
+- A score belongs to this model file, this sampler, these reply limits, this machine's setup and this one draw. It is not comparable with
   published numbers, and the report ends with the reason for each benchmark it asked, in the definition's words:
-  GPQA Diamond is asked once where a published score can be the average of several askings, IFBench's authors run
-  at temperature 0, model cards do not say which LiveCodeBench problems they asked, and published tau2 numbers
+  GPQA Diamond is asked once where a published score can be the average of several askings, Inspect's MMLU-Pro
+  uses no worked examples, IFBench's authors run at temperature 0, model cards do not say which LiveCodeBench problems they asked, and published tau2 numbers
   have a strong API model as the customer.
 - **The hours for the other tiers** are for the components that this run asked, at the time per question it
   measured. The line below them names what each tier asks beyond that, which is in no figure.
 - **The report's format has a name,** `version` in `index-report.json`: now
-  `infergrade.capability_index_run.candidate_6`. Any change to what a number in the report means, or to the
+  `infergrade.capability_index_run.candidate_7`. Any change to what a number in the report means, or to the
   report's shape, gets a new name, so that a reader made for the old rule can say "newer format". A new index
   definition alone does not: the report names its definition and that file's sha256. `candidate_2` came with the
   index's interval being put together from the rows' intervals, Student's t for MRCR and SciCode, the new shape
@@ -781,7 +866,17 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   has `caveats`, and where they apply `score_if_all_right`, `without_a_grade`, `no_score` and
   `conversations.counted_as_not_passed`; `regrade` can be `contradicted`, with `regrade_problem`; and a pair of a
   comparison has `caveats` for each side. Added under the same name, before anything released read it: a
-  LiveCodeBench row's `grade_integrity` and its caveat `grades_not_protected`. `report` and `compare` read the run folders again, so a
+  LiveCodeBench row's `grade_integrity` and its caveat `grades_not_protected`. `candidate_7` came with
+  `candidate.6`, and here the name changes although a new definition alone would not change it, because numbers mean
+  something else. Whether a row is counted can depend on how many questions the run asked of it (`too_few_to_count`),
+  so `tier_leaves_out` and `not_measured` can name a benchmark that the run did ask. A row's `reply_limit` is the
+  first of several where the limit escalates, with `reply_ceiling` and `escalation` beside it, and `cut_off`,
+  `reply_budget` and `passed_within` are then about each question's last reply. The index has `questions`,
+  `says_first`, `says_below`, `read_before` and `never_answered`, the report `measured_on`, and the setup
+  `reply_ceilings`, `escalation` and, for a batch asked again, `round`. A row can carry the caveat
+  `reply_limit_not_escalated`. And `batch` is part of this format: a run that asked a batch had a format name of
+  its own in the prototype (`batches_prototype_1`) and has none now. A pooled report is
+  `infergrade.capability_index_pool.candidate_1`. `report`, `compare` and `pool` read the run folders again, so a
   folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
   (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. The one
@@ -821,7 +916,8 @@ models as rows on one scale, and `--json` the differences for programs.
   model. Each such difference is one sentence under the table and one entry of `notes` in the JSON (`component`,
   `what`, the two `runs`, their `values`, and `done`), and the rest is compared. Every run is checked against
   every other, whatever the order they are named in.
-  - **Another reply limit, another customer model for tau2 retail, another most number of Terminal-Bench turns:**
+  - **Another reply limit, a limit that escalated in one run and not in the other, another customer model for tau2
+    retail, another most number of Terminal-Bench turns:**
     the component is another measurement. It is left out of the differences (`done` is `left_out`, and
     `components_left_out` names it), and the index column is each run's index over the components that are
     compared. With several runs it is left out for all of them.
@@ -834,9 +930,10 @@ models as rows on one scale, and `--json` the differences for programs.
     the sandboxes are the same.
   - **If nothing is left to compare,** the ending is that of runs that share no counted component, below.
 - **A quick and a standard run are compared on the questions that both asked.** The tiers' panels are parts of one
-  another for GPQA Diamond (50 of 100 of 198), LiveCodeBench (30 of 90 of 168), tau2 retail (12 of 36 of 114),
-  MRCR (48 of 98) and IFBench's 100 of 300. IFBench's 30 are not part of its 100: 16 questions are in both, and
-  all 30 are among the 300. MRCR is not in the quick tier, so a quick run has no MRCR to compare. Each pair says
+  another for every benchmark: GPQA Diamond (50 of 100 of 198), MMLU-Pro (50 of 100 of 200), IFBench (30 of 90 of
+  300), LiveCodeBench (30 of 90 of 168), tau2 retail (12 of 36 of 114) and OpenAI MRCR (48 of 98). tau2 retail is
+  counted only in the standard run, so it is not among the differences of a quick and a standard run. A folder of
+  `candidate.5` asked IFBench's 100, which share 16 questions with the 30 and 35 with the 90. Each pair says
   how many questions its differences rest on, for each component. **The table and the differences are then two
   things:** the index and the scores in the table are each run's own, over all the questions it asked, and a
   difference is over the shared questions only, so it is not the difference of two numbers in the table. One
@@ -851,6 +948,9 @@ models as rows on one scale, and `--json` the differences for programs.
   `all_verified`.
 - **An index with an asterisk keeps it here.** Two quick runs are compared on what the quick tier counts, each
   index is marked as an estimate, and one line says what that means.
+- **The table is in the order of the indexes, and that order is no finding.** Only a pair whose difference has an
+  interval that excludes zero is called different; every other pair reads "no clear difference", also when the two
+  indexes in the table are points apart. The page says under its bars that two overlapping intervals decide nothing.
 - **Runs that count different components** are compared on what all of them count: each index is taken again
   over those components and the table says so. A score that is shown and not counted in a model's index carries
   a dagger, and a component that a model did not run or has no score for is shown as missing. Both are left out
@@ -919,30 +1019,74 @@ GPQA Diamond (see its report)` with the benchmarks that lack it, and as before w
 was stopped.
 Start it inside tmux: a lost terminal stops the runs in order too.
 
-## Batches, a prototype
+## Batches
 
-`run --batch N` asks batch N of each benchmark in place of the quick tier's panel: questions that batches 1 to
-N-1 did not ask. `--batch next` takes the lowest batch that the finished runs of this setup beside this one
-lack, and `pool RUN...` reports several runs of one setup together, each question counted once. It is a
-prototype on a branch and not part of the index: [the design, its statistics and what real runs
-showed](capability_index_batches.md). A run without `--batch` is unchanged.
+A benchmark's questions are in one fixed order, and a batch is a stretch of it, of the size of the quick tier's
+panel. The tiers are numbers of batches, and a short run can ask the next batch in place of the first one again:
+
+```bash
+python3 scripts/capability_index.py run  --model spark-x2.6-4b --batch next   # the lowest batch this setup still lacks here
+python3 scripts/capability_index.py run  --model spark-x2.6-4b --batch 2      # that batch
+python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick index-runs/spark-x2.6-4b-q4_k_m-quick-batch-2
+```
+
+| Benchmark | Batches | Standard tier | Order |
+|---|---|---|---|
+| GPQA Diamond, 198 | 50, 50, 50, 48 | batches 1 and 2 | the panel's hash order |
+| MMLU-Pro, 200 | 50 × 4 | batches 1 and 2 | within its fourteen subjects, each batch holding every subject by its share |
+| IFBench, 300 | 30 × 10 | batches 1 to 3 | its 30 first, then the other 270 by a hash |
+| LiveCodeBench v6, 168 | 30 × 5 and 18 | batches 1 to 3 | the panel's hash order |
+| tau2 retail, 114 | 12 × 9 and 6 | batches 1 to 3 | the panel's hash order |
+| OpenAI MRCR, 98, shown | 24, 24, 24, 26 | batches 1 and 2 | the bin's hash order |
+
+- **`--batch N`** goes with `--tier quick` and asks batch N of each benchmark of the quick tier. A benchmark whose
+  questions are all in earlier batches is left out with a line, so later batches are shorter. OpenAI MRCR, which the
+  quick tier does not ask, is asked when it is named: `--batch 2 --components mrcr`.
+- **`--batch next`** looks at the run folders beside this run's own for finished runs of the same model label,
+  sampler, mode and reply limits, and asks the lowest batch that they lack. Every setup starts at batch 1, so two
+  models share the smaller of their two numbers of batches, whole, and are compared on them question by question.
+- **After the last batch it begins again** at batch 1 with the next seed, in a folder of its own
+  (`...-batch-1-round-2`), and says so. Such a repeat narrows nothing by itself: it is the one measurement of
+  run-to-run variation, and the one check that a setup on another machine gives the same distribution of answers.
+  `--batch 1 --seed 2 --output ...` asks a repeat by hand.
+- **`pool RUN...`** reports the runs of one setup together, each question counted once, and writes nothing into the
+  folders. Two runs are one setup when the model file, the mode, the sampler, the reply limits, the context, the
+  benchmark's tools, the server's build and the benchmark's scoring version are the same. The scoring version is a
+  number that the lane keeps by hand for each benchmark and changes only when a change can move a score. The digest
+  of the lane's code is in every report for an audit and decides only for a run from before the lane recorded a
+  scoring version. A run with another setup is left out with the part that differs.
+- **tau2 retail is counted in a pool of 36 conversations,** as in the standard tier: three quick batches are,
+  question for question, the standard tier's panel.
+- **A pooled interval narrows with batches, and not to nothing.** One setup asked twice on the same questions
+  changed 14 to 23% of its grades, and new questions do not remove that. Every pooled report says so in one line.
+- **A batch of a benchmark with categories is drawn within them.** A panel ordered by category gave batches of 70,
+  13, 40 and 27% where the whole scored 37.5%. MMLU-Pro's batches are drawn within its subjects; the other panels
+  are in a hash order, which holds no blocks.
+
+[The design, its statistics and what real runs showed](capability_index_batches.md) has the evidence and what is
+not built: a ledger of batches in a Hub, a pooled comparison of two models over several folders each, and batches
+for Terminal-Bench, BBEH mini, SciCode and AutomationBench. **No model has been asked a batch after the first.**
 
 ## Not here yet
 
-- **A run of `candidate.5` with a real model.** GPQA Diamond and LiveCodeBench have been asked through the lane's
-  own tests with stand-ins only, and never through this command by a model. Their reply limits, their token
-  guesses and every time for a tier of `candidate.5` are unmeasured.
+- **A whole run of `candidate.6` with a real model.** Its times, the reply lengths behind `plan`, MMLU-Pro and
+  Terminal-Bench as counted benchmarks in one index, and every batch after the first are not yet run.
+- **Escalating reply limits through this command.** They are the lane's, and this command hands them over only to
+  a lane that has them ([Reply limits](#reply-limits)).
+- Weights by how well a benchmark separates models, in place of equal weights. It needs a fit of our own over 30
+  to 60 models.
+- A counted long-context benchmark. OpenAI MRCR is shown; LongBench v2's short bucket and MRCR v2 at longer
+  lengths are the ones to assess.
+- Terminal-Bench on real hardware from this command, more than one trial per task, and its tasks in batches.
 - LiveCodeBench in a container on x86-64, and in Linux's own sandbox on a Linux machine itself: see
   [what the lane verified](livecodebench.md#what-was-verified-and-what-was-not).
-- AutomationBench as the counted benchmark for tool use. More current model cards cite it than tau2-bench (17
-  against 2 of the 31 counted), and it runs on request today. No model has run it. Counting it in tau2 retail's place is a new definition file and no change to this command.
-- A run of tau2 retail with the context of 49,152 tokens, and on its larger panels. How the customer holds up over
-  a whole panel is not known yet.
+- AutomationBench as a counted benchmark for tool use. It runs on request today, passed no task with a 4B model,
+  and cannot be cut into batches.
+- tau2 retail on its panels of 36 and 114. How the customer holds up over a whole panel is not known yet.
 - A second tool-use domain. tau2-bench's telecom tasks are graded by code too, but their customer has tools of
   its own, which the lane does not handle.
-- Terminal-Bench inside a tier, and more than one trial per task.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
-  component then has no score and the index is marked `PARTIAL`.
-- A comparison of a quick and a standard run of one model on the questions that both asked.
-- More than one seed, to narrow the intervals.
+  component then has no score, which the index does not need.
+- A batch as a job of the experimental worker, and a Hub that hands out batches.
+- More than one seed in one run.
 - Sending the report to the Hub from a run started by hand.

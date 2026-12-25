@@ -28,6 +28,17 @@ import reply_budget as budget  # noqa: E402
 from infergrade import paired_difference as paired  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 
+
+# The ladder is the index's own reply limit with half and double of it, and these tests name its rungs in tokens. They keep to the
+# definition they were written with, candidate.5, where GPQA Diamond has one fixed limit of 16,384: a definition file is never edited,
+# and none of the arithmetic here depends on which one is current. Under candidate.6 the same rule gives 4,096, 8,192 and 16,384.
+def setUpModule():
+    index.use(index.definition.load("capability-index-v1.0-candidate.5"))
+
+
+def tearDownModule():
+    index.use(index.definition.load())
+
 GPQA, MRCR = "gpqa-diamond-50-v1", "mrcr-8needle-32k-24-v1"
 STARTS = itertools.count(1_700_000_000)
 CARD = "https://huggingface.co/org/model/blob/" + "a" * 40 + "/README.md"

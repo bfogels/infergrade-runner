@@ -1,13 +1,14 @@
-"""Experimental prototype: batches of the capability index, and one report pooled over several run folders of one setup.
+"""Experimental: batches of the capability index, and one report pooled over several run folders of one setup.
 
-A batch is a part of a benchmark that the batches before it did not ask. Batch 1 is the quick tier's panel, and the
-next short run of the same setup asks batch 2: other questions, not the same ones again and not a fresh random sample.
-Runs of one setup are then reported together, each question counted once, so that the interval narrows as batches
-are added. Two models that asked the same batch are still compared question by question.
+A batch is a stretch of a benchmark's fixed order, of the size of the quick tier's panel. Batch 1 is the quick tier's
+panel, and the next short run of the same setup asks batch 2: other questions, not the same ones again and not a fresh
+random sample. Runs of one setup are then reported together, each question counted once, so that the interval narrows
+as batches are added. Two models that asked the same batch are still compared question by question.
 
-This is a prototype on a branch, not part of the index: docs/capability_index_batches.md has the design, the
-statistics and what real runs showed. Nothing here asks a model. `infergrade.capability_index` calls it for
-`run --batch` and for `pool`, and a run without `--batch` reads nothing of it.
+Since capability-index-v1.0-candidate.6 the index's definition names the batches of each benchmark (`batches`), and its
+tiers are numbers of batches. For an older definition they are read off its quick and full tiers, as the prototype did.
+docs/capability_index_batches.md has the design, the statistics and what real runs showed. Nothing here asks a model.
+`infergrade.capability_index` calls it for `run --batch` and for `pool`.
 """
 
 from __future__ import annotations
@@ -23,17 +24,23 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from infergrade import public_harness as lane
 from infergrade.paths import runner_root
 
-# The name of a report's format when its run asked a batch, and of a pooled report. By the rule above the index run's own
-# VERSION, a report that means something else carries another name: a batch run's index is over other questions than its
-# tier's, and a reader made for the tier's report then says "newer format". A run without --batch keeps the run's own name.
-VERSION = "infergrade.capability_index_run.batches_prototype_1"
-POOL_VERSION = "infergrade.capability_index_pool.prototype_1"
+# The name of a pooled report's format. candidate_1, after prototype_1: runs are pooled by each benchmark's scoring version where the
+# lane records one, and by the digest of the lane's code only where it does not; a benchmark that counts only from a number of
+# questions on (tau2 retail) is counted in a pool that holds that many; a row says how its replies used the reply limits; and
+# `rounds` names the runs that asked a batch again with another seed. A run that asked a batch has no format name of its own any
+# more: from the run's candidate_7 on, `batch` is part of every report.
+POOL_VERSION = "infergrade.capability_index_pool.candidate_1"
 FIRST, WHOLE = "quick", "full"  # the tier whose panels are batch 1, and the tier whose panels hold every question of a benchmark
 FAR = 3.0  # a run this many standard errors from the other runs of its setup is said: with ten batches chance does that about once in forty pools
 NOT_MADE = ("its panel for batch %d is not made yet: it needs figures from the benchmark's own data, which only a machine with "
             "this benchmark's harness prepared can take (scripts/capability_index_panels.py)")
 # What two runs may differ in and still be pooled: none of it changes what a model is asked or how its replies are drawn.
-POOLED_ALL_THE_SAME = ("machine", "seed", "at once", "Runner")
+POOLED_ALL_THE_SAME = ("machine", "seed", "at once", "Runner", "lane code")
+# How a definition can order a benchmark's questions for its batches.
+OWN_ORDER, FIRST_THEN_HASH, WITHIN_STRATA = "the_panels_own", "first_then_by_hash", "within_strata"
+# What every pooled report says in one line: the band narrows with batches, and not to nothing.
+NOT_TO_NOTHING = ("More batches narrow an interval, and never to nothing: one setup asked the same questions twice changed 14 to 23% of its grades, "
+                  "and new questions do not remove that.")
 
 
 def bounds(total: int, size: int) -> List[Tuple[int, int]]:
@@ -62,14 +69,44 @@ def order(first: Sequence[Any], whole: Sequence[Any], name: str) -> List[Any]:
     return list(first) + sorted(rest, key=lambda item: hashlib.sha256(("%s-batches-v1:%s" % (name, item)).encode()).hexdigest())
 
 
-def plan(tiers: Mapping[str, Mapping[str, str]]) -> Dict[str, Dict[str, Any]]:
+def within_strata(items: Sequence[Any], strata: Sequence[Any], name: str) -> List[Any]:
+    """Every question of a benchmark that has categories, in an order of which every stretch holds each category by its share.
+
+    Inside a category the questions are ranked by a hash of their id. A question's place in the whole order is how far
+    through its own category it stands, so a batch of a quarter of the questions holds a quarter of each category, to
+    within one question. A panel that is ordered by category would give batches of one category each: BFCL single-turn's
+    gave 70, 13, 40 and 27% where the whole panel scored 37.5%.
+    """
+    def rank(item: Any) -> str:
+        return hashlib.sha256(("%s-batches-v1:%s" % (name, item)).encode()).hexdigest()
+
+    groups: Dict[Any, List[Any]] = {}
+    for item, stratum in zip(items, strata):
+        groups.setdefault(stratum, []).append(item)
+    placed = [((place + 0.5) / len(members), rank(item), item) for members in groups.values() for place, item in enumerate(sorted(members, key=rank))]
+    return [item for _, _, item in sorted(placed, key=lambda one: one[:2])]
+
+
+def plan(tiers: Mapping[str, Mapping[str, str]], declared: Optional[Mapping[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
     """For each benchmark that has batches: its first and its complete panel, and the questions of every batch.
 
-    A benchmark has batches when the quick tier asks it and the full tier holds all of it. MRCR, which the quick tier leaves
-    out, has none in this prototype.
+    `declared` is the `batches` of an index's definition, which names for each benchmark the complete panel, the panel of
+    batch 1, the size of a batch and the order. Without it (a definition up to candidate.5) a benchmark has batches when the
+    quick tier asks it and the full tier holds all of it.
     """
     found: Dict[str, Dict[str, Any]] = {}
-    for component, first in tiers.get(FIRST, {}).items():
+    for component, one in ((declared or {}).get("components") or {}).items():
+        whole = lane.load_panel(one["whole"])
+        every, name = whole["item_ids"], one.get("stem") or stem(one["whole"])
+        if one["order"] == WITHIN_STRATA:
+            ranked = within_strata(every, whole["strata"], name)
+        elif one["order"] == FIRST_THEN_HASH:
+            ranked = order(lane.load_panel(one["first"])["item_ids"], every, name)
+        else:
+            ranked = list(every)
+        found[component] = {"first": one["first"], "whole": one["whole"], "stem": name, "size": one["size"], "questions": len(every), "order": one["order"],
+                            "batches": [ranked[start:end] for start, end in bounds(len(every), one["size"])]}
+    for component, first in tiers.get(FIRST, {}).items() if declared is None else ():
         whole = tiers.get(WHOLE, {}).get(component)
         if not whole or whole == first:
             continue
@@ -83,7 +120,7 @@ def plan(tiers: Mapping[str, Mapping[str, str]]) -> Dict[str, Dict[str, Any]]:
 
 
 def panel_of(one: Mapping[str, Any], number: int) -> str:
-    return one["first"] if number == 1 else "%s-batch-%d-v1" % (stem(one["whole"]), number)
+    return one["first"] if number == 1 else "%s-batch-%d-v1" % (one.get("stem") or stem(one["whole"]), number)
 
 
 def is_made(panel: str) -> bool:
@@ -101,16 +138,19 @@ def covers(one: Mapping[str, Any], panel: str) -> Optional[List[int]]:
     return held if held and sum(len(one["batches"][number - 1]) for number in held) == len(asked) else None
 
 
-def asked(tiers: Mapping[str, Mapping[str, str]], number: int, already: Optional[Mapping[str, Mapping[int, str]]] = None) -> Tuple[Dict[str, str], Dict[str, str]]:
+def asked(tiers: Mapping[str, Mapping[str, str]], number: int, already: Optional[Mapping[str, Mapping[int, str]]] = None,
+          declared: Optional[Mapping[str, Any]] = None, also: Sequence[str] = ()) -> Tuple[Dict[str, str], Dict[str, str]]:
     """What batch `number` asks: a panel for each benchmark that has one, and for each that is left out the reason.
 
-    `already` names, for a benchmark, the batches that finished runs of this setup hold and the folder of each: such a batch
-    is not asked a second time.
+    A batch run asks the benchmarks of the quick tier. `also` names benchmarks with batches that the quick tier does not ask
+    and that this run asks all the same: MRCR, when it is named. `already` names, for a benchmark, the batches that finished
+    runs of this setup hold and the folder of each: such a batch is not asked a second time.
     """
     panels: Dict[str, str] = {}
     gone: Dict[str, str] = {}
-    for component in tiers[FIRST]:
-        one = plan(tiers).get(component)
+    batches = plan(tiers, declared)
+    for component in [*tiers[FIRST], *(name for name in also if name in batches and name not in tiers[FIRST])]:
+        one = batches.get(component)
         if one is None:
             gone[component] = "it has no batches"
         elif number > len(one["batches"]):
@@ -143,17 +183,18 @@ def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
 
 
 def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mapping[str, str]], finished: Callable[[Path], Sequence[str]],
-              skip: Optional[Path] = None) -> Dict[str, Dict[int, str]]:
+              skip: Optional[Path] = None, declared: Optional[Mapping[str, Any]] = None, round_: int = 1) -> Dict[str, Dict[int, str]]:
     """The batches that the run folders in `folders` hold for this setup, with a score: for each benchmark, batch number to folder name.
-    `skip` is this run's own folder: what it holds already is continued, and is no reason to leave anything out."""
+    `skip` is this run's own folder: what it holds already is continued, and is no reason to leave anything out. `round_` is
+    which asking of the batches is looked for: 1 for the first, 2 for the runs that asked them again with another seed."""
     found: Dict[str, Dict[int, str]] = {}
-    batches = plan(tiers)
+    batches = plan(tiers, declared)
     for saved in sorted(folders.glob("*/index-run.json")) if folders.is_dir() else ():
         if skip is not None and saved.parent.resolve() == skip:
             continue
         try:
             other = json.loads(saved.read_text(encoding="utf-8"))["setup"]
-            if not same_run_setup(setup, other):
+            if not same_run_setup(setup, other) or other.get("round", 1) != round_:
                 continue
             done = finished(saved.parent)
             for component, panel in other["panels"].items():
@@ -164,19 +205,20 @@ def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mappi
     return found
 
 
-def next_number(tiers: Mapping[str, Mapping[str, str]], already: Mapping[str, Mapping[int, str]]) -> Optional[int]:
+def next_number(tiers: Mapping[str, Mapping[str, str]], already: Mapping[str, Mapping[int, str]], declared: Optional[Mapping[str, Any]] = None) -> Optional[int]:
     """The lowest batch of which something can still be asked here: a benchmark has it, its panel is made, and no finished run of
     this setup holds it. None when there is none."""
-    batches = plan(tiers)
+    batches = plan(tiers, declared)
     for number in range(1, max((len(one["batches"]) for one in batches.values()), default=0) + 1):
-        if asked(tiers, number, already)[0]:
+        if asked(tiers, number, already, declared)[0]:
             return number
     return None
 
 
-def described(tiers: Mapping[str, Mapping[str, str]], number: int, panels: Mapping[str, str]) -> Dict[str, Any]:
+def described(tiers: Mapping[str, Mapping[str, str]], number: int, panels: Mapping[str, str], declared: Optional[Mapping[str, Any]] = None,
+              round_: int = 1) -> Dict[str, Any]:
     """What a run's report says of its batch: for each benchmark asked, which of its questions these are."""
-    batches, parts = plan(tiers), {}
+    batches, parts = plan(tiers, declared), {}
     for component, panel in panels.items():
         one = batches.get(component)
         if one is None or panel != panel_of(one, number):
@@ -184,9 +226,10 @@ def described(tiers: Mapping[str, Mapping[str, str]], number: int, panels: Mappi
         start = sum(len(items) for items in one["batches"][:number - 1])
         parts[component] = {"batch": number, "of": len(one["batches"]), "first_question": start + 1, "last_question": start + len(one["batches"][number - 1]),
                             "of_questions": one["questions"], "whole": one["whole"]}
-    return {"number": number, "components": parts,
+    again = "" if round_ == 1 else " This is asking %d of these batches, with another seed: the same questions, answered anew." % round_
+    return {"number": number, "round": round_, "components": parts,
             "words": "Batch %d of each benchmark: questions that the batches before it did not ask. Batch 1 is the quick tier's panel. "
-                     "`pool` reports the batches of one setup together." % number}
+                     "`pool` reports the batches of one setup together.%s" % (number, again)}
 
 
 # One report over several run folders ---------------------------------------------------------------------
@@ -203,19 +246,27 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
     From the lane's own record of the run and the folder's record of its setup. Left out on purpose: the panel, which is what
     differs between batches; the seed, the machine and how many questions were asked at once, which change single replies and
     not what they are drawn from; ports, time budgets and the model's label.
+
+    How a benchmark is scored is its scoring version: a number kept by hand for each benchmark, which changes only when a change
+    to the lane can move a score. The digest of the lane's code changes with every edit, so it decides only for a run from
+    before the lane recorded a scoring version, and is otherwise kept beside the pooled runs for whoever audits them.
     """
     generation = {name: value for name, value in (identity.get("generation") or {}).items() if name not in ("seed", "timeout")}
     harness = {name: value for name, value in (identity.get("harness") or {}).items() if name != "epochs"}
-    model = setup.get("model") or {}
+    model, runner, rungs = setup.get("model") or {}, identity.get("runner") or {}, identity.get("escalation") or {}
+    scored = runner.get("scoring_version")
     return {"model file": (identity.get("model") or {}).get("sha256") or model.get("sha256"),
             "mode": identity.get("protocol") or setup.get("protocol"),
             "sampler": ((identity.get("sampler") or model.get("sampler") or {}).get("settings")),
             "request settings": generation or None,
             "reply limit": (identity.get("limits") or {}).get("output_tokens_per_item"),
+            # A run with escalating limits asked again, with a larger limit, what ran out: which limits those were is part of the setup.
+            "larger reply limits": list(rungs["limits"][1:]) if rungs.get("escalates") and rungs.get("limits") else None,
             "context": (identity.get("server") or {}).get("context_tokens"),
             "benchmark tools": harness or None,
             "where the model's programs ran": identity.get("model_code"),
-            "lane code": (identity.get("runner") or {}).get("lane_sha256"),
+            "scoring version": scored,
+            "lane code": None if scored is not None else runner.get("lane_sha256"),
             "server build": build_of(setup.get("runtime")),
             "customer": setup.get("customer") if spec.get("needs_customer") else None}
 
@@ -269,7 +320,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     names = [folder.name for folder in folders]
     if len(set(names)) != len(names):
         names = [str(folder) for folder in folders]
-    batches = plan(index.TIERS)
+    batches = plan(index.TIERS, index.DEFINITION.get("batches"))
     components: List[Dict[str, Any]] = []
     separated: List[Dict[str, Any]] = []
     for component, spec in index.COMPONENTS.items():
@@ -281,7 +332,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             if spec.get("agent"):
                 separated.append({"run": name, "component": component, "name": spec["name"], "why": "its tasks are not pooled in this prototype"})
                 continue
-            if row["score"] is None or not (row["counted"] or row["diagnostic"]):
+            if row["score"] is None or not (row["counted"] or row["diagnostic"]):  # a score that is only shown is pooled too, and stays shown
                 why = row.get("problem") or row.get("why_not_counted") or "it has no score there"
                 separated.append({"run": name, "component": component, "name": spec["name"], "why": "it has no counted score there: %s" % why})
                 continue
@@ -292,7 +343,8 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
                                   "why": "another setup than %s: %s" % (members[0]["run"], "; ".join(differs_in(members[0]["setup"], key)))})
                 continue
             points = index._points(folder, component)
-            members.append({"run": name, "row": row, "setup": key, "points": points, "panel": row["panel"],
+            members.append({"run": name, "row": row, "setup": key, "points": points, "panel": row["panel"], "round": summary["setup"].get("round", 1),
+                            "lane_sha256": ((report.get("identity") or {}).get("runner") or {}).get("lane_sha256"),
                             "batches": covers(batches[component], row["panel"]) if component in batches else None})
         if not members:
             continue
@@ -314,14 +366,26 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
         for member in members:
             others = [value for run, values in per_group.items() if run != member["run"] for value in values]
             far = distance(per_group[member["run"]], others)
-            each.append({"run": member["run"], "panel": member["panel"], "batches": member["batches"], "questions": member["row"]["questions"],
-                         "score": member["row"]["score"], "interval": member["row"].get("interval"),
+            each.append({"run": member["run"], "panel": member["panel"], "batches": member["batches"], "round": member["round"], "questions": member["row"]["questions"],
+                         "score": member["row"]["score"], "interval": member["row"].get("interval"), "lane_sha256": member["lane_sha256"],
                          "standard_errors_from_the_others": None if far is None else round(far, 2), "far_from_the_others": far is not None and abs(far) >= FAR})
         whole = batches.get(component)
         held = sorted({number for member in members for number in member["batches"] or ()})
         first = members[0]["row"]
+        # A benchmark that counts only from a number of questions on, as tau2 retail does, is shown in each short run and counted in
+        # a pool that holds that many: three quick batches are, question for question, the standard tier's panel.
+        few = [member["row"].get("too_few_to_count") for member in members]
+        counted = first["counted"] if not any(few) else len(once) >= spec["counted_from"] and all(row.get("counted") or short for row, short in zip(
+            (member["row"] for member in members), few))
+        diagnostic = first["diagnostic"] if not any(few) else not counted
+        budgets = [member["row"].get("reply_budget") or {} for member in members]
+        answered = None if any(budget.get("reached_an_answer") is None for budget in budgets) else sum(budget["reached_an_answer"] for budget in budgets)
+        asked_replies = sum(budget.get("replies") or 0 for budget in budgets)
         components.append({
-            "component": component, "name": spec["name"], "category": spec["category"], "diagnostic": first["diagnostic"], "counted": first["counted"],
+            "component": component, "name": spec["name"], "category": spec["category"], "diagnostic": diagnostic, "counted": counted,
+            **({"too_few_to_count": {"questions": len(once), "counted_from": spec["counted_from"]}} if any(few) and not counted else {}),
+            # Over every reply of the pooled runs, so a question that two runs asked is here twice.
+            "reply_budget": {"replies": asked_replies, "reached_an_answer": answered, "reached_an_answer_share": answered / asked_replies if answered is not None and asked_replies else None},
             "score": mean, "interval": [max(0.0, interval[0]), min(1.0, interval[1])], "interval_from": how, "questions": len(once), "replies": replies,
             "asked_more_than_once": repeated, "runs": each, "setup": members[0]["setup"], "setup_sha256": digest(members[0]["setup"]),
             "batches": held or None, "of_batches": len(whole["batches"]) if whole else None, "of_questions": whole["questions"] if whole else None,
@@ -334,11 +398,14 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     found["estimated"] = bool(found["not_measured"]) and found["value"] is not None
     used = [(name, summary["setup"]) for name, (_, summary) in zip(names, summaries) if any(each["run"] == name for one in components for each in one["runs"])]
     varies = {"machine": [", ".join(gpu["name"] for gpu in setup["machine"].get("gpus") or []) or setup["machine"].get("chip") or setup["machine"].get("system") for _, setup in used],
-              "seed": [setup.get("seed") for _, setup in used], "at once": [setup.get("slots") for _, setup in used], "Runner": [setup.get("commit") for _, setup in used]}
+              "seed": [setup.get("seed") for _, setup in used], "at once": [setup.get("slots") for _, setup in used], "Runner": [setup.get("commit") for _, setup in used],
+              # For an audit: runs with one scoring version are pooled whatever the digest of the lane's code that asked them.
+              "lane code": [sorted({each["lane_sha256"] for one in components for each in one["runs"] if each["run"] == name and each["lane_sha256"]}) for name, _ in used]}
     first_setup = summaries[0][1]["setup"]
     return {"version": POOL_VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
             "pooled_runs": [name for name, _ in used], "index": found, "components": components, "separated": separated,
+            "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
             "pooled_all_the_same": {name: values for name, values in varies.items() if len({json.dumps(value, sort_keys=True) for value in values}) > 1},
             "far_from_the_others": [{"component": one["component"], "name": one["name"], "run": each["run"], "standard_errors": each["standard_errors_from_the_others"]}
                                     for one in components for each in one["runs"] if each["far_from_the_others"]]}
@@ -346,24 +413,30 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
 
 def pooled_text(found: Mapping[str, Any]) -> str:
     index = found["index"]
-    lines = ["InferGrade capability index, pooled over %d run%s of one setup (experimental prototype, %s)" % (
+    lines = ["InferGrade capability index, pooled over %d run%s of one setup (experimental, %s): measured on this model file, on the machines of these runs" % (
                  len(found["pooled_runs"]), "" if len(found["pooled_runs"]) == 1 else "s", index["index"]), "",
              "Model     %s  (sha256 %s...)" % (found["model"]["label"], str(found["model"]["sha256"])[:16]),
              "Runs      %s" % ", ".join(found["pooled_runs"]), ""]
     if index["value"] is None:
         lines.append("INDEX     none: no counted score could be pooled")
     else:
-        lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f)   over every question that these runs asked, each counted once" % (
-            index["value"], "*" if index.get("estimated") else " ", *index["interval"]))
+        lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f, %d questions)   over every question that these runs asked, each counted once" % (
+            index["value"], "*" if index.get("estimated") else " ", *index["interval"], sum(one["questions"] for one in found["components"] if one["counted"])))
         if index.get("estimated"):
             lines.append("          * Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
-        lines.append("          Compare it only with a pooled index of the same batches. Two models are compared question by question on the batches that both asked: `compare`.")
-    lines += ["", "%-16s %9s %6s %-10s %7s %15s  %s" % ("component", "questions", "of", "batches", "score", "95% interval", "each run")]
+        lines.append("          %s" % found.get("not_to_nothing", NOT_TO_NOTHING))
+    lines += ["", "%-16s %8s %7s %15s %9s %6s %-10s  %s" % ("component", "answered", "score", "95% interval", "questions", "of", "batches", "each run")]
     for one in found["components"]:
         each = " · ".join("%s %.1f%% of %d" % (run["run"], 100 * run["score"], run["questions"]) for run in one["runs"])
-        lines.append("%-16s %9d %6s %-10s %6.1f%% %6.1f to %5.1f  %s%s" % (
-            one["name"], one["questions"], one["of_questions"] or "-", ", ".join(map(str, one["batches"] or [])) or "-", 100 * one["score"],
-            100 * one["interval"][0], 100 * one["interval"][1], each, "" if one["counted"] else "   (shown, not counted)"))
+        reached = (one.get("reply_budget") or {}).get("reached_an_answer_share")
+        short = one.get("too_few_to_count")
+        lines.append("%-16s %8s %6.1f%% %6.1f to %5.1f %9d %6s %-10s  %s%s" % (
+            one["name"], "-" if reached is None else "%.0f%%" % (100 * reached), 100 * one["score"], 100 * one["interval"][0], 100 * one["interval"][1],
+            one["questions"], one["of_questions"] or "-", ", ".join(map(str, one["batches"] or [])) or "-", each,
+            "" if one["counted"] else "   (shown, not counted: it counts from %d %ss on)" % (short["counted_from"], "question") if short else "   (shown, not counted)"))
+    lines += ["", "answered: the share of these runs' replies that reached an answer. A reply that never did is graded as wrong.",
+              "Compare a pooled index only with a pooled index of the same batches. Two models are compared question by question on the batches that both asked: `compare`.",
+              "An interval that overlaps another model's decides nothing between the two."]
     for one in found["components"]:
         if one["asked_more_than_once"]:
             lines.append("  %s: %d of its %d questions were asked by more than one run. Each counts once, with the mean of its grades, and the interval is from %s." % (
@@ -379,7 +452,9 @@ def pooled_text(found: Mapping[str, Any]) -> str:
     if found["pooled_all_the_same"]:
         lines += ["", "These runs differ in %s, and are pooled all the same: none of it changes what a model is asked or what its replies are drawn from." % ", ".join(
             "%s (%s)" % (name, "; ".join(dict.fromkeys(_short(value) for value in values))) for name, values in found["pooled_all_the_same"].items())]
+    if len(found.get("rounds") or []) > 1:
+        lines += ["", "Some of these runs asked batches again with another seed. A question that several runs asked counts once, with the mean of its grades."]
     lines += ["", "A pooled score treats the runs' questions as one sample of the benchmark and each reply as one draw of the model. Its interval is no narrower",
               "than that when most of a benchmark is covered: the questions are then nearly all of them, but each was still answered once.",
-              "This report is an experimental prototype. Nothing is uploaded."]
+              "This report is experimental. Nothing is uploaded."]
     return "\n".join(lines) + "\n"

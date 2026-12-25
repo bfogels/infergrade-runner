@@ -1,6 +1,8 @@
-"""A prototype: batches of the capability index, and one report pooled over several runs of one setup.
+"""Batches of the capability index, and one report pooled over several runs of one setup.
 
 No model, server or harness runs here. Run folders are made up in the lane's shape, as in test_capability_index.py.
+These tests go by the current definition, whose tiers are numbers of batches; one class keeps to candidate.5, whose
+batches are read off its quick and full tiers, as the prototype did.
 """
 
 from __future__ import annotations
@@ -14,79 +16,133 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "scripts"), str(Path(__file__).resolve().parent)]
 import capability_index as index  # noqa: E402
+import capability_index_definition as definition  # noqa: E402
 import capability_index_panels as panel_files  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 import test_capability_index as made  # noqa: E402 - its made-up machine and run folders
 
 GPQA = ["gpqa-diamond-50-v1", "gpqa-diamond-batch-2-v1", "gpqa-diamond-batch-3-v1", "gpqa-diamond-batch-4-v1"]
+QUICK = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "tau2_retail"]  # what a batch run asks, in the run's order
+SECOND = {"gpqa_diamond": GPQA[1], "mmlu_pro": "mmlu-pro-compare-batch-2-v1", "ifbench": "ifbench-batch-2-v1", "livecodebench": "livecodebench-v6-batch-2-v1",
+          "tau2_retail": "tau2-retail-batch-2-v1"}
 
 
-class BatchPlanTests(made.WithCandidateFive, unittest.TestCase):
+def declared():
+    return index.DEFINITION.get("batches")
+
+
+class BatchPlanTests(unittest.TestCase):
     def test_what_is_left_after_the_last_whole_batch_is_a_batch_of_its_own_from_half_a_batch_on(self):
         self.assertEqual([end - start for start, end in batches.bounds(198, 50)], [50, 50, 50, 48])
         self.assertEqual([end - start for start, end in batches.bounds(98, 24)], [24, 24, 24, 26])
         self.assertEqual([end - start for start, end in batches.bounds(114, 12)], [12] * 9 + [6])
         self.assertEqual((batches.bounds(20, 50), batches.bounds(100, 50), batches.bounds(60, 50)), ([(0, 20)], [(0, 50), (50, 100)], [(0, 60)]))
 
-    def test_the_batches_of_a_benchmark_hold_each_of_its_questions_once_and_batch_one_is_the_quick_panel(self):
-        found = batches.plan(index.TIERS)
-        self.assertEqual({name: [len(items) for items in one["batches"]] for name, one in found.items()},
-                         {"gpqa_diamond": [50, 50, 50, 48], "ifbench": [30] * 10, "livecodebench": [30] * 5 + [18], "tau2_retail": [12] * 9 + [6]})
+    def test_the_batches_of_a_benchmark_hold_each_of_its_questions_once_and_batch_one_is_its_first_panel(self):
+        found = batches.plan(index.TIERS, declared())
+        self.assertEqual(list(found), ["gpqa_diamond", "mmlu_pro", "ifbench", "mrcr", "livecodebench", "tau2_retail"])
         for name, one in found.items():
             whole = lane.load_panel(one["whole"])["item_ids"]
             every = [item for items in one["batches"] for item in items]
             self.assertEqual((sorted(map(str, every)), len(set(every))), (sorted(map(str, whole)), len(whole)), name)
-            self.assertEqual(one["batches"][0], lane.load_panel(index.TIERS["quick"][name])["item_ids"], name)
+            self.assertEqual(one["batches"][0], lane.load_panel(one["first"])["item_ids"], name)
             self.assertEqual(batches.covers(one, one["first"]), [1], name)
             self.assertEqual(batches.covers(one, one["whole"]), list(range(1, len(one["batches"]) + 1)), name)
-        # Where the quick panel is the start of the complete one, the batches follow the complete panel's own order.
-        self.assertEqual([item for items in found["gpqa_diamond"]["batches"] for item in items], lane.load_panel("gpqa-diamond-198-v1")["item_ids"])
+            if name in index.TIERS["quick"]:
+                self.assertEqual(one["first"], index.TIERS["quick"][name], name)
+        # A panel in a hash order is cut as it stands.
+        for name in ("gpqa_diamond", "mrcr", "livecodebench", "tau2_retail"):
+            self.assertEqual([item for items in found[name]["batches"] for item in items], lane.load_panel(found[name]["whole"])["item_ids"], name)
         # IFBench's 30 are a draw of their own. They come first, and the other 270 follow by a hash, not in the order of the data file.
         rest = [item for items in found["ifbench"]["batches"][1:] for item in items]
         self.assertNotEqual(rest, sorted(rest, key=int))
-        # A standard run holds whole batches of every benchmark but IFBench, whose 100 cut across them.
-        self.assertEqual({name: batches.covers(found[name], index.TIERS["standard"][name]) for name in found},
-                         {"gpqa_diamond": [1, 2], "ifbench": None, "livecodebench": [1, 2, 3], "tau2_retail": [1, 2, 3]})
-        self.assertNotIn("mrcr", found)  # the quick tier does not ask it, so it has no first batch
+        # Its 100 cut across batches, which is why the standard tier asks 90 of it since candidate.6.
+        self.assertEqual((batches.covers(found["ifbench"], "ifbench-100-v1"), batches.covers(found["ifbench"], index.TIERS["standard"]["ifbench"])), (None, [1, 2, 3]))
+
+    def test_a_batch_drawn_within_categories_holds_each_by_its_share_where_blocks_would_not(self):
+        items = ["a%d" % number for number in range(40)] + ["b%d" % number for number in range(20)] + ["c%d" % number for number in range(4)]
+        strata = [item[0] for item in items]  # a panel in blocks: cut as it stands, the first batch of 16 would be all of one category
+        ranked = batches.within_strata(items, strata, "made-up")
+        self.assertEqual(sorted(ranked), sorted(items))
+        for start in range(0, 64, 16):
+            part = ranked[start:start + 16]
+            self.assertEqual([sum(item[0] == letter for item in part) for letter in "abc"], [10, 5, 1])
+        self.assertEqual(ranked, batches.within_strata(list(reversed(items)), list(reversed(strata)), "made-up"))  # the order of the file decides nothing
 
     def test_the_batch_panels_are_what_the_rule_makes_and_parts_of_the_complete_panel(self):
-        planned = panel_files.batch_panels()
+        # Without a benchmark's pinned data only GPQA Diamond's can be made anew here: a panel that was made says so and is not checked.
+        with mock.patch.object(lane, "default_cache", lambda: ROOT / "there-is-no-such-cache"), mock.patch("builtins.print"):
+            planned = panel_files.batch_panels()
         self.assertEqual(sorted(planned), GPQA[1:])
-        whole = lane.load_panel("gpqa-diamond-198-v1")
-        start = 50
         for name, panel in planned.items():
             self.assertEqual((ROOT / "runtime/public_harness/panels" / (name + ".json")).read_text(encoding="utf-8"), json.dumps(panel, indent=1, ensure_ascii=False) + "\n")
-            loaded, count = lane.load_panel(name), len(panel["item_ids"])
-            for key in ("item_ids", "strata", "item_sha256", "sent_sha256"):
-                self.assertEqual(loaded[key], whole[key][start:start + count], (name, key))
-            self.assertEqual((loaded["benchmark"], loaded["task_args"], loaded["dataset"], loaded["floor"], loaded["first_item"]),
-                             (whole["benchmark"], whole["task_args"], whole["dataset"], 0.25, start + 1))
-            self.assertEqual((index.floor_of("gpqa_diamond", name), index.size_of("gpqa_diamond", name)), (0.25, count))
-            start += count
+        # Every batch's file is a part of its complete panel: the same benchmark and data, and for each item what the complete panel lists of it.
+        for component, one in batches.plan(index.TIERS, declared()).items():
+            whole, start = lane.load_panel(one["whole"]), 0
+            place = {item: number for number, item in enumerate(whole["item_ids"])}
+            for number, items in enumerate(one["batches"], 1):
+                name = batches.panel_of(one, number)
+                loaded = lane.load_panel(name)
+                self.assertEqual(loaded["item_ids"], items, name)
+                for key in ("strata", "item_sha256", "sent_sha256", "prompt_tokens", "tests", "contest_dates"):
+                    if key in whole:
+                        self.assertEqual(loaded[key], [whole[key][place[item]] for item in items], (name, key))
+                self.assertEqual((loaded["benchmark"], loaded["dataset"], index.size_of(component, name)), (whole["benchmark"], whole["dataset"], len(items)))
+                if number > 1:
+                    self.assertEqual((loaded["batch"], loaded["batches"], loaded["first_item"], loaded["part_of"]), (number, len(one["batches"]), start + 1, one["whole"]), name)
+                index.floor_of(component, name)  # a floor can be read for it
+                start += len(items)
+        # What a part cannot take from the complete panel's lists is its own figure: tau2 retail's tasks that pass when nothing is done add up to the panel's seven.
+        tasks = batches.plan(index.TIERS, declared())["tau2_retail"]
+        self.assertEqual([lane.load_panel(batches.panel_of(tasks, number))["passes_when_nothing_is_done"] for number in range(1, 11)], [0, 1, 2, 1, 2, 1, 0, 0, 0, 0])
+        self.assertEqual(index.floor_of("tau2_retail", "tau2-retail-batch-3-v1"), 2 / 12)
+        self.assertEqual(index.floor_of("gpqa_diamond", GPQA[2]), 0.25)
+        self.assertEqual(len({lane.load_panel(batches.panel_of(one, number))["rows_sha256"] for one in batches.plan(index.TIERS, declared()).values()
+                              for number in range(1, len(one["batches"]) + 1) if "rows_sha256" in lane.load_panel(one["whole"])}), 10 + 4 + 6)
 
     def test_a_batch_asks_what_has_a_panel_and_says_why_the_rest_is_left_out(self):
-        self.assertEqual(batches.asked(index.TIERS, 1), (dict(index.TIERS["quick"]), {}))
-        panels, gone = batches.asked(index.TIERS, 2)
-        self.assertEqual((panels, sorted(gone)), ({"gpqa_diamond": GPQA[1]}, ["ifbench", "livecodebench", "tau2_retail"]))
-        self.assertTrue(all(why == batches.NOT_MADE % 2 for why in gone.values()))
-        panels, gone = batches.asked(index.TIERS, 7)
-        self.assertEqual((panels, gone["gpqa_diamond"], gone["livecodebench"]), ({}, "all 198 of its questions are in batches 1 to 4", "all 168 of its questions are in batches 1 to 6"))
-        panels, gone = batches.asked(index.TIERS, 2, {"gpqa_diamond": {2: "earlier"}})
-        self.assertEqual((panels, gone["gpqa_diamond"]), ({}, "earlier holds batch 2 of it for this setup"))
+        self.assertEqual(batches.asked(index.TIERS, 1, None, declared()), (dict(index.TIERS["quick"]), {}))
+        self.assertEqual(batches.asked(index.TIERS, 2, None, declared()), (SECOND, {}))
+        panels, gone = batches.asked(index.TIERS, 7, None, declared())
+        self.assertEqual((panels, gone["gpqa_diamond"], gone["livecodebench"]), ({"ifbench": "ifbench-batch-7-v1", "tau2_retail": "tau2-retail-batch-7-v1"},
+                                                                               "all 198 of its questions are in batches 1 to 4", "all 168 of its questions are in batches 1 to 6"))
+        panels, gone = batches.asked(index.TIERS, 2, {"gpqa_diamond": {2: "earlier"}}, declared())
+        self.assertEqual(("gpqa_diamond" in panels, gone["gpqa_diamond"]), (False, "earlier holds batch 2 of it for this setup"))
+        # MRCR has batches and is not in the quick tier: a batch run asks it only when it is named.
+        self.assertEqual(batches.asked(index.TIERS, 2, None, declared(), also=["mrcr", "ifbench"])[0], {**SECOND, "mrcr": "mrcr-8needle-32k-batch-2-v1"})
+        with mock.patch.object(batches, "is_made", lambda panel: "ifbench" not in panel):
+            self.assertEqual(batches.asked(index.TIERS, 2, None, declared())[1], {"ifbench": batches.NOT_MADE % 2})
+
+
+class EarlierDefinitionTests(made.WithCandidateFive, unittest.TestCase):
+    def test_a_definition_without_batches_of_its_own_has_them_read_off_its_tiers(self):
+        found = batches.plan(index.TIERS)
+        self.assertEqual({name: [len(items) for items in one["batches"]] for name, one in found.items()},
+                         {"gpqa_diamond": [50, 50, 50, 48], "ifbench": [30] * 10, "livecodebench": [30] * 5 + [18], "tau2_retail": [12] * 9 + [6]})
+        self.assertNotIn("mrcr", found)  # its quick tier does not ask it, so it has no first batch
+        self.assertEqual({name: batches.covers(found[name], index.TIERS["standard"][name]) for name in found},
+                         {"gpqa_diamond": [1, 2], "ifbench": None, "livecodebench": [1, 2, 3], "tau2_retail": [1, 2, 3]})
+        # Its batches are the same questions as the current definition's, so the panels made since serve it too.
+        today = batches.plan(index.TIERS, definition.load()["batches"])
+        self.assertEqual({name: one["batches"] for name, one in found.items()}, {name: today[name]["batches"] for name in found})
 
 
 class BatchRunTests(made.CandidateFiveRunTests):
-    """`run --batch` from start to report, with the lane, the downloads and the machine replaced as for the run's own tests."""
+    """`run --batch` for the current definition from start to report, with the lane, the downloads and the machine replaced as for the run's own tests."""
+
+    DEFINITION = definition.CURRENT
+    SHARES = {**made.MadeUpRuns.SHARES, "mmlu_pro": 0.5}
 
     def setUp(self):
         super().setUp()
 
         def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
-            plan = batches.plan(index.TIERS)
+            plan = batches.plan(index.TIERS, declared())
             component = next((name for name, one in plan.items() if request["panel"] in [batches.panel_of(one, number) for number in range(1, len(one["batches"]) + 1)]), None) \
                 or next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in index.TIERS.values()))
             self.asked.append((component, request["panel"]))
+            self.requests.append(request)
             folder.mkdir(parents=True, exist_ok=True)
             ending = self.breaks.get(component, "finished")
             report = made.report_of(component, request["panel"], self.SHARES.get(component, 0.5), limit=request["limits"]["output_tokens_per_item"],
@@ -105,74 +161,107 @@ class BatchRunTests(made.CandidateFiveRunTests):
     def read(self, output, name="index-report.json"):
         return json.loads((self.root / "runs" / output / name).read_text())
 
-    def test_a_run_without_a_batch_records_none_and_keeps_the_runs_own_format_name(self):
+    def test_a_quick_run_of_today_asks_batch_one_shows_tau2_retail_and_records_no_batch(self):
         code, said = self.run_tier("quick", output="runs/plain")
         report, record = self.read("plain"), self.read("plain", "index-run.json")
-        self.assertEqual((code, report["version"], record["version"], "batch" in report, "batch" in record["setup"], "Batch" in said), (0, index.VERSION, index.VERSION, False, False, False))
+        self.assertEqual((code, [name for name, _ in self.asked], report["version"], record["version"], "batch" in report, "batch" in record["setup"], "Batch" in said),
+                         (0, QUICK, index.VERSION, index.VERSION, False, False, False))
         self.assertTrue(all("batch" not in one for one in report["components"]))
+        self.assertEqual((report["index"]["components_counted"], report["index"]["complete"], report["index"]["estimated"]), (QUICK[:4], True, True))
+        # The definition's limits escalate, and this copy of the lane does not: the setup says so, each request has one limit, and each score says what it is.
+        self.assertEqual((record["setup"]["reply_ceilings"], record["setup"]["escalation"], ["escalation" in request for request in self.requests]),
+                         ({"gpqa_diamond": 65536, "mmlu_pro": 65536, "ifbench": 65536, "livecodebench": 65536}, {"factor": 2, "by_the_lane": False}, [False] * 5))
+        self.assertIn("this copy of Runner's benchmark lane does not escalate reply limits yet: GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6 are asked with the first limit alone", said)
+        self.assertEqual({one["component"]: [caveat["caveat"] for caveat in one["caveats"] if caveat["caveat"] == "reply_limit_not_escalated"] for one in report["components"]},
+                         {**{name: ["reply_limit_not_escalated"] for name in QUICK[:4]}, "tau2_retail": []})
+        # A lane that escalates is handed the last limit, and a folder is not continued across that difference.
+        with mock.patch.object(index, "lane_escalates", lambda: True):
+            code, said = self.run_tier("quick", output="runs/plain")
+            self.assertEqual((code, "another setup (escalating reply limits)" in said), (2, True), said)
+            del self.requests[:]
+            self.assertEqual(self.run_tier("quick", "--reply-limit", "ifbench=16384", output="runs/rising")[0], 0)
+        self.assertEqual([request.get("escalation") for request in self.requests], [{"ceiling_tokens": 65536, "factor": 2}] * 2 + [None, {"ceiling_tokens": 65536, "factor": 2}, None])
+        self.assertEqual(self.read("rising", "index-run.json")["setup"]["reply_ceilings"], {"gpqa_diamond": 65536, "mmlu_pro": 65536, "livecodebench": 65536})
 
-    def test_batch_two_asks_the_next_questions_and_the_run_says_which_they_are(self):
+    def test_batch_two_asks_the_next_questions_of_every_benchmark_and_the_run_says_which_they_are(self):
         code, said = self.batch("2", "second")
-        self.assertEqual((code, self.asked), (0, [("gpqa_diamond", GPQA[1])]))
-        for name in ("IFBench", "LiveCodeBench v6", "tau2 retail"):
-            self.assertIn("%s is not asked in batch 2: %s" % (name, batches.NOT_MADE % 2), said)
+        self.assertEqual((code, self.asked), (0, [(name, SECOND[name]) for name in QUICK]))
         report, record = self.read("second"), self.read("second", "index-run.json")
-        self.assertEqual((report["version"], record["version"], record["setup"]["batch"], record["setup"]["panels"], record["setup"]["tier"]),
-                         (batches.VERSION, batches.VERSION, 2, {"gpqa_diamond": GPQA[1]}, "quick"))
+        self.assertEqual((report["version"], record["version"], record["setup"]["batch"], record["setup"]["panels"], record["setup"]["tier"], "round" in record["setup"]),
+                         (index.VERSION, index.VERSION, 2, SECOND, "quick", False))
         part = {"batch": 2, "of": 4, "first_question": 51, "last_question": 100, "of_questions": 198, "whole": "gpqa-diamond-198-v1"}
-        self.assertEqual((report["batch"]["number"], report["batch"]["components"], report["components"][0]["batch"], report["components"][0]["questions"]),
-                         (2, {"gpqa_diamond": part}, part, 50))
-        self.assertIn("Batch     2: GPQA Diamond questions 51 to 100 of 198. Batch 2 of each benchmark: questions that the batches before it did not ask.", said)
-        # Its index is an estimate, and each benchmark that the batch could not ask is named with the reason.
-        self.assertEqual((report["index"]["value"], report["index"]["estimated"], report["index"]["complete"]), (60.0, True, True))
-        self.assertIn("Context and instructions (%s)" % (batches.NOT_MADE % 2), report["index"]["not_measured"])
+        self.assertEqual((report["batch"]["number"], report["batch"]["round"], report["batch"]["components"]["gpqa_diamond"], report["components"][0]["batch"], report["components"][0]["questions"]),
+                         (2, 1, part, part, 50))
+        self.assertEqual({name: (one["first_question"], one["last_question"], one["of_questions"]) for name, one in report["batch"]["components"].items()},
+                         {"gpqa_diamond": (51, 100, 198), "mmlu_pro": (51, 100, 200), "ifbench": (31, 60, 300), "livecodebench": (31, 60, 168), "tau2_retail": (13, 24, 114)})
+        self.assertIn("Batch     2: GPQA Diamond questions 51 to 100 of 198; MMLU-Pro questions 51 to 100 of 200; IFBench questions 31 to 60 of 300; LiveCodeBench v6 questions 31 to 60 of 168; "
+                      "tau2 retail conversations 13 to 24 of 114. Batch 2 of each benchmark: questions that the batches before it did not ask.", said)
+        # As in the quick tier itself, twelve conversations are shown: the index of one batch has no tool use.
+        self.assertEqual((report["index"]["components_counted"], report["index"]["complete"], [one["counted"] for one in report["components"]]), (QUICK[:4], True, [True] * 4 + [False]))
         # One folder holds one batch.
         code, said = self.batch("3", "second")
-        self.assertEqual((code, "another setup (batch, panel of gpqa_diamond)" in said), (2, True), said)
+        self.assertEqual((code, "another setup (batch, panel of gpqa_diamond" in said), (2, True), said)
         self.assertEqual(self.batch("2", "second")[0], 0)
+        # A later batch is shorter: the benchmarks whose questions are all asked are named, and MRCR is asked when it is named.
+        del self.asked[:]
+        code, said = self.batch("7", "seventh")
+        self.assertEqual((code, self.asked), (0, [("ifbench", "ifbench-batch-7-v1"), ("tau2_retail", "tau2-retail-batch-7-v1")]), said)
+        self.assertIn("GPQA Diamond is not asked in batch 7: all 198 of its questions are in batches 1 to 4", said)
+        del self.asked[:]
+        code, said = self.batch("2", "recall", "--components", "mrcr")
+        self.assertEqual((code, self.asked, self.read("recall")["components"][0]["diagnostic"]), (0, [("mrcr", "mrcr-8needle-32k-batch-2-v1")], True), said)
 
     def test_what_a_batch_goes_with(self):
         for words, sentence in ((("--batch", "2", "--tier", "standard"), "--batch goes with --tier quick"), (("--batch", "0"), "--batch takes a number from 1 on, or next"),
-                                (("--batch", "soon"), "--batch takes a number from 1 on, or next"), (("--batch", "7"), "batch 7 asks nothing here: GPQA Diamond: all 198 of its questions are in batches 1 to 4")):
+                                (("--batch", "soon"), "--batch takes a number from 1 on, or next"), (("--batch", "11"), "batch 11 asks nothing here: GPQA Diamond: all 198 of its questions are in batches 1 to 4")):
             code, said = self.said("run", "--model", self.file, "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--output", self.root / "runs/x", "--files", self.root / "files", *words)
             self.assertEqual((code, sentence in said, self.asked), (2, True, []), said)
         args = index.argparse.Namespace(tier="quick", batch=3)
-        self.assertEqual((index.batch_folder(args, {"label": "m"}), index.batch_folder(index.argparse.Namespace(tier="quick"), {"label": "m"})), ("index-runs/m-quick-batch-3", "index-runs/m-quick"))
+        self.assertEqual((index.batch_folder(args, {"label": "m"}), index.batch_folder(index.argparse.Namespace(tier="quick"), {"label": "m"}),
+                          index.batch_folder(index.argparse.Namespace(tier="quick", batch=1, batch_round=2), {"label": "m"})),
+                         ("index-runs/m-quick-batch-3", "index-runs/m-quick", "index-runs/m-quick-batch-1-round-2"))
         code, said = self.said("plan", "--model", self.file, "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--batch", "4")
-        self.assertEqual((code, "GPQA Diamond     gpqa-diamond-batch-4-v1           48" in said), (0, True), said)
+        self.assertEqual((code, "%-18s %-31s %9d" % ("GPQA Diamond", "gpqa-diamond-batch-4-v1", 48) in said, "This is batch 4. `pool` reports the batches of one setup together" in said), (0, True, True), said)
 
-    def test_next_takes_the_lowest_batch_that_the_finished_runs_of_this_setup_beside_it_lack(self):
+    def test_next_takes_the_lowest_batch_that_this_setup_lacks_and_after_the_last_begins_again_with_another_seed(self):
         code, said = self.batch("next", "a")
-        self.assertEqual((code, [name for name, _ in self.asked], self.read("a", "index-run.json")["setup"]["batch"]), (0, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"], 1))
+        self.assertEqual((code, [name for name, _ in self.asked], self.read("a", "index-run.json")["setup"]["batch"]), (0, QUICK, 1))
         self.assertIn("batch 1 is the next for this setup", said)
-        for number, folder in ((2, "b"), (3, "c"), (4, "d")):
+        asked = {}
+        for number in range(2, 11):
             del self.asked[:]
-            code, said = self.batch("next", folder)
-            self.assertEqual((code, self.asked, self.read(folder, "index-run.json")["setup"]["batch"]), (0, [("gpqa_diamond", GPQA[number - 1])], number), said)
-        code, said = self.batch("next", "e")
-        self.assertEqual((code, "every batch that can be asked here is in a finished run of this setup" in said, (self.root / "runs/e").exists()), (2, True, False), said)
+            code, said = self.batch("next", "batch-%d" % number)
+            self.assertEqual((code, self.read("batch-%d" % number, "index-run.json")["setup"]["batch"]), (0, number), said)
+            asked[number] = [name for name, _ in self.asked]
+        self.assertEqual((asked[2], asked[4], asked[5], asked[6], asked[7], asked[10]), (QUICK, QUICK, QUICK[2:], QUICK[2:], ["ifbench", "tau2_retail"], ["ifbench", "tau2_retail"]))
+        # Every batch is held. The next run asks batch 1 again, with the next seed, in a folder of its own, and says so.
+        del self.asked[:]
+        code, said = self.run_tier("quick", "--batch", "next", output="runs/again")
+        record = self.read("again", "index-run.json")["setup"]
+        self.assertEqual((code, self.asked, record["batch"], record["round"], record["seed"]), (0, [(name, index.TIERS["quick"][name]) for name in QUICK], 1, 2, 2), said)
+        self.assertIn("so this begins again: batch 1, asking 2, with seed 2", said)
+        self.assertIn("This is asking 2 of these batches, with another seed: the same questions, answered anew.", self.read("again")["batch"]["words"])
+        del self.asked[:]
+        self.assertEqual((self.batch("next", "again-2")[0], self.read("again-2", "index-run.json")["setup"]["batch"], self.read("again-2", "index-run.json")["setup"]["round"]), (0, 2, 2))
         # Another reply limit is another setup, and begins at batch 1.
         del self.asked[:]
         code, said = self.batch("next", "other", "--reply-limit", "gpqa_diamond=32768")
-        self.assertEqual((code, self.read("other", "index-run.json")["setup"]["batch"], len(self.asked)), (0, 1, 4))
+        self.assertEqual((code, self.read("other", "index-run.json")["setup"]["batch"], "round" in self.read("other", "index-run.json")["setup"], len(self.asked)), (0, 1, False, 5))
 
     def test_next_does_not_ask_again_what_a_standard_run_of_the_setup_holds(self):
         self.assertEqual(self.run_tier("standard", output="runs/standard")[0], 0)
         del self.asked[:]
-        code, said = self.batch("next", "a")  # the standard run holds batches 1 and 2 of GPQA Diamond and 1 to 3 of two others, and no whole batch of IFBench
-        self.assertEqual((code, self.asked, self.read("a", "index-run.json")["setup"]["batch"]), (0, [("ifbench", "ifbench-30-v1")], 1), said)
-        self.assertIn("GPQA Diamond is not asked in batch 1: standard holds batch 1 of it for this setup", said)
-        del self.asked[:]
-        code, said = self.batch("next", "b")
-        self.assertEqual((code, self.asked, self.read("b", "index-run.json")["setup"]["batch"]), (0, [("gpqa_diamond", GPQA[2])], 3), said)
+        code, said = self.batch("next", "a")  # the standard run holds batches 1 and 2 of two benchmarks and 1 to 3 of three
+        self.assertEqual((code, self.asked, self.read("a", "index-run.json")["setup"]["batch"]),
+                         (0, [("gpqa_diamond", GPQA[2]), ("mmlu_pro", "mmlu-pro-compare-batch-3-v1")], 3), said)
+        self.assertIn("IFBench is not asked in batch 3: standard holds batch 3 of it for this setup", said)
 
     def test_next_continues_a_run_of_its_batch_that_did_not_finish(self):
         self.breaks = {"ifbench": "harness_failed"}
         self.assertEqual(self.batch("next", "a")[0], 2)
         self.breaks = {}
         code, said = self.batch("next", "a")
-        self.assertEqual((code, self.read("a", "index-run.json")["setup"]["batch"], [one["component"] for one in self.read("a")["components"] if one["score"] is not None]),
-                         (0, 1, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"]), said)
+        self.assertEqual((code, self.read("a", "index-run.json")["setup"]["batch"], [one["component"] for one in self.read("a")["components"] if one["score"] is not None]), (0, 1, QUICK), said)
         self.assertNotIn("is not asked in batch", said)
 
 
@@ -181,9 +270,10 @@ for name in dir(made.CandidateFiveRunTests):  # only this class's own tests: the
         setattr(BatchRunTests, name, None)
 
 
-class PoolTests(made.WithCandidateFive, made.MadeUpRuns):
-    def batch(self, name, number, share=0.5, **more):
-        return self.made(name, "quick", components=("gpqa_diamond",), shares={"gpqa_diamond": share}, panels={"gpqa_diamond": GPQA[number - 1]}, batch=number, label=more.pop("label", "m"), **more)[0]
+class PoolTests(made.MadeUpRuns):
+    def batch(self, name, number, share=0.5, component="gpqa_diamond", **more):
+        panel = batches.panel_of(batches.plan(index.TIERS, declared())[component], number)
+        return self.made(name, "quick", components=(component,), shares={component: share}, panels={component: panel}, batch=number, label=more.pop("label", "m"), **more)[0]
 
     def pool(self, *folders):
         code, said = self.said("pool", *folders, "--json", self.root / "pool.json")
@@ -194,21 +284,49 @@ class PoolTests(made.WithCandidateFive, made.MadeUpRuns):
         second = self.batch("second", 2, 0.5)
         before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         code, said, found = self.pool(first, second)
-        self.assertEqual((code, found["version"], found["experimental"], found["publishable"], found["pooled_runs"], found["separated"]), (0, batches.POOL_VERSION, True, False, ["first", "second"], []))
+        self.assertEqual((code, found["version"], found["experimental"], found["publishable"], found["pooled_runs"], found["separated"], found["rounds"]),
+                         (0, "infergrade.capability_index_pool.candidate_1", True, False, ["first", "second"], [], [1]))
         gpqa = found["components"][0]
         self.assertEqual((gpqa["component"], gpqa["questions"], gpqa["batches"], gpqa["of_batches"], gpqa["of_questions"], gpqa["asked_more_than_once"]), ("gpqa_diamond", 100, [1, 2], 4, 198, 0))
         self.assertEqual((gpqa["score"], gpqa["interval"], gpqa["interval_from"]), (0.55, index.wilson(55, 100), "Wilson's, over all the questions pooled"))
         self.assertLess(gpqa["interval"][1] - gpqa["interval"][0], index.wilson(30, 50)[1] - index.wilson(30, 50)[0])
         self.assertEqual([(one["run"], one["batches"], one["questions"], one["score"], one["far_from_the_others"]) for one in gpqa["runs"]],
                          [("first", [1], 50, 0.6, False), ("second", [2], 50, 0.5, False)])
-        # The other benchmarks are the first run's alone. The index is over everything pooled, and an estimate without MRCR.
-        self.assertEqual(([one["questions"] for one in found["components"]], found["index"]["value"], found["index"]["estimated"], found["index"]["not_measured"]),
-                         ([100, 30, 30, 12], round((55 + 50 + 40 + 50) / 4, 1), True, ["MRCR"]))
-        for words in ("pooled over 2 runs of one setup", "Runs      first, second", "INDEX     48.8*", "GPQA Diamond           100    198 1, 2         55.0%   45.2 to  64.4  first 60.0% of 50 · second 50.0% of 50",
-                      "IFBench                 30    300 1            50.0%"):
+        self.assertEqual(gpqa["reply_budget"], {"replies": 100, "reached_an_answer": 100, "reached_an_answer_share": 1.0})
+        # The other benchmarks are the first run's alone. tau2 retail's 12 conversations are shown, as in a quick run, and the index is an estimate without tool use.
+        self.assertEqual(([(one["component"], one["questions"], one["counted"]) for one in found["components"]], found["index"]["value"], found["index"]["estimated"], found["index"]["not_measured"]),
+                         ([("gpqa_diamond", 100, True), ("mmlu_pro", 50, True), ("ifbench", 30, True), ("livecodebench", 30, True), ("tau2_retail", 12, False)],
+                          round(((55 + 76) / 2 + 50 + 40) / 3, 1), True, ["Terminal-Bench 2.1", "tau2 retail"]))
+        lines = said.splitlines()
+        self.assertEqual(lines[0], "InferGrade capability index, pooled over 2 runs of one setup (experimental, %s): measured on this model file, on the machines of these runs" % definition.CURRENT)
+        # Every score with its interval and its questions, each row led by the share of replies that reached an answer, and one line on what batches cannot do.
+        for words in ("Runs      first, second", "INDEX     51.8*  (95% interval ", ", 210 questions)   over every question that these runs asked, each counted once",
+                      "          " + batches.NOT_TO_NOTHING, "(shown, not counted: it counts from 36 questions on)", "An interval that overlaps another model's decides nothing between the two."):
             self.assertIn(words, said)
+        self.assertRegex(said, r"GPQA Diamond +100% +55\.0% +45\.2 to +64\.4 +100 +198 1, 2 +first 60\.0% of 50 · second 50\.0% of 50\n")
+        self.assertRegex(said, r"tau2 retail +- +50\.0% ")
+        self.assertIn("changed 14 to 23% of its grades", found["not_to_nothing"])
+        for word in ("is higher", "better than", "beats", "ranks"):  # a report of one setup says nothing of an order between models
+            self.assertNotIn(word, said)
         self.assertNotIn("Left out of the pool", said)
         self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*") if path.is_file() and path.name != "pool.json"}, before, "nothing is written into the folders")
+
+    def test_three_batches_of_tau2_retail_are_the_standard_tiers_conversations_and_are_counted(self):
+        folders = [self.batch("talks-%d" % number, number, 0.5, component="tau2_retail") for number in (1, 2, 3)]
+        self.assertEqual([index.read_run(folder)["components"][0]["counted"] for folder in folders], [False] * 3)  # each run alone shows them
+        code, said, found = self.pool(*folders[:2])
+        self.assertEqual((code, found["components"][0]["questions"], found["components"][0]["counted"], found["components"][0]["too_few_to_count"], found["index"]["value"]),
+                         (2, 24, False, {"questions": 24, "counted_from": 36}, None))
+        code, said, found = self.pool(*folders)
+        talks = found["components"][0]
+        self.assertEqual((code, talks["questions"], talks["batches"], talks["counted"], talks["diagnostic"], "too_few_to_count" in talks, found["index"]["categories"]),
+                         (0, 36, [1, 2, 3], True, False, False, {"tool_use": {"value": 50.0, "components": ["tau2_retail"]}}))
+        # Question for question that is the standard tier's panel, and a standard run pools with a fourth batch.
+        self.assertEqual(sorted(item for number in (1, 2, 3) for item in lane.load_panel(batches.panel_of(batches.plan(index.TIERS, declared())["tau2_retail"], number))["item_ids"]),
+                         sorted(lane.load_panel(index.TIERS["standard"]["tau2_retail"])["item_ids"]))
+        standard = self.made("standard", "standard", components=("tau2_retail",), label="m")[0]
+        code, said, found = self.pool(standard, self.batch("talks-4", 4, 0.5, component="tau2_retail"))
+        self.assertEqual((code, found["components"][0]["questions"], found["components"][0]["batches"], found["components"][0]["counted"]), (0, 48, [1, 2, 3, 4], True))
 
     def test_a_standard_run_counts_as_the_batches_it_holds(self):
         standard = self.made("standard", "standard", components=("gpqa_diamond",), label="m")[0]
@@ -216,12 +334,40 @@ class PoolTests(made.WithCandidateFive, made.MadeUpRuns):
         gpqa = found["components"][0]
         self.assertEqual((code, gpqa["questions"], gpqa["batches"], [one["batches"] for one in gpqa["runs"]], gpqa["score"]), (0, 150, [1, 2, 3], [[1, 2], [3]], (60 + 25) / 150))
 
-    def test_a_question_that_two_runs_asked_counts_once(self):
-        code, said, found = self.pool(self.batch("one", 1, 0.6), self.batch("again", 1, 0.4))
+    def test_a_question_that_two_runs_asked_counts_once_and_a_repeat_is_named_as_another_asking(self):
+        code, said, found = self.pool(self.batch("one", 1, 0.6), self.batch("again", 1, 0.4, seed=2, round=2))
         gpqa = found["components"][0]  # the first 20 right both times, the next 10 once, the other 20 never
-        self.assertEqual((code, gpqa["questions"], gpqa["replies"], gpqa["asked_more_than_once"], gpqa["score"], gpqa["batches"]), (0, 50, 50, 50, 0.5, [1]))
-        self.assertEqual(gpqa["interval_from"], "the spread of the questions, with Student's t")
+        self.assertEqual((code, gpqa["questions"], gpqa["replies"], gpqa["asked_more_than_once"], gpqa["score"], gpqa["batches"], found["rounds"]), (0, 50, 50, 50, 0.5, [1], [1, 2]))
+        self.assertEqual((gpqa["interval_from"], [one["round"] for one in gpqa["runs"]], gpqa["reply_budget"]["replies"]), ("the spread of the questions, with Student's t", [1, 2], 100))
         self.assertIn("GPQA Diamond: 50 of its 50 questions were asked by more than one run. Each counts once, with the mean of its grades", said)
+        self.assertIn("Some of these runs asked batches again with another seed.", said)
+
+    def with_runner(self, name, number, **runner):
+        report = made.report_of("gpqa_diamond", GPQA[number - 1], 0.5)
+        report["identity"]["runner"] = runner
+        return self.made(name, "quick", components=("gpqa_diamond",), label="m", panels={"gpqa_diamond": GPQA[number - 1]}, batch=number, reports={"gpqa_diamond": report})[0]
+
+    def test_runs_are_pooled_by_the_benchmarks_scoring_version_and_not_by_the_digest_of_the_lanes_code(self):
+        # The same scoring version under two digests of the lane's code: one setup. The digests stay in the report, for an audit.
+        code, said, found = self.pool(self.with_runner("a", 1, scoring_version=1, lane_sha256="a" * 64), self.with_runner("b", 2, scoring_version=1, lane_sha256="b" * 64))
+        gpqa = found["components"][0]
+        self.assertEqual((code, found["separated"], gpqa["questions"], gpqa["setup"]["scoring version"], gpqa["setup"]["lane code"], [one["lane_sha256"][:1] for one in gpqa["runs"]]),
+                         (0, [], 100, 1, None, ["a", "b"]))
+        self.assertEqual(found["pooled_all_the_same"], {"lane code": [["a" * 64], ["b" * 64]]})
+        # Another scoring version is another setup, whatever the code's digest.
+        code, said, found = self.pool(self.with_runner("c", 1, scoring_version=1, lane_sha256="a" * 64), self.with_runner("d", 2, scoring_version=2, lane_sha256="a" * 64))
+        self.assertEqual((found["pooled_runs"], [one["run"] for one in found["separated"]]), (["c"], ["d"]))
+        self.assertIn("  d, GPQA Diamond: another setup than c: scoring version (1 and 2)", said)
+        # A run from before the lane recorded one is held to the digest of its code, as the prototype held every run.
+        code, said, found = self.pool(self.with_runner("e", 1, lane_sha256="a" * 64), self.with_runner("f", 2, lane_sha256="b" * 64), self.with_runner("g", 3, lane_sha256="a" * 64))
+        self.assertEqual((found["pooled_runs"], [one["run"] for one in found["separated"]], found["components"][0]["batches"]), (["e", "g"], ["f"], [1, 3]))
+        self.assertIn("  f, GPQA Diamond: another setup than e: lane code (aaaaaaaaaaaaaaaa... and bbbbbbbbbbbbbbbb...)", said)
+        # And one that escalated its reply limit is no setup with one that did not.
+        rising = made.report_of("gpqa_diamond", GPQA[1], 0.5)
+        rising["identity"]["escalation"] = {"first_tokens": 8192, "factor": 2, "ceiling_tokens": 65536, "limits": [8192, 16384, 32768, 65536], "escalates": True}
+        climbed = self.made("climbed", "quick", components=("gpqa_diamond",), label="m", panels={"gpqa_diamond": GPQA[1]}, batch=2, reports={"gpqa_diamond": rising})[0]
+        code, said, found = self.pool(self.batch("fixed", 1), climbed)
+        self.assertIn("  climbed, GPQA Diamond: another setup than fixed: larger reply limits (none and [16384, 32768, 65536])", said)
 
     def test_a_run_with_another_setup_is_left_out_and_the_reason_names_what_differs(self):
         first = self.batch("first", 1, 0.6)
@@ -234,7 +380,7 @@ class PoolTests(made.WithCandidateFive, made.MadeUpRuns):
         code, said, found = self.pool(first, longer, other_file, other_server, unfinished)
         self.assertEqual((code, found["pooled_runs"], found["components"][0]["questions"], [one["run"] for one in found["separated"]]),
                          (0, ["first"], 50, ["longer", "other-file", "other-server", "unfinished"]))
-        for words in ("  longer, GPQA Diamond: another setup than first: reply limit (16,384 and 32,768)", "  other-file, GPQA Diamond: another setup than first: model file (" + "2" * 16 + "... and " + "9" * 16 + "...)",
+        for words in ("  longer, GPQA Diamond: another setup than first: reply limit (8,192 and 32,768)", "  other-file, GPQA Diamond: another setup than first: model file (" + "2" * 16 + "... and " + "9" * 16 + "...)",
                       "  other-server, GPQA Diamond: another setup than first: server build (llama and b14000)", "  unfinished, GPQA Diamond: it has no counted score there: "):
             self.assertIn(words, said)
         # Another machine, another seed and another number at once are no other setup: they are named, and pooled.
@@ -260,6 +406,30 @@ class PoolTests(made.WithCandidateFive, made.MadeUpRuns):
         self.assertEqual((code, pair["questions"], pair["components"]["gpqa_diamond"]["difference"]), (0, 50, 20.0), said)
         code, said = self.said("compare", ours, self.batch("first", 1, 0.5, label="first"))
         self.assertEqual((code, "asked panels that share no question (gpqa-diamond-batch-2-v1 and gpqa-diamond-50-v1)" in said), (2, True), said)
+
+    def test_a_folder_of_an_earlier_definition_is_still_reported_compared_and_pooled(self):
+        # A quick run as candidate.5 asked it: four benchmarks with one fixed limit each, tau2 retail counted, no MMLU-Pro.
+        index.use(definition.load(made.CANDIDATE_5))
+        try:
+            old = self.made("old", "quick", label="m")[0]
+            other = self.made("old-other", "quick", label="n", shares={"gpqa_diamond": 0.3})[0]
+        finally:
+            index.use(definition.load())
+        code, said = self.said("report", "--output", old)
+        report = json.loads((old / "index-report.json").read_text())
+        self.assertEqual((code, report["version"], report["index"]["index"], report["index"]["components_counted"], report["index"]["estimated"]),
+                         (0, index.VERSION, definition.CURRENT, ["gpqa_diamond", "ifbench", "livecodebench"], True), said)
+        rows = {one["component"]: one for one in report["components"]}
+        # By today's definition: tau2 retail's 12 conversations are shown, and the fixed limits of then are said to be another measurement.
+        self.assertEqual((rows["tau2_retail"]["counted"], rows["tau2_retail"]["too_few_to_count"]["counted_from"], rows["gpqa_diamond"]["reply_limit"],
+                          [caveat["caveat"] for caveat in rows["gpqa_diamond"]["caveats"]]), (False, 36, 16384, ["reply_limit_not_escalated"]))
+        code, said = self.said("compare", old, other)
+        self.assertEqual((code, "n is higher" in said or "m is higher" in said or "no clear difference" in said), (0, True), said)
+        code, said, found = self.pool(old)
+        self.assertEqual((code, [one["component"] for one in found["components"]], found["index"]["value"]), (0, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"], report["index"]["value"]))
+        # It is no setup with a run of today, whose first limit is another: the pool says which part differs.
+        code, said, found = self.pool(old, self.batch("today", 2))
+        self.assertIn("  today, GPQA Diamond: another setup than old: reply limit (16,384 and 8,192)", said)
 
 
 if __name__ == "__main__":

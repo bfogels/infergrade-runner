@@ -43,10 +43,11 @@ def asked(panel, output=None, **more):
 class PanelTests(unittest.TestCase):
     def test_every_bin_up_to_128k_is_pinned_once_per_needle_count(self):
         bins = {name: lane.load_panel(name) for name in component.panels()}
-        whole = {name: panel for name, panel in bins.items() if "first_of" not in panel}
+        whole = {name: panel for name, panel in bins.items() if "first_of" not in panel and "part_of" not in panel}
         self.assertEqual({(panel["needles"], *panel["tokens"]) for panel in whole.values()},
                          {(needles, low, high) for needles in (2, 4, 8) for _, low, high, _ in upstream.BINS})
-        self.assertEqual((len(whole), sorted(set(bins) - set(whole))), (15, [SHORT, "mrcr-8needle-32k-48-v1"]))  # the second is the index run's standard tier
+        # The parts of one bin: the short screen, which is batch 1 of the capability index, its standard tier's first 48, and its batches 2 to 4.
+        self.assertEqual((len(whole), sorted(set(bins) - set(whole))), (15, [SHORT, "mrcr-8needle-32k-48-v1", *("mrcr-8needle-32k-batch-%d-v1" % number for number in (2, 3, 4))]))
         seen = [item for panel in whole.values() for item in panel["item_ids"]]
         self.assertEqual(len(seen), len(set(seen)))
         for name, panel in whole.items():
@@ -167,7 +168,7 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual((bundle["result"], bundle["plan"]["needles"], bundle["plan"]["tokens"], bundle["plan"]["screen"]), (None, 8, [16385, 32768], False))
         self.assertTrue(plans.component(asked(SHORT), None)["plan"]["screen"])
         listed = next(part for part in plans.component(asked(None), None)["components"] if part["id"] == "mrcr")
-        self.assertEqual((listed["available"], listed["target"], len(listed["options"])), (None, None, 17))
+        self.assertEqual((listed["available"], listed["target"], len(listed["options"])), (None, None, 20))  # the 15 bins and five parts of one of them
         for changed in (asked("mrcr-2needle-12-v1"), asked("mrcr-3needle-32k-v1"), asked("../panels/" + WHOLE + "x"), asked(WHOLE, advance=True), asked(WHOLE, setups=Path("s"))):
             with self.assertRaises(lane.HarnessError):
                 plans.component(changed, None)

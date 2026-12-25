@@ -10,6 +10,14 @@ which is always a sandbox); it may take its floor from its panel; it may say in 
 (`without_the_skill`) and how published numbers of it were made (`published_differs`); it may report a second
 number beside the one that counts (`also_reported`); what runs only on request has one panel or a choice of
 several; and `citation_count` holds how many current model cards cite each one, with the date of the count.
+
+Since candidate.6 a file can also say: that a benchmark counts only from a number of questions on, and is asked and
+shown below that (`counted_from_questions`, and a tier's `shown`); that a reply limit is the first of several
+(`reply_limit_escalates_to`, and `reply_limits` for the rule and its evidence); that one benchmark has a longer time
+budget than the others (`time_budget_hours`); the batches of each benchmark, of which the tiers are numbers
+(`batches`); that a benchmark of a tier can also be asked for with an option of its own, on other tasks; what the
+index is known not to do yet (`known_limits`); and a count of citations by size of model, as the tool that counts
+writes it.
 """
 
 from __future__ import annotations
@@ -23,10 +31,12 @@ from .paths import runner_root
 
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
-CURRENT = "capability-index-v1.0-candidate.5"
+CURRENT = "capability-index-v1.0-candidate.6"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
 ROLES = ("counted", "diagnostic")  # a diagnostic is asked and shown, and never part of the number
-_NAMES = {"reply_limit_tokens": "reply", "context_tokens": "context"}  # written out in the file, short in the code
+_NAMES = {"reply_limit_tokens": "reply", "context_tokens": "context", "reply_limit_escalates_to": "reply_ceiling", "counted_from_questions": "counted_from",
+          "time_budget_hours": "hours"}  # written out in the file, short in the code
+ORDERS = ("the_panels_own", "first_then_by_hash", "within_strata")  # how a benchmark's questions are ordered for its batches (capability_index_batches)
 IN_A_SANDBOX = "runs_in_a_sandbox"  # the lane's word. The index never asks for the model's programs to run on the open machine
 GUESSING = "guessing"  # what scores a floor, where a benchmark says nothing else
 # Words that the definitions up to candidate.4 left to the code. A later definition says them itself, for each benchmark.
@@ -75,8 +85,9 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
     for name in components:
         if name not in asked or name not in definition["run_order"]:
             return "%s is in no tier and not on request, or has no place in the run order" % name
-    for name in definition["on_request"]:
-        if any(name in tier["panels"] for tier in definition["tiers"].values()):
+    for name, one in definition["on_request"].items():
+        # An agent's benchmark names its tasks with its option, so it may be in a tier and also be asked for on other tasks. No other may.
+        if not components.get(name, {}).get("agent") and any(name in tier["panels"] for tier in definition["tiers"].values()):
             return "%s is both in a tier and on request" % name
     needs = [name for name, one in components.items() if one.get("needs_customer")]
     customer = definition.get("customer") or {}
@@ -89,9 +100,23 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
             return "%s takes its floor from the panel in two ways" % name
         if one.get("model_code", IN_A_SANDBOX) != IN_A_SANDBOX:  # grading runs programs that the model wrote
             return "%s may run the model's programs in a sandbox and nowhere else: model_code can only be %s" % (name, IN_A_SANDBOX)
+        if "counted_from_questions" in one and (one["role"] != "counted" or not one.get("shown_below_that_because")):
+            return "%s counts from a number of questions on, so it has to be counted and say why it is only shown below that" % name
+        if "reply_limit_escalates_to" in one and (one["reply_limit_escalates_to"] <= one["reply_limit_tokens"] or one.get("conversations") or one.get("agent") or one.get("clustered")):
+            return "%s can escalate its reply limit only to a larger one, and only if one question is one reply" % name
     for tier, spec in definition["tiers"].items():
-        if not any(components[name]["role"] == "counted" for name in spec["panels"]):
+        for name in spec.get("shown", ()):
+            if name not in spec["panels"] or "counted_from_questions" not in components[name]:
+                return "the tier %s shows %s without counting it, so it has to ask it, and %s has to say from how many questions on it counts" % (tier, name, name)
+        if not any(components[name]["role"] == "counted" and name not in spec.get("shown", ()) for name in spec["panels"]):
             return "the tier %s asks no counted component, so it has no index" % tier
+    for name, one in ((definition.get("batches") or {}).get("components") or {}).items():
+        if name not in components or one.get("order") not in ORDERS or type(one.get("size")) is not int or one["size"] < 1 or type(one.get("standard")) is not int:
+            return "the batches of %s need a component, a size, an order (%s) and the number of batches of the standard tier" % (name, ", ".join(ORDERS))
+        for tier, key in (("quick", "first"), ("full", "whole")):
+            asked_with = (definition["tiers"].get(tier) or {}).get("panels", {}).get(name)
+            if asked_with not in (None, one.get(key)):
+                return "the %s tier asks %s with %s, and its batches name %s as their %s panel" % (tier, name, asked_with, one.get(key), key)
     flags = [one.get("flag") for one in definition["on_request"].values()]
     for name, one in definition["on_request"].items():
         shape = r"--[a-z]+(-[a-z]+)*" if "panel" in one else r"--[a-z]+(-[a-z]+)* [A-Z]+" if "panels" in one else None  # a switch, or an option that takes the choice
@@ -114,8 +139,9 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
 
 
 def cited_line(count: Mapping[str, Any], name: str) -> str:
-    """One benchmark's line of the count of model cards, as a component carries it."""
-    return "%s: %d of %d %s" % (count["counted_on"], count["cited_by"][name], count["releases"], count["of"])
+    """One benchmark's line of the count of model cards, as a component carries it. A count by size of model has its total under `all`."""
+    cited = count["cited_by"][name]
+    return "%s: %d of %d %s" % (count["counted_on"], cited["all"] if isinstance(cited, dict) else cited, count["releases"], count["of"])
 
 
 def tables(definition: Mapping[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, str]], Dict[str, str],
@@ -161,13 +187,28 @@ def described(definition: Mapping[str, Any]) -> str:
         left = left_out_by(definition, tier)
         if left:
             lines.append("  counted and not asked in this tier: %s" % ", ".join(definition["components"][name]["name"] for name in left))
+        for name in spec.get("shown", ()):
+            lines.append("  asked and shown, not counted in this tier: %s, which counts from %d %s on" % (
+                definition["components"][name]["name"], definition["components"][name]["counted_from_questions"], "conversations" if definition["components"][name].get("conversations") else "questions"))
     lines.append("")
+    batches = definition.get("batches")
+    if batches:
+        lines += ["Batches: " + batches["what"], "  " + batches["tiers"], "  " + batches["next"], "  " + batches["pooled"], "  " + batches["limit"]]
+        lines += ["  %-18s batches of %d, the standard tier asks %d of them" % (definition["components"][name]["name"], one["size"], one["standard"])
+                  for name, one in batches["components"].items()] + [""]
+    limits = definition.get("reply_limits")
+    if limits:
+        rising = ["%s %s to %s" % (one["name"], format(one["reply_limit_tokens"], ","), format(one["reply_limit_escalates_to"], ","))
+                  for one in definition["components"].values() if "reply_limit_escalates_to" in one]
+        lines += ["Reply limits: " + limits["escalating"], "  " + limits["why"], "  Escalating: %s" % "; ".join(rising), ""]
     customer = definition.get("customer")
     if customer:
         needs = ", ".join(one["name"] for one in definition["components"].values() if one.get("needs_customer"))
         lines += ["The customer of %s: %s, on the processor with %d threads, a context of %s tokens, about %d GB of memory." % (
             needs, customer["model"], customer["threads"], format(customer["context_tokens"], ","), customer["memory_gb"]), "  " + customer["why"], ""]
     lines += ["A benchmark is taken in when:"] + ["  - " + rule for rule in definition["admission"]] + ["", "It is retired: " + definition["retirement"]]
+    if definition.get("known_limits"):
+        lines += ["", "Known limits:"] + ["  - " + limit for limit in definition["known_limits"]]
     return "\n".join(lines)
 
 
@@ -176,3 +217,9 @@ def left_out_by(definition: Mapping[str, Any], tier: str) -> List[str]:
     panels = (definition["tiers"].get(tier) or {}).get("panels", {})
     return [name for name, one in definition["components"].items() if one["role"] == "counted" and name not in panels
             and any(name in other["panels"] for other in definition["tiers"].values())]
+
+
+def shown_by(definition: Mapping[str, Any], tier: str) -> List[str]:
+    """The counted components that this tier asks and only shows, because it asks fewer questions of them than they count from.
+    The tier's index is an estimate without them, as without one that it does not ask."""
+    return list((definition["tiers"].get(tier) or {}).get("shown", ()))

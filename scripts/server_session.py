@@ -792,10 +792,12 @@ def index_lines(folder: Path, where: Where) -> List[str]:
     lines = [line for block in blocks for line in block if line.startswith(("Model ", "Setup "))]
     for start in ("INDEX", "component "):
         lines += next((block for block in blocks if block[0].startswith(start)), [])
+        if start == "INDEX":  # whether the index is verified is said among what to read before using a score, in full: that one line belongs here
+            lines += [line for block in blocks if block[0].startswith("Read before using a score") for line in block if line.startswith("  The index") and "erified: " in line[:40]]
     # Under the table: why a row has no share of replies that reached an answer, what the hours of the other tiers are, and what they lack.
     lines += [line for block in blocks for line in block if line.startswith((
         "No share that reached an answer", "At the speed and reply lengths seen here", "Not in those figures", "This run shared the machine"))]
-    notes = next((len(block) - 1 for block in blocks if block[0].startswith("Read before using a score")), 0)
+    notes = next((len([line for line in block[1:] if line not in lines]) for block in blocks if block[0].startswith("Read before using a score")), 0)
     return lines + ["%sFull report: %s" % ("%d line%s under \"Read before using a score\" %s in the full report. " % (notes, "" if notes == 1 else "s", "is" if notes == 1 else "are")
                                            if notes else "", where.short(folder / "index-report.txt"))]
 
