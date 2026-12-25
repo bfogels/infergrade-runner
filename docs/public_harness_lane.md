@@ -317,10 +317,15 @@ else. Then it regrades every rung as it regrades any run. `rescore.json` compare
 grade for a reply that was then asked again changes no score.
 
 **Not yet.** `compare`, `check-curve`, `index-components` and [setup effects](setup_effects.md) refuse an
-escalated run, and a single rung of one: their checks know one limit and one server for a run. No real model has been
-asked this way. The tests use a stand-in server whose replies depend on the limit, and a stand-in for EvalScope. The
-readers that compare a re-ask with the reply before it are tested on the stand-in's logs and on hand-made Inspect
-logs, not on logs of the real harnesses.
+escalated run, and a single rung of one: their checks know one limit and one server for a run.
+
+**No real model has been asked this way.** The tests use a stand-in server whose replies depend on the limit as a
+model's do. With it, the real, pinned harnesses ran whole escalated runs (`test_public_harness_escalate.py`, opt-in):
+GPQA Diamond's 50 through Inspect, stopped inside the second rung, continued and regraded; MMLU-Pro's 28 with two at
+once and a stand-in that draws another reply each time; IFBench's 30 through EvalScope, with the authors' scorer on
+the final replies. BBEH mini, MRCR, BFCL single-turn and LiveCodeBench have not run a rung with their real harness,
+and LiveCodeBench not with a sandbox. What a real llama-server does with a re-ask on NVIDIA cards at a temperature
+above 0 is known from the ladder above, where every limit was a run of its own, and not yet from a run made this way.
 
 ### Scoring versions
 

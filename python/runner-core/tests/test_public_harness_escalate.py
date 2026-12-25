@@ -560,5 +560,130 @@ class EscalationTests(Lane):
         self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
 
 
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
+class RealHarnessTests(unittest.TestCase):
+    """The rungs with the real, pinned harnesses and the stand-in server, whose replies depend on the limit. No model runs.
+
+    Opt-in, as test_public_harness_real.py is: `infergrade public-benchmark prepare --harness inspect --panel gpqa-diamond-198-v1`
+    (and `--harness evalscope` for the IFBench test), then INFERGRADE_TEST_PUBLIC_HARNESS=1.
+    """
+
+    # By a word of the question: one that never ends, one that ends within the third limit, one within the second, and the rest within the first.
+    NEEDS = [["energy", None], ["mass", 600], ["reaction", 300], ["", 100]]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.cache, self.out = lane.default_cache(), self.work / "out"
+        for name, value in (("readiness_problem", None), ("competing_benchmark", False)):
+            patcher = mock.patch.object(lane, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def prepared(self, panel):
+        spec = lane.harness_pins(lane.load_pins(), panel["harness"])
+        home = lane.harness_home(spec, self.cache)
+        try:
+            lane._verified(home, spec, panel, self.cache)
+            if panel["harness"] == "evalscope":
+                lane.read_rows(home, panel)
+        except lane.HarnessError as error:
+            self.skipTest("the harness or this panel's data is not prepared (%s)" % error)
+
+    def request(self, panel, **behavior):
+        return {**make_request(self.work, **{"needs": self.NEEDS, **behavior}), "panel": panel, "escalation": {"ceiling_tokens": 1024}}
+
+    def requests(self, request):
+        return [json.loads(line) for line in Path(request["model"]["path"] + ".requests").read_text().splitlines()]
+
+    def check(self, panel, request, report):
+        """What has to hold for any escalated run of this stand-in model, whatever the questions are."""
+        steps, rungs = report["escalation"], report["escalation"]["rungs"]
+        self.assertEqual((report["state"], [rung["state"] for rung in rungs]), ("complete", ["complete"] * 3), report["attempts"])
+        self.assertEqual([item["item_id"] for item in report["items"]], panel["item_ids"])
+        # Each rung asked exactly what ran out before it, and every kind of reply is there.
+        self.assertEqual([rung["asked"] for rung in rungs], [len(panel["item_ids"]), rungs[0]["ran_out"], rungs[1]["ran_out"]])
+        self.assertTrue(all(rung["ended"] > 0 and rung["ran_out"] > 0 and rung["without_a_reply"] == 0 for rung in rungs), rungs)
+        self.assertEqual((steps["not_ended_at_the_ceiling"], report["summary"]["hit_token_cap"]), (rungs[2]["ran_out"], rungs[2]["ran_out"]))
+        # The reply of each item is the one that the stand-in model gives at the limit where it first has room.
+        wanted = {None: (1024, True, 1024), 600: (1024, False, 600), 300: (512, False, 300), 100: (256, False, 100)}
+        sent = {digest: place for place, digest in enumerate(panel["sent_sha256"])} if isinstance(panel.get("sent_sha256", [None])[0], str) else None
+        for item in report["items"]:
+            self.assertIn((item["reply_limit"], item["hit_token_cap"], item["output_tokens"]), wanted.values(), item)
+            self.assertEqual(item["asked_at"], [256, 512, 1024][:[256, 512, 1024].index(item["reply_limit"]) + 1])
+            self.assertEqual(item["continued"], None if item["reply_limit"] == 256 else True)
+        # The real harness kept the thinking of every reply, and each re-asked reply was read from its log and begins with the one before it.
+        again = rungs[1]["asked"] + rungs[2]["asked"]
+        self.assertEqual((steps["re_asks"], steps["re_asks_checked"]), ("continued", {"replies_asked_again": again, "began_with_the_earlier_reply": again}))
+        # What reached the server: each rung's limit with each of its questions, and nothing else that differs.
+        bodies = self.requests(request)
+        self.assertEqual(sorted({body["max_tokens"] for body in bodies}), [256, 512, 1024])
+        for limit, rung in zip((256, 512, 1024), rungs):
+            self.assertEqual(len({lane._digest(body["messages"]) for body in bodies if body["max_tokens"] == limit}), rung["asked"])
+        self.assertEqual(len({lane._digest({name: value for name, value in body.items() if name not in ("messages", "max_tokens")}) for body in bodies}), 1)
+        if sent is not None:
+            self.assertLessEqual({hashlib.sha256(body["messages"][0]["content"].encode()).hexdigest() for body in bodies}, set(sent))
+        return again
+
+    def test_gpqa_diamond_escalates_through_the_real_inspect_and_every_rung_is_regraded(self):
+        panel = lane.load_panel("gpqa-diamond-50-v1")
+        self.prepared(panel)
+        request = self.request("gpqa-diamond-50-v1", answers="letters", delay=0.05)
+        stopped = threading.Event()
+
+        def interrupt():  # once, inside the second rung
+            while not stopped.wait(0.05):
+                done = self.out / "rungs/512/private/harness"
+                if lane.inspect_log.progress(done)[0] >= 2:
+                    return os.kill(os.getpid(), signal.SIGINT)
+
+        watcher = threading.Thread(target=interrupt, daemon=True)
+        watcher.start()
+        try:
+            first = lane.run(request, self.out, self.cache, poll_seconds=0.1)
+        finally:
+            stopped.set()
+            watcher.join()
+        self.assertEqual((first["state"], first["escalation"]["stopped_by"], [rung["state"] for rung in first["escalation"]["rungs"]]),
+                         ("incomplete", "interrupted", ["complete", "incomplete", "not_asked_yet"]))
+        report = lane.run(request, self.out, self.cache, resume=True, poll_seconds=0.1)
+        self.check(panel, request, report)
+        self.assertEqual([attempt["rung"] for attempt in report["attempts"]], [256, 512, 512, 1024])
+        self.assertGreaterEqual(report["attempts"][2]["items_already_answered"], 2)
+        # Each rung's own identity: the items it asked, the context of its limit, and the questions as the harness took them from the archive.
+        second = lane._load(self.out / "rungs/512/report.json")
+        self.assertEqual((second["identity"]["rung"]["asks"], second["identity"]["server"]["context_tokens"], second["identity"]["harness"]["questions_sha256"]),
+                         ([item["item_id"] for item in second["items"]], 4352, panel["dataset"]["member_sha256"]))
+        self.assertEqual(lane._load(lane.inspect_log.latest_log(self.out / "rungs/1024/private/harness"))["eval"]["config"]["epochs"], 1)
+        regraded = lane.rescore(self.out, self.cache)
+        self.assertEqual((regraded["harness_regrade_identical"], regraded["authors_scorer_identical"], regraded["escalation"]), (True, None, {"rungs_regraded": [256, 512, 1024]}))
+        self.assertTrue(0 < regraded["metrics"]["correct"]["run"] < 50, regraded)
+        self.assertEqual(regraded["metrics"]["correct"]["run"], report["summary"]["scores"]["correct"]["passed"])
+        with self.assertRaisesRegex(lane.HarnessError, "cannot be compared question by question yet"):
+            compare.load(self.out)
+
+    def test_a_re_ask_that_draws_another_reply_is_found_in_the_real_logs(self):
+        panel = lane.load_panel("mmlu-pro-28-v1")
+        self.prepared(panel)
+        request = {**self.request("mmlu-pro-28-v1", answers="letters", draws_again=True), "concurrency": 2}
+        request["escalation"] = {"ceiling_tokens": 512}
+        report = lane.run(request, self.out, self.cache, poll_seconds=0.1)
+        steps = report["escalation"]
+        self.assertEqual((report["state"], steps["re_asks"], steps["re_asks_expected"], steps["re_asks_checked"]["began_with_the_earlier_reply"], [rung["at_once"] for rung in steps["rungs"]]),
+                         ("complete", "asked_again", "asked_again", 0, [2, 1]))
+        self.assertGreater(steps["re_asks_checked"]["replies_asked_again"], 0)
+        self.assertTrue(lane.rescore(self.out, self.cache)["harness_regrade_identical"])
+
+    def test_ifbench_escalates_through_the_real_evalscope_and_the_authors_scorer_grades_the_final_replies(self):
+        panel = lane.load_panel("ifbench-30-v1")
+        self.prepared(panel)
+        request = self.request("ifbench-30-v1", needs=[], needs_spread=[100, 300, 600, None])  # by each question's digest, as its words say little
+        report = lane.run(request, self.out, self.cache, poll_seconds=0.1)
+        self.check(panel, request, report)
+        regraded = lane.rescore(self.out, self.cache)
+        self.assertEqual((regraded["harness_regrade_identical"], regraded["authors_scorer_identical"], regraded["escalation"]), (True, True, {"rungs_regraded": [256, 512, 1024]}))
+
+
 if __name__ == "__main__":
     unittest.main()

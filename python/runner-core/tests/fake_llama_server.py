@@ -103,11 +103,12 @@ def needed(prompt, body):
     thinking with the limit's tokens. The thinking under a larger limit begins with the thinking under a smaller one, as a
     reply that is continued does. With "draws_again" it does not: each limit gets thinking of its own.
     """
+    spread = BEHAVIOR.get("needs_spread")  # or a list of such needs, one of which each question gets by its own digest
     found = next((entry for entry in BEHAVIOR.get("needs") or () if entry[0] in prompt), None)
-    if found is None:
+    if found is None and not spread:
         return None
     limit = body.get("max_tokens") or body.get("max_completion_tokens") or 0
-    wanted = found[1]
+    wanted = found[1] if found else spread[int(hashlib.sha256(prompt.encode()).hexdigest(), 16) % len(spread)]
     count = limit if wanted is None or wanted > limit else wanted
     opening = "under %d: " % limit if BEHAVIOR.get("draws_again") else ""
     thinking = opening + "about %s: " % hashlib.sha256(prompt.encode()).hexdigest()[:8] + " ".join("step%d" % number for number in range(count))
