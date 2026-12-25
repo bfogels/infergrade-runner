@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import sys
 import tempfile
@@ -17,6 +18,7 @@ import time
 import unittest
 from unittest import mock
 
+from infergrade import capability_index as index
 from infergrade import cli
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as compare
@@ -612,6 +614,24 @@ class EscalationTests(Lane):
         second = self.run_lane(request, resume=True)
         self.assertEqual((second["state"], [attempt["rung"] for attempt in second["attempts"]], [item["reply_limit"] for item in second["items"]]),
                          ("complete", [256, 512, 1024], [256, 512, 1024, 1024]))
+
+    def test_a_folder_that_a_kill_left_after_a_rung_is_known_as_asked_and_goes_on_from_there(self):
+        """The run's own run.json names no attempt until the run ends, so what a kill leaves is a copy of the folder from before that."""
+        request, real, left = {**self.request(), "concurrency": 2}, lane._run_locked, self.work / "killed"
+
+        def copied(*given, **more):
+            report = real(*given, **more)
+            if not left.exists():
+                shutil.copytree(self.out, left)
+            return report
+
+        with mock.patch.object(lane, "_run_locked", side_effect=copied):
+            self.run_lane(request)
+        self.assertEqual((lane._load(left / "run.json")["attempts"], len(lane._load(left / "rungs/256/run.json")["attempts"])), ([], 1))
+        self.assertEqual((index.asked_before(left), index.settled_limits(left), index.settled_slots(left), index.settled_on_card(left)), (True, [256, 512, 1024], 2, False))
+        self.out = left
+        report = self.run_lane(request, resume=True)
+        self.assertEqual((report["state"], [attempt["rung"] for attempt in report["attempts"]]), ("complete", [256, 512, 1024]), "the first limit is not asked again")
 
     def test_a_regrade_grades_every_rung_again_and_compares_the_final_replies(self):
         report = self.run_lane(self.request())

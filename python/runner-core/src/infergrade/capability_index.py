@@ -696,9 +696,11 @@ def when_the_lane_is_free(call: Callable[[], Any], say: Callable[[str], None]) -
 
 
 def asked_before(folder: Path) -> bool:
-    """Whether any attempt in this folder got as far as asking a question."""
-    record = folder / "run.json"
-    return record.is_file() and any(attempt.get("asked") for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
+    """Whether any attempt in this folder got as far as asking a question.
+
+    A run with escalating limits writes its attempts into its own run.json only when it ends, so after a kill they are in its rungs' alone."""
+    return (folder / "run.json").is_file() and any(attempt.get("asked") for record in (folder / "run.json", *folder.glob(escalate.RUNGS + "/*/run.json"))
+                                                   for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
 
 
 def settled_limits(folder: Path) -> Optional[List[int]]:

@@ -454,6 +454,27 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said, _, _ = self.on_cards("begun")
         self.assertEqual((code, [card_sampling.FIELD in request["server"] for request in self.requests]), (0, [False]), said)
 
+    def test_a_benchmark_killed_between_two_limits_keeps_its_replies_and_what_it_began_with(self):
+        """Its own run.json names no attempt then: only its rungs' do."""
+        self.breaks["gpqa_diamond"] = "wall_time_limit"
+        code, said, _, asked = self.on_cards("killed", free=8000.0)
+        self.assertEqual(asked[0], (8, 8192), said)
+        folder = self.root / "runs/killed/runs/gpqa_diamond"
+        rung = folder / "rungs/8192"
+        rung.mkdir(parents=True)
+        (rung / "replies").write_text("hours of work")
+        (rung / "run.json").write_text(json.dumps({"state": "complete", "attempts": [{"asked": True}]}))
+        begun = {"concurrency": 8, "limits": {"output_tokens_per_item": 8192}, "escalation": {"escalates": True, "limits": [8192, 32768]}, "server": {card_sampling.FIELD: True}}
+        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": begun, "attempts": []}))
+        (folder / "report.json").unlink()  # a report is written when a run ends
+        self.breaks.clear()
+        code, said, _, asked = self.on_cards("killed", "--components", "gpqa_diamond")  # with room for sixteen now
+        self.assertEqual((asked, (rung / "replies").is_file()), ([(8, 8192)], True), said)
+        # A folder that was begun and never asked holds nothing to keep.
+        (rung / "run.json").write_text(json.dumps({"state": "incomplete", "attempts": [{"outcome": "refused"}]}))
+        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": begun, "attempts": []}))
+        self.assertFalse(index.asked_before(folder))
+
     def test_who_asks_for_the_card(self):
         panels, spark, lfm3 = {**index.TIERS["quick"], "tau2_retail": "tau2-retail-12-v1"}, index.MODELS["spark-x2.6-4b"], index.MODELS["lfm3-1.7b"]
         self.assertEqual([name for name, panel in panels.items() if index.asks_for_the_card(name, panel, "quick", "cuda", spark)], ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"])
