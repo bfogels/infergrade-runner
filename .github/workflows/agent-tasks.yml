@@ -14,6 +14,7 @@ on:
       - "python/runner-core/src/infergrade/agent_tasks.py"
       - "python/runner-core/src/infergrade/public_harness.py"
       - "python/runner-core/tests/test_agent_tasks.py"
+      - "python/runner-core/tests/test_agent_tasks_tb4.py"
 
 permissions:
   contents: read
@@ -39,3 +40,30 @@ jobs:
           python-version: "3.12"
       - run: python3 -m infergrade.cli agent-tasks prepare
       - run: python3 -B -m unittest -v test_agent_tasks
+
+  # Terminal-Bench 4.1: two of its tasks' own solutions, behind the same guard, with the tests in the container that
+  # Harbor starts for them. It passes only if this lane would read each as a pass. No model is asked.
+  terminal-bench-4-1-solutions:
+    name: Two Terminal-Bench 4.1 solutions on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONPATH: python/runner-core/src:python/runner-core/tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: python3 -B -m unittest -v test_agent_tasks_tb4 test_agent_task_pins
+      - run: python3 -m infergrade.cli agent-tasks prepare --benchmark terminal-bench-4.1
+      - name: Two solutions
+        run: |
+          code=0
+          for task in music-harmony photonic-waveguide-routing; do
+            python3 -m infergrade.cli agent-tasks oracle --benchmark terminal-bench-4.1 --tasks "$task" --output "$RUNNER_TEMP/oracle-$task" || code=$?
+            jq '{all_passed, not_passed, rows: [.rows[] | del(.test_counts)]}' "$RUNNER_TEMP/oracle-$task/report.json" || true
+          done
+          docker ps -a
+          exit $code

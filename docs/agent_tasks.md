@@ -5,7 +5,8 @@ tasks against one local model server. Harbor 0.30.0 starts each task in its own
 container, its Terminus 2 agent writes every prompt and reads every reply, and the
 task's own tests decide whether it passed. Runner picks the pinned tasks, the limits
 and the server settings, and counts outcomes. [Pi](#pi-as-the-agent) is prepared as a
-second agent and switched off.
+second agent and switched off. [Terminal-Bench 4.1](#terminal-bench-41) is built the
+same way and has not run yet.
 
 Results stay on this machine. They feed no score and appear in no ranking.
 
@@ -275,6 +276,140 @@ closed terminal they can stay behind until you run `--resume`.
   them can move a score.
 - A longer `time_multiplier` makes results incomparable with published ones.
 - 12 tasks measure cost. They say almost nothing about quality, and 30 say little.
+- Terminal-Bench 4.1 has [its own limits](#terminal-bench-41): it has not run, its tests' container is outside
+  the guard, and 14 of its tasks are left out.
+
+## Terminal-Bench 4.1
+
+**Built, and not run.** Everything below is tested with stand-ins: no task of 4.1, no container and no model ran.
+The first thing to do on a Linux machine is the [check with the tasks' own solutions](#check-the-tasks-first).
+
+[Terminal-Bench 4.1](https://github.com/harbor-framework/terminal-bench/releases/tag/v4.1.0) (3 November 2026) is
+another set of tasks than 2.1: 66 harder ones, each with eight hours for the agent. Scores of the two do not compare.
+Add `"benchmark": "terminal-bench-4.1"` to a request. Without it a request runs 2.1 as before.
+
+```bash
+infergrade agent-tasks prepare --benchmark terminal-bench-4.1     # also downloads 460 MB of task files
+infergrade agent-tasks oracle --benchmark terminal-bench-4.1 --tasks sample_6 --output runs/tb4-solutions
+infergrade agent-tasks run --request-file request.json --output runs/tb4-one
+```
+
+```json
+{
+  "request_version": "infergrade.agent_task_request.experimental_v1", "benchmark": "terminal-bench-4.1",
+  "tasks": "sample_6", "trials": 1, "protocol": "paired_v1",
+  "model": {"label": "my-model-q4", "path": "/models/m.gguf", "sha256": "<sha256>"},
+  "server": {"mode": "managed", "binary": "/path/llama-server", "binary_sha256": "<sha256>",
+             "context_tokens": 65536, "gpu_layers": 99},
+  "limits": {"turns_per_task": 100, "output_tokens_per_reply": 8192, "total_output_tokens": 6000000,
+             "wall_seconds": 36000, "time_multiplier": 1, "free_disk_gb": 60}
+}
+```
+
+### What is pinned
+
+- **The release's own task files.** Upstream publishes each release as an archive in which every task names its
+  images by digest. Runner downloads that archive from the release page on GitHub, checks its sha256, and unpacks
+  only plain files and folders. Before a run, each chosen task's files are hashed the way Harbor hashes them and
+  held against the pinned digest. Harbor reports the same digest for every trial, and a result with another one is
+  refused. The repository itself holds the same tasks with Dockerfiles instead, which would be built on your machine.
+- **Two images for each task, by registry digest:** the one the agent works in and the one its tests run in. Both
+  are fetched before the task and removed after it, if they were not here before.
+- Harbor, the agent and the guard, as for 2.1.
+
+### Which tasks
+
+`tasks` is `sample_6`, `sample_12`, `all` (52 tasks) or one task's name. The rule is written in
+`runtime/public_harness/agent_tasks/terminal-bench-4.1.json`: sort the 52 tasks by category and hash, take 12 at
+even steps, then 6 of those 12 the same way. The 12 reach all seven categories.
+
+14 of the 66 tasks are left out, each named with its reason in `left_out`, and a request for one is refused:
+
+- **3 need a GPU** (upstream asks for an H100). Upstream leaves the same three out of its own CPU set of 63.
+- **11 start other containers beside their own**, such as a database or a load generator. The guard gives a task's
+  container a network of its own that refuses every private address, and the other containers are at private
+  addresses. Running them needs a guard that lets a task's own containers talk to each other and nothing else.
+  Nobody has built that. Six of the nine Operations tasks are among the 11, so that category is thin here.
+
+No task is left out for its size. `sample_6` needs Docker with 8 CPUs and 8 GB of memory, `sample_12` and `all`
+8 CPUs and 16 GB, beside what the model server needs. A run is refused at the start if Docker has less. One task
+asks for 50 GB of disk.
+
+### The agent's time
+
+Upstream gives the agent eight hours for every task. Here it gets **one hour**, through Harbor's own option
+(`max_timeout_sec` in the job file). `"agent_seconds_per_task"` in `limits` sets another limit, from 60 seconds
+up to the full 28,800. The report names the limit that was in force and lists `agent_deadline` under
+`changed_by_runner`.
+
+A task whose agent is stopped at the hour is not thrown away. Harbor runs the task's tests on what the agent left,
+as it does after eight hours, and the result counts: passed or not passed, shown as `out_of_time`. `time_multiplier`
+stretches the hour like any other deadline. The tests keep their own time limits, from one minute to two hours.
+
+### What differs from 2.1
+
+- **The tests run in a container of their own.** Harbor copies the agent's work out, stops the agent's container
+  and starts a fresh one from the tests' image. So a program that the agent left running can no longer change what
+  the tests report, which it can in 2.1.
+- **That container is outside the guard.** Harbor starts it without the guard's file. Some tasks compile and run
+  the agent's code there, with the Internet and private addresses open, this machine's network included. Two
+  tasks ask for no network at all in that container, and Harbor's own switch gives them none. Docker is the only
+  wall. Run 4.1 on a machine that holds nothing sensitive and sits on no network that does. The report says
+  `tests_container: its_own_without_the_guard`.
+- **No traffic limit.** That container's traffic is not counted, so a request with `traffic_gb` is refused.
+- **Cleaning up.** The tests' container carries no label of the run. Runner finds it by the name Harbor gives it,
+  made from the trial's name, and removes it after a stop and at `--resume`. That name is read in Harbor's source
+  and was never seen in a run.
+- **Terminus 2 only.** A request for Pi is refused.
+- **A pass needs the same proof as in 2.1:** a reward of exactly 1 and a test listing with at least one passed
+  test, none failed and counts that add up. The tasks of 4.1 write that listing from their own checks, not always
+  with pytest. Whether every task's listing has this shape when it passes is what the check below finds out.
+
+### Check the tasks first
+
+Upstream recommends running the tasks' own solutions before any model, five times each, to see that the tasks work
+on your machine. `agent-tasks oracle` does that with Harbor's `oracle` agent in the place of Terminus 2: the same
+pinned files and images, the same guard, the task's own time limits, one task at a time, and no model server.
+
+```bash
+infergrade agent-tasks oracle --benchmark terminal-bench-4.1 --tasks sample_6 --output runs/tb4-solutions --times 1
+```
+
+A solution passes only if a model's run would have passed with the same files: Harbor reports the pinned digest,
+the tests ran in their own container, the reward is 1, and the test listing bears it out. `report.json` has a row
+for each run with these four answers and `not_passed` with the tasks to look at. A task that does not pass here
+cannot be passed by a model here either, so leave it out of any conclusion, and report it upstream if the solution
+itself failed. It works for 2.1 too.
+
+### Context, and why a run takes hours
+
+Terminus 2 sends its whole history again with every turn. The server that Runner starts keeps earlier prompts
+cached, so each turn costs the new part only: the last reply and what the terminal printed. A published
+measurement counted 8 to 17 million input tokens for one task of 4.1 with models of this size. Nearly all of
+those are read from the cache here.
+
+When fewer than 8,000 tokens are free beside one full reply, Terminus 2 hands over to itself: three more requests
+(a summary, questions about it, answers), then it goes on with the summary in place of the history. The first
+request after that reads its whole prompt anew. With a context of 65,536 and replies of up to 8,192 tokens that
+happens at about 49,000 tokens of history. With 32,768 it happens at about 16,000, every few turns, and much of
+the hour goes into summaries. So give 4.1 a context of 65,536 or more. Terminus 2 counts tokens with a general
+tokenizer, not the model's own, so the point is approximate. If the server refuses a prompt as too long,
+Terminus 2 drops its last messages and summarizes. All of this is read in Harbor's source.
+
+Nothing here keeps a task short except the hour and the turn limit. Expect a run to take close to an hour for each
+task, plus its images and its tests: about 6 to 8 hours for `sample_6`, 12 to 15 for `sample_12`, and more than
+two days for all 52. These are estimates. Nobody has timed a task here.
+
+### Not comparable with published scores
+
+Published scores of 4.1 come from all 66 tasks or the CPU set of 63, eight hours a task, three to five tries a
+task, and another agent. The leaderboard asks for five tries and no changed time limit. One measurement service
+uses mini-swe-agent 3.1.0 with up to 500 steps and three tries. A run here has 6, 12 or 52 tasks, one try, one
+hour, 100 turns of Terminus 2, replies of up to 8,192 tokens and a quantized model. It answers how one setup
+does against another on this machine, and nothing about a model card's number.
+
+Scores published for models of about 30B run from 0 to about 35 percent under the easier conditions. On six tasks
+one task is 17 points. For models much smaller than that, expect no task to pass.
 
 ## Pi as the agent
 
