@@ -113,9 +113,80 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(limits(8192, 8193), [8192, 8193])
         self.assertEqual(limits(1000, 65536, factor=4), [1000, 4000, 16000, 64000, 65536])
 
-    def test_each_rung_gets_the_context_its_limit_needs_and_only_the_first_keeps_several_at_once(self):
+    def test_a_request_may_name_its_limits_one_by_one_and_leave_a_step_out(self):
+        checked = lane.validate_request({**self.request, "escalation": {"ceiling_tokens": 1024, "limits": [256, 1024]}})
+        self.assertEqual(checked["escalation"], {"ceiling_tokens": 1024, "limits": [256, 1024]})  # no factor: the list says everything
+        self.assertEqual(escalate.limits_of(checked), [256, 1024])
+        panel = {"benchmark": "ifbench"}
+        named = escalate.named(checked, panel)
+        self.assertEqual(named, {"first_tokens": 256, "factor": None, "ceiling_tokens": 1024, "limits": [256, 1024], "escalates": True, "ladder": [256, 1024]})
+        # A run that names a factor keeps its exact fields, and the two are different runs even where the limits come out the same.
+        doubled = escalate.named(lane.validate_request({**self.request, "escalation": {"ceiling_tokens": 1024}}), panel)
+        self.assertEqual(doubled, {"first_tokens": 256, "factor": 2, "ceiling_tokens": 1024, "limits": [256, 512, 1024], "escalates": True})
+        self.assertNotEqual(named["limits"], doubled["limits"])
+        # Read back out of a run's identity, as a regrade does: the same limits, and the same request.
+        identity = {"limits": checked["limits"], "server": checked["server"], "model": checked["model"], "escalation": named}
+        self.assertEqual(escalate.limits_of(escalate._as_request(identity)), [256, 1024])
+        whole = {**identity, "protocol": checked["protocol"], "sampler": checked.get("sampler"), "generation": {"seed": 1}}
+        self.assertEqual(lane._asked(whole)["escalation"], checked["escalation"])
+        self.assertEqual(lane._asked({**whole, "escalation": doubled})["escalation"], {"ceiling_tokens": 1024, "factor": 2})
+        # On a benchmark that keeps one limit the identity still says what was asked for.
+        self.assertEqual(escalate.named(checked, {"benchmark": "tau2_retail"})["limits"], [256])
+        for asked, words in (({"ceiling_tokens": 1024, "limits": [256, 1024], "factor": 2}, "limits or a factor, not both"),
+                             ({"ceiling_tokens": 1024, "limits": [512, 1024]}, "must rise from limits.output_tokens_per_item"),
+                             ({"ceiling_tokens": 1024, "limits": [256, 512]}, "must rise from"), ({"ceiling_tokens": 1024, "limits": [256]}, "must rise from"),
+                             ({"ceiling_tokens": 1024, "limits": [256, 768, 512, 1024]}, "must rise from"), ({"ceiling_tokens": 1024, "limits": [256, 512, 512, 1024]}, "must rise from"),
+                             ({"ceiling_tokens": 1024, "limits": [256, 512.0, 1024]}, "must rise from"), ({"ceiling_tokens": 1024, "limits": "256,1024"}, "must be list")):
+            with self.subTest(asked=asked), self.assertRaisesRegex(lane.HarnessError, words):
+                lane.validate_request({**self.request, "escalation": asked})
+
+    def test_how_many_at_once_a_larger_limit_asks_comes_from_the_memory_the_cards_have(self):
+        seen = {"cache_mib_per_token": 0.125, "other_mib": 3000.0}  # 128 KB of cache a token, 3 GB of weights and buffers on the cards
+        # 24 GB free: 3% and 512 MiB are left alone, the model takes 3,000, and 20,326 are left for contexts.
+        for context, wanted, fits in ((16384, 4, 4), (24576, 4, 4), (40960, 4, 3), (40960, 2, 2), (73728, 4, 2), (73728, 8, 2), (131072, 4, 1), (1_000_000, 4, 1)):
+            with self.subTest(context=context, wanted=wanted):
+                used, why = escalate.slots_that_fit(wanted, context, seen, 24564.0)
+                self.assertEqual((used, why["asked"], why["used"], why["because"]), (fits, wanted, fits, escalate.AS_ASKED if fits == wanted else escalate.BY_MEMORY))
+                self.assertEqual(why["memory"], {"free_mib": 24564, "model_and_buffers_mib": 3000, "each_mib": round(0.125 * context)})
+        # Never more than the first rung asked, and never fewer than one: a context that fits nowhere is tried with one, and the server says so.
+        self.assertEqual(escalate.slots_that_fit(4, 40960, seen, 2000.0)[0], 1)
+        # Where nothing is known of the memory, as many as the first rung: no nvidia-smi, or a server that logged no cache.
+        for known, free in ((None, 24564.0), (seen, None), (None, None)):
+            self.assertEqual(escalate.slots_that_fit(4, 40960, known, free), (4, {"asked": 4, "used": 4, "because": escalate.AS_ASKED}))
+        self.assertEqual(escalate.slots_that_fit(1, 40960, seen, 24564.0), (1, {"asked": 1, "used": 1, "because": escalate.AS_ASKED}))
+
+    def test_what_a_server_logged_about_its_memory_is_read_from_its_load_and_nothing_is_guessed(self):
+        log = (Path(__file__).parent / "llama_server_b13368_kv_cache.txt").read_bytes()
+        seen = escalate.memory_seen(log)
+        # Two caches of 96 and 7.5 MiB, the larger over 8,192 tokens, and a compute buffer of 69.77 MiB that is not on the processor.
+        self.assertEqual((round(seen["cache_mib_per_token"] * 8192, 2), seen["other_mib"]), (103.5, 69.77))
+        cuda = (b"load_tensors:        CUDA0 model buffer size =  2400.00 MiB\nload_tensors:   CPU_Mapped model buffer size =   300.00 MiB\n"
+                b"llama_kv_cache: size = 8192.00 MiB ( 65536 cells,  34 layers,  4/4 seqs), K (f16): 4096.00 MiB, V (f16): 4096.00 MiB\n"
+                b"sched_reserve:      CUDA0 compute buffer size =   600.00 MiB\nsched_reserve:        CPU compute buffer size =    20.00 MiB\nsrv  server_run_i: model loaded\n"
+                b"llama_kv_cache: size = 1.00 MiB ( 1 cells,  34 layers,  4/4 seqs), K (f16): 0.50 MiB, V (f16): 0.50 MiB\n")  # after the load: not read
+        self.assertEqual(escalate.memory_seen(cuda), {"cache_mib_per_token": 0.125, "other_mib": 3000.0})
+        self.assertIsNone(escalate.memory_seen(b"nothing about a cache\n"))
+        self.assertIsNone(escalate.memory_seen(b""))
+
+    def test_the_free_memory_is_that_of_the_cards_this_run_uses(self):
+        said = "0, 24564, 500\n1, 24564, 10000\n"
+        with mock.patch.object(lane, "_output", return_value=said), mock.patch.dict(escalate.os.environ, {"CUDA_VISIBLE_DEVICES": "0"}):
+            self.assertEqual(escalate.free_gpu_mib(), 24064.0)
+        with mock.patch.object(lane, "_output", return_value=said), mock.patch.dict(escalate.os.environ, {"CUDA_VISIBLE_DEVICES": "0,1"}):
+            self.assertEqual(escalate.free_gpu_mib(), 24064.0 + 14564.0)
+        with mock.patch.object(lane, "_output", return_value=said), mock.patch.dict(escalate.os.environ):
+            escalate.os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            self.assertEqual(escalate.free_gpu_mib(), 24064.0 + 14564.0)
+        for nothing in ("", "0, [N/A], 3\n"):  # no NVIDIA card, or a card that does not say
+            with mock.patch.object(lane, "_output", return_value=nothing):
+                self.assertIsNone(escalate.free_gpu_mib())
+
+    def test_each_rung_gets_the_context_its_limit_needs_and_a_later_one_as_many_at_once_as_it_is_given(self):
         asked = lane.validate_request({**self.request, "concurrency": 4, "escalation": {"ceiling_tokens": 1024}})
         first, last = escalate.rung_request(asked, 256, 0), escalate.rung_request(asked, 1024, 2)
+        several = escalate.rung_request(asked, 1024, 2, 3)
+        self.assertEqual((several["concurrency"], several["server"]["context_tokens"]), (3, 4096 + 768))  # the context is each item's: the server gets three of them
+        self.assertEqual(lane.server_command(several, 1, 3)[lane.server_command(several, 1, 3).index("-c") + 1], str(3 * (4096 + 768)))
         self.assertEqual((first["server"]["context_tokens"], first["concurrency"], first["limits"]["output_tokens_per_item"]), (4096, 4, 256))
         self.assertEqual((last["server"]["context_tokens"], "concurrency" in last, last["limits"]["output_tokens_per_item"]), (4096 + 768, False, 1024))
         self.assertNotIn("escalation", last)
@@ -316,10 +387,75 @@ class EscalationTests(Lane):
         # The stand-in's replies do go on with the same text. With several at once nothing promises that, so the run does not claim it.
         self.assertEqual((steps["re_asks"], steps["re_asks_expected"], steps["re_asks_why"], steps["re_asks_checked"]),
                          ("asked_again", "asked_again", escalate.WHY["several_at_once"], {"replies_asked_again": 5, "began_with_the_earlier_reply": 5}))
-        self.assertEqual([rung["at_once"] for rung in steps["rungs"]], [2, 1, 1])
-        self.assertEqual([(self.rung(limit)["identity"].get("concurrency"), self.rung(limit)["reported_server"]["slots"]) for limit in (256, 512, 1024)], [(2, 2), (None, 1), (None, 1)])
+        # Nothing is known of this machine's memory (no NVIDIA card, a stand-in server), so every rung asks as many at once as the first.
+        self.assertEqual([rung["at_once"] for rung in steps["rungs"]], [2, 2, 2])
+        self.assertEqual([rung.get("at_once_chosen") for rung in steps["rungs"]], [None] + [{"asked": 2, "used": 2, "because": escalate.AS_ASKED}] * 2)
+        self.assertEqual([(self.rung(limit)["identity"].get("concurrency"), self.rung(limit)["reported_server"]["slots"], self.rung(limit)["reported_server"]["context_tokens_per_slot"])
+                          for limit in (256, 512, 1024)], [(2, 2, 4096), (2, 2, 4096 + 256), (2, 2, 4096 + 768)])
         self.assertNotIn("re_asks_did_not_continue", [caveat["caveat"] for caveat in report["caveats"]])
         self.assertEqual(report["state"], "complete")
+        self.assertTrue(self.rescore()["harness_regrade_identical"])  # the report is what the rungs' folders say, how many at once included
+
+    def test_a_larger_limit_asks_fewer_at_once_where_the_cards_do_not_hold_as_many(self):
+        # 1,000 MiB free, 100 for the model, and a megabyte of cache for every 8 tokens: the first re-ask's context of 4,352 fits once, not twice.
+        with mock.patch.object(escalate, "free_gpu_mib", return_value=1700.0), mock.patch.object(escalate, "memory_seen", return_value={"cache_mib_per_token": 0.125, "other_mib": 100.0}):
+            report = self.run_lane({**self.request(), "concurrency": 2})
+        steps = report["escalation"]
+        self.assertEqual([rung["at_once"] for rung in steps["rungs"]], [2, 1, 1])
+        self.assertEqual(steps["rungs"][1]["at_once_chosen"], {"asked": 2, "used": 1, "because": escalate.BY_MEMORY,
+                                                             "memory": {"free_mib": 1700, "model_and_buffers_mib": 100, "each_mib": 544}})
+        self.assertEqual([self.rung(limit)["reported_server"]["slots"] for limit in (256, 512, 1024)], [2, 1, 1])
+        self.assertEqual(self.rung(512, "run.json")["identity"]["rung"]["at_once"]["used"], 1)  # a rung's own record says it, so a continued rung keeps it
+        self.assertEqual((report["state"], steps["re_asks"]), ("complete", "asked_again"))
+        self.assertTrue(self.rescore()["harness_regrade_identical"])
+
+    def test_a_server_that_cannot_load_for_as_many_is_tried_with_one_fewer_and_the_report_says_so(self):
+        real, tried = lane._run_locked, []
+
+        def no_room_for_two(request, folder, *rest, **more):
+            tried.append((request["limits"]["output_tokens_per_item"], request.get("concurrency", 1)))
+            if request["limits"]["output_tokens_per_item"] == 1024 and request.get("concurrency", 1) > 1:
+                folder.joinpath("run.json").write_text(json.dumps({"identity": {}, "state": "incomplete", "attempts": [{"outcome": "refused: " + escalate.NO_ROOM}]}))
+                raise lane.HarnessError(escalate.NO_ROOM + "; see private/server.log")
+            return real(request, folder, *rest, **more)
+
+        with mock.patch.object(lane, "_run_locked", side_effect=no_room_for_two):
+            report = self.run_lane({**self.request(), "concurrency": 2})
+        self.assertEqual(tried, [(256, 2), (512, 2), (1024, 2), (1024, 1)])
+        steps = report["escalation"]
+        self.assertEqual([rung["at_once"] for rung in steps["rungs"]], [2, 2, 1])
+        self.assertEqual(steps["rungs"][2]["at_once_chosen"], {"asked": 2, "used": 1, "because": escalate.COULD_NOT_LOAD})
+        self.assertEqual(report["state"], "complete")
+        self.assertTrue(self.rescore()["harness_regrade_identical"])
+
+    def test_a_server_that_cannot_load_for_one_ends_the_run_as_before(self):
+        def no_room(request, folder, *rest, **more):
+            if request["limits"]["output_tokens_per_item"] > 256:
+                raise lane.HarnessError(escalate.NO_ROOM + "; see private/server.log")
+            return lane_run(request, folder, *rest, **more)
+
+        lane_run = lane._run_locked
+        with mock.patch.object(lane, "_run_locked", side_effect=no_room), self.assertRaisesRegex(lane.HarnessError, escalate.NO_ROOM):
+            self.run_lane(self.request())  # one at a time: there is no fewer to try
+
+    def test_named_limits_leave_a_step_out_and_only_those_are_asked(self):
+        request = self.request()
+        request["escalation"] = {"ceiling_tokens": 1024, "limits": [256, 1024]}
+        report = self.run_lane(request)
+        steps = report["escalation"]
+        self.assertEqual((steps["limits"], [rung["limit"] for rung in steps["rungs"]], [rung["asked"] for rung in steps["rungs"]], [rung["ran_out"] for rung in steps["rungs"]]),
+                         ([256, 1024], [256, 1024], [4, 3], [3, 1]))
+        self.assertFalse((self.out / "rungs" / "512").exists())
+        self.assertEqual((report["identity"]["escalation"]["ladder"], report["identity"]["escalation"]["factor"], steps["not_ended_at_the_ceiling"], steps["re_asks"]),
+                         ([256, 1024], None, 1, "continued"))
+        self.assertEqual([item["asked_at"] for item in report["items"]], [[256], [256, 1024], [256, 1024], [256, 1024]])
+        self.assertEqual(self.rescore()["escalation"], {"rungs_regraded": [256, 1024]})
+
+    def test_one_at_a_time_every_rung_asks_one_at_a_time_and_nothing_is_decided(self):
+        report = self.run_lane(self.request())
+        self.assertEqual([(rung["at_once"], "at_once_chosen" in rung) for rung in report["escalation"]["rungs"]], [(1, False)] * 3)
+        self.assertEqual([("concurrency" in self.rung(limit)["identity"], "at_once" in self.rung(limit)["identity"]["rung"]) for limit in (256, 512, 1024)], [(False, False)] * 3)
+        self.assertEqual(report["escalation"]["re_asks"], "continued")
 
     def test_one_at_a_time_a_re_ask_that_does_not_go_on_with_the_reply_is_never_called_continued(self):
         report = self.run_lane(self.request(draws_again=True))
