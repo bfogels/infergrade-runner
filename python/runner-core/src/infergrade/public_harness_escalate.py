@@ -290,10 +290,10 @@ def _spent(output: Path, limits: List[int], but: Optional[int] = None) -> Tuple[
 
 # What the replies of two rungs show ------------------------------------------------------------
 
-def _texts(private: Path, label: str, panel: Mapping[str, Any], confined: bool) -> Dict[Any, Tuple[str, str]]:
+def _texts(private: Path, label: str, panel: Mapping[str, Any]) -> Dict[Any, Tuple[str, str]]:
     """Item -> (the reply's text, its thinking) as a rung's own logs hold them. An item that cannot be read is left out, never guessed."""
     try:
-        if lcb.applies(panel) and confined:  # the harness saw placeholders. The relay kept what the model wrote
+        if lcb.applies(panel):  # the harness saw placeholders. The relay kept what the model wrote
             answers = sandbox.kept_answers(private / sandbox.REPLIES, sandbox.recorded_ids(private / sandbox.COLLECT, label, panel))
             kept = {said: sandbox._reply(answer["response"]) for said, answer in answers.items()}
             return {item: (kept[said]["text"], kept[said]["thinking"]) for item, said in zip(panel["item_ids"], panel["sent_sha256"]) if said in kept}
@@ -335,7 +335,7 @@ def assemble(settings: Mapping[str, Any], whole: Mapping[str, Any], output: Path
     anything else than its rungs do is found.
     """
     limits, metrics = limits_of(_as_request(settings)), lane.METRICS[whole["benchmark"]]
-    label, confined = settings["model"]["label"], lcb.applies(whole) and lcb.confined(settings)
+    label = settings["model"]["label"]
     latest: Dict[Any, Tuple[int, Dict[str, Any]]] = {}
     asked_at: Dict[Any, List[int]] = {item: [] for item in whole["item_ids"]}
     began: Dict[Any, bool] = {}
@@ -364,7 +364,7 @@ def assemble(settings: Mapping[str, Any], whole: Mapping[str, Any], output: Path
             items = usable["items"]
             if [item["item_id"] for item in items] != due:  # each rung is a run of its own, so what joins them is checked here
                 raise lane.HarnessError("the rung at %d tokens did not ask exactly the items whose reply ran out on the rung before it" % limit)
-            texts = _texts(folder / "private", label, _narrowed(whole, [item["item_id"] for item in items]), confined)
+            texts = _texts(folder / "private", label, _narrowed(whole, [item["item_id"] for item in items]))
             for item in items if done or not place else []:
                 name = item["item_id"]
                 if name in latest and ran_out(latest[name][1]):
@@ -557,7 +557,7 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
 
 # Offline regrading -----------------------------------------------------------------------------
 
-def regrade(output: Path, cache: Path, report: Mapping[str, Any], model_code_on_this_machine: bool) -> Dict[str, Any]:
+def regrade(output: Path, cache: Path, report: Mapping[str, Any]) -> Dict[str, Any]:
     """Grade the saved replies of every rung again, and compare the grades of each item's final reply.
 
     First the report has to be what its rungs' folders say: the same items, counts, rungs and what the re-asks were.
@@ -567,7 +567,7 @@ def regrade(output: Path, cache: Path, report: Mapping[str, Any], model_code_on_
     whole = lane.load_panel(identity["panel_id"])
     if lane._digest(whole) != identity["panel_sha256"]:
         raise lane.RescoreError("the panel changed since the run", lane.REGRADE_NOT_RUN)
-    problem = lcb.request_problem(identity, whole) or lcb.regrade_problem(identity, whole, model_code_on_this_machine)  # before anything else: a regrade runs the saved programs again
+    problem = lcb.request_problem(identity, whole)  # before anything else: a regrade runs the saved programs again
     if problem:
         raise lane.RescoreError(problem, lane.REGRADE_NOT_RUN)
     metrics, benchmark = lane.METRICS[whole["benchmark"]], whole["benchmark"]
@@ -592,7 +592,7 @@ def regrade(output: Path, cache: Path, report: Mapping[str, Any], model_code_on_
         if reads_as == lane.REGRADE_NOT_RUN:
             raise lane.RescoreError("the report does not say what this version of Runner reads from the folders of its rungs, and another version made the run, so this one cannot check it", reads_as)
         raise lane.RescoreError("the report does not say what the folders of its rungs say, so it was edited", reads_as)
-    results = {entry["limit"]: lane._regrade(_folder(output, entry["limit"]), cache, model_code_on_this_machine) for entry in report[FIELD]["rungs"] if entry["state"] == "complete"}
+    results = {entry["limit"]: lane._regrade(_folder(output, entry["limit"]), cache) for entry in report[FIELD]["rungs"] if entry["state"] == "complete"}
     final = {item["item_id"]: item["reply_limit"] for item in report["items"]}
     official = any("authors_scorer" in found for result in results.values() for found in result["metrics"].values())
     comparison = {}

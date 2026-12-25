@@ -224,11 +224,31 @@ def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapp
 
     The harness would start the tests of all steps at once. They would share two processors
     and could run out of time, so they run one after another.
+
+    A resume is refused unless that log names our container: Inspect would run the model's code wherever the log says.
     """
     words = inspect_log.command(python, panel, model, generation, logs) + ["--max-subprocesses", "1"]
     if "eval-retry" in words:
+        if resume_problem(logs):
+            raise lane.HarnessError(resume_problem(logs))
         return words
     return words + ["--sandbox", "docker:%s" % (_resources() / "compose.yaml"), "--reasoning-history", GENERATE["reasoning_history"]]
+
+
+def _shut_in(log: Mapping[str, Any]) -> bool:
+    """Whether a log says that its code was tested in our container, as compose.yaml describes it, and in nothing else."""
+    return (log.get("eval") or {}).get("sandbox") == {"type": "docker", "config": str(_resources() / "compose.yaml")}
+
+
+def resume_problem(logs: Path) -> Optional[str]:
+    """Why a stopped run cannot be continued. Asked of the very log that Inspect would continue from; without one, the run begins again.
+
+    What compose.yaml says is part of the run's identity, which the lane compares before this.
+    """
+    path = inspect_log.latest_log(logs)
+    if path is None or (_shut_in(inspect_log._read(path)) and (_resources() / "compose.yaml").is_file()):
+        return None
+    return "the saved log of this SciCode run does not name the closed container that the model's code has to run in, so it is not continued; start a new folder"
 
 
 # The harness's log -----------------------------------------------------------------------
@@ -418,7 +438,7 @@ def log_problem(logs: Path, items: List[Mapping[str, Any]], finished: bool) -> O
     path = inspect_log.latest_log(logs)
     log = inspect_log._read(path) if path else {}
     used = log.get("eval") or {}
-    if used.get("sandbox") != {"type": "docker", "config": str(_resources() / "compose.yaml")} or used.get("task_args") != {"include_dev_set": False, **TASK_ARGS}:
+    if not _shut_in(log) or used.get("task_args") != {"include_dev_set": False, **TASK_ARGS}:
         return "harness_used_other_settings"
     if any(item["status"] != "graded" for item in items):
         return None  # already no score

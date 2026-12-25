@@ -4,13 +4,16 @@ test_public_harness_livecodebench_real.py runs the real EvalScope on programs th
 """
 import argparse
 import collections
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 
+from infergrade import cli, experimental_jobs
 from infergrade import public_harness as lane
 from infergrade import public_harness_documents as documents
 from infergrade import public_harness_livecodebench as lcb
@@ -104,7 +107,7 @@ class PanelTests(unittest.TestCase):
 
 
 class AllowedTests(unittest.TestCase):
-    """The harness's own grader runs the model's code. Nothing does that unless the request says where it may."""
+    """The harness's own grader runs the model's code. Nothing does that but in a sandbox, and only if the request says so."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -116,30 +119,118 @@ class AllowedTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(lane.HarnessError) as refused:
                 lane.run(request(name), self.work / name, self.work / "cache")
             said = str(refused.exception)
-            for words in ("is graded by running code that the model wrote", '"model_code": "runs_in_a_sandbox"', "without network", '"model_code": "runs_on_this_machine"',
-                          "on this machine, as your user", "is no sandbox", "docs/livecodebench.md"):
+            for words in ("is graded by running code that the model wrote", '"model_code": "runs_in_a_sandbox"', "without network", "It runs nowhere else", "docs/livecodebench.md"):
                 self.assertIn(words, said)
+            self.assertNotIn("runs_on_this_machine", said)  # what is refused is not offered
             self.assertFalse((self.work / name / "run.json").exists())
             self.assertFalse((self.work / name / "private").exists())
 
-    def test_the_field_takes_two_values_and_only_these_panels_take_it(self):
-        lane.validate_request(request(model_code="runs_on_this_machine"))
+    def test_the_field_takes_one_value_and_only_these_panels_take_it(self):
         lane.validate_request(request(model_code="runs_in_a_sandbox"))
-        self.assertEqual((lcb.confined(request(model_code="runs_in_a_sandbox")), lcb.confined(request(model_code="runs_on_this_machine")), lcb.confined(request())), (True, False, False))
         for value in ("yes", "runs_in_a_container", "", True, 1, None, ["runs_on_this_machine"]):
-            with self.subTest(value=value), self.assertRaises(lane.HarnessError):
+            with self.subTest(value=value), self.assertRaisesRegex(lane.HarnessError, "model_code (can only be runs_in_a_sandbox|must be str)"):
                 lane.validate_request(request(model_code=value))
         with self.assertRaisesRegex(lane.HarnessError, "only LiveCodeBench panels take model_code"):
-            lane.run(request("ifbench-30-v1", model_code="runs_on_this_machine"), self.work / "other", self.work / "cache")
+            lane.run(request("ifbench-30-v1", model_code="runs_in_a_sandbox"), self.work / "other", self.work / "cache")
         self.assertIsNone(lcb.request_problem(request("ifbench-30-v1"), lane.load_panel("ifbench-30-v1")))
-        self.assertIsNone(lcb.request_problem(request(model_code="runs_on_this_machine"), lane.load_panel("livecodebench-v6-30-v1")))
+        self.assertIsNone(lcb.request_problem(request(model_code="runs_in_a_sandbox"), lane.load_panel("livecodebench-v6-30-v1")))
+
+    def nothing_starts(self):
+        """Fails the test if the lane gets as far as preparing, starting or grading anything."""
+        for owner, name in ((lane, "_verified"), (lane, "leashed"), (lane, "_offline"), (lane, "harness_command"), (lane.subprocess, "run"), (lane.subprocess, "Popen"),
+                            (lane.sandbox, "grade"), (lane.sandbox, "regrade"), (lane.scicode, "bench")):
+            patcher = mock.patch.object(owner, name, side_effect=AssertionError("%s was reached" % name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def files(self, folder):
+        return {str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file() and path.name != ".lock"}
+
+    def refused(self, action):
+        with self.assertRaises(lane.HarnessError) as stopped:
+            action()
+        self.assertEqual(str(stopped.exception), lcb.REFUSED)
+
+    def test_a_request_for_the_open_machine_is_refused_before_anything_starts(self):
+        self.nothing_starts()
+        asked = request(model_code="runs_on_this_machine")
+        for number, asks in enumerate((asked, dict(asked, concurrency=2), dict(asked, escalation={"ceiling_tokens": 8192, "factor": 2}), dict(asked, panel="ifbench-30-v1"))):
+            out = self.work / str(number)
+            for resume in (False, True):
+                with self.subTest(number=number, resume=resume):
+                    self.refused(lambda: lane.run(asks, out, self.work / "cache", resume=resume))
+                    self.assertFalse(out.exists())
+        # Past the request's own check, each of the two ways to run a panel refuses it too.
+        from infergrade import public_harness_escalate as escalate
+        self.refused(lambda: lane._run_locked(asked, self.work / "in", self.work / "cache", False, print, 1.0))
+        self.refused(lambda: escalate.run_locked(dict(asked, escalation={"ceiling_tokens": 8192, "factor": 2}), self.work / "in", self.work / "cache", False, print, 1.0))
+        path = self.work / "request.json"
+        path.write_text(json.dumps(asked))
+        for more in ([], ["--resume"]):
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                self.assertEqual(cli.main(["public-benchmark", "run", "--request-file", str(path), "--output", str(self.work / "cli"), *more]), 2)
+            self.assertEqual(said.getvalue(), "error: %s\n" % lcb.REFUSED)
+
+    def test_a_saved_run_from_the_open_machine_is_neither_continued_nor_regraded_and_stays_as_it_is(self):
+        self.nothing_starts()
+        panel = lane.load_panel("livecodebench-v6-30-v1")
+        identity = {"panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel), "model_code": "runs_on_this_machine"}
+        for name, more in (("one_limit", {}), ("escalated", {"escalation": {"escalates": True}}), ("rung", {"rung": {"asks": panel["item_ids"][:2]}})):
+            folder, ladder = self.work / name, {"escalation": {"ceiling_tokens": 8192, "factor": 2}} if name == "escalated" else {}
+            (folder / "private").mkdir(parents=True)
+            (folder / "private/kept.txt").write_text("a reply")
+            lane.write_json_atomic(str(folder / "run.json"), {"identity": {**identity, **more}, "state": "incomplete", "attempts": []})
+            lane.write_json_atomic(str(folder / "report.json"), {"report_version": lane.REPORT_VERSION, "state": "complete", "model_label": "m", "identity": {**identity, **more},
+                                                                 "identity_sha256": "x", "native_logs": {}})
+            before = self.files(folder)
+            with self.subTest(name):
+                for resume in (True, False):  # also when the request now names the sandbox
+                    self.refused(lambda: lane.run(request(model_code="runs_in_a_sandbox", **ladder), folder, self.work / "cache", resume=resume))
+                    self.assertEqual(self.files(folder), before)
+                for allowed in ({}, {"model_code_on_this_machine": False}, {"model_code_on_this_machine": True}):
+                    self.refused(lambda: lane.rescore(folder, self.work / "cache", **allowed))
+                    after = self.files(folder)
+                    after.pop(lane.REGRADE_FAILED, None)  # the note that every refused regrade leaves
+                    self.assertEqual(after, before)
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    self.assertEqual(cli.main(["public-benchmark", "rescore", "--output", str(folder)]), 2)
+                self.assertEqual(said.getvalue(), "error: %s\n" % lcb.REFUSED)
+
+    def test_no_option_and_no_job_can_allow_the_open_machine(self):
+        parser = argparse.ArgumentParser()
+        lane.add_arguments(parser)
+        with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+            parser.parse_args(["rescore", "--output", "x", "--model-code-on-this-machine"])
+        self.assertIn("unrecognized arguments", said.getvalue())
+        with mock.patch.object(lane, "rescore", return_value={"harness_regrade_identical": True, "authors_scorer_identical": None}) as called, mock.patch("builtins.print"):
+            lane.command(parser.parse_args(["rescore", "--output", "x"]))
+        self.assertEqual(called.call_args.kwargs, {})
+        job = {"job_version": experimental_jobs.JOB_VERSION, "type": "public-benchmark", "setup": "s", "panel": "livecodebench-v6-30-v1", "protocol": "paired_v1",
+               "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 600000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
+        experimental_jobs.validate_job(job)
+        for where in ("runs_on_this_machine", "runs_in_a_sandbox"):  # a job has no such field at all, so it cannot run these panels
+            with self.subTest(where), self.assertRaises(experimental_jobs.JobError):
+                experimental_jobs.validate_job(dict(job, model_code=where))
+        with mock.patch.dict("os.environ", {"INFERGRADE_LIVECODEBENCH_SANDBOX": "none"}), self.assertRaisesRegex(lane.HarnessError, "can only be docker"):
+            lane.sandbox.kind()
+
+    def test_the_lane_has_no_way_to_grade_these_panels_outside_a_sandbox(self):
+        """The checks above come first. Were one missing, the steps after them would still take the sandbox or stop."""
+        panel = lane.load_panel("livecodebench-v6-30-v1")
+        self.nothing_starts()
+        self.refused(lambda: lane._regrade_evalscope(self.work, self.work, self.work, panel, "m", {}))
+        with mock.patch.object(lane.sandbox, "items", return_value=["from the sandbox"]) as read:
+            self.assertEqual(lane._logged(self.work, "m", panel, [], 10), ["from the sandbox"])
+        read.assert_called_once()
 
     def test_the_field_is_part_of_what_a_run_is_and_other_panels_do_not_have_it(self):
         panel, other = lane.load_panel("livecodebench-v6-30-v1"), lane.load_panel("ifbench-30-v1")
-        asked = lane.validate_request(request(model_code="runs_on_this_machine"))
+        asked = lane.validate_request(request(model_code="runs_in_a_sandbox"))
         identity = lane._identity(asked, panel, {"name": "evalscope"}, None)
-        self.assertEqual(identity["model_code"], "runs_on_this_machine")
-        self.assertEqual(lane._asked(identity)["model_code"], "runs_on_this_machine")
+        self.assertEqual(identity["model_code"], "runs_in_a_sandbox")
+        self.assertEqual(lane._asked(identity)["model_code"], "runs_in_a_sandbox")
         plain = lane._identity(lane.validate_request(request("ifbench-30-v1")), other, {"name": "evalscope"}, None)
         self.assertNotIn("model_code", plain)
         self.assertNotIn("model_code", lane._asked(plain))
@@ -154,31 +245,8 @@ class AllowedTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "is graded by running code that the model wrote"):
             lane.rescore(self.work, self.work / "cache")
 
-    def test_a_folder_cannot_allow_its_own_programs_on_the_machine_of_whoever_regrades_it(self):
-        """A review's point: the regrade took "runs_on_this_machine" from the folder, which may be someone else's."""
-        panel = lane.load_panel("livecodebench-v6-30-v1")
-        for where, refused in (("runs_on_this_machine", True), ("runs_in_a_sandbox", False)):
-            identity = {"panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel), "model_code": where}
-            lane.write_json_atomic(str(self.work / "report.json"), {"report_version": lane.REPORT_VERSION, "state": "complete", "model_label": "m", "identity": identity, "native_logs": {}})
-            with self.subTest(where), mock.patch.object(lane, "harness_home", side_effect=lane.HarnessError("went on to the harness")):
-                with self.assertRaises(lane.HarnessError) as stopped:
-                    lane.rescore(self.work, self.work / "cache")
-                self.assertEqual("--model-code-on-this-machine" in str(stopped.exception), refused, stopped.exception)
-                if refused:
-                    for words in ("runs the saved programs again", "as your user", "no sandbox", "The folder cannot allow that for you"):
-                        self.assertIn(words, str(stopped.exception))
-                    with self.assertRaisesRegex(lane.HarnessError, "went on to the harness"):
-                        lane.rescore(self.work, self.work / "cache", model_code_on_this_machine=True)
-        self.assertIsNone(lcb.regrade_problem({"model_code": "runs_on_this_machine"}, lane.load_panel("ifbench-30-v1"), False))
-        parser = argparse.ArgumentParser()
-        lane.add_arguments(parser)
-        with mock.patch.object(lane, "rescore", return_value={"harness_regrade_identical": True, "authors_scorer_identical": None}) as called, mock.patch("builtins.print"):
-            lane.command(parser.parse_args(["rescore", "--output", "x"]))
-            lane.command(parser.parse_args(["rescore", "--output", "x", "--model-code-on-this-machine"]))
-        self.assertEqual([call.kwargs for call in called.call_args_list], [{"model_code_on_this_machine": False}, {"model_code_on_this_machine": True}])
-
     def test_the_command_names_the_harness_own_subset_and_sets_nothing_else(self):
-        asked = lane.validate_request(request(model_code="runs_on_this_machine"))
+        asked = lane.validate_request(request(model_code="runs_in_a_sandbox"))
         command = lane.harness_command(Path("/h"), asked, lane.load_panel("livecodebench-v6-30-v1"), "http://127.0.0.1:1/v1", Path("/d"), Path("/w"))
         self.assertEqual(json.loads(command[command.index("--dataset-args") + 1]), {"live_code_bench": {"local_path": "/d", "subset_list": ["v6"]}})
         self.assertEqual(command[command.index("--datasets") + 1], "live_code_bench")
@@ -186,10 +254,8 @@ class AllowedTests(unittest.TestCase):
                                                                               "--eval-batch-size", "--generation-config", "--work-dir", "--no-timestamp"})
         self.assertEqual(command[command.index("--eval-batch-size") + 1], "1")
 
-    def test_on_the_open_machine_it_is_asked_one_at_a_time_and_it_needs_room_for_the_longest_question(self):
-        with self.assertRaisesRegex(lane.HarnessError, "asked one question at a time"):
-            lane.run(request(model_code="runs_on_this_machine", concurrency=2), self.work / "two", self.work / "cache")
-        # In a sandbox the programs are tested after the last reply, so several questions may be asked at once.
+    def test_several_questions_may_be_asked_at_once_and_it_needs_room_for_the_longest_question(self):
+        # The programs are tested after the last reply, so several questions may be asked at once.
         sandboxed = lane.validate_request(request(model_code="runs_in_a_sandbox", concurrency=16))
         self.assertIsNone(documents.with_load(sandboxed, lane.load_panel("livecodebench-v6-30-v1"))[1])
         panel = lane.load_panel("livecodebench-v6-30-v1")
@@ -292,13 +358,10 @@ class LogTests(unittest.TestCase):
 
     def test_a_report_says_what_its_grades_are_not_protected_against(self):
         """A review's finding. The guide alone is not where a reader of a score looks."""
-        sandboxed, open_machine = lcb.integrity({"model_code": "runs_in_a_sandbox"})["grade_integrity"], lcb.integrity({"model_code": "runs_on_this_machine"})["grade_integrity"]
-        self.assertEqual({name: value for name, value in sandboxed.items() if isinstance(value, bool)},
+        said = lcb.integrity({"model_code": "runs_in_a_sandbox"})["grade_integrity"]
+        self.assertEqual({name: value for name, value in said.items() if isinstance(value, bool)},
                          {"own_grade_protected": False, "other_grades_protected": True, "one_sandbox_per_problem": True, "independently_checked": False})
-        self.assertEqual({name: value for name, value in open_machine.items() if isinstance(value, bool)},
-                         {"own_grade_protected": False, "other_grades_protected": False, "one_sandbox_per_problem": False, "independently_checked": False})
-        self.assertEqual((sandboxed["open_points"], sandboxed["closed_points"]), ([lcb.OWN_GRADE, lcb.UNCHECKED], [lcb.OTHER_GRADES["runs_in_a_sandbox"]]))
-        self.assertEqual((open_machine["open_points"], open_machine["closed_points"]), ([lcb.OWN_GRADE, lcb.OTHER_GRADES["runs_on_this_machine"], lcb.UNCHECKED], []))
+        self.assertEqual((said["open_points"], said["closed_points"]), ([lcb.OWN_GRADE, lcb.UNCHECKED], [lcb.OTHER_GRADES]))
         for words in ("can pass its own problem without solving it", "inside the process that holds the expected outputs"):
             self.assertIn(words, lcb.OWN_GRADE)
         self.assertIn("Do not use these grades as a trusted public score", lcb.UNCHECKED)
