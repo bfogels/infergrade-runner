@@ -287,6 +287,21 @@ class RealSandboxTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "saved log changed since the run: replies.jsonl"):
             lane.rescore(out, self.cache)
 
+    def test_several_questions_at_once_give_every_reply_its_own_grade(self):
+        """The real harness asks 16 at once. The grades are those of a run that asked one at a time, and the open machine still sees placeholders alone."""
+        answers = open_machine.replies(self.listener.getsockname()[1], self.outside)[:-1]  # without the probe: this test is about whose reply is whose
+        request, out = {**self.request(answers, delay=0.3), "concurrency": 16}, self.work / "out"
+        report = lane.run(request, out, self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["graded"], report["identity"]["concurrency"]), ("complete", 30, 16), report["attempts"])
+        items = {item["item_id"]: item for item in report["items"]}
+        expected = {name: found for name, found in open_machine.EXPECTED.items() if name != "abc400_e"}
+        self.assertEqual({name: (items[name]["scores"]["acc"], items[name]["code_found"], items[name]["program_ended"], items[name]["hit_token_cap"]) for name in expected}, expected)
+        collected = "".join(path.read_text() for path in (out / "private" / sandbox.COLLECT).rglob("*.jsonl"))
+        for words in MINE:
+            self.assertNotIn(words, collected)
+        self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
+        self.assertEqual(self.left_behind(out), ([], [], [], False))
+
     def test_a_program_reaches_nothing_of_another_problem_and_can_still_pass_its_own(self):
         """What a program can reach in its sandbox, tried by programs that this test wrote.
 

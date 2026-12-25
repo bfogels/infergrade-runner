@@ -115,6 +115,10 @@ def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Opt
                 "without network and with one folder to write in, in macOS's own sandbox or in a container on Linux. \"%s\": \"%s\" tests it "
                 "on this machine, as your user, where only the benchmark's own guard stands between that code and your files and network, and "
                 "that guard is no sandbox. See docs/livecodebench.md" % (panel["panel_id"], FIELD, IN_A_SANDBOX, FIELD, ON_THIS_MACHINE))
+    if request.get("concurrency", 1) > 1 and not confined(request):
+        # In a sandbox the first program is tested after the last reply, alone. On the open machine the harness tests programs
+        # while other questions are asked: they would run beside each other and against their time limits.
+        return "%s is asked one question at a time where the programs run on this machine. Several at once need %s: \"%s\"" % (panel["panel_id"], FIELD, IN_A_SANDBOX)
     return None
 
 

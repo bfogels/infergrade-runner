@@ -803,7 +803,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     asked.add_argument("--output", help="Folder of this run. Default: effects-runs/<reference>")
     asked.add_argument("--files", help="Folder for the pinned server. Default: beside the run folder.")
     asked.add_argument("--reply-limit", type=int, default=REPLY_LIMIT, metavar="TOKENS", help="The most tokens of one reply, for every setup. Default %(default)s.")
-    asked.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default as in the index run.")
+    asked.add_argument("--slots", type=int, choices=range(1, 17), metavar="1-16", help="Questions asked at once. Default as in the index run.")
     asked.add_argument("--hours", type=float, default=2.0, help="Most hours for one panel of one setup. Default 2.")
     asked.add_argument("--cards", help="NVIDIA cards to use, such as 0 or 0,1. Default 0.")
     asked.add_argument("--server-binary", help="A llama-server to use in place of the pinned one.")

@@ -280,12 +280,15 @@ def relay(upstream: str, kept: Path, silent_seconds: float) -> Iterator[str]:
         def log_message(self, *_args: Any) -> None:
             pass
 
+    class Server(http.server.ThreadingHTTPServer):
+        request_queue_size = 128  # the default of 5 resets connections when a run's questions arrive together
+
     kept.touch(mode=0o600)
     lane._trim_partial_line(kept)  # a Runner that was killed while it wrote left half a line, and the next answer would be lost in it
     place = kept.with_name(HEARD)
     port = lane._load(place)["port"] if place.is_file() else 0
     try:
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server = Server(("127.0.0.1", port), Handler)
     except OSError:
         raise lane.HarnessError("port %d, which this run must reuse, is taken; try again later" % port) from None
     lane.write_json_atomic(str(place), {"port": server.server_address[1]})
@@ -795,6 +798,7 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
     is so for every problem, it was not one program's doing and the pass has failed.
     """
     chosen = kind()
+    request = {name: value for name, value in request.items() if name != "concurrency"}  # how many were asked at once is no matter here: one problem, one sandbox
     clean(private, chosen)
     shutil.rmtree(str(target), ignore_errors=True)
     answers = kept_answers(private / REPLIES, recorded_ids(private / COLLECT, label, panel))

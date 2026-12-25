@@ -153,15 +153,16 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.7`. It counts and asks what `candidate.6` did, and
-lists the [reply limits](#reply-limits) of each tier:
+The current definition is `capability-index-v1.0-candidate.8`. Against `candidate.7`: a quick run asks as many
+questions at once as the cards hold ([At once](#what-every-run-uses)), LiveCodeBench included, and the quick tier no
+longer asks tau2 retail. What it counts:
 
 | Category | Counted | Shown, never counted | On request |
 |---|---|---|---|
 | Reasoning and knowledge | GPQA Diamond and MMLU-Pro | BBEH mini, in the full tier | |
 | Context and instructions | IFBench | OpenAI MRCR, in the standard and full tiers | |
 | Coding | LiveCodeBench v6 | SciCode, in the full tier | |
-| Tool use | tau2 retail from the standard tier on. The quick tier asks 12 conversations and shows them | | AutomationBench, BFCL single-turn and BFCL multi-turn, shown |
+| Tool use | tau2 retail, in the standard and full tiers | | AutomationBench, BFCL single-turn and BFCL multi-turn, shown |
 
 Beside the index stands [the extension](#the-extension): Terminal-Bench 2.1 and 4.1, on request, each reported as
 its own number and never part of the index.
@@ -181,8 +182,8 @@ Against `candidate.5`, each with what it rests on. The file's `changes` says the
   reported beside the index. **This is a correction to `candidate.6` on the day it was written,** before any run
   named it: its first file counted Terminal-Bench 2.1 in the full tier, which made every quick and standard index
   an estimate, so that the asterisk said nothing. The file's `changes` says so, and a report names the file's sha256.
-- **tau2 retail counts from 36 conversations on,** which is the standard tier. In the quick tier it is asked and
-  shown. At 12 conversations it was a quarter of the quick index, a 1.7B model passed 10 of 12 where a 35B model
+- **tau2 retail counts from 36 conversations on,** which is the standard tier. The quick tier asked 12 and
+  showed them until `candidate.8` left them out. At 12 conversations it was a quarter of the quick index, a 1.7B model passed 10 of 12 where a 35B model
   passed 6, and a published fit gives it about a tenth of the information of the quick tier. So a quick index has
   no tool-use category, and says so.
 - **OpenAI MRCR is shown and no longer counted,** by the definition's own retirement rule. None of the 112 releases
@@ -235,7 +236,7 @@ that was begun under one of them is still reported, compared and pooled, by toda
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
 `candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that asked
-with the same. Start a run of `candidate.7` in a new folder: a folder keeps the limits it began with.
+with the same. Start a run of `candidate.8` in a new folder: a folder keeps the setup it began with.
 
 ## Tiers
 
@@ -244,13 +245,13 @@ never chosen by what a model answered.
 
 | Tier | GPQA Diamond | MMLU-Pro | IFBench | LiveCodeBench v6 | tau2 retail | Shown, never counted | Interval of one score at 50%, about | What it is for |
 |---|---|---|---|---|---|---|---|---|
-| `quick` | 50 | 50 | 30 | 30 | 12 conversations, shown | none | ±13 to 17 points | Batch 1. Does it run, how long does the model think, how fast is it. Not for comparing models |
+| `quick` | 50 | 50 | 30 | 30 | not asked | none | ±13 to 17 points | Batch 1. Does it run, how long does the model think, how fast is it. Not for comparing models |
 | `standard` | 100 | 100 | 90 | 90 | 36 conversations | OpenAI MRCR 48 | ±10 to 15 points | A usable first number: the first two or three batches |
 | `full` | 198 | 200 | 300 | 168 | 114 conversations | OpenAI MRCR 98, BBEH mini 115, SciCode 20 problems with 83 steps | ±6 to 9 points | Every batch, and what is shown beside the index |
 
 **Only the quick tier's index is an estimate.** The index counts five benchmarks in four categories. The standard
 and the full tier ask all five, so their index carries no asterisk unless this machine could not measure something.
-The quick tier counts four: it asks too few tau2 retail conversations to count them, so it has three categories.
+The quick tier asks four: tau2 retail is not among them, so it has three categories and no tool use.
 That is treated like any other counted benchmark that was not measured: the index carries `*`, and the report names
 what is missing and why. There is one kind of index, not two.
 
@@ -264,20 +265,23 @@ is the interval in the table, which is Wilson's for a score of 50% on that many 
 with its interval and the number of questions it rests on, and a difference between two models that lies inside
 the interval is not a finding.
 
-**How long a tier takes is not known: no whole run of `candidate.7` exists.** `plan` prints the most that each
+**How long a tier takes.** No whole run of `candidate.8` exists. For a 4B model on one RTX 4090 that holds 16 at
+once, the quick tier comes to **about 70 minutes, worked out and not measured**: GPQA Diamond 20, MMLU-Pro 12, IFBench
+16, LiveCodeBench 22. The definition says from what (`reply_limits.minutes`). `plan` prints the most that each
 tier can write and what the earlier runs of the model wrote ([Reply limits](#reply-limits)). What is known:
 
 - **The first real run of `candidate.6`** spent about three hours on the quick tier's 50 GPQA Diamond questions
   alone, with one 4B model on one RTX 4090, and was stopped there. That run is why `candidate.7` exists.
-
+- **The first quick run of `candidate.7`,** the same model and card, 4 at once with one limit of 32,768: GPQA Diamond 34
+  minutes, MMLU-Pro 19, IFBench 27. LiveCodeBench, asked one at a time, had 21 of 30 replies run out at 8,192 tokens and
+  took about 4 minutes for each re-ask: about an hour and a half, and over three hours expected for all.
 - **MMLU-Pro:** its 200 questions took under half an hour for a small model, with a fixed limit of 8,192 tokens.
 - **GPQA Diamond:** one 4B model at Q4_K_M on one RTX 4090 took 31, 53 and 90 seconds a question on the first 50,
   with fixed limits of 8,192, 16,384 and 32,768 tokens. With escalating limits the time depends on how long the
   model thinks: a question whose reply runs out is asked more than once. `plan` prints these figures.
 - **A quick tier of `candidate.4`,** for a 4B model on an RTX 3090, took 110 minutes of benchmark time; IFBench's 30
   questions were 23 of them and tau2 retail's 12 conversations 18.
-- **Not yet run:** LiveCodeBench's and IFBench's time with escalating limits, and the standard and full tiers of
-  any model.
+- **Not yet run:** more than 4 at once on a real card, and the standard and full tiers of any model.
 - `plan` prints a guess in tokens for the first asking of each question. The figures for GPQA Diamond, IFBench and
   LiveCodeBench in it are guesses, and `plan` marks each and says why. Not in it: replies that are asked again with
   a larger limit, the customer's replies in tau2 retail, and the time to test LiveCodeBench's programs (about 4, 12
@@ -325,7 +329,7 @@ that list too: an option and the list have to agree, and the command says so if 
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
 | Reply limit | Escalating, from 8,192 tokens: GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench up to 65,536, OpenAI MRCR and BBEH mini up to 32,768. Fixed: tau2 retail 8,192 for each reply of a conversation, SciCode 16,384 for each step, the extension's agent 8,192 for each reply. See below. `--reply-limit ifbench=32768` asks one benchmark with one fixed limit |
 | Context | For the first limit: the reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress: 16,384 for GPQA Diamond, MMLU-Pro and IFBench. LiveCodeBench and MRCR: the reply limit plus 1.2 times the longest question or conversation. The lane adds the difference for each larger limit. tau2 retail: 49,152, where its panels need 32,768 for a whole conversation. SciCode: 49,152. The extension: 65,536 |
-| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes. It applies to GPQA Diamond, MMLU-Pro, IFBench and BBEH mini, and to the first asking only: what is asked again with a larger limit is asked one at a time. MRCR's long conversations, LiveCodeBench's problems, whose tests have time limits, tau2 retail's conversations, SciCode's problems and the extension's tasks are always asked one at a time |
+| At once | On NVIDIA cards the quick tier asks as many as their free memory holds, at most 16; the other tiers 4 (2 for a file of 16 GB or more). Elsewhere 1. `--slots` sets the number, 1 to 16. The harness's own option, nothing else changes. It applies to GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench and BBEH mini. MRCR, tau2 retail, SciCode and the extension's tasks are asked one at a time |
 | Programs | For LiveCodeBench only: the model's programs are tested in a sandbox, never on the open machine. See [Tiers](#tiers) |
 | Customer | For tau2 retail only: `spark-x2.6-4b` at Q4_K_M, the same for every model under test, on the processor with 4 threads and a context of 16,384 tokens. See [Tool use](#tool-use) |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
@@ -335,7 +339,13 @@ that list too: an option and the list have to agree, and the command says so if 
 thing: a reply can no longer be reproduced from its seed, because the server batches differently each time.
 `--slots 1` gives that back and takes proportionally longer.
 
-Each question in progress needs its own context on the cards. When the server cannot load the model for the number
+**How the quick tier chooses.** Each question in progress needs its own context on the cards. The run loads the model
+once, reads from the server's log what a context and the model take, and from `nvidia-smi` what is free. It leaves 3%
+and 512 MiB free. If the server then cannot load, it tries one fewer. Without those figures it asks the usual 4 or 2.
+Each row records the number and why (`at_once_chosen`). How many were asked at once is no part of a setup, so runs
+with other numbers are pooled and compared.
+
+With `--slots`, and in the other tiers, when the server cannot load the model for the number
 asked, the run tries that component again with half as many, down to one, and the report names the components
 that were asked fewer at once. Their scores are untouched and their times are longer.
 
@@ -400,7 +410,8 @@ re-ask ran at under half the speed of the first limit, because it was asked alon
 - **The quick tier stops at 32,768 and leaves 16,384 out; the standard tier leaves 16,384 out.**
 
 **Once with the last limit, where the cards hold it** (`one_limit_where_it_fits`, the quick tier). A run that asks
-several at once on NVIDIA cards first starts the server for that many questions with the tier's last limit each. If
+several at once on NVIDIA cards first starts the server for that many questions with the tier's last limit each, where at
+least the usual 4 (2 for a file of 16 GB or more) fit. If
 it loads, every question is asked once with that limit and nothing is asked again: the replies that end cost the
 same, and nothing is written twice. If the server ends while it loads, the cards do not hold that, the run says so
 and asks with 8,192 and then 32,768 instead. The row says which it was (`reply_limits_asked`: `[32768]` or
@@ -423,7 +434,9 @@ between two limits, which are assumptions.
 and with several at once a re-ask is another draw. So a row names the limits it was asked with, `compare` leaves a
 benchmark out of the differences of two runs that asked it with other limits, `pool` does not put them in one pool,
 and `--batch next` does not count a run with other limits as a batch of the setup. That holds between a quick and a
-standard run of this definition, between one limit and two, and between this definition and `candidate.6`.
+standard run of this definition, between one limit and two, and between this definition and `candidate.6`. A quick
+LiveCodeBench run of `candidate.7` asked with two limits, and one of `candidate.8` asks once where the cards hold it,
+so those two are kept apart too.
 
 **`plan` prints the most a tier can write,** for every tier and benchmark: every reply running to its limit, on
 every limit of the tier, in tokens and in hours at the speeds the definition records or at the model's own where an
@@ -435,7 +448,7 @@ the folder that `run` would use; the runs beside it are read.
 
 | | How | What a reply to a re-ask is | The row says |
 |---|---|---|---|
-| The default on NVIDIA cards | Several at once on every limit (`--slots`, 4 or 2), a larger limit as many as the cards hold | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
+| The default on NVIDIA cards | Several at once on every limit, a larger limit as many as the cards hold | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
 | `--slots 1`, and the default elsewhere | One at a time on every limit, with the same seed | The reply that ran out, with more room. The lane checks that each one begins with the one before it | `re-asks continued` (`continued`) |
 
 `plan` says which of the two a run will be and gives both costs. For the exact continued run in the fewest tokens,
@@ -523,14 +536,14 @@ python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier standa
 
 ## Tool use
 
-**Tool use is counted with tau2 retail** from 36 conversations on, which is the standard tier; the quick tier asks
-12 and shows them (see [the definition](#the-index-is-a-definition-file)). [tau2-bench retail](tau2.md) is whole customer
+**Tool use is counted with tau2 retail** from 36 conversations on, which is the standard tier. The quick tier does
+not ask it (see [the definition](#the-index-is-a-definition-file)). [tau2-bench retail](tau2.md) is whole customer
 service conversations in a simulated online shop. The model under test is the agent: it has the shop's policy,
 15 tools, and a customer who wants an order cancelled, changed, returned or exchanged. The harness writes both
 sides' instructions, runs the shop and grades. One conversation is one question. It passes when the shop's
 database ends as the task's own solution leaves it, and the agent said what it had to say.
 
-The tiers ask the first 12, 36 or all 114 tasks of one hash order: one, three or all ten of its batches. Conversations are asked one at a time, each
+The standard and full tiers ask the first 36 or all 114 tasks of one hash order: three or all ten of its batches. `--batch 1 --components tau2_retail` asks the first 12. Conversations are asked one at a time, each
 reply of the model may have 8,192 tokens, the model's context is 49,152 tokens, and the lane ends a conversation
 after 200 replies of both sides together. The panels need 32,768, which was the context until `candidate.4`; the
 room above it is there because a conversation that outgrows the context counts as not passed.
@@ -750,14 +763,14 @@ Not comparable with published numbers:
 Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there.
 ```
 
-A quick run, which asks everything its tier has, counts four benchmarks in three categories and shows tau2 retail:
+A quick run, which asks everything its tier has, counts four benchmarks in three categories:
 
 ```
 INDEX     52.7*  (95% interval 44.4 to 61.2)   160 questions · all counted components of this tier
           * Estimated: Tool use was not measured
           Mean of 3 of the draft index's 4 categories, each the mean of its components:
             Coding                      40.0   from LiveCodeBench v6
-            Tool use                       -   not measured (tau2 retail). Shown, not counted in this run: tau2 retail 50.0%
+            Tool use                       -   not measured (tau2 retail)
 ```
 
 Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it counts from 36 conversations on)`.
@@ -1237,7 +1250,7 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
   number that the lane keeps by hand for each benchmark and changes only when a change can move a score. The digest
   of the lane's code is in every report for an audit and decides only for a run from before the lane recorded a
   scoring version. A run with another setup is left out with the part that differs.
-- **tau2 retail is counted in a pool of 36 conversations,** as in the standard tier: three quick batches are,
+- **tau2 retail is counted in a pool of 36 conversations,** as in the standard tier: its first three batches are,
   question for question, the standard tier's panel.
 - **A pooled interval narrows with batches, and not to nothing.** One setup asked twice on the same questions
   changed 14 to 23% of its grades, and new questions do not remove that. Every pooled report says so in one line.
@@ -1251,14 +1264,14 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
 
 ## Not here yet
 
-- **A whole run of `candidate.7` with a real model.** Its times, the reply lengths behind `plan`, MMLU-Pro as a
+- **A whole run of `candidate.8` with a real model.** Its times, the reply lengths behind `plan`, MMLU-Pro as a
   counted benchmark beside GPQA Diamond in one index, and every batch after the first are not yet run.
 - **Re-asks with several at once, and one asking with the last limit, on real cards.** The tests ran them with a
   stand-in server; how many contexts a real card holds, and what a server does when it does not, is known from
   llama-server's own log and from one run that asked its re-asks alone ([Reply limits](#reply-limits)).
 - **One server for every limit.** Each limit that asks something still starts the server once, seconds to a minute.
-- **LiveCodeBench several at once.** It is asked one at a time, as its harness's tests have time limits, also where
-  a sandbox tests the programs only after every reply is in. That is about a quarter of a quick run's time.
+- **tau2 retail several at once.** Its harness has the option, but the customer model has one place and four processor
+  threads, so conversations would wait for each other there. More places or threads would be another customer.
 - **The extension on real hardware from this command,** Terminal-Bench 4.1 anywhere, and an automatic gate from the
   index's coding score, which is not planned.
 - Weights by how well a benchmark separates models, in place of equal weights. It needs a fit of our own over 30

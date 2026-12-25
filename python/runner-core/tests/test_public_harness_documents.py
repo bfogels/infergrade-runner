@@ -73,9 +73,9 @@ class DocumentTests(unittest.TestCase):
 
 class LoadTests(unittest.TestCase):
     def test_only_document_panels_take_a_load_and_only_a_sensible_one(self):
-        for load in ({"concurrency": 1}, {"concurrency": 8, "prompt_cache": True}):
+        for load in ({"concurrency": 1}, {"concurrency": 16, "prompt_cache": True}):
             self.assertEqual(lane.validate_request(request(**load)), request(**load))
-        for load in ({"concurrency": 0}, {"concurrency": 9}, {"concurrency": True}, {"concurrency": "4"}, {"concurrency": 2.0}, {"prompt_cache": 1}):
+        for load in ({"concurrency": 0}, {"concurrency": 17}, {"concurrency": True}, {"concurrency": "4"}, {"concurrency": 2.0}, {"prompt_cache": 1}):
             with self.subTest(load=load), self.assertRaises(lane.HarnessError):
                 lane.validate_request(request(**load))
         other = lane.load_panel("ifbench-30-v1")

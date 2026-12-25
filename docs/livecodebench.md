@@ -60,8 +60,10 @@ infergrade public-benchmark rescore --output runs/one
   `o200k_base` over the two messages of a request, which is another tokenizer than your
   model's. Runner refuses a managed server whose context is smaller than the panel's longest
   question plus `output_tokens_per_item`.
-- **One question at a time.** The tests have time limits, so nothing else is asked or tested
-  meanwhile. `concurrency` above 1 is refused. Managed vLLM is refused too: nobody has
+- **Several questions at once only with `runs_in_a_sandbox`,** up to 16 (`concurrency`). There
+  the programs are tested after the last reply, one at a time, each in its own sandbox, so
+  their time limits see no other load of the run. With `runs_on_this_machine` the harness
+  tests while it asks, so `concurrency` above 1 is refused. Managed vLLM is refused too: nobody has
   checked these replies against vLLM's log.
 - **Time besides the model's.** About 3 seconds for each problem whose program passes, and
   6 more for one that runs out of time. A sandbox adds about 2 seconds for each question in
@@ -475,5 +477,5 @@ No model ran in any of this, and no program here was written by one.
   those systems allow, has no connections even between its own programs, so the harness
   could not ask the repeating server. Grading there needs the container.
 - **Windows.** Nothing here runs on it.
-- **More at once.** Asking several questions at once would need the tests kept apart from
-  the model's load, which the second pass already is. Nobody has measured it.
+- **Several at once with a real model.** The real harness asked 16 at once of a stand-in
+  server, with the same grades as one at a time. No model has been asked so.

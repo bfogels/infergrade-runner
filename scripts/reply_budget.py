@@ -737,7 +737,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
         sub.add_argument("--panels", required=True, help="Comma-separated panels of the lane, one for each benchmark, such as gpqa-diamond-50-v1,ifbench-30-v1.")
         sub.add_argument("--limits", metavar="TOKENS", help="Comma-separated reply limits for every panel, such as 8192,16384,32768. Default: the index's own limit for the benchmark, half of it and double it.")
-        sub.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default 1, so that a larger limit continues the same replies.")
+        sub.add_argument("--slots", type=int, choices=range(1, 17), metavar="1-16", help="Questions asked at once. Default 1, so that a larger limit continues the same replies.")
         sub.add_argument("--seed", type=int, default=1, help="The seed of every rung. Default 1.")
         sub.add_argument("--hours", type=float, default=12.0, help="Most hours for one rung. Default 12.")
         if name == "run":

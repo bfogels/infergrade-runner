@@ -7,6 +7,18 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: **`capability-index-v1.0-candidate.8`: a quick run in about 70 minutes,** worked out for
+  a 4B model on one RTX 4090 and not measured.
+  - **As many at once as the cards hold.** The quick tier reads what the model takes from its server's log and what is
+    free from `nvidia-smi`, and asks up to 16 at once, where it asked 4. Each row says how many and why
+    (`at_once_chosen`). `--slots` still sets the number, now up to 16.
+  - **LiveCodeBench is asked several at once,** and once with 32,768 tokens where the cards hold it, like the others; where not,
+    its re-asks are several at once too. Its programs are tested as before: after the last reply, one at a time,
+    each in its own sandbox. `concurrency` on the open machine is still refused.
+  - **The quick tier no longer asks tau2 retail,** which it only showed. The quick index is the same number.
+  - `compare` says "not asked" for a benchmark that a run did not ask, where it said "no score".
+  - A quick LiveCodeBench run is not pooled or compared with one of `candidate.7` where it was asked once with 32,768
+    tokens. Start a new folder.
 - Experimental, capability index: **`capability-index-v1.0-candidate.7`: each tier lists its reply limits, and the
   quick tier is hours shorter.** It counts and asks what `candidate.6` did. The first real run of `candidate.6`
   spent about three hours on the quick tier's 50 GPQA Diamond questions with one 4B model on one RTX 4090.

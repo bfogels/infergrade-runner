@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from infergrade import public_harness as lane
+from infergrade import public_harness_documents as documents
 from infergrade import public_harness_livecodebench as lcb
 
 PANELS = {"livecodebench-v6-30-v1": 30, "livecodebench-v6-90-v1": 90, "livecodebench-v6-168-v1": 168}
@@ -185,9 +186,12 @@ class AllowedTests(unittest.TestCase):
                                                                               "--eval-batch-size", "--generation-config", "--work-dir", "--no-timestamp"})
         self.assertEqual(command[command.index("--eval-batch-size") + 1], "1")
 
-    def test_it_is_asked_one_at_a_time_and_needs_room_for_the_longest_question(self):
+    def test_on_the_open_machine_it_is_asked_one_at_a_time_and_it_needs_room_for_the_longest_question(self):
         with self.assertRaisesRegex(lane.HarnessError, "asked one question at a time"):
             lane.run(request(model_code="runs_on_this_machine", concurrency=2), self.work / "two", self.work / "cache")
+        # In a sandbox the programs are tested after the last reply, so several questions may be asked at once.
+        sandboxed = lane.validate_request(request(model_code="runs_in_a_sandbox", concurrency=16))
+        self.assertIsNone(documents.with_load(sandboxed, lane.load_panel("livecodebench-v6-30-v1"))[1])
         panel = lane.load_panel("livecodebench-v6-30-v1")
         self.assertIsNone(lcb.room_problem(panel, 2048, 1273 + 2048))
         self.assertIn("must be at least 3321 and is 3320", lcb.room_problem(panel, 2048, 1273 + 2047))
