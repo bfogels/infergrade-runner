@@ -194,7 +194,14 @@ class RequestTests(unittest.TestCase):
                 b"llama_kv_cache: size = 8192.00 MiB ( 65536 cells,  34 layers,  4/4 seqs), K (f16): 4096.00 MiB, V (f16): 4096.00 MiB\n"
                 b"sched_reserve:      CUDA0 compute buffer size =   600.00 MiB\nsched_reserve:        CPU compute buffer size =    20.00 MiB\nsrv  server_run_i: model loaded\n"
                 b"llama_kv_cache: size = 1.00 MiB ( 1 cells,  34 layers,  4/4 seqs), K (f16): 0.50 MiB, V (f16): 0.50 MiB\n")  # after the load: not read
-        self.assertEqual(escalate.memory_seen(cuda), {"cache_mib_per_token": 0.125, "other_mib": 3000.0})
+        # The size is of four questions' contexts and the cells are of one: 2,048 MiB over 65,536 tokens for each.
+        self.assertEqual(escalate.memory_seen(cuda), {"cache_mib_per_token": 0.03125, "other_mib": 3000.0})
+        # The two lines of a real server for two places, as in test_context_capacity.py. One place of the same model would log half of each size.
+        two = (b"llama_kv_cache: size =  416.00 MiB ( 16384 cells,  13 layers,  2/2 seqs), K\nllama_kv_cache: size =  195.00 MiB (  2560 cells,  39 layers,  2/2 seqs), K\n")
+        one = two.replace(b"416.00", b"208.00").replace(b"195.00", b" 97.50").replace(b"2/2", b"1/1")
+        self.assertEqual((escalate.memory_seen(two), round(escalate.memory_seen(two)["cache_mib_per_token"] * 16384, 2)), (escalate.memory_seen(one), 305.5))
+        # A server whose places share the cells of one stream names all of them in the line, so nothing is divided.
+        self.assertEqual(escalate.memory_seen(two.replace(b"2/2", b"2/1"))["cache_mib_per_token"] * 16384, 611.0)
         self.assertIsNone(escalate.memory_seen(b"nothing about a cache\n"))
         self.assertIsNone(escalate.memory_seen(b""))
 
