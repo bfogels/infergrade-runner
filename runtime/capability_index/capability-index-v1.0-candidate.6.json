@@ -544,6 +544,8 @@
    "32768": 90
   },
   "time": "How long a run takes depends on how long the model thinks, not on a limit chosen beforehand.",
+  "cost": "A reply that ran out is asked again from its first token: the unmodified harness can only ask again. So escalating writes more tokens than asking once with the last limit: on one real ladder (50 GPQA Diamond questions, 24 replies ran out at 8,192 and 19 at 16,384) about 508,000 tokens were written twice. What it buys is that the first limit can ask several questions at once in a small context, and that one run shows the score at every limit.",
+  "at_once": "By default the first limit asks several at once where the cards allow (--slots), and every larger limit one at a time. A reply to a re-ask is then another draw for that question, and the report's row says so (`asked_again`). With --slots 1 every limit asks one at a time with the same seed, a re-ask goes on with the reply that ran out, and the lane checks that it does (`continued`); a single run with --reply-limit at the last limit and --slots 1 gives the same final replies for fewer tokens.",
   "report": "Each row of a report begins with the share of replies that reached an answer."
  },
  "on_request": {

@@ -211,12 +211,17 @@ def counts(component: str, panel: Optional[str]) -> bool:
 
 def lane_escalates() -> bool:
     """Whether this copy of the lane asks again, with a larger limit, a reply that ran out. It does from the version that has
-    `public_harness_escalate`; an older lane refuses a request that names an escalation."""
+    `public_harness_escalate`; an older lane refuses a request that names an escalation. A function, so that the fallback
+    to one fixed limit can be tried where the lane does escalate."""
     try:
         importlib.import_module("infergrade.public_harness_escalate")
     except ImportError:
         return False
     return True
+
+
+# What a reply to a re-ask is, in a few words for a row: the lane's own verdict for the run, never the setup's word alone.
+RE_ASKS = {"continued": "re-asks continued", "asked_again": "re-asks are new draws"}
 
 
 # ---- The one place where the index hands escalating reply limits to the lane ---------------------------------------------------
@@ -763,14 +768,14 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
                 time.sleep(BUSY_POLL)
                 continue
             return note
-        note["problem"], note["outcome"] = None, report["attempts"][-1]["outcome"]
+        note["problem"], note["outcome"] = None, last_outcome(report)
         if report["state"] == "complete" or note["outcome"] not in BREAKDOWNS or note["outcome"] in ("interrupted", "killed"):
             break
         say("   %s; continuing from the saved replies" % note["outcome"])
     if not (folder / "report.json").is_file():
         return note
     report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
-    note["outcome"] = report["attempts"][-1]["outcome"]
+    note["outcome"] = last_outcome(report)
     if report["state"] == "complete":
         try:
             # A regrade runs saved programs again where a benchmark has any. Never outside a sandbox: the index asked for none to run there.
@@ -855,7 +860,10 @@ def ended_for_good(folder: Path) -> Optional[str]:
 
 
 def last_outcome(report: Mapping[str, Any]) -> Optional[str]:
-    return (report.get("attempts") or [{}])[-1].get("outcome")
+    """How a run ended. A run with escalating limits can stop between two of them, at a budget, after an attempt that finished: its
+    report then says what stopped it, and that is how the run ended."""
+    stopped = (report.get(lane.ESCALATION) or {}).get("stopped_by") if report.get("state") != "complete" and isinstance(report.get(lane.ESCALATION), dict) else None
+    return stopped or (report.get("attempts") or [{}])[-1].get("outcome")
 
 
 def cannot_continue(report: Mapping[str, Any]) -> bool:
@@ -1229,7 +1237,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         if told.get("wall_seconds") and told.get("output_tokens"):  # the time is all limits' together, so the speed is over every token generated in it
             result.update(wall_seconds=round(told["wall_seconds"], 1), tokens_per_second=round(told["output_tokens"] / told["wall_seconds"], 1))
         result["escalation"] = {
-            "limits": list(rising.get("limits") or told.get("limits") or []), "re_asks": told.get("re_asks"), "re_asks_why": told.get("re_asks_why"),
+            "limits": list(rising.get("limits") or told.get("limits") or []), "re_asks": told.get("re_asks"), "re_asks_expected": told.get("re_asks_expected"),
+            "re_asks_why": told.get("re_asks_why"), "re_asks_checked": told.get("re_asks_checked"), "re_asks_in_words": RE_ASKS.get(told.get("re_asks")),
             "not_ended_at_the_ceiling": told.get("not_ended_at_the_ceiling"), "output_tokens": told.get("output_tokens"),
             "output_tokens_asked_again": told.get("output_tokens_asked_again"),
             # Every token generated and all the time, on every limit: a row's own tokens and tokens per second are of each question's last reply and of the whole time.
@@ -1431,9 +1440,6 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("%d of %d %s cut off at %s tokens, %sso the reply limit may decide this score%s" % (
             one["cut_off"], questions, "%ss had a reply" % unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "replies were",
             format(one.get("reply_ceiling") or one["reply_limit"], ","), "the last of the limits they were asked with, " if one.get("reply_ceiling") else "", ended))
-    if (one.get("escalation") or {}).get("re_asks") == "asked_again" and not any(caveat.get("caveat") == "re_asks_did_not_continue" for caveat in one.get("caveats") or []):  # the lane's own caveat says it where there is one
-        said.append("a reply that ran out was asked again with a larger limit, and the new reply did not begin with the old one: for those questions the score is of "
-                    "a new draw%s" % (". %s" % str(one["escalation"]["re_asks_why"]).rstrip(".") if one["escalation"].get("re_asks_why") else ""))
     if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all
         said.append("%g replies were cut off before any call and still pass, because their requests want no call. Without them the score is %.1f%%" % (
             one["cut_off_and_passed"], 100 * (one["score"] - one["cut_off_and_passed"] / questions)))
@@ -1765,6 +1771,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
             else "ok, not regraded" if not one.get("regrade") else "ok, regrade %s" % one["regrade"]
         if one.get("regrade") == "graded once" and one["state"] == "complete":
             state = "ok, graded once"
+        if one["state"] == "complete" and (one.get("escalation") or {}).get("re_asks_in_words"):  # which of the two an escalated score is, in a few words
+            state += " · " + one["escalation"]["re_asks_in_words"]
         if one["state"] == "complete" and not one["counted"]:
             state = "diagnostic, not counted" if one["diagnostic"] else "NOT COUNTED, see below"
         if one.get("problem"):
@@ -1789,11 +1797,15 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines += ["", "Read before using a score:"] + ["  %-16s %s" % pair for pair in noted]
     climbed = [one for one in summary["components"] if (one.get("escalation") or {}).get("rungs") and one["score"] is not None]
     if climbed:
-        lines += ["", "What each reply limit gave: the score had the run stopped after that limit, and the replies that ran out there and were asked again with the next."]
+        lines += ["", "What each reply limit gave: the score had the run stopped after that limit, and the replies that ran out there and were asked again with the next.",
+                  "A reply that ran out is asked again from its first token. Asked one at a time throughout, it is the same reply with more room (continued); with several at once",
+                  "on the first limit it is another draw (new draws). `--slots 1` gives the first."]
         lines += ["  %-18s %s" % (one["name"], "   ".join("%s: %s%s" % (
             format(rung["limit"], ","), "-" if rung.get("score_up_to_here") is None else "%.1f%%" % (100 * rung["score_up_to_here"]),
             "" if rung.get("ran_out") is None else " (%d of %d ran out)" % (rung["ran_out"], rung.get("asked") or 0)) for rung in one["escalation"]["rungs"]
-            if rung.get("state") not in ("not_needed", "not_asked_yet"))) for one in climbed]
+            if rung.get("state") not in ("not_needed", "not_asked_yet")) + ("   · %s%s" % (one["escalation"]["re_asks_in_words"], ", %s of %s tokens written twice" % (
+                format(one["escalation"]["output_tokens_asked_again"], ","), format(one["escalation"]["output_tokens"], ",")) if one["escalation"].get("output_tokens_asked_again") else "")
+                if one["escalation"].get("re_asks_in_words") else "")) for one in climbed]
     if any(one.get("passed_within") and one["score"] is not None for one in summary["components"]):
         scored = [one["name"] for one in summary["components"] if one.get("passed_within") and one["score"] is not None and COMPONENTS[one["component"]].get("continuous")]
         lines += ["", "Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens",
@@ -2149,6 +2161,13 @@ def plan(args: argparse.Namespace) -> int:
         print("Reply limits escalate for %s: every question is asked with the first limit, and a reply that ran out is asked again with %d times as many tokens, up to the last." % (
             ", ".join(COMPONENTS[component]["name"] for component in rising), rule.get("factor", 2)))
         print("So the time depends on how long this model thinks, and no figure above knows that: a question whose reply runs out is asked more than once.")
+        for line in (rule.get("cost"), rule.get("at_once")):
+            if line:
+                print(line)
+        if slots > 1 and any(not COMPONENTS[component].get("one_at_a_time") for component in rising):
+            print("This run asks %d at once on the first limit, so its re-asks are new draws and its report says so. --slots 1 asks one at a time throughout." % slots)
+        else:
+            print("This run asks one at a time throughout, so a re-ask continues the reply that ran out, which its report checks.")
         seconds = rule.get("seconds_a_question") or {}
         steps = [(int(step), value) for step, value in seconds.items() if step.isdigit()]
         if steps:

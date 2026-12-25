@@ -4162,15 +4162,23 @@ class DefinitionTests(MadeUpRuns):
                          (2, {"8192": 31, "16384": 53, "32768": 90}))
         self.assertIn("48.0% at 8,192 tokens, 56.0% at 16,384 and 62.0% at 32,768, with 24, 19 and 12 replies running out", found["reply_limits"]["why"])
         model = index.MODELS["minicpm5-15b-a2.5b"]
-        # This copy of the lane does not escalate yet: the request is one with a fixed limit, which the lane accepts as it always did.
-        self.assertFalse(index.lane_escalates())
-        plain = index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 8192, 12, ceiling=65536)
+        # A lane that does not escalate, as before it could: the request is one with a fixed limit. The lane of this Runner does, so the case is put in by hand.
+        self.assertTrue(index.lane_escalates())
+        with mock.patch.object(index, "lane_escalates", lambda: False):
+            plain = index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 8192, 12, ceiling=65536)
         self.assertEqual(("escalation" in plain, plain["limits"]["output_tokens_per_item"]), (False, 8192))
-        # With a lane that does, the request names the last limit and the factor, the context stays the first limit's, and the tokens are for all limits together.
-        with mock.patch.object(index, "lane_escalates", lambda: True):
-            asked = index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 8192, 12, ceiling=65536)
-            fixed = index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 16384, 12)  # --reply-limit: one limit and no escalation
-            talks = index.request_for("tau2_retail", "tau2-retail-12-v1", model, FOUND, "cuda", 4, 1, 8192, 12)
+        # With the lane as it is, the request names the last limit and the factor, the context stays the first limit's, and the tokens are for all limits together.
+        asked = index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 8192, 12, ceiling=65536)
+        fixed = index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 16384, 12)  # --reply-limit: one limit and no escalation
+        talks = index.request_for("tau2_retail", "tau2-retail-12-v1", model, FOUND, "cuda", 4, 1, 8192, 12)
+        # The lane takes it, and reads the same limits out of it. Every benchmark whose limit the definition escalates is one the lane escalates.
+        from infergrade import public_harness_escalate as escalate
+        self.assertEqual(escalate.limits_of(lane.validate_request(asked)), [8192, 16384, 32768, 65536])
+        self.assertEqual(escalate.expected(asked)[0], "asked_again")  # four at once on the first limit: a re-ask is another draw
+        self.assertEqual(escalate.expected(index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 1, 1, 8192, 12, ceiling=65536))[0], "continued")
+        for name in rising:
+            panel = next(panels[name] for panels in (*index.TIERS.values(), index.ON_REQUEST) if name in panels)
+            self.assertTrue(escalate.escalates(lane.load_panel(panel)), name)
         self.assertEqual((asked["escalation"], asked["limits"]["output_tokens_per_item"], asked["server"]["context_tokens"], asked["limits"]["total_output_tokens"]),
                          ({"ceiling_tokens": 65536, "factor": 2}, 8192, plain["server"]["context_tokens"], (50 + 8) * 2 * 65536))
         self.assertEqual({key: value for key, value in asked.items() if key not in ("escalation", "limits")}, {key: value for key, value in plain.items() if key != "limits"})
@@ -4272,18 +4280,42 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(list(row["passed_within"]), ["1024", "2048", "4096", "8192", "16384", "32768"])
         self.assertEqual((row["wall_seconds"], row["tokens_per_second"], row["escalation"]["output_tokens_asked_again"]), (12300.0, 100.0, 505000))  # all limits' time and tokens
         text = (folder / "index-report.txt").read_text()
-        self.assertIn("  GPQA Diamond       8,192: 48.0% (24 of 50 ran out)   16,384: 56.0% (19 of 24 ran out)   32,768: 62.0% (12 of 19 ran out)\n", text)
+        self.assertIn("  GPQA Diamond       8,192: 48.0% (24 of 50 ran out)   16,384: 56.0% (19 of 24 ran out)   32,768: 62.0% (12 of 19 ran out)"
+                      "   · re-asks continued, 505,000 of 1,230,000 tokens written twice\n", text)
+        self.assertRegex(text, r"GPQA Diamond +76% +62\.0% .* ok, verified · re-asks continued\n")  # which of the two the score is, in the row, in a few words
         self.assertIn("12 of 50 replies were cut off at 32,768 tokens, the last of the limits they were asked with, so the reply limit may decide this score", text)
         self.assertIn("          Never answered, and so graded as wrong: GPQA Diamond 12 of 50 replies\n", text)
-        # A reply that was asked again and did not begin as before is a new draw, and the row says so in the lane's words.
-        report["escalation"].update(re_asks="asked_again", re_asks_why="four questions were asked at once on the first rung")
+        # Several at once on the first limit: a reply to a re-ask is another draw, and the row says that in its place, not among the caveats.
+        report["escalation"].update(re_asks="asked_again", re_asks_expected="asked_again", re_asks_why="four questions were asked at once on the first rung")
+        left_by_the_lane(folder / "runs" / "gpqa_diamond", report)
+        again = index.write_report(folder, summary["setup"], {})["components"][0]
+        self.assertEqual((again["escalation"]["re_asks"], again["escalation"]["re_asks_in_words"], again["caveats"], any("draw" in line for line in again["remarks"])),
+                         ("asked_again", "re-asks are new draws", [], False))
+        self.assertRegex((folder / "index-report.txt").read_text(), r"GPQA Diamond +76% +62\.0% .* ok, verified · re-asks are new draws\n")
+        # Where the setup should have continued and a reply did not, the lane's own caveat says so, once.
+        report["caveats"] = [{"caveat": "re_asks_did_not_continue", "items": 2, "of": 43, "words": "2 of 43 replies to a re-ask do not begin with the reply that ran out"}]
         left_by_the_lane(folder / "runs" / "gpqa_diamond", report)
         said = index.write_report(folder, summary["setup"], {})["components"][0]["remarks"]
-        self.assertTrue(any("the score is of a new draw. four questions were asked at once on the first rung" in line for line in said), said)
-        report["caveats"] = [{"caveat": "re_asks_did_not_continue", "items": 2, "of": 50, "words": "2 replies that were asked again do not begin as before"}]  # the lane's own caveat: said once
-        left_by_the_lane(folder / "runs" / "gpqa_diamond", report)
-        said = index.write_report(folder, summary["setup"], {})["components"][0]["remarks"]
-        self.assertEqual((sum("asked again" in line for line in said), any("new draw" in line for line in said)), (1, False), said)
+        self.assertEqual(sum("re-ask" in line for line in said), 1, said)
+        # A run that stopped between two limits, at its budget, after an attempt that finished: it has no score, and says what stopped it.
+        stopped = json.loads(json.dumps(report))
+        stopped.update(state="incomplete")
+        stopped["summary"]["scores"] = None
+        stopped["escalation"]["stopped_by"] = "wall_time_limit"
+        left_by_the_lane(folder / "stopped" / "runs" / "gpqa_diamond", stopped)
+        self.assertEqual((index.last_outcome(stopped), index.last_outcome(report)), ("wall_time_limit", "finished"))
+        row = index.component_result("gpqa_diamond", "gpqa-diamond-50-v1", folder / "stopped" / "runs" / "gpqa_diamond", {"outcome": index.last_outcome(stopped)})
+        self.assertEqual((row["score"], row["state"], index.in_words(row)), (None, "incomplete", "wall_time_limit"))
+        # Two escalated runs are compared question by question on each question's last reply, and pooled, as any other runs.
+        other = report_of("gpqa_diamond", "gpqa-diamond-50-v1", 0.3)
+        other["identity"]["escalation"], other["escalation"] = report["identity"]["escalation"], report["escalation"]
+        second = self.made("climbed-too", "quick", components=("gpqa_diamond",), reports={"gpqa_diamond": other})[0]
+        code, said = self.said("compare", folder, second, "--json", self.root / "climbed.json")
+        pair = json.loads((self.root / "climbed.json").read_text())["pairs"][0]
+        self.assertEqual((code, pair["components"]["gpqa_diamond"]["questions"], pair["components"]["gpqa_diamond"]["difference"], pair["higher"]), (0, 50, 32.0, "first"), said)
+        code, said = self.said("pool", folder, second)
+        self.assertEqual(code, 0, said)
+        self.assertIn("GPQA Diamond: 50 of its 50 questions were asked by more than one run.", said)
         # Two runs of which only one asked again what ran out are two measurements: a comparison leaves the benchmark out and says why.
         fixed = self.made("fixed", "quick", components=("gpqa_diamond",))[0]
         record = json.loads((folder / "index-run.json").read_text())

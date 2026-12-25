@@ -20,6 +20,7 @@ import capability_index_definition as definition  # noqa: E402
 import capability_index_panels as panel_files  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
+from infergrade import public_harness_escalate as escalate  # noqa: E402
 import test_capability_index as made  # noqa: E402 - its made-up machine and run folders
 
 GPQA = ["gpqa-diamond-50-v1", "gpqa-diamond-batch-2-v1", "gpqa-diamond-batch-3-v1", "gpqa-diamond-batch-4-v1"]
@@ -147,6 +148,10 @@ class BatchRunTests(made.CandidateFiveRunTests):
             ending = self.breaks.get(component, "finished")
             report = made.report_of(component, request["panel"], self.SHARES.get(component, 0.5), limit=request["limits"]["output_tokens_per_item"],
                                     state="complete" if ending == "finished" else "incomplete", outcome=ending, where=request.get("model_code"))
+            if "escalation" in request:  # as the lane writes it for a run whose limits escalate and none of whose replies ran out
+                report["identity"]["escalation"] = escalate.named(request, lane.load_panel(request["panel"]))
+                report["escalation"] = {"escalates": True, "limits": report["identity"]["escalation"]["limits"], "re_asks": "none", "re_asks_expected": escalate.expected(request)[0],
+                                        "re_asks_checked": {"replies_asked_again": 0, "began_with_the_earlier_reply": 0}, "not_ended_at_the_ceiling": 0, "rungs": []}
             (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
             made.left_by_the_lane(folder, report, regrade=None)
             return report
@@ -168,20 +173,30 @@ class BatchRunTests(made.CandidateFiveRunTests):
                          (0, QUICK, index.VERSION, index.VERSION, False, False, False))
         self.assertTrue(all("batch" not in one for one in report["components"]))
         self.assertEqual((report["index"]["components_counted"], report["index"]["complete"], report["index"]["estimated"]), (QUICK[:4], True, True))
-        # The definition's limits escalate, and this copy of the lane does not: the setup says so, each request has one limit, and each score says what it is.
-        self.assertEqual((record["setup"]["reply_ceilings"], record["setup"]["escalation"], ["escalation" in request for request in self.requests]),
-                         ({"gpqa_diamond": 65536, "mmlu_pro": 65536, "ifbench": 65536, "livecodebench": 65536}, {"factor": 2, "by_the_lane": False}, [False] * 5))
-        self.assertIn("this copy of Runner's benchmark lane does not escalate reply limits yet: GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6 are asked with the first limit alone", said)
-        self.assertEqual({one["component"]: [caveat["caveat"] for caveat in one["caveats"] if caveat["caveat"] == "reply_limit_not_escalated"] for one in report["components"]},
-                         {**{name: ["reply_limit_not_escalated"] for name in QUICK[:4]}, "tau2_retail": []})
-        # A lane that escalates is handed the last limit, and a folder is not continued across that difference.
-        with mock.patch.object(index, "lane_escalates", lambda: True):
+        # The definition's limits escalate, and the lane does that: each such request names the last limit, the setup records it, and no score has a fixed limit to explain.
+        self.assertEqual((record["setup"]["reply_ceilings"], record["setup"]["escalation"], [request.get("escalation") for request in self.requests]),
+                         ({"gpqa_diamond": 65536, "mmlu_pro": 65536, "ifbench": 65536, "livecodebench": 65536}, {"factor": 2, "by_the_lane": True}, [{"ceiling_tokens": 65536, "factor": 2}] * 4 + [None]))
+        self.assertNotIn("does not escalate reply limits yet", said)
+        rows = {one["component"]: one for one in report["components"]}
+        self.assertEqual({name: (one["reply_limit"], one.get("reply_ceiling"), [caveat["caveat"] for caveat in one["caveats"] if caveat["caveat"] == "reply_limit_not_escalated"]) for name, one in rows.items()},
+                         {**{name: (8192, 65536, []) for name in QUICK[:4]}, "tau2_retail": (8192, None, [])})
+        # --reply-limit names one fixed limit for one benchmark: no escalation for it, and the row says that this is another measurement.
+        del self.requests[:]
+        self.assertEqual(self.run_tier("quick", "--reply-limit", "ifbench=16384", output="runs/fixed")[0], 0)
+        self.assertEqual([request.get("escalation") for request in self.requests], [{"ceiling_tokens": 65536, "factor": 2}] * 2 + [None, {"ceiling_tokens": 65536, "factor": 2}, None])
+        self.assertEqual(self.read("fixed", "index-run.json")["setup"]["reply_ceilings"], {"gpqa_diamond": 65536, "mmlu_pro": 65536, "livecodebench": 65536})
+        self.assertEqual([caveat["caveat"] for one in self.read("fixed")["components"] if one["component"] == "ifbench" for caveat in one["caveats"]], ["reply_limit_not_escalated"])
+        # A lane that cannot escalate, put in by hand: every request has the first limit alone, the run and each score say so, and a folder is not continued across that difference.
+        with mock.patch.object(index, "lane_escalates", lambda: False):
+            del self.requests[:]
+            code, said = self.run_tier("quick", output="runs/fallback")
+            report, record = self.read("fallback"), self.read("fallback", "index-run.json")
+            self.assertEqual((code, record["setup"]["escalation"], ["escalation" in request for request in self.requests]), (0, {"factor": 2, "by_the_lane": False}, [False] * 5))
+            self.assertIn("this copy of Runner's benchmark lane does not escalate reply limits yet: GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6 are asked with the first limit alone", said)
+            self.assertEqual({one["component"]: [caveat["caveat"] for caveat in one["caveats"] if caveat["caveat"] == "reply_limit_not_escalated"] for one in report["components"]},
+                             {**{name: ["reply_limit_not_escalated"] for name in QUICK[:4]}, "tau2_retail": []})
             code, said = self.run_tier("quick", output="runs/plain")
             self.assertEqual((code, "another setup (escalating reply limits)" in said), (2, True), said)
-            del self.requests[:]
-            self.assertEqual(self.run_tier("quick", "--reply-limit", "ifbench=16384", output="runs/rising")[0], 0)
-        self.assertEqual([request.get("escalation") for request in self.requests], [{"ceiling_tokens": 65536, "factor": 2}] * 2 + [None, {"ceiling_tokens": 65536, "factor": 2}, None])
-        self.assertEqual(self.read("rising", "index-run.json")["setup"]["reply_ceilings"], {"gpqa_diamond": 65536, "mmlu_pro": 65536, "livecodebench": 65536})
 
     def test_batch_two_asks_the_next_questions_of_every_benchmark_and_the_run_says_which_they_are(self):
         code, said = self.batch("2", "second")
