@@ -20,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
-import urllib.error
 import urllib.request
 
 from infergrade import public_harness as lane
@@ -106,7 +105,8 @@ def _fetch(pin: Mapping[str, Any], target: Path) -> None:
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".partial")
-    try:
+
+    def get() -> None:
         with urllib.request.urlopen(pin["url"], timeout=60) as response, partial.open("wb") as handle:
             left = pin["size_bytes"] + 1
             while left > 0:
@@ -115,8 +115,8 @@ def _fetch(pin: Mapping[str, Any], target: Path) -> None:
                     break
                 handle.write(block)
                 left -= len(block)
-    except (urllib.error.URLError, OSError) as error:
-        raise lane.HarnessError("could not download %s: %s" % (pin["url"], error)) from None
+
+    lane.patiently(pin["url"], get)
     if partial.stat().st_size != pin["size_bytes"] or lane._sha256_file(partial) != pin["sha256"]:
         raise lane.HarnessError("%s is not the pinned file" % pin["url"])
     os.replace(partial, target)

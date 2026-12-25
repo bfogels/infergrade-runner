@@ -864,6 +864,7 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
         say("   not asked again: %s" % ending_in_words(json.loads((folder / "report.json").read_text(encoding="utf-8"))))
         note["outcome"] = ended
         return note
+    heard = lane._Stop.heard
     for _ in range(MOST_BREAKDOWNS):
         record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else None
         if record and record.get("state") == "complete" and (folder / "report.json").is_file():
@@ -889,6 +890,8 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
                 continue
             return note
         note["problem"], note["outcome"] = None, last_outcome(report)
+        if lane._Stop.heard != heard:  # stopped. The grades are checked when the same command continues
+            return note
         if report["state"] == "complete" or note["outcome"] not in BREAKDOWNS or note["outcome"] in ("interrupted", "killed"):
             break
         say("   %s; continuing from the saved replies" % note["outcome"])
@@ -2760,6 +2763,11 @@ def run(args: argparse.Namespace) -> int:
     output.mkdir(parents=True, exist_ok=True)
     say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], args.tier, kind, at_once_words({"slots": slots, "at_once": by_memory}), output))
     unprepared = prepare(panels, say, cache, python=args.python)
+    missing = [name for name in panels if name in unprepared and name not in done]
+    if missing:  # said again where the asking begins: the line above it can be far up
+        say("NOT ASKED in this run: %s. %s" % (left_out_words(missing, panels), "The same command asks what is missing once it can be prepared"))
+        for name in missing:
+            say("   %s %s" % (COMPONENTS[name]["name"], unprepared[name]))
     files.mkdir(parents=True, exist_ok=True)
     with file_lock(files / ".fetch.lock", blocking=True):  # two runs started together must not unpack the same server at once
         found = server_files(files, kind, args.server_binary, say)
@@ -2840,6 +2848,7 @@ def run(args: argparse.Namespace) -> int:
             notes.setdefault(name, {})["commit"] = earlier
     write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
     memory: List[Optional[Dict[str, float]]] = []  # what the model's server takes, once it was looked at in this call
+    heard = lane._Stop.heard
     started = time.monotonic()
     for number, (component, panel) in enumerate(panels.items(), 1):
         say("[%d of %d] %s, %s" % (number, len(panels), COMPONENTS[component]["name"], panel))
@@ -2930,7 +2939,8 @@ def run(args: argparse.Namespace) -> int:
         one = next(item for item in (*summary["components"], *summary["extension"]["components"]) if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
                            else "no score (%s)" % (one.get("problem") or in_words(one))))
-        if notes[component].get("outcome") in ("interrupted", "killed"):
+        # The signal itself counts too, however the benchmark ended: it may have ended the harness or come after the last question.
+        if notes[component].get("outcome") in ("interrupted", "killed") or lane._Stop.heard != heard:
             say("stopped. The same command continues.")
             return 3
         if notes[component].get("gave_up"):
@@ -3420,8 +3430,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
         sub.add_argument("--tier", choices=sorted(TIERS), default="quick")
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
-        sub.add_argument("--slots", type=int, choices=range(1, 17), metavar="1-16", help="Questions asked at once. Default on NVIDIA cards: in the quick tier as many as their free memory holds, "
-                                                                                         "at most 16; otherwise 4, or 2 for a file of 16 GB or more. Elsewhere 1.")
+        sub.add_argument("--slots", type=int, choices=range(1, 17), metavar="1-16", help="Questions asked at once. Default on NVIDIA cards: as many as their free memory holds, "
+                                                                                         "at most 16. Elsewhere 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="One fixed reply limit for one component, in place of the definition's, "
                                                                                              "which for most benchmarks escalates. Another measurement.")
         sub.add_argument("--batch", metavar="N", help="With --tier quick: ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "

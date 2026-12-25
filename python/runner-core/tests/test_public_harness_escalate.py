@@ -603,6 +603,20 @@ class EscalationTests(Lane):
         self.assertEqual((second["escalation"]["re_asks"], second["escalation"]["rungs"][1]["server_starts"]), ("continued", 2))
         self.assertTrue(self.rescore()["harness_regrade_identical"])
 
+    def test_a_stop_while_the_first_rung_is_made_ready_asks_nothing_and_is_continued(self):
+        """As while the model's file is read, which takes a while: the whole run has heard it, and the rung's own part has not begun."""
+        request, real = self.request(), lane.check_files
+        for number in (signal.SIGTERM, signal.SIGINT):
+            def told(checked):
+                os.kill(os.getpid(), number)
+                time.sleep(0.05)
+                real(checked)
+
+            with mock.patch.object(lane, "check_files", told), self.assertRaisesRegex(lane.HarnessError, "^interrupted"):
+                self.run_lane(request, resume=(self.out / "run.json").is_file())
+            self.assertFalse(index.asked_before(self.out))
+        self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
     def test_a_stop_between_two_rungs_is_continued_with_the_next_rung(self):
         request, real, calls = self.request(), lane._run_locked, []
 

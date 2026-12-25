@@ -2484,6 +2484,33 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertIs(signal.getsignal(signal.SIGTERM), before)  # and the command leaves the signal as it found it
         self.assertEqual(self.call()[0], 0)
 
+    def test_a_signal_while_a_benchmark_is_asked_ends_the_run_however_the_benchmark_ended(self):
+        import os
+        import signal
+        plain, folder = lane.run, self.root / "run"
+        for number in (signal.SIGTERM, signal.SIGINT):
+            for ending in ("interrupted", "harness_failed", "wall_time_limit", "refused", "finished"):
+                with self.subTest(number=number, ending=ending):
+                    if folder.exists():
+                        __import__("shutil").rmtree(folder)
+                    del self.asked[:]
+
+                    def hears(request, *given, **named):
+                        with lane._Stop():
+                            os.kill(os.getpid(), number)
+                        if ending == "refused":
+                            raise lane.HarnessError("the server exited while it was looked at")
+                        self.breaks = {} if ending == "finished" else {"ifbench": ending, "mmlu_pro": ending}
+                        return plain(request, *given, **named)
+
+                    with mock.patch.object(lane, "run", side_effect=hears) as ran:
+                        code, said = self.call()
+                    self.breaks = {}
+                    self.assertEqual((code, ran.call_count), (3, 1), said)  # neither tried again nor followed by the next benchmark
+                    self.assertIn("stopped. The same command continues.", said)
+                    code, said = self.call()
+                    self.assertEqual((code, all(one["score"] is not None for one in json.loads((folder / "index-report.json").read_text())["components"])), (0, True), said)
+
     def test_without_a_python_for_the_tools_the_run_ends_at_once_and_fetches_nothing(self):
         self.no_python = "the benchmark tools (Inspect) need Python 3.11 to 3.13 to be installed, and the Python that runs this command is 3.10"
         with mock.patch.object(index, "server_files", side_effect=AssertionError("fetched the server")), \
@@ -2649,6 +2676,20 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual(index.main(["report", "--output", str(self.root / "run")]), 0)  # and the report written again says the same
         self.assertIn("IFBench asked by another version, abc", (self.root / "run/index-report.txt").read_text())
         self.assertIn('<tr><th>Runner version</th><td><span class="mono">def</span> · IFBench asked by another version, abc</td></tr>', (self.root / "run/index-report.html").read_text())  # and the page says it too
+
+    def test_a_counted_benchmark_whose_data_could_not_be_fetched_is_named_before_anything_is_asked(self):
+        self.unprepared = {"ifbench": "could not be prepared: could not download https://x/dataset.zip: HTTP Error 503"}
+        code, said = self.call()
+        self.assertEqual((code, [name for name, _ in self.asked]), (2, ["mmlu_pro", "bbeh_mini"]))
+        before = said.split("[1 of 3]")[0]
+        self.assertIn("NOT ASKED in this run: IFBench is left out and context and instructions is not measured. The same command asks what is missing once it can be prepared\n"
+                      "   IFBench could not be prepared: could not download https://x/dataset.zip: HTTP Error 503\n", before)
+        self.unprepared = {}
+        code, said = self.call()
+        self.assertEqual((code, self.asked[2:], "NOT ASKED" in said), (0, [("ifbench", False)], False))
+        # What is finished in the folder is not missing, also when it cannot be prepared today.
+        self.unprepared = {"ifbench": "could not be prepared: no network"}
+        self.assertNotIn("NOT ASKED", self.call()[1])
 
     def test_the_version_that_asked_a_component_survives_a_call_that_could_not_prepare_it(self):
         self.assertEqual(self.call()[0], 0)  # all three asked by abc
@@ -4293,7 +4334,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
 
 
 class DefinitionTests(MadeUpRuns):
-    """The current definition, capability-index-v1.0-candidate.11: what it counts and where it asks it, and what it says of itself."""
+    """The current definition, capability-index-v1.0-candidate.12: what it counts and where it asks it, and what it says of itself."""
 
     COUNTED = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "tau2_retail"]
     SHOWN = ["mrcr", "bbeh_mini", "scicode"]  # asked in a tier, shown and never counted
@@ -4301,7 +4342,8 @@ class DefinitionTests(MadeUpRuns):
 
     def test_each_tier_asks_with_the_reply_limits_that_the_definition_lists_for_it(self):
         found = definition.load()
-        self.assertEqual(found["reply_limits"]["by_tier"], {"quick": {"limits": [8192, 32768], "one_limit_where_it_fits": True, "most_at_once": 16, "sampling_on_card": "where_the_sampler_is_plain"}, "standard": {"limits": [8192, 32768, 65536]}})
+        self.assertEqual(found["reply_limits"]["by_tier"], {"quick": {"limits": [8192, 32768], "one_limit_where_it_fits": True, "most_at_once": 16, "sampling_on_card": "where_the_sampler_is_plain"}, "standard": {"limits": [8192, 32768, 65536], "most_at_once": 16, "sampling_on_card": "where_the_sampler_is_plain"},
+                                                                   "full": {"most_at_once": 16, "sampling_on_card": "where_the_sampler_is_plain"}})
         ladders = {tier: {name: definition.ladder(found, name, tier) for name in ("gpqa_diamond", "livecodebench", "mrcr", "bbeh_mini", "tau2_retail", "scicode")} for tier in found["tiers"]}
         self.assertEqual(ladders, {
             # Quick stops at 32,768. A benchmark whose own last limit is lower stops there, and one of many replies keeps its one limit.
@@ -4332,10 +4374,10 @@ class DefinitionTests(MadeUpRuns):
         # When that is tried first: where the tier's definition says so, on NVIDIA cards, several at once, for a benchmark that is asked several at once.
         self.assertEqual([index.asks_once_first(*case) for case in (("gpqa_diamond", "quick", "cuda", 4), ("gpqa_diamond", "quick", "cuda", 1), ("gpqa_diamond", "quick", "metal", 4),
                                                                     ("gpqa_diamond", "standard", "cuda", 4), ("livecodebench", "quick", "cuda", 4), ("tau2_retail", "quick", "cuda", 4))], [True, False, False, False, True, False])
-        self.assertEqual([definition.most_at_once(found, tier) for tier in found["tiers"]] + [definition.most_at_once(earlier, "quick")], [16, None, None, None])
+        self.assertEqual([definition.most_at_once(found, tier) for tier in found["tiers"]] + [definition.most_at_once(earlier, "quick")], [16, 16, 16, None])
         self.assertEqual([index.asked_once_with(*case) for case in (("gpqa_diamond", "quick"), ("tau2_retail", "quick"), ("gpqa_diamond", "standard"), ("gpqa_diamond", None))], [32768, None, None, None])
         # A definition whose list is no list of rising limits, or names a tier that it does not have, is refused.
-        for by_tier in ({"quick": {"limits": [8192]}}, {"quick": {"limits": [32768, 8192]}}, {"quick": {"limits": [8192, 8192]}}, {"quick": {"limits": [8192, "32768"]}},
+        for by_tier in ({"full": {}}, {"full": {"limits": []}}, {"full": {"most_at_once": 1}}, {"quick": {"limits": [8192]}}, {"quick": {"limits": [32768, 8192]}}, {"quick": {"limits": [8192, 8192]}}, {"quick": {"limits": [8192, "32768"]}},
                         {"quickest": {"limits": [8192, 32768]}}, {"quick": {"limits": [8192, 32768], "one_limit_where_it_fits": "yes"}}, {"quick": {"limits": [8192, 32768], "factor": 2}}, {"quick": [8192, 32768]},
                         {"quick": {"limits": [8192, 32768], "most_at_once": 1}}, {"quick": {"limits": [8192, 32768], "most_at_once": 17}}, {"quick": {"limits": [8192, 32768], "most_at_once": True}},
                         {"quick": {"limits": [8192, 32768], "sampling_on_card": True}}, {"quick": {"limits": [8192, 32768], "sampling_on_card": "always"}}):
@@ -4363,13 +4405,16 @@ class DefinitionTests(MadeUpRuns):
             self.assertEqual(definition.samples_on_card(before, "quick", {**plain, **other}), (True, "the_tier_asks_where_it_works"), other)
         self.assertTrue(definition.samples_on_card(found, "quick", {**plain, "temperature": 0.3, "top_p": 0.8, "min_p": 0.05})[0])
         self.assertFalse(definition.samples_on_card(found, "quick", {"temperature": 1.0})[0])  # a top-k that is not named is the server's own, which is on
-        for old in (found, before):
-            self.assertEqual(definition.samples_on_card(old, "standard", plain), (False, "the_tier_does_not_ask_for_it"))
+        for tier in ("standard", "full"):  # since candidate.12
+            self.assertEqual(definition.samples_on_card(found, tier, plain), (True, "the_tier_asks_where_the_sampler_is_plain"))
+            self.assertEqual(definition.samples_on_card(found, tier, {**plain, "top_k": 50}), (False, "the_models_sampler_has_top_k_or_a_penalty"))
+            for old in (before, definition.load("capability-index-v1.0-candidate.11")):
+                self.assertEqual(definition.samples_on_card(old, tier, plain), (False, "the_tier_does_not_ask_for_it"))
         self.assertIn("; sampling on the card where that works\n", definition.described(before))
 
     def test_the_run_asks_what_the_definition_says(self):
         found = definition.load()
-        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.11",) * 3 + ("reference_v1",))
+        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.12",) * 3 + ("reference_v1",))
         self.assertEqual(index.index_of([])["definition_sha256"], found["sha256"])
         sizes = {tier: {name: index.size_of(name, panel) for name, panel in panels.items()} for tier, panels in index.TIERS.items()}
         self.assertEqual(sizes, {
@@ -4435,8 +4480,8 @@ class DefinitionTests(MadeUpRuns):
                       "IFBench alone, in every tier", "Terminal-Bench leaves the index and becomes the extension", "So coding counts LiveCodeBench v6 alone",
                       "Corrected in place on the day it was written, 24 Dec 2026, before any run named it"):
             self.assertIn(words, found["changes"]["candidate.6"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11")}, definition.load(CANDIDATE_5)["changes"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11")}, definition.load(CANDIDATE_6)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12")}, definition.load(CANDIDATE_5)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12")}, definition.load(CANDIDATE_6)["changes"])
         self.assertTrue(any("Weights are equal by category" in limit and "30 to 60 models" in limit and "not built" in limit for limit in found["known_limits"]))
         self.assertTrue(any("A counted long-context benchmark is wanted and none qualifies today" in limit for limit in found["known_limits"]))
         self.assertEqual(found["customer"], definition.load(CANDIDATE_5)["customer"])
@@ -4537,7 +4582,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(code, 0)
         self.assertEqual(text.count("counted and not asked in this tier"), 1)
         self.assertNotIn("Terminal-Bench 2.1 counted", text)
-        for words in ("capability-index-v1.0-candidate.11 (candidate)", "; sampling on the card where that works, for a model whose sampler has no top-k and no penalty\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
+        for words in ("capability-index-v1.0-candidate.12 (candidate)", "; sampling on the card where that works, for a model whose sampler has no top-k and no penalty\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
                       "The extension: What can it do on long agent tasks in a terminal?\n", "  Terminal-Bench 2.1 terminal-bench-2.1, on sample_12 or sample_30. Pointless under about 8B:",
                       "  Terminal-Bench 4.1 terminal-bench-4.1, on sample_6 or sample_12. Pointless under about 25B:",
                       "  counted and not asked in this tier: tau2 retail\n", "Batches: A benchmark's questions are put in one fixed order",
@@ -4557,7 +4602,7 @@ class DefinitionTests(MadeUpRuns):
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
         lines = text.splitlines()
         # First what was measured, then the number with its interval and its questions, then at most two caveats.
-        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.11): measured on this model file, on this machine")
+        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.12): measured on this model file, on this machine")
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         self.assertRegex(lines[first], r"^INDEX     \d+\.\d\*  \(95% interval \d+\.\d to \d+\.\d\)   160 questions · all counted components of this tier$")
         self.assertEqual([line.strip() for line in lines[first + 1:first + 3]], [
@@ -4638,7 +4683,15 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["asked_under"]["recorded"]["index"], earlier)
 
     def test_the_definition_asks_and_counts_what_the_one_before_it_did(self):
-        now, before = definition.load(), definition.load("capability-index-v1.0-candidate.10")
+        now, before = definition.load(), definition.load("capability-index-v1.0-candidate.11")
+        self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "reply_limits", "sha256"})
+        self.assertEqual({name for name in now["reply_limits"] if now["reply_limits"][name] != before["reply_limits"][name]}, {"by_tier", "at_once"})
+        for tier in now["tiers"]:  # the limits of every tier are what they were, for every benchmark
+            self.assertEqual([definition.ladder(now, name, tier) for name in now["components"]], [definition.ladder(before, name, tier) for name in now["components"]], tier)
+            self.assertEqual(definition.one_limit(now, tier), definition.one_limit(before, tier), tier)
+        self.assertIn("51 minutes for 100 questions, with 4 at once", now["changes"]["candidate.12"])
+        self.assertIn("  full      every doubling up to the benchmark's last limit; at most 16 at once, as many as the cards' free memory holds; sampling on the card", definition.described(now))
+        now, before = before, definition.load("capability-index-v1.0-candidate.10")
         self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "batches", "sha256"})
         self.assertEqual({name for name in now["batches"] if now["batches"][name] != before["batches"][name]}, {"pooled"})
         self.assertIn("what the sampling counts as (the processor, or the card with a sampler that is not plain)", now["batches"]["pooled"])

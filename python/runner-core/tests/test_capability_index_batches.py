@@ -365,8 +365,8 @@ class BatchRunTests(made.CandidateFiveRunTests):
 
     SPARK = {"cache_mib_per_token": 0.03, "other_mib": 3000.0}  # an invented small model: 1,229 MiB for a question of 40,960 tokens
 
-    def on_cards(self, output, *extra, memory=SPARK, free=24564.0, room=99):
-        """A quick run on stand-in cards. `room` is how many at once the server really loads, whatever was worked out."""
+    def on_cards(self, output, *extra, memory=SPARK, free=24564.0, room=99, tier="quick"):
+        """A run on stand-in cards. `room` is how many at once the server really loads, whatever was worked out."""
         looks, plain = [], lane.run
 
         def loads(request, folder, *given, **named):
@@ -390,7 +390,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         del self.asked[:], self.requests[:]
         with mock.patch.object(index, "accelerator", lambda: "cuda"), mock.patch.object(escalate, "memory_of", look), mock.patch.object(escalate, "free_gpu_mib", lambda: free), \
                 mock.patch.object(lane, "run", loads):
-            code, said = self.run_tier("quick", *extra, output="runs/" + output)
+            code, said = self.run_tier(tier, *extra, output="runs/" + output)
         return code, said, looks, [(request.get("concurrency", 1), request["limits"]["output_tokens_per_item"]) for request in self.requests]
 
     def test_the_cards_free_memory_decides_how_many_a_quick_run_asks_at_once(self):
@@ -413,6 +413,49 @@ class BatchRunTests(made.CandidateFiveRunTests):
         # How many were asked at once is no part of a setup: the two runs are pooled.
         code, said = self.said("pool", self.root / "runs/many", self.root / "runs/hand", "--json", self.root / "pool.json")
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["separated"], [])
+
+    def test_a_standard_run_asks_as_many_as_the_cards_hold_and_pools_and_compares_with_one_of_candidate_11(self):
+        code, said, looks, _ = self.on_cards("new", tier="standard")
+        self.assertEqual((code, len(looks)), (0, 1), said)
+        asked = {name: (request.get("concurrency", 1), card_sampling.FIELD in request["server"], request["limits"]["output_tokens_per_item"], (request.get("escalation") or {}).get("limits"))
+                 for (name, _), request in zip(self.asked, self.requests)}
+        ladder = [8192, 32768, 65536]  # the first limit first, and not one asking with the last: that is the quick tier's alone
+        self.assertEqual(asked, {**{name: (16, True, 8192, ladder) for name in ("gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench")},
+                                 "tau2_retail": (1, False, 8192, None), "mrcr": (1, True, 8192, [8192, 32768])})  # one conversation at a time, and no card for one that offers tools
+        rows = {one["component"]: one for one in self.read("new")["components"]}
+        self.assertEqual(rows["tau2_retail"]["sampling"]["because"], card_sampling.TOOLS)
+        self.assertFalse({"tau2_retail", "mrcr"} & {name for name, one in rows.items() if one.get("at_once_chosen")})
+        # The same tier as candidate.11 had it: four at once, on the processor.
+        index.use(definition.load("capability-index-v1.0-candidate.11"))
+        try:
+            code, said, looks, _ = self.on_cards("old", "--seed", "2", tier="standard")
+        finally:
+            index.use(definition.load())
+        self.assertEqual((code, looks, {(request.get("concurrency", 1), card_sampling.FIELD in request["server"]) for request in self.requests}), (0, [], {(4, False), (1, False)}), said)
+        self.assertEqual([self.read(name, "index-run.json")["setup"]["definition"]["index"][-2:] for name in ("old", "new")], ["11", "12"])
+        for order in (("old", "new"), ("new", "old")):
+            code, said = self.said("pool", *(self.root / "runs" / name for name in order), "--json", self.root / "pool.json")
+            found = json.loads((self.root / "pool.json").read_text())
+            self.assertEqual((code, found["pooled_runs"], found["separated"]), (0, list(order), []), said)
+            code, said = self.said("compare", *(self.root / "runs" / name for name in order), "--json", self.root / "compare.json")
+            found = json.loads((self.root / "compare.json").read_text())
+            self.assertEqual((code, len(found["pairs"]), found["components_left_out"], {(note["what"], note["done"]) for note in found["notes"]}),
+                             (0, 1, [], {("at_once", "noted"), ("sampling_place", "noted")}), said)
+        self.assertTrue(batches.same_run_setup(*(self.read(name, "index-run.json")["setup"] for name in ("old", "new"))))
+
+    def test_how_many_at_once_goes_by_each_benchmarks_own_context(self):
+        code, said, _, _ = self.on_cards("some", free=8000.0, tier="standard")
+        # 8,000 MiB less 3%, 512 and the model's 3,000 leave 4,248. A question of GPQA Diamond has 16,384 tokens and takes 492, one of LiveCodeBench 10,240 and 307.
+        found = {name: (request.get("concurrency", 1), request["server"]["context_tokens"]) for (name, _), request in zip(self.asked, self.requests)}
+        self.assertEqual((code, found["gpqa_diamond"], found["livecodebench"], found["mrcr"][0]), (0, (8, 16384), (13, 10240), 1), said)
+        # The full tier's BBEH mini is asked several at once too. Whatever a benchmark's context is, that many of it fit.
+        code, said, _, _ = self.on_cards("full", "--components", "gpqa_diamond,ifbench,livecodebench,bbeh_mini", free=8000.0, tier="full")
+        self.assertEqual((code, len(self.requests)), (0, 4), said)
+        for request in self.requests:
+            each = self.SPARK["cache_mib_per_token"] * request["server"]["context_tokens"]
+            self.assertEqual(request["concurrency"], min(16, int(4248 // each)), request["panel"])
+        # With room for less than one question of a long context, one is asked, and the server says whether it loads.
+        self.assertEqual(escalate.first_slots(16, 4, 131072, self.SPARK, 6000.0)[0], 1)
 
     def test_a_quick_run_on_cards_asks_to_sample_there_and_with_a_plain_sampler_that_counts_as_the_processor(self):
         code, said, looks, _ = self.on_cards("card")
@@ -547,7 +590,10 @@ class BatchRunTests(made.CandidateFiveRunTests):
         panels, spark, lfm3 = {**index.TIERS["quick"], "tau2_retail": "tau2-retail-12-v1"}, index.MODELS["spark-x2.6-4b"], index.MODELS["lfm3-1.7b"]
         self.assertEqual([name for name, panel in panels.items() if index.asks_for_the_card(name, panel, "quick", "cuda", spark)], ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"])
         self.assertFalse(any(index.asks_for_the_card(name, panel, "quick", "cuda", lfm3) for name, panel in panels.items()))  # its card names a top-k and a repeat penalty
-        self.assertFalse(any(index.asks_for_the_card(name, panel, tier, kind, spark) for tier, kind in (("standard", "cuda"), ("full", "cuda"), ("quick", "metal"), ("quick", "cpu")) for name, panel in panels.items()))
+        self.assertFalse(any(index.asks_for_the_card(name, panel, tier, kind, spark) for tier, kind in (("standard", "metal"), ("full", "cpu"), ("quick", "metal"), ("quick", "cpu")) for name, panel in panels.items()))
+        for tier in ("standard", "full"):  # as the quick tier, by the definition: all but the benchmarks that offer tools
+            self.assertEqual([name for name, panel in index.TIERS[tier].items() if not index.asks_for_the_card(name, panel, tier, "cuda", spark)], ["tau2_retail"], tier)
+            self.assertFalse(any(index.asks_for_the_card(name, panel, tier, "cuda", lfm3) for name, panel in index.TIERS[tier].items()), tier)
         on_request = {name: one.get("panel") or next(iter(one["panels"].values())) for name, one in index.DEFINITION["on_request"].items()
                       if not index.COMPONENTS[name].get("agent")}
         self.assertEqual(sorted(name for name, panel in on_request.items() if index.offers_tools(name, panel)), ["automation_bench", "bfcl", "bfcl_single"])

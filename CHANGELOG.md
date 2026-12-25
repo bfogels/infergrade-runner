@@ -7,12 +7,19 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: **SIGTERM and Ctrl-C end a run, however the benchmark in progress ended.** A signal that also
+  ended the harness, or that came while a benchmark was made ready, was lost before and the run went on. The same command continues.
 - Experimental, benchmark lane: **code that a model wrote runs only in a sandbox.** LiveCodeBench's
   `"model_code": "runs_on_this_machine"` and `rescore --model-code-on-this-machine` are gone. A request that names the
   value is refused before anything starts, and a folder made that way is neither continued nor regraded. It stays as it is.
   - A stopped SciCode run is continued only if its saved log names Runner's own closed container. Inspect takes the
     container from that log.
-  - `prepare` waits up to 30 seconds and asks again, at most three times in all, where a server says `Retry-After`.
+  - `prepare` tries a download five times over about a minute where the server is busy (429, 500, 502, 503, 504) or the connection
+    broke, and waits up to 60 seconds where it says `Retry-After`. A run says before it asks anything which benchmarks it goes without.
+- Experimental, capability index: **`capability-index-v1.0-candidate.12`: the standard and full tiers ask as many at once
+  as the cards hold,** at most 16, and sample on the card for a plain sampler, as the quick tier does.
+  - The first standard run took 51 minutes for 100 GPQA Diamond questions at the first limit, with the card 26% busy.
+  - Questions, reply limits and scoring are the same. Runs of `candidate.11` are pooled and compared with it.
 - Experimental, capability index: **`plan` gives the time as a range from whole runs that were measured,** such as 45 to
   120 minutes for a 4B model on one RTX 4090, where the run took 81. Where no such run was measured it says so.
   - The table of the most a tier can write now says that it is a ceiling, and the explanations are a line each.
