@@ -153,9 +153,12 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.11`. Against `candidate.10` it asks and counts the same.
-What a benchmark's sampling counts as is now part of what makes two runs one setup
-([Sampling on the card](#sampling-on-the-card)). Since
+The current definition is `capability-index-v1.0-candidate.12`. Against `candidate.11` it asks and counts the same, with
+the same reply limits, and runs of the two are pooled and compared. The standard and full tiers now ask as many
+questions at once as the cards hold, and sample on the card for a plain sampler, as the quick tier does. The reason is
+the first standard run, a 4B model on one RTX 4090: 100 GPQA Diamond questions at the first limit took 51 minutes with
+4 at once and the card 26% busy. Since `candidate.11` what a benchmark's sampling counts as is part of what makes two
+runs one setup ([Sampling on the card](#sampling-on-the-card)). Since
 `candidate.8` a quick run asks as many questions at once as the cards hold ([At once](#what-every-run-uses)),
 LiveCodeBench included, and the quick tier no longer asks tau2 retail. What it counts:
 
@@ -238,7 +241,7 @@ that was begun under one of them is still reported, compared and pooled, by toda
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
 `candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that asked
-with the same. Start a run of `candidate.11` in a new folder: a folder keeps the setup it began with.
+with the same. Start a run of `candidate.12` in a new folder: a folder keeps the setup it began with.
 
 Such a report is no run of today's definition, and says so: `asked_under` names the definition the run was asked under,
 and one sentence stands in the text, on the page, in `compare` and in `pool`. A run records its definition since
@@ -291,7 +294,7 @@ none for other runs. It also prints the most that each tier can write and what t
   model thinks: a question whose reply runs out is asked more than once. `plan` prints these figures.
 - **A quick tier of `candidate.4`,** for a 4B model on an RTX 3090, took 110 minutes of benchmark time; IFBench's 30
   questions were 23 of them and tau2 retail's 12 conversations 18.
-- **Not yet run:** the standard and full tiers of any model.
+- **Not yet run to the end:** the standard and full tiers of any model.
 - `plan` prints a guess in tokens for the first asking of each question. The figures for GPQA Diamond, IFBench and
   LiveCodeBench in it are guesses, and `plan` marks each; the definition says why. Not in it: replies that are asked again with
   a larger limit, the customer's replies in tau2 retail, and the time to test LiveCodeBench's programs (about 4, 12
@@ -339,7 +342,7 @@ that list too: an option and the list have to agree, and the command says so if 
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
 | Reply limit | Escalating, from 8,192 tokens: GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench up to 65,536, OpenAI MRCR and BBEH mini up to 32,768. Fixed: tau2 retail 8,192 for each reply of a conversation, SciCode 16,384 for each step, the extension's agent 8,192 for each reply. See below. `--reply-limit ifbench=32768` asks one benchmark with one fixed limit |
 | Context | For the first limit: the reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress: 16,384 for GPQA Diamond, MMLU-Pro and IFBench. LiveCodeBench and MRCR: the reply limit plus 1.2 times the longest question or conversation. The lane adds the difference for each larger limit. tau2 retail: 49,152, where its panels need 32,768 for a whole conversation. SciCode: 49,152. The extension: 65,536 |
-| At once | On NVIDIA cards the quick tier asks as many as their free memory holds, at most 16; the other tiers 4 (2 for a file of 16 GB or more). Elsewhere 1. `--slots` sets the number, 1 to 16. The harness's own option, nothing else changes. It applies to GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench and BBEH mini. MRCR, tau2 retail, SciCode and the extension's tasks are asked one at a time |
+| At once | On NVIDIA cards as many as their free memory holds, at most 16. Elsewhere 1. `--slots` sets the number, 1 to 16. The harness's own option, nothing else changes. It applies to GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench and BBEH mini. MRCR, tau2 retail, SciCode and the extension's tasks are asked one at a time |
 | Programs | For LiveCodeBench only: the model's programs are tested in a sandbox, never on the open machine. See [Tiers](#tiers) |
 | Customer | For tau2 retail only: `spark-x2.6-4b` at Q4_K_M, the same for every model under test, on the processor with 4 threads and a context of 16,384 tokens. See [Tool use](#tool-use) |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
@@ -349,16 +352,16 @@ that list too: an option and the list have to agree, and the command says so if 
 thing: a reply can no longer be reproduced from its seed, because the server batches differently each time.
 `--slots 1` gives that back and takes proportionally longer.
 
-**How the quick tier chooses.** Each question in progress needs its own context on the cards. The run loads the model
+**How a run chooses.** Each question in progress needs its own context on the cards, of the benchmark's own size. The run loads the model
 once, reads from the server's log what a context and the model take, and from `nvidia-smi` what is free. It leaves 3%
-and 512 MiB free. If the server then cannot load, it tries one fewer. Without those figures it asks the usual 4 or 2.
+and 512 MiB free. If the server then cannot load, it tries one fewer. Without those figures it asks the usual 4, or 2 for a file of 16 GB or more.
 Each row records the number and why (`at_once_chosen`). How many were asked at once is no part of a setup, so runs
 with other numbers are pooled and compared, and both commands name the numbers where they differ.
 
 ### Sampling on the card
 
-`llama-server` usually picks each token on the processor. With many questions at once a fast card waits for that. The
-quick tier starts the server with `--backend-sampling`, so that the card does it, for a model whose sampler is plain.
+`llama-server` usually picks each token on the processor. With many questions at once a fast card waits for that. A
+run starts the server with `--backend-sampling`, so that the card does it, for a model whose sampler is plain.
 
 **Plain** means: top-k off, no repeat, frequency, presence or DRY penalty, no mirostat and no XTC. Temperature, top-p
 and min-p may be anything. Any other sampler runs on the processor, because of these quick indexes of LFM3 1.7B
@@ -395,13 +398,13 @@ Which setting causes it is not tested. Spark X2.6 4B, whose sampler is plain, di
 - **A run never fails over it.** A server that does not start with the option is started without it. An attempt that breaks
   off with it is continued without it. A server that ignores it samples on the processor.
 - **Each row says where it ran and why** (`sampling`), read from the server's log, and the report has one line.
-- **Not asked for:** a sampler that is not plain (`the_models_sampler_has_top_k_or_a_penalty`), the standard and full
-  tiers, other machines than NVIDIA, the extension, and tau2 retail, BFCL and AutomationBench. Those last offer tools,
+- **Not asked for:** a sampler that is not plain (`the_models_sampler_has_top_k_or_a_penalty`), other
+  machines than NVIDIA, the extension, and tau2 retail, BFCL and AutomationBench. Those last offer tools,
   whose calls `llama-server` reads with a grammar, and then it samples on the processor.
 
 ### Fewer at once
 
-With `--slots`, and in the other tiers, when the server cannot load the model for the number
+With `--slots`, when the server cannot load the model for the number
 asked, the run tries that component again with half as many, down to one, and the report names the components
 that were asked fewer at once. Their scores are untouched and their times are longer.
 
@@ -1347,7 +1350,7 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
 
 ## Not here yet
 
-- **A whole run of `candidate.11` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
+- **A whole run of `candidate.12` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
   counted benchmark beside GPQA Diamond in one index, and every batch after the first are not yet run.
 - **Re-asks with several at once, and one asking with the last limit, on real cards.** The tests ran them with a
   stand-in server; how many contexts a real card holds, and what a server does when it does not, is known from

@@ -3420,8 +3420,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
         sub.add_argument("--tier", choices=sorted(TIERS), default="quick")
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
-        sub.add_argument("--slots", type=int, choices=range(1, 17), metavar="1-16", help="Questions asked at once. Default on NVIDIA cards: in the quick tier as many as their free memory holds, "
-                                                                                         "at most 16; otherwise 4, or 2 for a file of 16 GB or more. Elsewhere 1.")
+        sub.add_argument("--slots", type=int, choices=range(1, 17), metavar="1-16", help="Questions asked at once. Default on NVIDIA cards: as many as their free memory holds, "
+                                                                                         "at most 16. Elsewhere 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="One fixed reply limit for one component, in place of the definition's, "
                                                                                              "which for most benchmarks escalates. Another measurement.")
         sub.add_argument("--batch", metavar="N", help="With --tier quick: ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "

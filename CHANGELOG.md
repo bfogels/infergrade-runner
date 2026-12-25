@@ -13,6 +13,10 @@ incremental changes only — see the git history.
   - A stopped SciCode run is continued only if its saved log names Runner's own closed container. Inspect takes the
     container from that log.
   - `prepare` waits up to 30 seconds and asks again, at most three times in all, where a server says `Retry-After`.
+- Experimental, capability index: **`capability-index-v1.0-candidate.12`: the standard and full tiers ask as many at once
+  as the cards hold,** at most 16, and sample on the card for a plain sampler, as the quick tier does.
+  - The first standard run took 51 minutes for 100 GPQA Diamond questions at the first limit, with the card 26% busy.
+  - Questions, reply limits and scoring are the same. Runs of `candidate.11` are pooled and compared with it.
 - Experimental, capability index: **`plan` gives the time as a range from whole runs that were measured,** such as 45 to
   120 minutes for a 4B model on one RTX 4090, where the run took 81. Where no such run was measured it says so.
   - The table of the most a tier can write now says that it is a ceiling, and the explanations are a line each.

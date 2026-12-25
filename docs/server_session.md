@@ -46,7 +46,7 @@ that is done stays done, whatever becomes of the steps before it.
 If the disk fills up, the session says so and ends, with the running step stopped in order. Free some disk
 and type the command again. A bundle that cannot be written does not end it: the text to paste back says so.
 
-**How long.** Nobody knows yet for the whole of today's index, `candidate.11`: no run of it has finished. What
+**How long.** Nobody knows yet for the whole of today's index, `candidate.12`: no run of it has finished. What
 has been measured, on rented machines, with one fixed reply limit each:
 
 | What | Machine | Time |
@@ -186,5 +186,5 @@ printed on your terminal. The Python for the tools is named at the terminal, nev
 
 Exit status: 0 when every step is done, 3 when stopped, 2 otherwise.
 
-**Not verified:** no session has run on the server yet, and no whole run of `candidate.11` has finished
+**Not verified:** no session has run on the server yet, and no whole run of `candidate.12` has finished
 anywhere. The tests replace every script with a stand-in.
