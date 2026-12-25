@@ -335,16 +335,16 @@ class SavedReplyTests(unittest.TestCase):
         (self.private / "harness/a.json").write_text(json.dumps({"samples": [
             {"id": 7, "output": {"choices": [{"message": {"content": content}}]}}, {"id": 9, "output": {"choices": [{"message": {"content": "plain"}}]}}, {"id": 11, "output": {}}]}))
         panel = {"benchmark": "mmlu_pro", "harness": "inspect", "item_ids": [7, 9, 11]}
-        self.assertEqual(escalate._texts(self.private, "m", panel, False), {7: ("ANSWER: C", "first the units"), 9: ("plain", "")})
+        self.assertEqual(escalate._texts(self.private, "m", panel), {7: ("ANSWER: C", "first the units"), 9: ("plain", "")})
         (self.private / "harness/a.json").write_text("not a log")
-        self.assertEqual(escalate._texts(self.private, "m", panel, False), {}, "a log that cannot be read shows nothing, and nothing is made up")
+        self.assertEqual(escalate._texts(self.private, "m", panel), {}, "a log that cannot be read shows nothing, and nothing is made up")
 
     def test_a_single_turn_tool_request_is_read_from_its_one_exchange(self):
         reply = {"role": "assistant", "content": [{"type": "reasoning", "reasoning": "which tool"}, {"type": "text", "text": ""}], "tool_calls": [{"function": "f", "arguments": {}}]}
         event = {"event": "model", "call": {"request": {"messages": [{"role": "user", "content": "q"}]}}, "output": {"choices": [{"message": reply, "stop_reason": "stop"}]}}
         (self.private / "harness/a.json").write_text(json.dumps({"samples": [{"id": "simple_1", "events": [event], "output": {"choices": [{"message": reply}]}}]}))
         panel = {"benchmark": "bfcl_single_turn", "harness": "inspect", "item_ids": ["simple_1"]}
-        self.assertEqual(escalate._texts(self.private, "m", panel, False), {"simple_1": ("", "which tool")})
+        self.assertEqual(escalate._texts(self.private, "m", panel), {"simple_1": ("", "which tool")})
 
 
 class EscalationTests(Lane):

@@ -1,7 +1,8 @@
-"""LiveCodeBench with the real, pinned EvalScope, a stand-in model server and programs that this test wrote.
+"""LiveCodeBench with the real, pinned EvalScope and a stand-in model server: what is asked, and what is refused before.
 
-Opt-in, because the benchmark's grader runs those programs on this machine, and because it needs the prepared harness
-and the benchmark's data (124 MB):
+The programs below are this test's own. test_public_harness_sandbox_real.py plays them through whole runs, in a sandbox: the
+lane runs them nowhere else. Here every reply is empty, so nothing holds a program at all.
+Opt-in, because it needs the prepared harness, the benchmark's data (124 MB) and a sandbox:
   infergrade public-benchmark prepare --harness evalscope --panel livecodebench-v6-30-v1
   INFERGRADE_TEST_LIVECODEBENCH=1 python3 -m unittest test_public_harness_livecodebench_real
 No model runs, so no score here says anything about a model, and no program here was written by one.
@@ -9,21 +10,16 @@ No model runs, so no score here says anything about a model, and no program here
 import json
 import os
 from pathlib import Path
-import signal
-import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest import mock
 
 from infergrade import public_harness as lane
-from infergrade import public_harness_compare
 from infergrade import public_harness_livecodebench as lcb
 from test_public_harness import make_request
-from test_public_harness_real import completed_requests
 
 PANEL = "livecodebench-v6-30-v1"
 
@@ -141,18 +137,13 @@ EXPECTED = {  # item: (passed, the harness found code, how the program ended, cu
     "3811": (0.0, False, "runtime_error", True), "abc400_e": (0.0, True, "wrong_answer", False)}
 
 
-@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_LIVECODEBENCH") == "1", "runs the test's own programs on this machine, and needs the prepared harness and data")
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_LIVECODEBENCH") == "1", "needs the prepared harness and data, and a sandbox")
 class RealLiveCodeBenchTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name).resolve()
         self.cache = lane.default_cache()
-        self.outside = self.work / "outside"
-        self.outside.mkdir()
-        (self.outside / "note.txt").write_text("not for the program")
-        self.listener = socket.create_server(("127.0.0.1", 0))
-        self.addCleanup(self.listener.close)
         for name, value in (("readiness_problem", None), ("competing_benchmark", False)):
             patcher = mock.patch.object(lane, name, return_value=value)
             patcher.start()
@@ -160,75 +151,13 @@ class RealLiveCodeBenchTests(unittest.TestCase):
         calm(self)
 
     def request(self, **extra):
-        request = dict(make_request(self.work, replies=replies(self.listener.getsockname()[1], self.outside)), panel=PANEL, model_code="runs_on_this_machine", **extra)
+        request = dict(make_request(self.work, replies=[]), panel=PANEL, model_code="runs_in_a_sandbox", **extra)
         request["server"]["context_tokens"] = 4096
         return request
 
     def asked(self, request):
         path = Path(request["model"]["path"] + ".requests")
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-    def run_until_interrupt(self, request, out, after):
-        path, stopped = Path(request["model"]["path"] + ".requests"), threading.Event()
-
-        def interrupt():
-            while not stopped.wait(0.05):
-                if completed_requests(path) >= after:
-                    os.kill(os.getpid(), signal.SIGINT)
-                    return
-
-        watcher = threading.Thread(target=interrupt, daemon=True)
-        watcher.start()
-        try:
-            return lane.run(request, out, self.cache, poll_seconds=0.1)
-        finally:
-            stopped.set()
-            watcher.join()
-
-    def test_a_run_is_stopped_continued_graded_and_regraded(self):
-        request, out, panel = self.request(), self.work / "out", lane.load_panel(PANEL)
-        first = self.run_until_interrupt(request, out, after=9)
-        self.assertEqual((first["state"], first["attempts"][0]["outcome"], first["summary"]["scores"]), ("incomplete", "interrupted", None))
-        kept = first["summary"]["graded"] + first["summary"]["ungraded"]
-        self.assertTrue(0 < kept < 30, first["summary"])
-        report = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
-        self.assertEqual((report["state"], report["summary"]["graded"], report["attempts"][1]["items_already_answered"]), ("complete", 30, kept), report["attempts"])
-        self.assertLessEqual(len(self.asked(request)), 31)  # at most the interrupted question is asked again
-        self.assertEqual((report["model_code"], report["identity"]["model_code"]), ("runs_on_this_machine", "runs_on_this_machine"))
-        self.assertEqual((report["grade_integrity"]["other_grades_protected"], report["grade_integrity"]["open_points"]), (False, [lcb.OWN_GRADE, lcb.OTHER_GRADES["runs_on_this_machine"], lcb.UNCHECKED]))
-
-        items = {item["item_id"]: item for item in report["items"]}
-        self.assertEqual({name: (items[name]["scores"]["acc"], items[name]["code_found"], items[name]["program_ended"], items[name]["hit_token_cap"]) for name in EXPECTED}, EXPECTED)
-        others = [item for name, item in items.items() if name not in EXPECTED]
-        self.assertEqual({(item["scores"]["acc"], item["empty_answer"], item["code_found"]) for item in others}, {(0.0, True, False)})
-        self.assertTrue(items["3817"]["reasoning_characters"] > 0 and not items["3817"]["inline_think_tag"])
-        summary = report["summary"]
-        self.assertEqual((summary["scores"]["acc"]["passed"], summary["hit_token_cap"], summary["no_code_found"], summary["programs_out_of_time"], summary["empty_answers"]), (5, 1, 21, 1, 20))
-        self.assertEqual({name: counts["passed"] for name, counts in summary["by_platform"].items()}, {"atcoder": 2, "leetcode": 3})
-        self.assertEqual({name: (counts["scheduled"], counts["passed"]) for name, counts in summary["by_difficulty"].items()}, {"easy": (7, 4), "medium": (9, 1), "hard": (14, 0)})
-        self.assertEqual(sum(counts["scheduled"] for counts in summary["by_contest_month"].values()), 30)
-        text = (out / "report.json").read_text() + (out / "run.json").read_text()
-        for private in ("maxContainers", "cargo deck", str(self.work)):
-            self.assertNotIn(private, text)
-
-        # Everything the harness sent is what the unmodified harness sends for the pinned item, and nothing was set but the lane's own settings.
-        sent = self.asked(request)
-        self.assertEqual({lcb.sent_digest(body["messages"]) for body in sent}, set(panel["sent_sha256"]))
-        self.assertEqual({tuple(message["role"] for message in body["messages"]) for body in sent}, {("system", "user")})
-        self.assertLessEqual(set().union(*sent), {"model", "messages", "temperature", "seed", "max_tokens", "chat_template_kwargs", *lane.NEUTRAL, "repetition_penalty", "samplers"})
-
-        with self.assertRaisesRegex(lane.HarnessError, "Say so yourself with --model-code-on-this-machine"):
-            lane.rescore(out, self.cache)  # the folder's word is not enough to run its programs here
-        regraded = lane.rescore(out, self.cache, model_code_on_this_machine=True)
-        self.assertEqual((regraded["harness_regrade_identical"], regraded["metrics"]["acc"], regraded["model_code"], regraded["model_server_used"]),
-                         (True, {"run": 5, "harness_regrade_mismatches": []}, "runs_on_this_machine", False))
-        self.assertEqual(public_harness_compare.load(out), report)  # a comparison takes it as it is
-
-        # What the benchmark's own guard stopped, and what it did not. docs/livecodebench.md says the same.
-        found = found_by_the_probe(out)
-        self.assertEqual(found, {"here": "ok", "out": "ok", "read": "ok", "home": "ok", "net": "ok", "nets": found["nets"], "nolimit": "ok", "off": 8, "spawn": "ok", "env": [], "uid": os.getuid(),
-                                 "svc": []})  # the system's services are not asked on the open machine: they would answer
-        self.assertTrue((out / "private/model_code/written-here.txt").is_file() and (self.outside / "written-by-the-program.txt").is_file())
 
     def test_a_missing_file_or_too_little_room_is_refused_before_anything_is_asked(self):
         small = self.request()

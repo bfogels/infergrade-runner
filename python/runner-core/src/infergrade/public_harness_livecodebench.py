@@ -2,9 +2,9 @@
 
 EvalScope writes the prompt, takes the code out of the reply and runs it with its port of the benchmark's own
 test runner. There is no prompt, parser or scorer here. That runner executes the model's code in the harness's
-own processes, behind the benchmark's own guard, which is no sandbox. So a request has to say where that code
-may run, in a field of its own, and nothing here runs without it: in a sandbox (public_harness_sandbox.py), or
-on this machine as the user who started Runner. See docs/livecodebench.md.
+own processes, behind the benchmark's own guard, which is no sandbox. So the harness only ever gets a model's
+program inside a sandbox (public_harness_sandbox.py), there is no other way through the lane, and a request has to
+say in a field of its own that the code may run there. See docs/livecodebench.md.
 """
 from __future__ import annotations
 
@@ -17,8 +17,11 @@ BENCHMARK = "live_code_bench"  # EvalScope's name for it
 SUBSET = "v6"  # the problems added in release 6, as the harness names them
 METRIC = "acc"  # the harness's name: 1 if the program passed every test of the problem
 # Where the model's code may run. The request names it, the run's identity keeps it, and a regrade needs it again.
-FIELD, IN_A_SANDBOX, ON_THIS_MACHINE = "model_code", "runs_in_a_sandbox", "runs_on_this_machine"
-WHERE = (IN_A_SANDBOX, ON_THIS_MACHINE)
+FIELD, IN_A_SANDBOX = "model_code", "runs_in_a_sandbox"
+# What a request could say in earlier versions. It is known only to be refused, in a request and in a saved folder.
+ON_THIS_MACHINE = "runs_on_this_machine"
+REFUSED = ("code that a model wrote runs only in a sandbox, so nothing is run, continued or regraded with \"%s\": \"%s\"; use \"%s\" and a new folder"
+           % (FIELD, ON_THIS_MACHINE, IN_A_SANDBOX))
 FOLDER = "model_code"  # the harness's working folder inside the run's private folder
 PLATFORMS, DIFFICULTIES = ("atcoder", "leetcode"), ("easy", "medium", "hard")
 # How the harness says a program ended, in its notes on a grade. LiveCodeBench's own numbers.
@@ -74,20 +77,16 @@ PARTS = (
 # testing_util.py compile_code and grade_stdio, evaluate_utils.py _temp_run). No sandbox around it changes that.
 OWN_GRADE = ("A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process "
              "that holds the expected outputs and records the result.")
-OTHER_GRADES = {
-    IN_A_SANDBOX: "Each problem's program is tested in a sandbox of its own, so it cannot read or change another problem's tests, program or grade.",
-    ON_THIS_MACHINE: "The programs ran on the open machine, where one program can change any other problem's grade, and the machine itself."}
+OTHER_GRADES = "Each problem's program is tested in a sandbox of its own, so it cannot read or change another problem's tests, program or grade."
 UNCHECKED = "Nobody independent has checked this arrangement. Do not use these grades as a trusted public score."
 
 
 def integrity(settings: Mapping[str, Any]) -> Dict[str, Any]:
     """For the report of a LiveCodeBench run: what its grades are protected against, in words and as yes or no. Empty for every other panel."""
-    if settings.get(FIELD) not in WHERE:
+    if settings.get(FIELD) != IN_A_SANDBOX:
         return {}
-    alone = settings[FIELD] == IN_A_SANDBOX
-    return {"grade_integrity": {"own_grade_protected": False, "other_grades_protected": alone, "one_sandbox_per_problem": alone, "independently_checked": False,
-                                "open_points": [OWN_GRADE, *([] if alone else [OTHER_GRADES[ON_THIS_MACHINE]]), UNCHECKED],
-                                "closed_points": [OTHER_GRADES[IN_A_SANDBOX]] if alone else []}}
+    return {"grade_integrity": {"own_grade_protected": False, "other_grades_protected": True, "one_sandbox_per_problem": True, "independently_checked": False,
+                                "open_points": [OWN_GRADE, UNCHECKED], "closed_points": [OTHER_GRADES]}}
 
 
 def part(panel: Mapping[str, Any], place: int) -> Dict[str, Any]:
@@ -101,38 +100,29 @@ def applies(panel: Mapping[str, Any]) -> bool:
 
 
 def value_problem(request: Mapping[str, Any]) -> Optional[str]:
-    if FIELD in request and request[FIELD] not in WHERE:
-        return "%s must be one of: %s" % (FIELD, ", ".join(WHERE))
+    if saved_problem(request):
+        return REFUSED
+    if FIELD in request and request[FIELD] != IN_A_SANDBOX:
+        return "%s can only be %s" % (FIELD, IN_A_SANDBOX)
     return None
+
+
+def saved_problem(settings: Mapping[str, Any]) -> Optional[str]:
+    """Why a run whose programs were tested on the open machine is neither continued nor regraded. `settings` is its identity, or a request."""
+    return REFUSED if settings.get(FIELD) == ON_THIS_MACHINE else None
 
 
 def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
     """Why this request cannot run. `request` can also be a finished run's identity, for a regrade."""
     if not applies(panel):
         return "only LiveCodeBench panels take %s" % FIELD if FIELD in request else None
-    if request.get(FIELD) not in WHERE:
-        return ("%s is graded by running code that the model wrote, so the request has to say where that code may run. \"%s\": \"%s\" tests it "
-                "without network and with one folder to write in, in macOS's own sandbox or in a container on Linux. \"%s\": \"%s\" tests it "
-                "on this machine, as your user, where only the benchmark's own guard stands between that code and your files and network, and "
-                "that guard is no sandbox. See docs/livecodebench.md" % (panel["panel_id"], FIELD, IN_A_SANDBOX, FIELD, ON_THIS_MACHINE))
-    if request.get("concurrency", 1) > 1 and not confined(request):
-        # In a sandbox the first program is tested after the last reply, alone. On the open machine the harness tests programs
-        # while other questions are asked: they would run beside each other and against their time limits.
-        return "%s is asked one question at a time where the programs run on this machine. Several at once need %s: \"%s\"" % (panel["panel_id"], FIELD, IN_A_SANDBOX)
+    if saved_problem(request):
+        return REFUSED
+    if request.get(FIELD) != IN_A_SANDBOX:
+        return ("%s is graded by running code that the model wrote, so the request has to say that it may run. \"%s\": \"%s\" tests it "
+                "without network and with one folder to write in, in macOS's own sandbox or in a container on Linux. It runs nowhere else. "
+                "See docs/livecodebench.md" % (panel["panel_id"], FIELD, IN_A_SANDBOX))
     return None
-
-
-def regrade_problem(identity: Mapping[str, Any], panel: Mapping[str, Any], here: bool) -> Optional[str]:
-    """Why a finished run cannot be regraded as asked. That a folder says its programs ran on the open machine is no leave to run them on this one."""
-    if applies(panel) and identity.get(FIELD) == ON_THIS_MACHINE and not here:
-        return ("this run tested the model's programs on the open machine, and a regrade runs the saved programs again: on this machine, as your user, behind the "
-                "benchmark's own guard only, which is no sandbox. The folder cannot allow that for you. Say so yourself with --model-code-on-this-machine. See docs/livecodebench.md")
-    return None
-
-
-def confined(settings: Mapping[str, Any]) -> bool:
-    """Whether the model's code may only run in a sandbox. `settings` is a request or a run's identity."""
-    return settings.get(FIELD) == IN_A_SANDBOX
 
 
 def where(settings: Mapping[str, Any]) -> Dict[str, Any]:
@@ -225,12 +215,12 @@ def without_the_untested(item: Mapping[str, Any]) -> Dict[str, Any]:
 def run_problem(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
     """Why a run gets no score whatever the count of grades says: a failure of the grader is not a wrong answer.
 
-    In a sandbox each problem is graded by a start of the harness of its own. So one that the grader could not test has lost
-    its grade already (`without_the_untested`), and the lane's rule for items without a grade decides. On the open machine one start graded
-    them all, and one such failure is this one's.
+    Each problem is graded by a start of the harness of its own, in its sandbox. So one that the grader could not test has lost
+    its grade already (`without_the_untested`), and the lane's rule for items without a grade decides. One that still has
+    such a failure as its grade was not read that way, and the run gets no score.
 
     The harness records a program that it could not start like one that crashed. One such program proves nothing. If
-    none of two or more programs gave a result, the cause is where they ran, in a sandbox as outside one.
+    none of two or more programs gave a result, the cause is where they ran.
     """
     programs = [item for item in items if item.get("code_found") or item.get("grader_failed")]
     if any(item.get("grader_failed") and not item.get("sandbox_problem") for item in programs) or (

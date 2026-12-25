@@ -750,7 +750,7 @@ def _lock_entry(lock: str, package: str) -> str:
 
 
 def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path, settings: Mapping[str, Any] = {}) -> Dict[str, Any]:
-    """Identity of everything that asks and grades. SciCode also needs its test container, and LiveCodeBench in a sandbox needs that sandbox.
+    """Identity of everything that asks and grades. SciCode also needs its test container, and LiveCodeBench its sandbox.
 
     `settings` is the run's request or a finished run's identity. tau2 reads its two context sizes from it, to tell a reply that the
     context cut short.
@@ -759,12 +759,12 @@ def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cac
             **(tau2.verified(home, settings) if panel["benchmark"] in tau2.BENCHMARKS else {}),
             **(gpqa.verified(home, panel) if panel["benchmark"] == gpqa.BENCHMARK else {}),
             **(automation.verified(home) if panel["benchmark"] == automation.BENCHMARK else {}),
-            **(sandbox.verified(cache, home) if lcb.applies(panel) and lcb.confined(settings) else {})}
+            **(sandbox.verified(cache, home) if lcb.applies(panel) else {})}
 
 
-def _logged(private: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[str, Any]], token_cap: int, settings: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """One outcome per scheduled item, from the logs a run keeps. A run in a sandbox has the logs of two passes."""
-    if lcb.applies(panel) and lcb.confined(settings):
+def _logged(private: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[str, Any]], token_cap: int) -> List[Dict[str, Any]]:
+    """One outcome per scheduled item, from the logs a run keeps. A LiveCodeBench run has the logs of two passes."""
+    if lcb.applies(panel):
         return sandbox.items(private, label, panel, rows, token_cap)
     return ingest(private / "harness", label, panel, rows, token_cap)
 
@@ -1562,7 +1562,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
                else gpqa if panel["benchmark"] == gpqa.BENCHMARK else _OWN.get(panel["benchmark"]))
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     cache += [card_sampling.__file__] if card_sampling.asked(request) else []
-    code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else []), *([sandbox.__file__] if lcb.applies(panel) and lcb.confined(request) else [])]
+    code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else []), *([sandbox.__file__] if lcb.applies(panel) else [])]
     steps: Dict[str, Any] = {}
     if ESCALATION in request or rung:  # only there, so that every other run keeps its exact fields
         from infergrade import public_harness_escalate as escalate  # here, because it builds on this module
@@ -1661,6 +1661,9 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
     # Both locks come before anything is read: one per machine cache, one per run folder.
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message=busy), \
             file_lock(output / ".lock", blocking=False, busy_message=busy):
+        saved = (_load(output / "run.json").get("identity") or {}) if (output / "run.json").is_file() else {}
+        if lcb.saved_problem(saved):  # whatever the request says now
+            raise HarnessError(lcb.saved_problem(saved))
         if ESCALATION in request:
             from infergrade import public_harness_escalate  # here, because it builds on this module
             return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
@@ -1682,7 +1685,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     identity says about it."""
     panel = load_panel(request["panel"])
     allowed = {"limits": {**request["limits"], **(rung["left"] if rung else {})}}
-    if lcb.request_problem(request, panel):  # before anything else: this panel runs the model's code here
+    if lcb.request_problem(request, panel):  # before anything else: this panel runs the model's code
         raise HarnessError(lcb.request_problem(request, panel))
     request, problem = documents.with_load(request, panel)
     reply = request["limits"]["output_tokens_per_item"]
@@ -1705,7 +1708,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         from infergrade import public_harness_escalate
         panel, part = public_harness_escalate.part(home, panel, rung["asks"])
     managed = request["server"]["mode"] == "managed"
-    confined = lcb.applies(panel) and lcb.confined(request)  # the harness never sees the model's programs outside a sandbox
+    confined = lcb.applies(panel)  # always: the harness never sees the model's programs outside a sandbox
     record_path = output / "run.json"
     previous = _load(record_path) if record_path.is_file() else None
     if previous and container:  # vLLM's counters start again with each container, so they could not account for the earlier replies
@@ -1730,6 +1733,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if previous and previous["identity"] != identity:
         changed = sorted(k for k in identity if previous["identity"].get(k) != identity[k])
         raise HarnessError("the earlier run used a different %s; start a new folder" % ", ".join(changed))
+    if previous and panel["benchmark"] == "scicode" and scicode.resume_problem(output / "private/harness"):  # before anything in the folder is changed
+        raise HarnessError(scicode.resume_problem(output / "private/harness"))
     attempts = list(previous["attempts"]) if previous else []
     server_log = output / "private" / "server.log"
     log_start = server_log.stat().st_size if managed and server_log.is_file() else 0
@@ -1946,7 +1951,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             attempt["server_logged"] = on_vllm.logged(vllm._text(server_log), count, last_count)
             attempt["server_removed"] = process.stopped if process else None
         write_json_atomic(str(record_path), record)
-    items = _logged(private, label, panel, rows, request["limits"]["output_tokens_per_item"], request)
+    items = _logged(private, label, panel, rows, request["limits"]["output_tokens_per_item"])
     summary = summarize(items, METRICS[panel["benchmark"]])
     # A harness that ends between two checks must not slip past a limit.
     reason = _over_limit(allowed, spent + attempt["wall_seconds"], summary["output_tokens"] or 0) or reason  # unknown tokens never score
@@ -2121,10 +2126,14 @@ def rescore(output: Path, cache: Path, *, model_code_on_this_machine: bool = Fal
     This proves the scoring of the saved text. It says nothing about where the text came from.
     A regrade that ends without grades raises RescoreError, whose `kind` tells a report that contradicts its own saved files from a
     regrade that could not be done here, and leaves both in the run's folder for `failed_regrade`.
+
+    `model_code_on_this_machine` allows nothing any more. It is there for callers that still pass False, and True is refused.
     """
+    if model_code_on_this_machine:
+        raise RescoreError(lcb.REFUSED, REGRADE_NOT_RUN)
     output = output.resolve()
     try:
-        result = _regrade(output, cache, model_code_on_this_machine)
+        result = _regrade(output, cache)
     except RescoreError as error:
         with contextlib.suppress(OSError, ValueError, LookupError, TypeError):  # a folder without a readable report gets no note
             report = _load(output / "report.json")
@@ -2137,23 +2146,25 @@ def rescore(output: Path, cache: Path, *, model_code_on_this_machine: bool = Fal
     return result
 
 
-def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dict[str, Any]:
+def _regrade(output: Path, cache: Path) -> Dict[str, Any]:
     if not (output / "report.json").is_file():
         raise RescoreError("there is no finished run in this folder", REGRADE_NOT_RUN)
     report = _load(output / "report.json")
     if report.get("report_version") != REPORT_VERSION or report["state"] != "complete":
         raise RescoreError("only a complete run can be regraded", REGRADE_NOT_RUN)
     private, label, identity = output / "private", report["model_label"], report["identity"]
+    if lcb.saved_problem(identity):  # a regrade runs the saved programs again
+        raise RescoreError(lcb.saved_problem(identity), REGRADE_NOT_RUN)
     if (identity.get(ESCALATION) or {}).get("escalates"):  # its replies and their grades are in the folders of its rungs
         from infergrade import public_harness_escalate
-        return public_harness_escalate.regrade(output, cache, report, model_code_on_this_machine)
+        return public_harness_escalate.regrade(output, cache, report)
     for name, digest in report["native_logs"].items():
         if not (private / name).is_file() or _sha256_file(private / name) != digest:
             raise RescoreError("saved log changed since the run: %s" % name, REGRADE_CONTRADICTED)
     panel = load_panel(identity["panel_id"])
     if "rung" not in identity and _digest(panel) != identity["panel_sha256"]:
         raise RescoreError("the panel changed since the run", REGRADE_NOT_RUN)
-    problem = lcb.request_problem(identity, panel) or lcb.regrade_problem(identity, panel, model_code_on_this_machine)  # a regrade runs the saved programs again
+    problem = lcb.request_problem(identity, panel)  # a regrade runs the saved programs again
     if problem:
         raise RescoreError(problem, REGRADE_NOT_RUN)
     spec = harness_pins(load_pins(), panel["harness"])
@@ -2174,7 +2185,7 @@ def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dic
     reads_as = REGRADE_CONTRADICTED if _made_by_this_code(identity, panel) else REGRADE_NOT_RUN
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
     with _regrade_step(reads_as):
-        logged = _logged(private, label, panel, rows, identity["limits"]["output_tokens_per_item"], identity)
+        logged = _logged(private, label, panel, rows, identity["limits"]["output_tokens_per_item"])
     if _digest(logged) != _digest(report["items"]) or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
             or _digest(report.get("caveats") or []) != _digest(caveats(report["summary"])) \
             or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
@@ -2205,7 +2216,7 @@ def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dic
         scratch = Path(temporary)
         if panel["benchmark"] == "scicode":
             again = scicode.regrade(home, private, scratch, panel, label, identity, cache)
-        elif lcb.applies(panel) and lcb.confined(identity):
+        elif lcb.applies(panel):
             again = sandbox.regrade(home, private, scratch, panel, label, identity)
         elif panel["benchmark"] == automation.BENCHMARK:
             again = automation.regrade(home, private, scratch, panel)
@@ -2345,6 +2356,8 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
 def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
                        identity: Mapping[str, Any], *, fresh_reviews: bool = False,
                        validate_reviews: Optional[Callable[[Path], None]] = None) -> List[Dict[str, Any]]:
+    if lcb.applies(panel):  # the harness would run the saved programs here, outside a sandbox. sandbox.regrade is their only way
+        raise HarnessError(lcb.REFUSED)
     work, dataset, rows = scratch / "harness", scratch / "dataset", read_rows(home, panel)
     if fresh_reviews:
         shutil.copytree(private / "harness/predictions", work / "predictions")
@@ -2355,8 +2368,7 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
     _write_dataset(home, dataset, panel, rows)
     request = _asked(identity)
     _offline(harness_command(home, request, panel, _closed_base(), dataset, work, reuse=True, rescore=True),
-             harness_env(home, scratch), _harness_folder(scratch, panel), "the harness could not regrade the saved replies",
-             **({"timeout": lcb.regrade_seconds(panel)} if lcb.applies(panel) else {}))
+             harness_env(home, scratch), scratch, "the harness could not regrade the saved replies")
     replies = [{path.name: _sha256_file(path) for path in _native_files(folder, "predictions", label, panel["benchmark"])}
                for folder in (work, private / "harness")]
     if replies[0] != replies[1]:
@@ -2467,8 +2479,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     execute.add_argument("--resume", action="store_true", help="Continue an interrupted run with identical settings.")
     regrade = actions.add_parser("rescore", help="Regrade a finished run offline, without a model server.")
     regrade.add_argument("--output", required=True)
-    regrade.add_argument("--model-code-on-this-machine", action="store_true",
-                         help="LiveCodeBench only, for a run made with runs_on_this_machine: run the saved programs again on this machine, as your user, outside any sandbox.")
     load = actions.add_parser("check-load", help="Compare one setup's document answers asked one at a time with those asked at a load. Asks no model.")
     load.add_argument("--alone", required=True, metavar="RUN", help="Folder of the run at concurrency 1.")
     load.add_argument("--loaded", required=True, metavar="RUN", help="Folder of the run of the same setup at the chosen load.")
@@ -2544,7 +2554,7 @@ def command(args: argparse.Namespace) -> int:
             print(json.dumps({"prepared": names, "panels": sorted(list_panels())}))
             return 0
         if args.harness_action == "rescore":
-            result = rescore(Path(args.output), cache, model_code_on_this_machine=args.model_code_on_this_machine)
+            result = rescore(Path(args.output), cache)
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0 if result["harness_regrade_identical"] and result["authors_scorer_identical"] is not False else 4
         if args.harness_action == "check-load":

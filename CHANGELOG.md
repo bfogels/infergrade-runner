@@ -7,6 +7,12 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, benchmark lane: **code that a model wrote runs only in a sandbox.** LiveCodeBench's
+  `"model_code": "runs_on_this_machine"` and `rescore --model-code-on-this-machine` are gone. A request that names the
+  value is refused before anything starts, and a folder made that way is neither continued nor regraded. It stays as it is.
+  - A stopped SciCode run is continued only if its saved log names Runner's own closed container. Inspect takes the
+    container from that log.
+  - `prepare` waits up to 30 seconds and asks again, at most three times in all, where a server says `Retry-After`.
 - Experimental, capability index: **`plan` gives the time as a range from whole runs that were measured,** such as 45 to
   120 minutes for a 4B model on one RTX 4090, where the run took 81. Where no such run was measured it says so.
   - The table of the most a tier can write now says that it is a ceiling, and the explanations are a line each.

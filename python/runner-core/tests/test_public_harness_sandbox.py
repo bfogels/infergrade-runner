@@ -318,7 +318,7 @@ class ItemTests(unittest.TestCase):
         self.assertEqual([path.relative_to(self.private).as_posix() for path in sandbox.kept_logs(self.private, "m", self.panel)],
                          ["collect/predictions/m/live_code_bench_v6.jsonl", "collect/reviews/m/live_code_bench_v6.jsonl", "replies.jsonl",
                           *["harness/%03d/%s/m/live_code_bench_v6.jsonl" % (place, kind) for place in range(3) for kind in ("predictions", "reviews")]])
-        self.assertEqual(lane._logged(self.private, "m", self.panel, self.rows, 10, {"model_code": "runs_in_a_sandbox"}), items)
+        self.assertEqual(lane._logged(self.private, "m", self.panel, self.rows, 10), items)
 
     def test_a_grade_counts_only_for_the_reply_that_was_kept(self):
         self.first_pass()
@@ -575,10 +575,6 @@ class PlaceTests(unittest.TestCase):
                 lane.run(asked, out, self.work / "cache")
             self.assertEqual((tried.call_count, tried.call_args.args[1], waited.called, started.called, heard.called), (1, out / "private", False, False, False))
             self.assertFalse((out / "run.json").exists())
-            # On the open machine there is no sandbox to try.
-            with mock.patch.object(lane, "_write_dataset", side_effect=lane.HarnessError("went on")), self.assertRaisesRegex(lane.HarnessError, "went on"):
-                lane.run(dict(asked, model_code="runs_on_this_machine"), self.work / "open", self.work / "cache")
-            self.assertEqual(tried.call_count, 1)
 
     def test_a_machine_without_a_sandbox_is_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"), mock.patch.object(sandbox, "SANDBOX_EXEC", str(self.work / "missing")), \
@@ -603,9 +599,9 @@ class PlaceTests(unittest.TestCase):
         asked = {"model_code": "runs_in_a_sandbox"}
         with mock.patch.object(lane, "verify_prepared", return_value={"name": "evalscope"}), mock.patch.object(sandbox, "verified", return_value={"sandbox": {"kind": "x"}}) as checked:
             self.assertEqual(lane._verified(self.work, spec, panel, self.work, asked), {"name": "evalscope", "sandbox": {"kind": "x"}})
-            self.assertEqual(lane._verified(self.work, spec, panel, self.work, {"model_code": "runs_on_this_machine"}), {"name": "evalscope"})
+            self.assertEqual(lane._verified(self.work, spec, panel, self.work), {"name": "evalscope", "sandbox": {"kind": "x"}})  # whoever asks, and whatever they say
             self.assertEqual(lane._verified(self.work, spec, lane.load_panel("ifbench-30-v1"), self.work, {}), {"name": "evalscope"})
-            self.assertEqual(checked.call_count, 1)
+            self.assertEqual(checked.call_count, 2)
         with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"):
             found = sandbox.verified(self.work, self.work)["sandbox"]
         self.assertEqual((found["kind"], found["profile_sha256"]), ("macos_sandbox_exec", lane._sha256_file(lane._resources() / "livecodebench/macos.sb")))
@@ -615,15 +611,16 @@ class PlaceTests(unittest.TestCase):
         request = {"request_version": lane.REQUEST_VERSION, "panel": panel["panel_id"], "protocol": "paired_v1", "model": {"label": "m"},
                    "server": {"mode": "attach", "url": "http://127.0.0.1:8000/v1", "model_name": "m"},
                    "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 600000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
-        both = [lane._identity(lane.validate_request(dict(request, model_code=where)), panel, {}, None) for where in lcb.WHERE]
-        self.assertEqual([one["model_code"] for one in both], ["runs_in_a_sandbox", "runs_on_this_machine"])
-        self.assertNotEqual(both[0]["runner"]["lane_sha256"], both[1]["runner"]["lane_sha256"])  # the sandbox's own code counts where it is used
+        def code():
+            return lane._identity(lane.validate_request(dict(request, model_code="runs_in_a_sandbox")), panel, {}, None)["runner"]["lane_sha256"]
+        before = code()
+        with mock.patch.object(sandbox, "__file__", lcb.__file__):
+            self.assertNotEqual(code(), before)  # the sandbox's own code is part of the run
 
     def test_managed_vllm_does_not_take_these_panels_yet(self):
         from infergrade import public_harness_vllm
         asked = {"protocol": "paired_v1", "server": {"mode": "managed_vllm"}, "limits": {"output_tokens_per_item": 2048}}
-        for where in lcb.WHERE:
-            self.assertIn("does not run LiveCodeBench yet", public_harness_vllm.request_problem(dict(asked, model_code=where), lane.load_panel("livecodebench-v6-30-v1")))
+        self.assertIn("does not run LiveCodeBench yet", public_harness_vllm.request_problem(dict(asked, model_code="runs_in_a_sandbox"), lane.load_panel("livecodebench-v6-30-v1")))
 
     def test_only_the_two_logs_come_out_of_a_passs_folder_and_never_through_a_link(self):
         """The copy runs outside the sandbox, on a folder the programs could write in. A review made it follow links to a private file and to /dev/zero."""

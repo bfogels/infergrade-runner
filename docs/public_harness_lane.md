@@ -25,7 +25,7 @@ too small to compare models.
 | `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
 | `bfcl-single-turn-40-v1`, `-120-v1`, `-360-v1` | BFCL single-turn | Inspect, as above | 4, 12 or up to 40 single requests with tools in each of 10 categories, 359 in the largest. Each smaller panel is the start of the next. See [BFCL single-turn](bfcl_single_turn.md) |
-| `livecodebench-v6-30-v1`, `-90-v1`, `-168-v1` | LiveCodeBench | EvalScope 1.16.0 | 30, 90 or 168 of the 175 contest problems that release 6 added. Each smaller panel is the start of the next. **Grading runs code that the model wrote,** so the request has to say where: each problem's program in a sandbox of its own, or all of them on the machine itself. A program can pass its own problem without solving it, so these are no trusted public scores, and each report says so. See [LiveCodeBench](livecodebench.md) |
+| `livecodebench-v6-30-v1`, `-90-v1`, `-168-v1` | LiveCodeBench | EvalScope 1.16.0 | 30, 90 or 168 of the 175 contest problems that release 6 added. Each smaller panel is the start of the next. **Grading runs code that the model wrote,** each problem's program in a sandbox of its own and never on the machine itself, and the request has to say that it may. A program can pass its own problem without solving it, so these are no trusted public scores, and each report says so. See [LiveCodeBench](livecodebench.md) |
 | `tau2-retail-12-v1`, `-36-v1`, `-114-v1` | tau2-bench retail | Inspect, as above | 12, 36 or all 114 customer service conversations with tools. Each smaller panel is the start of the next. A second model plays the customer, and scores compare only between runs with the same one. See [tau2-bench retail](tau2.md) |
 | `automation-bench-12-v1`, `-30-v1`, `-102-v1` | AutomationBench | EvalScope 1.16.0, in an environment of its own | 2, 5 or 17 business tasks in each of 6 domains, done with the tools of simulated apps. Each smaller panel is the start of the next. Prepared with `prepare --harness automation`, which needs Python 3.13. See [AutomationBench](automation_bench.md) |
 
@@ -292,7 +292,7 @@ save a start or two, and would need the ceiling's memory also when no item gets 
 | Benchmark | Escalates |
 |---|---|
 | GPQA Diamond, MMLU-Pro, BBEH mini, IFBench, MRCR, BFCL single-turn | Yes: one reply for each item |
-| LiveCodeBench | Yes. The reply is the program. Each rung tests the programs that it holds, in the sandbox or on the machine as the request says, and an item's grade is that of its final reply. A reply that ran out is tested too, on its rung, and that grade is not used |
+| LiveCodeBench | Yes. The reply is the program. Each rung tests the programs that it holds, each in a sandbox, and an item's grade is that of its final reply. A reply that ran out is tested too, on its rung, and that grade is not used |
 | tau2 retail, AutomationBench, BFCL multi-turn, SciCode | No. One item is many replies. The unmodified harness applies the limit to each of them and goes on with the conversation, so a single reply that ran out cannot be asked again with more room, and asking the whole item again would change what a cut-off reply did to the rest of it. The run keeps the fixed first limit |
 | SuperGPQA, LongBench v2 documents | No. A diagnostic, and a panel whose load is measured and checked. Both keep the fixed first limit |
 
@@ -559,7 +559,7 @@ the graphics card where it can, with the same settings, which saves time with ma
 `sampling` says where it ran and why, from the server's log. A server that does not start with the option is started
 without it, and the run keeps its score. Requests with a grammar, as those that offer tools, are sampled on the processor.
 
-`model_code` is for [LiveCodeBench](livecodebench.md) panels only: `runs_in_a_sandbox` or `runs_on_this_machine`. They are refused without it, and every other panel is refused with it.
+`model_code` is for [LiveCodeBench](livecodebench.md) panels only, and can only be `runs_in_a_sandbox`. They are refused without it, and every other panel is refused with it.
 
 **Refused before anything starts:** any protocol but `paired_v1`, SciCode, BFCL, tau2, LiveCodeBench and AutomationBench, fewer `max_sessions` than
 `concurrency`, less context than 2,048 tokens plus one reply (for documents, than the longest one plus a reply),
@@ -877,6 +877,10 @@ infergrade public-benchmark prepare --harness inspect --scicode
 ```
 
 That fetches 1 GB of test data and builds a container on your machine. Nothing is uploaded.
+
+The model's code runs in that container and nowhere else. Inspect takes a continued run's container from its saved
+log, so `run --resume` first reads that log. If it names no container or another one, the run is refused before
+anything starts, and its folder stays as it is.
 
 **What is scored, and why**
 
