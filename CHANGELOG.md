@@ -7,6 +7,27 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: **`capability-index-v1.0-candidate.7`: each tier lists its reply limits, and the
+  quick tier is hours shorter.** It counts and asks what `candidate.6` did. The first real run of `candidate.6`
+  spent about three hours on the quick tier's 50 GPQA Diamond questions with one 4B model on one RTX 4090.
+  - **Fewer limits.** Quick asks with 8,192 tokens and then 32,768, and stops. Standard asks 8,192, 32,768 and
+    65,536. Full keeps every doubling. The lists are data, `reply_limits.by_tier` in the definition. A reply that
+    never ends is written at 40,960 tokens in the quick tier, where it was 122,880.
+  - **A re-ask is asked several at once,** as many as the cards hold with its larger context: from what the first
+    server logged about its memory and what `nvidia-smi` has free, and one fewer each time the server cannot load.
+    Each limit's row says how many (`escalation.rungs[].at_once`). `--slots 1` asks one at a time on every limit and
+    continues the reply, as before.
+  - **Once with the last limit, where the cards hold it.** A quick run on NVIDIA cards that asks several at once
+    first tries every question once with 32,768 tokens. If the server loads, nothing is asked again. If not, it asks
+    with both limits. A row says which (`reply_limits_asked`).
+  - **Runs asked with other limits are kept apart:** `compare` leaves that benchmark out of their differences,
+    `pool` does not pool them, `--batch next` does not count one as a batch of the other's setup, and a folder is
+    not continued with other limits. So a quick and a standard run of `candidate.7` are no longer one setup, and
+    neither is one with a run of `candidate.6`.
+  - **`plan` prints the most each tier can write,** every reply running to its limit on every limit, in tokens and
+    hours, and what the earlier runs of the model beside the run's folder wrote. `plan` takes `--output`.
+  - The lane's request can list its limits: `"escalation": {"ceiling_tokens": 32768, "limits": [8192, 32768]}`.
+  - Folders of `candidate.3` to `candidate.6` are still read. A worker offers `candidate.7`.
 - Experimental, capability index: **`capability-index-v1.0-candidate.6`, whose tiers are numbers of batches.**
   The index run follows it, and its report's format is `infergrade.capability_index_run.candidate_7`.
   - **What is counted.** Reasoning and knowledge: GPQA Diamond and, again, MMLU-Pro. Context and instructions:

@@ -496,8 +496,8 @@ class VocabularyTests(unittest.TestCase):
         self.assertEqual(index_job.sampler_problem(["temperature"]), "sampler must have exactly settings and source")
 
     def test_the_index_and_its_tier_must_be_ones_this_runner_has_a_definition_of(self):
-        self.assertEqual(CURRENT, "capability-index-v1.0-candidate.6")
-        for name in ("capability-index-v1.0-candidate.3", "capability-index-v1.0-candidate.4", "capability-index-v1.0-candidate.5", CURRENT):  # every definition this Runner still has
+        self.assertEqual(CURRENT, "capability-index-v1.0-candidate.7")
+        for name in ("capability-index-v1.0-candidate.3", "capability-index-v1.0-candidate.4", "capability-index-v1.0-candidate.5", "capability-index-v1.0-candidate.6", CURRENT):  # every definition this Runner still has
             self.assertEqual(index_job.known_tiers(name), ("quick", "standard", "full"))
             for tier in index_job.known_tiers(name):
                 jobs.validate_job(dict(JOB, index=name, tier=tier))

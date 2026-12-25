@@ -18,6 +18,9 @@ budget than the others (`time_budget_hours`); the batches of each benchmark, of 
 (`batches`); that a benchmark of a tier can also be asked for with an option of its own, on other tasks; what the
 index is known not to do yet (`known_limits`); and a count of citations by size of model, as the tool that counts
 writes it.
+
+Since candidate.7 a file can also say which reply limits each tier asks with (`reply_limits.by_tier`): a list in
+place of a doubling, and whether a run may ask once with the list's last limit where the machine holds it.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ from .paths import runner_root
 
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
-CURRENT = "capability-index-v1.0-candidate.6"
+CURRENT = "capability-index-v1.0-candidate.7"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
 ROLES = ("counted", "diagnostic")  # a diagnostic is asked and shown, and never part of the number
 EXTENSION = "extension"  # a third role: asked only on request, reported as its own number beside the index, and in no category's score
@@ -130,6 +133,11 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
             asked_with = (definition["tiers"].get(tier) or {}).get("panels", {}).get(name)
             if asked_with not in (None, one.get(key)):
                 return "the %s tier asks %s with %s, and its batches name %s as their %s panel" % (tier, name, asked_with, one.get(key), key)
+    for tier, one in ((definition.get("reply_limits") or {}).get("by_tier") or {}).items():
+        steps = one.get("limits") if isinstance(one, dict) else None
+        if tier not in definition["tiers"] or not isinstance(steps, list) or len(steps) < 2 or not all(type(step) is int for step in steps) or steps != sorted(set(steps)) \
+                or type(one.get("one_limit_where_it_fits", False)) is not bool or set(one) - {"limits", "one_limit_where_it_fits"}:
+            return "the reply limits of the tier %s have to be a tier's, two or more, and rising; one_limit_where_it_fits is true or false" % tier
     flags = [one.get("flag") for one in definition["on_request"].values()]
     for name, one in definition["on_request"].items():
         shape = r"--[a-z]+(-[a-z]+)*" if "panel" in one else r"--[a-z]+(-[a-z]+)* [A-Z]+" if "panels" in one else None  # a switch, or an option that takes the choice
@@ -223,7 +231,13 @@ def described(definition: Mapping[str, Any]) -> str:
     if limits:
         rising = ["%s %s to %s" % (one["name"], format(one["reply_limit_tokens"], ","), format(one["reply_limit_escalates_to"], ","))
                   for one in definition["components"].values() if "reply_limit_escalates_to" in one]
-        lines += ["Reply limits: " + limits["escalating"], "  " + limits["why"], "  Escalating: %s" % "; ".join(rising), ""]
+        lines += ["Reply limits: " + limits["escalating"], "  " + limits["why"], "  Escalating: %s" % "; ".join(rising)]
+        for tier in definition["tiers"]:
+            one = (limits.get("by_tier") or {}).get(tier)
+            if limits.get("by_tier"):
+                lines.append("  %-9s %s" % (tier, "every doubling up to the benchmark's last limit" if not one else "%s%s" % (
+                    ", ".join(format(step, ",") for step in one["limits"]), "; one asking with the last where the cards hold it" if one.get("one_limit_where_it_fits") else "")))
+        lines.append("")
     customer = definition.get("customer")
     if customer:
         needs = ", ".join(one["name"] for one in definition["components"].values() if one.get("needs_customer"))
@@ -233,6 +247,29 @@ def described(definition: Mapping[str, Any]) -> str:
     if definition.get("known_limits"):
         lines += ["", "Known limits:"] + ["  - " + limit for limit in definition["known_limits"]]
     return "\n".join(lines)
+
+
+def ladder(definition: Mapping[str, Any], name: str, tier: str) -> List[int]:
+    """The reply limits that a tier asks one benchmark with, in order. One limit where the benchmark's limit does not escalate.
+
+    A tier that names its limits (`reply_limits.by_tier`) asks with those between the benchmark's first limit and its last;
+    a tier that names none, and every definition before candidate.7, multiplies the first by the factor up to the last."""
+    one, rule = definition["components"][name], definition.get("reply_limits") or {}
+    first, last = one["reply_limit_tokens"], one.get("reply_limit_escalates_to")
+    if not last:
+        return [first]
+    named = ((rule.get("by_tier") or {}).get(tier) or {}).get("limits")
+    if named:
+        return [first] + [step for step in named if first < step <= last]
+    steps = [first]
+    while steps[-1] * rule.get("factor", 2) < last:
+        steps.append(steps[-1] * rule.get("factor", 2))
+    return steps + [last]
+
+
+def one_limit(definition: Mapping[str, Any], tier: str) -> bool:
+    """Whether a run of this tier may ask every question once with its last limit, where the machine holds that."""
+    return bool((((definition.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("one_limit_where_it_fits"))
 
 
 def left_out_by(definition: Mapping[str, Any], tier: str) -> List[str]:

@@ -40,7 +40,7 @@ python3 scripts/reply_budget.py run  --model spark-x2.6-4b --panels gpqa-diamond
 `--model` is what the [index run](capability_index_run.md) takes: a listed model, a GGUF file with
 `--sampler` and `--sampler-source`, or a model JSON file. `--panels` names one panel for each benchmark.
 Without `--limits` the ladder is the index's own. Where the index asks a benchmark with
-[escalating limits](capability_index_run.md#reply-limits), as `capability-index-v1.0-candidate.6` does for every
+[escalating limits](capability_index_run.md#reply-limits), as the index does since `capability-index-v1.0-candidate.6` for every
 benchmark in the table below, those are the lane's own limits for it: 8,192, 16,384, 32,768 and 65,536 (up to
 32,768 for OpenAI MRCR and BBEH mini), each asked here as a run of its own with that one fixed limit. Where the
 index has one fixed limit, the ladder is that limit, half of it and double it.

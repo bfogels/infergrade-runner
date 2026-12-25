@@ -278,11 +278,17 @@ def _checked_escalation(request: Mapping[str, Any]) -> Dict[str, Any]:
 
     The factor is always spelled out in what comes back, so that a request with the default and one that names it are one run.
     """
-    asked = _exact(request[ESCALATION], ESCALATION, {"ceiling_tokens": int}, {"factor": int})
+    asked = _exact(request[ESCALATION], ESCALATION, {"ceiling_tokens": int}, {"factor": int, "limits": list})
     first, ceiling, factor = request["limits"]["output_tokens_per_item"], asked["ceiling_tokens"], asked.get("factor", 2)
     if not first < ceiling <= LIMITS["output_tokens_per_item"][1]:
         raise HarnessError("%s.ceiling_tokens must be more than limits.output_tokens_per_item and at most %d" % (ESCALATION, LIMITS["output_tokens_per_item"][1]))
-    if not 2 <= factor <= 8:
+    ladder = asked.get("limits")
+    if ladder is not None:  # the limits by name, in place of a factor: a ladder can leave a step out
+        if "factor" in asked:
+            raise HarnessError("%s takes limits or a factor, not both" % ESCALATION)
+        if not all(type(limit) is int for limit in ladder) or ladder != sorted(set(ladder)) or len(ladder) < 2 or ladder[0] != first or ladder[-1] != ceiling:
+            raise HarnessError("%s.limits must rise from limits.output_tokens_per_item to %s.ceiling_tokens" % (ESCALATION, ESCALATION))
+    elif not 2 <= factor <= 8:
         raise HarnessError("%s.factor must be between 2 and 8" % ESCALATION)
     server = request["server"]
     if server["mode"] == _VLLM:
@@ -291,7 +297,7 @@ def _checked_escalation(request: Mapping[str, Any]) -> Dict[str, Any]:
         raise HarnessError("a run with prompt_cache takes no %s" % ESCALATION)
     if server["mode"] == "managed" and server["context_tokens"] + ceiling - first + 255 > 1_048_576:  # a rung's context is rounded up to a multiple of 256
         raise HarnessError("the context for %s.ceiling_tokens would be out of range" % ESCALATION)
-    return {"ceiling_tokens": ceiling, "factor": factor}
+    return {"ceiling_tokens": ceiling, "limits": list(ladder)} if ladder is not None else {"ceiling_tokens": ceiling, "factor": factor}
 
 
 def _check_sampler(value: Any) -> None:
@@ -2262,7 +2268,8 @@ def _replay(replies: Mapping[str, Any], key: Callable[[List[Mapping[str, Any]]],
 def _asked(identity: Mapping[str, Any]) -> Dict[str, Any]:
     """The finished run's request, as far as its settings depend on it."""
     return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity), **lcb.where(identity),
-            **({ESCALATION: {name: identity[ESCALATION][name] for name in ("ceiling_tokens", "factor")}} if ESCALATION in identity else {})}
+            **({ESCALATION: {"ceiling_tokens": identity[ESCALATION]["ceiling_tokens"], **({"limits": identity[ESCALATION]["ladder"]} if "ladder" in identity[ESCALATION]
+                                                                                             else {"factor": identity[ESCALATION]["factor"]})}} if ESCALATION in identity else {})}
 
 
 def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,

@@ -95,6 +95,10 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # is about each question's last reply. (c) The index has `questions`, `says_first` (at most two caveats, the ones a reader needs with the number)
 # and `never_answered`; the report has `measured_on`. (d) `batch` is part of this format: a run that asked a batch no longer has a format name
 # of its own, and its setup can name a `round`. The setup also holds `reply_ceilings` and `escalation`.
+# Added to candidate_7 with the definition capability-index-v1.0-candidate.7, as new fields that change no earlier one: a row has
+# `reply_limits_asked`, every limit it was asked with in order (one where nothing was asked again, also where the definition's tier
+# asks once with its last limit), each of a row's `escalation.rungs` has `at_once` and, where that was decided for it, `at_once_chosen`,
+# and the setup has `reply_ladders` and, in `escalation`, `one_limit_where_it_fits`. `reply_ceilings` is the last limit of the run's tier.
 # Added to candidate_7 on the day it was first written, before anything read it, so without a new name: `extension`, a part of the report of its
 # own. What the definition's extension holds (Terminal-Bench 2.1 and 4.1) has its rows there and not among `components`: each with `tasks`,
 # `passed` and an interval, never in the index and in no category. A comparison's file has `extension` too, with the difference of each pair on
@@ -237,7 +241,13 @@ RE_ASKS = {"continued": "re-asks continued", "asked_again": "re-asks are new dra
 # the last one and the factor between two, `server.context_tokens` is sized for the first limit and the lane adds the difference for
 # each later one, and `limits.total_output_tokens` and `limits.wall_seconds` are for all limits together. Where this copy of the
 # lane does not escalate yet, the request stays one with a fixed limit, and the run's setup and report say so.
-def with_escalation(request: Dict[str, Any], component: str, first: int, ceiling: Optional[int], count: int) -> Dict[str, Any]:
+# `ladder` names every limit, for a tier whose definition lists them; `ceiling` alone is the last one, reached by the factor.
+def with_escalation(request: Dict[str, Any], component: str, first: int, ceiling: Optional[int], count: int, ladder: Optional[List[int]] = None) -> Dict[str, Any]:
+    if ladder and len(ladder) > 1 and lane_escalates():
+        request["escalation"] = {"ceiling_tokens": ladder[-1], "limits": list(ladder)}
+        # A reply that never ends is asked at every limit.
+        request["limits"]["total_output_tokens"] = min(50_000_000, (count + 8) * sum(ladder))
+        return request
     if not ceiling or ceiling <= first or not lane_escalates():
         return request
     factor = (DEFINITION.get("reply_limits") or {}).get("factor", 2)
@@ -479,7 +489,8 @@ def context_for(reply: int, panel: Optional[Mapping[str, Any]] = None) -> int:
 
 
 def request_for(component: str, panel: str, model: Mapping[str, Any], found: Mapping[str, str], kind: str,
-                slots: int, seed: int, reply: int, hours: float, turns: Optional[int] = None, free_disk: int = 30, ceiling: Optional[int] = None) -> Dict[str, Any]:
+                slots: int, seed: int, reply: int, hours: float, turns: Optional[int] = None, free_disk: int = 30, ceiling: Optional[int] = None,
+                ladder: Optional[List[int]] = None) -> Dict[str, Any]:
     hours = max(hours, COMPONENTS[component].get("hours") or 0)  # a benchmark can have a longer time budget than the others
     if COMPONENTS[component].get("agent"):
         spec, tasks = COMPONENTS[component], size_of(component, panel)
@@ -517,7 +528,7 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
                                "context_tokens": CUSTOMER["context_tokens"], "threads": CUSTOMER["threads"]}
     if COMPONENTS[component].get("model_code"):  # graded by running programs that the model wrote: the index only ever asks for a sandbox
         request[lcb.FIELD] = lcb.IN_A_SANDBOX
-    return with_escalation(request, component, reply, ceiling, count)
+    return with_escalation(request, component, reply, ceiling, count, ladder)
 
 
 def bytes_of(model: Mapping[str, Any]) -> int:
@@ -674,6 +685,15 @@ def asked_before(folder: Path) -> bool:
     """Whether any attempt in this folder got as far as asking a question."""
     record = folder / "run.json"
     return record.is_file() and any(attempt.get("asked") for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
+
+
+def settled_limits(folder: Path) -> Optional[List[int]]:
+    """The reply limits that the run in this folder asks with, when it has asked any: one, or the first and those it asks again with."""
+    if not asked_before(folder):
+        return None
+    identity = json.loads((folder / "run.json").read_text(encoding="utf-8")).get("identity") or {}
+    rising, first = identity.get("escalation") or {}, (identity.get("limits") or {}).get("output_tokens_per_item")
+    return list(rising["limits"]) if rising.get("escalates") and rising.get("limits") else [first] if first else None
 
 
 def settled_slots(folder: Path) -> Optional[int]:
@@ -1225,7 +1245,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         if row["note"]:
             notes[row["note"]] = notes.get(row["note"], 0) + 1
     result.update(
-        state=report["state"], answered=len(rows), reply_limit=limit, reply_ceiling=ceiling, thinking=(report.get("thinking") or {}).get("verdict"),
+        state=report["state"], answered=len(rows), reply_limit=limit, reply_ceiling=ceiling,
+        reply_limits_asked=list(rising.get("limits") or [limit]) if rising else [limit], thinking=(report.get("thinking") or {}).get("verdict"),
         cut_off=sum(row["cut_off"] for row in rows), cut_off_and_passed=round(sum(row["points"] for row in rows if row["cut_off"]), 1),
         ended=sum(not row["cut_off"] for row in rows), ended_points=round(sum(row["points"] for row in rows if not row["cut_off"]), 1),
         output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
@@ -1252,6 +1273,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             # Every token generated and all the time, on every limit: a row's own tokens and tokens per second are of each question's last reply and of the whole time.
             "wall_seconds": told.get("wall_seconds"), "stopped_by": told.get("stopped_by"),
             "rungs": [{"limit": rung.get("limit"), "state": rung.get("state"), "asked": rung.get("asked"), "ended": rung.get("ended"), "ran_out": rung.get("ran_out"),
+                       # How many were asked at once at this limit, and where that was worked out for it, from what: a larger limit needs a larger context for each.
+                       "at_once": rung.get("at_once"), **({"at_once_chosen": rung["at_once_chosen"]} if rung.get("at_once_chosen") else {}),
                        "score_up_to_here": next((value.get("rate", value.get("mean")) for name, value in (rung.get("scores_up_to_here") or {}).items() if name == spec["metric"]), None)}
                       for rung in told.get("rungs") or []]}
     if spec.get("needs_customer"):  # a conversation with a customer: who played it, and what the lane saw of both sides
@@ -1321,9 +1344,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                     held["conversations"], result["questions"])).rstrip(".")})
         if spec.get("model_code"):
             result["caveats"].append(protection_caveat(result))
-        if spec.get("reply_ceiling") and not rising:
+        if spec.get("reply_ceiling") and not rising and limit not in asked_once_with(component):
             # The definition asks this benchmark with escalating limits, and this run had one fixed limit: --reply-limit named it, the
             # folder is from an earlier definition, or this copy of the lane does not escalate yet. The score is counted, and is another measurement.
+            # Not said where the definition itself has a tier ask once with that limit: there the row's limits say what it was asked with.
             result["caveats"].append({"caveat": "reply_limit_not_escalated", "items": result["questions"], "of": result["questions"], "words": (
                 "one fixed reply limit of %s tokens, where the definition escalates to %s: another measurement than the definition's" % (
                     format(limit, ","), format(spec["reply_ceiling"], ",")))})
@@ -1811,10 +1835,11 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if climbed:
         lines += ["", "What each reply limit gave: the score had the run stopped after that limit, and the replies that ran out there and were asked again with the next.",
                   "A reply that ran out is asked again from its first token. Asked one at a time throughout, it is the same reply with more room (continued); with several at once",
-                  "on the first limit it is another draw (new draws). `--slots 1` gives the first."]
+                  "it is another draw (new draws). `--slots 1` gives the first. A larger limit asks as many at once as the cards hold with its larger context."]
         lines += ["  %-18s %s" % (one["name"], "   ".join("%s: %s%s" % (
             format(rung["limit"], ","), "-" if rung.get("score_up_to_here") is None else "%.1f%%" % (100 * rung["score_up_to_here"]),
-            "" if rung.get("ran_out") is None else " (%d of %d ran out)" % (rung["ran_out"], rung.get("asked") or 0)) for rung in one["escalation"]["rungs"]
+            "" if rung.get("ran_out") is None else " (%d of %d ran out%s)" % (rung["ran_out"], rung.get("asked") or 0, ", %d at once" % rung["at_once"] if (rung.get("at_once") or 1) > 1 else ""))
+            for rung in one["escalation"]["rungs"]
             if rung.get("state") not in ("not_needed", "not_asked_yet")) + ("   · %s%s" % (one["escalation"]["re_asks_in_words"], ", %s of %s tokens written twice" % (
                 format(one["escalation"]["output_tokens_asked_again"], ","), format(one["escalation"]["output_tokens"], ",")) if one["escalation"].get("output_tokens_asked_again") else "")
                 if one["escalation"].get("re_asks_in_words") else "")) for one in climbed]
@@ -2069,10 +2094,34 @@ def reply_limits(args: argparse.Namespace) -> Dict[str, int]:
     return limits
 
 
-def reply_ceilings(args: argparse.Namespace) -> Dict[str, int]:
-    """For each benchmark whose reply limit escalates: the last limit. One that --reply-limit names has that one fixed limit and is not here."""
+def reply_ladders(args: argparse.Namespace) -> Dict[str, List[int]]:
+    """For each benchmark whose reply limit escalates: the limits that this run's tier asks it with, in order, as the index's
+    definition lists them. One that --reply-limit names has that one fixed limit and is not here."""
     fixed = {entry.partition("=")[0] for entry in args.reply_limit or []}
-    return {name: spec["reply_ceiling"] for name, spec in COMPONENTS.items() if spec.get("reply_ceiling") and name not in fixed}
+    found = {name: definition.ladder(DEFINITION, name, args.tier) for name, spec in COMPONENTS.items() if spec.get("reply_ceiling") and name not in fixed}
+    return {name: steps for name, steps in found.items() if len(steps) > 1}
+
+
+def reply_ceilings(args: argparse.Namespace) -> Dict[str, int]:
+    """For each benchmark whose reply limit escalates: the last limit of this run's tier."""
+    return {name: steps[-1] for name, steps in reply_ladders(args).items()}
+
+
+def lists_its_limits(tier: str) -> bool:
+    """Whether the definition names this tier's reply limits one by one. Otherwise they are the first times the factor, up to the last."""
+    return bool((((DEFINITION.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("limits"))
+
+
+def asked_once_with(component: str) -> List[int]:
+    """The limits that some tier of the definition may ask this benchmark with once, with nothing asked again: that tier's last."""
+    return [definition.ladder(DEFINITION, component, tier)[-1] for tier in TIERS if definition.one_limit(DEFINITION, tier) and len(definition.ladder(DEFINITION, component, tier)) > 1]
+
+
+def asks_once_first(component: str, tier: str, kind: str, slots: int) -> bool:
+    """Whether a run first tries one asking of every question with the tier's last limit: where the definition says so for the
+    tier, on NVIDIA cards, with several at once. There a server that cannot hold that many contexts ends while it loads, which
+    is how the run finds out. One at a time, the limits escalate and a re-ask continues the reply, as before."""
+    return bool(definition.one_limit(DEFINITION, tier) and kind == "cuda" and slots > 1 and not COMPONENTS[component].get("one_at_a_time") and lane_escalates())
 
 
 def default_slots(kind: str, model: Mapping[str, Any]) -> int:
@@ -2115,7 +2164,8 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     declared = DEFINITION.get("batches")
     named = Path(args.output).resolve() if getattr(args, "output", None) else None
     folders = named.parent if named else Path("index-runs").resolve()
-    mine = {"model": {"label": model["label"], "sampler": model["sampler"]}, "protocol": PROTOCOL, "reply_limits": limits}
+    mine = {"model": {"label": model["label"], "sampler": model["sampler"]}, "protocol": PROTOCOL, "reply_limits": limits,
+            "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()}}
     first_seed = getattr(args, "seed", 1)
     for again in range(1, MOST_ROUNDS + 1):
         args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named, declared=declared, round_=again), declared)
@@ -2137,16 +2187,94 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
         say("batch %d is the next for this setup, by the finished runs in %s" % (args.batch, folders))
 
 
+def most_tokens(component: str, panel: str, tier: str) -> Optional[int]:
+    """The most output tokens that one benchmark of a tier can write: every reply running to its limit, on every limit that the tier
+    asks it with. A conversation is that many replies for each item as the run's own budget counts. None for an agent's tasks, which have no such bound."""
+    spec = COMPONENTS[component]
+    if spec.get("agent"):
+        return None
+    return size_of(component, panel) * spec.get("replies_per_item", 1) * sum(definition.ladder(DEFINITION, component, tier))
+
+
+def earlier_runs(folders: Path, label: str) -> List[Tuple[str, Dict[str, Any]]]:
+    """The run folders in `folders` of the model with this label that this version reads: (folder name, its report built again)."""
+    found = []
+    for saved in sorted(folders.glob("*/index-run.json")) if folders.is_dir() else ():
+        try:
+            if json.loads(saved.read_text(encoding="utf-8"))["setup"]["model"]["label"] == label:
+                found.append((saved.parent.name, read_run(saved.parent)))
+        except (IndexError_, OSError, ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
+    """For `plan`: the most that each tier can write, benchmark by benchmark, and what the earlier runs of this model beside this one wrote."""
+    rule = DEFINITION.get("reply_limits") or {}
+    speed = rule.get("tokens_a_second") or {}
+    alone, several = speed.get("one_at_a_time") or 500, speed.get("several_at_once") or 500
+    earlier = earlier_runs(folders, label)
+    # This model's own speed where an earlier run measured it, for each benchmark: every token of every limit over all the time.
+    own: Dict[str, List[float]] = {}
+    for _, summary in earlier:
+        for one in summary["components"]:
+            if one.get("tokens_per_second") and one.get("state") == "complete":
+                own.setdefault(one["component"], []).append(one["tokens_per_second"])
+    lines = ["", "The most a tier can write: every reply running to its limit, on every limit that the tier asks with. No run has to come near it; no run can pass it.",
+             "Hours are at %d tokens a second one at a time and %d with several at once%s, or at this model's own speed where an earlier run beside this one measured it (*)." % (
+                 alone, several, " (%s)" % speed["measured_on"] if speed.get("measured_on") else ""),
+             "%-9s %-18s %9s %-30s %13s %6s" % ("tier", "component", "questions", "reply limits", "tokens", "hours")]
+    for tier, panels in TIERS.items():
+        tokens_in_all, hours_in_all, once_tokens, once_hours = 0, 0.0, 0, 0.0
+        for component in sorted(panels, key=RUN_ORDER.index):
+            spec = COMPONENTS[component]
+            try:
+                most = most_tokens(component, panels[component], tier)
+            except lane.HarnessError:
+                most = None
+            if most is None:
+                continue
+            steps = definition.ladder(DEFINITION, component, tier)
+            rate = sum(own[component]) / len(own[component]) if component in own else alone if slots < 2 or spec.get("one_at_a_time") else several
+            once = most * steps[-1] // sum(steps) if len(steps) > 1 and asks_once_first(component, tier, "cuda", slots) else most
+            if not spec.get("conversations"):  # a conversation's figure is its run's budget of replies, which no conversation comes near: shown, and not added
+                tokens_in_all, hours_in_all = tokens_in_all + most, hours_in_all + most / rate / 3600
+                once_tokens, once_hours = once_tokens + once, once_hours + once / rate / 3600
+            lines.append("%-9s %-18s %9d %-30s %13s %5.1f%s" % (tier, spec["name"], size_of(component, panels[component]), ", ".join(format(step, ",") for step in steps) + (
+                " a reply" if spec.get("conversations") else ""), format(most, ","), most / rate / 3600, "*" if component in own else ""))
+        lines.append("%-9s %-18s %9s %-30s %13s %5.1f" % (tier, "in all", "", "without conversations", format(tokens_in_all, ","), hours_in_all))
+        if once_tokens != tokens_in_all:
+            lines.append("%-9s %-18s %9s %-30s %13s %5.1f" % (tier, "asked once", "", "where the cards hold the last limit", format(once_tokens, ","), once_hours))
+    lines.append("A conversation's figure is the run's budget of replies for it, which is far more than a conversation writes, so it is not added to its tier's total.")
+    lines.append("Not in these figures: loading the model for each limit, testing the programs of a coding benchmark, the second model of a conversation, and agent tasks.")
+    if not earlier:
+        lines.append("No finished run of %s is in %s yet, so nothing here is this model's own figure." % (label, folders))
+        return lines
+    lines += ["", "What the runs of %s in %s wrote, on every limit together:" % (label, folders),
+              "%-28s %-9s %-18s %9s %-24s %11s %8s %9s %s" % ("run", "tier", "component", "questions", "reply limits", "tokens", "minutes", "tokens/s", "not ended at the last limit")]
+    for name, summary in earlier:
+        for one in summary["components"]:
+            if one.get("state") is None or not one.get("reply_limits_asked"):
+                continue
+            tokens = (one.get("escalation") or {}).get("output_tokens") or one.get("output_tokens")
+            lines.append("%-28s %-9s %-18s %9s %-24s %11s %8s %9s %s%s" % (
+                name[:28], summary["setup"]["tier"], one["name"], one.get("questions") or "-", ", ".join(format(step, ",") for step in one["reply_limits_asked"]),
+                "-" if tokens is None else format(tokens, ","), "-" if not one.get("wall_seconds") else "%.0f" % (one["wall_seconds"] / 60),
+                "-" if not one.get("tokens_per_second") else "%.0f" % one["tokens_per_second"], "-" if one.get("cut_off") is None else one["cut_off"],
+                "" if one["state"] == "complete" else "  (not finished)"))
+    return lines
+
+
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
-    ceilings = reply_ceilings(args)
+    ceilings, ladders = reply_ceilings(args), reply_ladders(args)
     choose_batch(args, model, limits, print)
     slots = args.slots or default_slots(kind, model)
     print("%s, tier %s, on %s, %d question%s at once" % (model["label"], args.tier, kind, slots, "" if slots == 1 else "s"))
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
     panels = with_a_sandbox(chosen(args, print), lane.default_cache(), bool(args.components), print)
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), print)
-    print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
+    print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limits", "tokens, rough guess"))
     total, guessed = 0, []
     for component, panel in panels.items():
         spec, count = COMPONENTS[component], size_of(component, panel)
@@ -2156,7 +2284,7 @@ def plan(args: argparse.Namespace) -> int:
         total += guess
         if spec.get("tokens_guess_is_a_guess"):  # the definition says where a figure is no measurement, and why
             guessed.append(component)
-        limit = "%s to %s" % (format(limits[component], ","), format(ceilings[component], ",")) if component in ceilings else format(limits[component], ",")
+        limit = ", ".join(format(step, ",") for step in ladders[component]) if component in ladders else format(limits[component], ",")
         print("%-18s %-31s %9d %16s %s%s" % (spec["name"], panel, count, limit, format(guess, ","), "  (a guess)" if component in guessed else ""))
     print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
     print("that is %.1f hours. A run measures the real figure, and its report projects the other tiers for the components it asked." % (total / 500 / 3600))
@@ -2169,14 +2297,19 @@ def plan(args: argparse.Namespace) -> int:
     rising = [component for component in panels if component in ceilings]
     rule = DEFINITION.get("reply_limits") or {}
     if rising:
-        print("Reply limits escalate for %s: every question is asked with the first limit, and a reply that ran out is asked again with %d times as many tokens, up to the last." % (
-            ", ".join(COMPONENTS[component]["name"] for component in rising), rule.get("factor", 2)))
+        print("Reply limits escalate for %s: every question is asked with the first limit, and a reply that ran out is asked again with the next, up to the last." % (
+            ", ".join(COMPONENTS[component]["name"] for component in rising)))
         print("So the time depends on how long this model thinks, and no figure above knows that: a question whose reply runs out is asked more than once.")
         for line in (rule.get("cost"), rule.get("at_once")):
             if line:
                 print(line)
+        once = [component for component in rising if asks_once_first(component, args.tier, kind, slots)]
+        if once:
+            print("Where the cards hold %d questions at once with the last limit, %s %s asked once with it and nothing again; the run finds out when the server loads, and its report says which it was." % (
+                slots, ", ".join(COMPONENTS[component]["name"] for component in once), "is" if len(once) == 1 else "are"))
         if slots > 1 and any(not COMPONENTS[component].get("one_at_a_time") for component in rising):
-            print("This run asks %d at once on the first limit, so its re-asks are new draws and its report says so. --slots 1 asks one at a time throughout." % slots)
+            print("This run asks %d at once, and a larger limit as many as the cards hold with its larger context, so its re-asks are new draws and its report says so. "
+                  "--slots 1 asks one at a time throughout." % slots)
         else:
             print("This run asks one at a time throughout, so a re-ask continues the reply that ran out, which its report checks.")
         seconds = rule.get("seconds_a_question") or {}
@@ -2185,6 +2318,8 @@ def plan(args: argparse.Namespace) -> int:
             print("Measured (%s): %s." % (seconds.get("measured_on"), ", ".join("%d seconds a question at %s tokens" % (value, format(step, ",")) for step, value in sorted(steps))))
         if not lane_escalates():
             print("This copy of Runner's benchmark lane does not escalate reply limits yet: a run here asks with the first limit alone, and its report says so beside each score.")
+    for line in cost_lines(slots, Path(args.output).resolve().parent if getattr(args, "output", None) else Path("index-runs").resolve(), model["label"]):
+        print(line)
     left = [COMPONENTS[name]["name"] for name in definition.left_out_by(DEFINITION, args.tier)]
     if left and not args.components:
         print("The %s tier does not ask %s, which the index counts: its index is an estimate and says so." % (args.tier, ", ".join(left)))
@@ -2352,7 +2487,7 @@ def run(args: argparse.Namespace) -> int:
 
     left: Dict[str, str] = {}
     model = load_model(args.model, args.sampler, args.sampler_source, args.label)
-    limits, ceilings = reply_limits(args), reply_ceilings(args)
+    limits, ceilings, ladders = reply_limits(args), reply_ceilings(args), reply_ladders(args)
     choose_batch(args, model, limits, say)
     output = Path(args.output or batch_folder(args, model)).resolve()
     done = finished_here(output)  # what an earlier call finished here keeps its score, also where this machine could not ask it today
@@ -2395,7 +2530,10 @@ def run(args: argparse.Namespace) -> int:
     rising = {name: ceilings[name] for name in panels if name in ceilings}
     if rising:  # the last limit of each benchmark whose limit escalates, and whether this copy of the lane can do that
         setup["reply_ceilings"] = rising
-        setup["escalation"] = {"factor": (DEFINITION.get("reply_limits") or {}).get("factor", 2), "by_the_lane": lane_escalates()}
+        setup["reply_ladders"] = {name: ladders[name] for name in rising}  # every limit in order, of which the ceiling is the last
+        setup["escalation"] = {"factor": (DEFINITION.get("reply_limits") or {}).get("factor", 2), "by_the_lane": lane_escalates(),
+                               # Where the cards hold it, a benchmark is asked once with its last limit and nothing again. Its row says which it was.
+                               **({"one_limit_where_it_fits": True} if definition.one_limit(DEFINITION, args.tier) and lane_escalates() else {})}
         if not lane_escalates():
             say("this copy of Runner's benchmark lane does not escalate reply limits yet: %s asked with the first limit alone, which the report says beside each score" % (
                 ", ".join("%s is" % COMPONENTS[name]["name"] for name in rising) if len(rising) == 1 else ", ".join(COMPONENTS[name]["name"] for name in rising) + " are"))
@@ -2412,6 +2550,9 @@ def run(args: argparse.Namespace) -> int:
         # One fixed limit and limits that escalate are two measurements. A benchmark that this folder has not asked yet may come with either.
         changed += ["escalating reply limits of %s" % name for name in panels if name in before["panels"] and (before.get("reply_ceilings") or {}).get(name) != rising.get(name)]
         changed += ["escalating reply limits"] if before.get("escalation") and setup.get("escalation") and before["escalation"] != setup["escalation"] else []
+        # The same first and last limit with other limits between them is another measurement too.
+        changed += ["reply limits of %s between its first and its last" % name for name in panels if name in before["panels"] and name in rising
+                    and (before.get("reply_ceilings") or {}).get(name) == rising[name] and batches.planned_limits({**before, "escalation": {**(before.get("escalation") or {}), "by_the_lane": True}}, name) != ladders[name]]
         changed += ["panel of %s" % name for name, panel in panels.items() if before["panels"].get(name) not in (None, panel)]
         # Another customer is another benchmark. A call that asks nothing with a customer keeps the folder's record of it.
         changed += ["customer model"] if before.get("customer") and setup.get("customer") and before["customer"] != setup["customer"] else []
@@ -2429,6 +2570,8 @@ def run(args: argparse.Namespace) -> int:
         setup["reply_limits"] = {**before["reply_limits"], **setup["reply_limits"]}
         if before.get("reply_ceilings") or rising:
             setup["reply_ceilings"] = {**(before.get("reply_ceilings") or {}), **rising}
+            if before.get("reply_ladders") or setup.get("reply_ladders"):
+                setup["reply_ladders"] = {**(before.get("reply_ladders") or {}), **(setup.get("reply_ladders") or {})}
             setup["escalation"] = setup.get("escalation") or before.get("escalation")
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
     notes = {name: note for name, note in notes.items() if name in setup["panels"]}  # a note of what is left out now, such as that the machine was busy, is no row's
@@ -2450,11 +2593,27 @@ def run(args: argparse.Namespace) -> int:
             before_call = record.read_bytes() if record.is_file() else None
             if settled_slots(folder):  # an earlier call found that the cards hold fewer at once
                 at_once = min(slots, settled_slots(folder))
+            ladder = ladders.get(component)
+            # One asking with the tier's last limit, where the definition says so and the cards hold it; otherwise the tier's limits one after another.
+            once = bool(ladder) and asks_once_first(component, args.tier, kind, slots)
+            if once and settled_limits(folder):  # a folder that has asked keeps the limits it began with
+                once = settled_limits(folder) == [ladder[-1]]
+            elif once and record.is_file() and not asked_before(folder):  # begun and never asked, so it holds no reply: the first try is made again
+                shutil.rmtree(folder)
             while True:
-                request = request_for(component, panel, model, found, kind, at_once, args.seed, limits[component], args.hours, args.terminal_bench_turns,
-                                      args.terminal_bench_free_disk, ceiling=ceilings.get(component))
+                request = request_for(component, panel, model, found, kind, at_once, args.seed, ladder[-1] if once else limits[component], args.hours, args.terminal_bench_turns,
+                                      args.terminal_bench_free_disk, ceiling=None if once else ceilings.get(component),
+                                      ladder=ladder if ladder and not once and lists_its_limits(args.tier) else None)
                 notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(folder, request, cards, say, cache, shared)
-                if request.get("concurrency", 1) < 2 or not str(notes[component].get("problem") or "").startswith(NO_ROOM) or asked_before(folder):
+                if not str(notes[component].get("problem") or "").startswith(NO_ROOM) or asked_before(folder):
+                    break
+                if once:  # the cards do not hold that many contexts of the last limit: the first limit needs less, and only what runs out is asked again
+                    once = False
+                    say("   the server could not load the model for %d questions at once with %s tokens each; asking with %s instead" % (
+                        request.get("concurrency", 1), format(ladder[-1], ","), " and then ".join(format(step, ",") for step in ladder)))
+                    shutil.rmtree(folder)
+                    continue
+                if request.get("concurrency", 1) < 2:
                     break
                 # Most often the cards cannot hold the context of that many questions at once. Fewer need less.
                 at_once //= 2
@@ -2611,6 +2770,9 @@ def note_words(note: Mapping[str, Any]) -> str:
                 "They are compared all the same" % (runs, name, *(SANDBOXES.get(kind, kind) for kind in values)))
     if note["what"] == "reply_limit":
         what = "other reply limits (%s and %s tokens), which is another measurement" % tuple("none" if value is None else format(value, ",") for value in values)
+    elif note["what"] == "reply_ceiling" and note.get("limits"):
+        what = "the same first and last reply limit and other limits between them (%s and %s tokens), which is another measurement" % tuple(
+            ", ".join(format(step, ",") for step in steps) for steps in note["limits"])
     elif note["what"] == "reply_ceiling":
         what = "the same first reply limit and asked again what ran out up to other limits (%s and %s), which is another measurement" % tuple(
             "not at all" if value is None else "%s tokens" % format(value, ",") for value in values)
@@ -2662,13 +2824,19 @@ def compare(args: argparse.Namespace) -> int:
             raise IndexError_("%s and %s differ in their mode (%s and %s), so their scores cannot be set side by side." % (*both, one.get("protocol"), other.get("protocol")))
         for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not COMPONENTS[name].get("extension")]:
             spec, about = COMPONENTS[name], {"component": name, "name": COMPONENTS[name]["name"], "runs": list(both)}
+            # What each run was asked with: its row says it once it has asked, and until then its setup says what it would ask with.
+            planned = [batches.planned_limits(side, name) for side in (one, other)]
+            asked = [next((row.get("reply_limits_asked") for row in rows if row["component"] == name and row.get("reply_limits_asked")), None) or steps
+                     for rows, steps in zip((mine, theirs), planned)]
+            used = asked if asked[0] != asked[1] else planned
             if one["reply_limits"].get(name) != other["reply_limits"].get(name):
                 notes.append({**about, "what": "reply_limit", "values": [one["reply_limits"].get(name), other["reply_limits"].get(name)], "done": "left_out"})
-            elif (one.get("reply_ceilings") or {}).get(name) != (other.get("reply_ceilings") or {}).get(name) or (
-                    name in (one.get("reply_ceilings") or {}) and (one.get("escalation") or {}).get("by_the_lane") != (other.get("escalation") or {}).get("by_the_lane")):
-                # The same first limit, and only one of the two asked again what ran out, or up to another last limit: another measurement.
-                tops = [(side.get("reply_ceilings") or {}).get(name) if (side.get("escalation") or {}).get("by_the_lane") else None for side in (one, other)]
-                notes.append({**about, "what": "reply_ceiling", "values": tops, "first": one["reply_limits"].get(name), "done": "left_out"})
+            elif used[0][0] != used[1][0]:  # one of the two asked once with its tier's last limit, the other with the first and again
+                notes.append({**about, "what": "reply_limit", "values": [used[0][0], used[1][0]], "done": "left_out"})
+            elif used[0] != used[1]:
+                # The same first limit, and only one of the two asked again what ran out, or up to another last limit, or with other limits between: another measurement.
+                tops = [steps[-1] if len(steps) > 1 else None for steps in used]
+                notes.append({**about, "what": "reply_ceiling", "values": tops, "first": used[0][0], "done": "left_out", **({"limits": used} if tops[0] == tops[1] else {})})
             if spec.get("agent") and one.get("terminal_bench_turns") != other.get("terminal_bench_turns"):
                 notes.append({**about, "what": "terminal_bench_turns", "values": [one.get("terminal_bench_turns"), other.get("terminal_bench_turns")], "done": "left_out"})
             if spec.get("needs_customer") and one.get("customer") != other.get("customer"):  # another customer is another benchmark
@@ -2917,8 +3085,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "Also run Terminal-Bench 2.1: sample_12, sample_30, all, or one task's name. Takes hours. Needs Linux on x86_64 with Docker."))
         sub.add_argument("--extension", action="append", metavar="BENCHMARK:TASKS", help=(DEFINITION["on_request"].get("terminal_bench_4") or {}).get("help") or (
             "Also run agent tasks in a terminal, such as terminal-bench-2.1:sample_12. Takes hours. Needs Linux on x86_64 with Docker."))
+        sub.add_argument("--output", help="Folder of this run. Default: index-runs/<model>-<tier>" if name == "run" else
+                         "The folder that `run` would use. `plan` reads what the finished runs of this model beside it cost. Default: index-runs/<model>-<tier>")
         if name == "run":
-            sub.add_argument("--output", help="Folder of this run. Default: index-runs/<model>-<tier>")
             sub.add_argument("--files", help="Folder for the model and the server. Default: beside the run folder.")
             sub.add_argument("--cards", help="NVIDIA cards to use, as nvidia-smi numbers them, such as 0 or 0,1. Default: the model's own.")
             sub.add_argument("--seed", type=int, default=1)

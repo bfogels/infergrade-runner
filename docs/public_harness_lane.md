@@ -206,7 +206,8 @@ and 62.0% with 32,768 (12).
 A request can name a ceiling. The rule is then the same for every model:
 
 1. Every item is asked with `limits.output_tokens_per_item`, the first limit.
-2. Only the items whose reply ran out are asked again, with the limit multiplied by the factor.
+2. Only the items whose reply ran out are asked again, with the limit multiplied by the factor, or with the next
+   of the limits that the request lists.
 3. That repeats up to the ceiling, which is always the last limit.
 4. A reply that has still not ended at the ceiling stays as it is. It is not answered, the harness grades what is
    there, and the report says how many there are.
@@ -220,9 +221,10 @@ A request can name a ceiling. The rule is then the same for every model:
 |---|---|
 | `escalation.ceiling_tokens` | The last limit: more than the first, at most 65,536 |
 | `escalation.factor` | A whole number from 2 to 8, or 2 if left out. With 8,192 and a ceiling of 40,000 the limits are 8,192, 16,384, 32,768 and 40,000 |
+| `escalation.limits` | In place of the factor: every limit by name, rising from the first limit to the ceiling, such as `[8192, 32768]`. A list can leave a step out. The run's identity then has `ladder` and no factor |
 | `server.context_tokens` | The context for the **first** limit. Each later limit gets as much more context as it is larger, rounded up to a multiple of 256, which is what llama-server confirms |
 | `limits.total_output_tokens`, `limits.wall_seconds` | For the whole run: every limit together, model loading included |
-| `concurrency` | For the first limit only. Every re-ask is asked alone |
+| `concurrency` | How many at once on the first limit, and the most on any later one. A later limit asks as many as the cards hold with its larger context. See below |
 
 **Without `escalation` nothing changes**: the run, its report and its fields are as before.
 
@@ -230,6 +232,22 @@ A request can name a ceiling. The rule is then the same for every model:
 items it asks: the same unmodified harness, the same checks of server, sampler and log, and its own regrade. Nothing is
 patched and no request is rewritten on its way. The run's own folder holds `report.json`, `run.json` and `rescore.json`
 as always, about **each item's final reply**. The score is the harness's grade of those.
+
+**How many at once on a later limit.** A run that asks one at a time does so on every limit. A run that asks
+several at once on a server that Runner starts asks a re-ask's rung with as many as the cards hold beside the model
+at that rung's context, at least one and never more than `concurrency`:
+
+1. From the first rung's server log, what llama-server wrote while it loaded: the megabytes of its attention cache
+   for each token of context (`llama_kv_cache: size = ...`) and of its model and compute buffers that are not on the
+   processor.
+2. From `nvidia-smi`, what the run's cards (`CUDA_VISIBLE_DEVICES`) have free now, less 3% and 512 MiB.
+3. As many contexts of the rung's size as fit in what is left beside the model.
+4. If the server still ends while it loads, the rung is tried with one fewer, down to one. Its folder held no reply.
+
+Where either figure is missing (no NVIDIA card, a server that logs no cache) the rung starts with as many as the
+first and step 4 finds out. Each rung's identity says what it was given (`rung.at_once`: `asked`, `used`, `because`
+and the figures), so a continued rung keeps it, and the report's `rungs` have `at_once` and `at_once_chosen`. On a
+server that Runner did not start, every re-ask is asked alone, as before.
 
 **Server starts.** A larger limit needs a larger context, and llama-server takes its context when it starts, so each
 rung that asks something starts the server once: at most one start for each limit, three for 8,192 to 32,768. A rung
@@ -259,9 +277,11 @@ save a start or two, and would need the ceiling's memory also when no item gets 
 - **Re-asking only what ran out is sound with several at once, as a rule, and is not the same measurement as a fixed
   limit.** Every item is treated by the same rule, so two models are still compared fairly. But an item's final reply
   is then the first of several draws that ended, which favours short replies a little, and no single run with one limit
-  gives the same replies. So every re-ask is asked alone, also when the first rung was not: the tail is then at least
-  the reply that the model gives when it is asked alone, and two runs' tails can be compared. Ask the first rung one at
-  a time as well when the run has to be exact.
+  gives the same replies. Until the first real run every re-ask was asked alone, so that the tail was at least the
+  reply that the model gives when it is asked alone. That cost more than it was worth: on that run the re-asks wrote
+  at under half the speed of the first rung and took 31 minutes for 22 replies. Now a re-ask is asked beside others
+  where the first rung was, and is a draw like the first. Ask one at a time on every rung when the run has to be
+  exact.
 - **The claim is never taken from the setup alone.** Each re-asked reply is read from the rung's own log and compared
   with the cut-off reply before it: the same thinking and text, as far as the earlier one got, without its last 16
   characters. `escalation.re_asks_checked` has both counts and each item has `continued`. If the setup should continue and
@@ -319,7 +339,9 @@ grade for a reply that was then asked again changes no score.
 **Not yet.** `compare`, `check-curve`, `index-components` and [setup effects](setup_effects.md) refuse an
 escalated run, and a single rung of one: their checks know one limit and one server for a run.
 
-**No real model has been asked this way.** The tests use a stand-in server whose replies depend on the limit as a
+**One real model has been asked this way,** with every re-ask alone: 50 GPQA Diamond questions, a 4B model on one
+RTX 4090, 22 replies ran out at 8,192 and 18 of those at 16,384. Re-asks with several at once, the memory estimate
+and a listed ladder have run only in the tests. The tests use a stand-in server whose replies depend on the limit as a
 model's do. With it, the real, pinned harnesses ran whole escalated runs (`test_public_harness_escalate.py`, opt-in):
 GPQA Diamond's 50 through Inspect, stopped inside the second rung, continued and regraded; MMLU-Pro's 28 with two at
 once and a stand-in that draws another reply each time; IFBench's 30 through EvalScope, with the authors' scorer on

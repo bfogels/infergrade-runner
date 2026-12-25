@@ -7,8 +7,16 @@ the report says how many there are.
 
 Each rung is an ordinary run of the lane in a folder of its own, `rungs/<limit>/`, over the items that it asks: the same
 unmodified harness, the same checks, its own server with the context that its limit needs. So a rung can be stopped and
-continued like any run, and its saved replies can be graded again. This module only decides what the next rung asks,
-adds the rungs up, and says what a re-ask was. It writes no prompt, reads no answer and grades nothing.
+continued like any run, and its saved replies can be graded again. This module only decides what the next rung asks and
+how many of its items at once, adds the rungs up, and says what a re-ask was. It writes no prompt, reads no answer and
+grades nothing.
+
+The limits are the first one times a factor, up to a ceiling, or a list that the request names (`escalation.limits`),
+which can leave a step out. How many at once: a run that asks one at a time does so on every rung. A run that asks
+several at once on a server that Runner starts asks a re-ask's rung with as many as the cards hold beside the model
+at that rung's larger context, and never more than the first rung: worked out from what the first rung's server logged
+about its own memory and what the cards have free, and one fewer each time the server cannot load. Each rung's
+identity and the report say how many, and why.
 
 What a re-ask is. llama-server draws a reply from the request's seed and sampler, and the reply limit is not part of
 what is drawn. Asked one at a time on a server that Runner started, a re-ask with more room is therefore the same reply,
@@ -23,7 +31,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -44,13 +55,19 @@ MANY_REPLIES = ("one item of this benchmark is many replies. The unmodified harn
 NOT_AMONG = "this benchmark is not among those that are asked with escalating limits. The run keeps the fixed limit"
 CONTINUED, ASKED_AGAIN, NONE = "continued", "asked_again", "none"
 WHY = {CONTINUED: "Runner started this llama-server and every rung asked one item at a time with the same seed and sampler, so a re-ask with more room draws the same reply and goes on with it",
-       "several_at_once": "the first rung asked several items at once. What a server computes for one reply then depends on the others beside it, so a re-ask, which is asked alone, is another draw",
+       "several_at_once": "the first rung asked several items at once. What a server computes for one reply then depends on the others beside it, so a re-ask is another draw",
        "attached": "Runner did not start this server and cannot know what else it was doing or whether it honours the seed, so a re-ask counts as another draw"}
 # What a run's budgets are, which may be raised when a run is continued. Everything else in its settings has to stay.
 BUDGETS = ("wall_seconds", "total_output_tokens")
 # A reply that ran out can end in the middle of a character or of a tag that the server holds back. This many characters at its end are not compared.
 SLACK = 16
 RUNGS = "rungs"
+NO_ROOM = "the server exited while loading the model"  # the lane's words when a server ends before it is ready: most often its context does not fit
+# Of the cards' free memory, this share and this much are left alone: the server's own figures are of its large buffers only.
+MARGIN_SHARE, MARGIN_MIB = 0.03, 512
+AS_ASKED, BY_MEMORY, COULD_NOT_LOAD = "as_the_first_rung", "memory_estimate", "the_server_could_not_load_more"
+_KV = re.compile(rb"llama_kv_cache: size = +([\d.]+) MiB \( *(\d+) cells")
+_BUFFER = re.compile(rb"(\w+) (?:model|compute) buffer size = +([\d.]+) MiB")
 
 
 def escalates(panel: Mapping[str, Any]) -> bool:
@@ -64,6 +81,8 @@ def why_fixed(panel: Mapping[str, Any]) -> str:
 def limits_of(request: Mapping[str, Any]) -> List[int]:
     """The reply limit of each rung: the first, times the factor each time, and the ceiling itself as the last."""
     limit, asked, found = request["limits"]["output_tokens_per_item"], request[FIELD], []
+    if isinstance(asked.get("ladder", asked.get("limits")), list) and asked.get("escalates", True):  # named one by one, in a request or in a run's identity
+        return list(asked.get("ladder", asked["limits"]))
     while limit < asked["ceiling_tokens"]:
         found.append(limit)
         limit *= asked.get("factor", 2)
@@ -73,8 +92,10 @@ def limits_of(request: Mapping[str, Any]) -> List[int]:
 def named(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Dict[str, Any]:
     """What a run's identity says about its reply limits."""
     first, asked = request["limits"]["output_tokens_per_item"], request[FIELD]
-    return {"first_tokens": first, "factor": asked.get("factor", 2), "ceiling_tokens": asked["ceiling_tokens"],
-            "limits": limits_of(request) if escalates(panel) else [first], "escalates": escalates(panel)}
+    # `ladder` only where the request named its limits one by one: then there is no factor, and every other run keeps its exact fields.
+    return {"first_tokens": first, "factor": None if "limits" in asked else asked.get("factor", 2), "ceiling_tokens": asked["ceiling_tokens"],
+            "limits": limits_of(request) if escalates(panel) else [first], "escalates": escalates(panel),
+            **({"ladder": list(asked["limits"])} if "limits" in asked else {})}
 
 
 def fixed(identity: Mapping[str, Any]) -> Dict[str, Any]:
@@ -126,8 +147,8 @@ def part(home: Path, whole: Mapping[str, Any], asks: List[Any]) -> Tuple[Dict[st
     return panel, chosen
 
 
-def rung_request(request: Mapping[str, Any], limit: int, place: int) -> Dict[str, Any]:
-    """The lane's request for one rung: this limit, the context that it needs, and after the first rung one item at a time.
+def rung_request(request: Mapping[str, Any], limit: int, place: int, at_once: int = 1) -> Dict[str, Any]:
+    """The lane's request for one rung: this limit, the context that each item needs with it, and after the first rung `at_once` items at a time.
 
     Its budgets are the lane's largest: the whole run's budget is handed to each rung as what is left of it, so that
     continuing with a larger budget does not make a rung another run.
@@ -135,11 +156,63 @@ def rung_request(request: Mapping[str, Any], limit: int, place: int) -> Dict[str
     first = request["limits"]["output_tokens_per_item"]
     rung = {name: value for name, value in request.items() if name != FIELD and (name != "concurrency" or not place)}
     rung["limits"] = {**request["limits"], "output_tokens_per_item": limit, **{name: lane.LIMITS[name][1] for name in BUDGETS}}
+    if place and at_once > 1:
+        rung["concurrency"] = at_once
     if request["server"]["mode"] == "managed" and place:
         # As much more context as the limit is larger. llama-server rounds a slot's context up to a multiple of 256, and the lane
         # wants the exact figure confirmed, so a ceiling that is no such multiple is rounded up here.
         rung["server"] = {**request["server"], "context_tokens": -(-(request["server"]["context_tokens"] + limit - first) // 256) * 256}
     return rung
+
+
+# How many at once on a rung after the first ------------------------------------------------------
+
+def memory_seen(log: bytes) -> Optional[Dict[str, float]]:
+    """What a llama-server wrote about its own memory while it loaded: megabytes of attention cache for each token of
+    context, and the megabytes of its other buffers that are not on the processor (the weights and the compute buffers).
+    None where the log names no cache."""
+    log = lane.kv_cache.load_part(log)  # what it wrote later is not about what it was started with
+    caches = [(float(size), int(cells)) for size, cells in _KV.findall(log)]
+    if not caches or not max(cells for _, cells in caches):
+        return None
+    # A second, short cache for layers that look at a window is counted with the first: a little too much, never too little.
+    other = math.fsum(float(size) for device, size in _BUFFER.findall(log) if not device.upper().startswith(b"CPU"))
+    return {"cache_mib_per_token": math.fsum(size for size, _ in caches) / max(cells for _, cells in caches), "other_mib": round(other, 2)}
+
+
+def free_gpu_mib() -> Optional[float]:
+    """Megabytes that the NVIDIA cards of this run have free now, together. None where nvidia-smi says nothing: another kind of machine."""
+    rows = [line.split(",") for line in lane._output("nvidia-smi", "--query-gpu=index,memory.total,memory.used", "--format=csv,noheader,nounits").splitlines() if line.strip()]
+    chosen = [name.strip() for name in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if name.strip()]
+    try:
+        free = [float(total) - float(used) for index, total, used in rows if not chosen or index.strip() in chosen]
+    except ValueError:
+        return None
+    return math.fsum(free) if free else None
+
+
+def slots_that_fit(wanted: int, context_tokens: int, seen: Optional[Mapping[str, float]], free_mib: Optional[float]) -> Tuple[int, Dict[str, Any]]:
+    """(how many items at once a rung asks, why): as many as the first rung where nothing is known of the memory, and
+    otherwise as many contexts of this rung's size as the cards hold beside the model, at least one and at most `wanted`."""
+    if wanted < 2 or not seen or free_mib is None:
+        return wanted, {"asked": wanted, "used": wanted, "because": AS_ASKED}
+    each = seen["cache_mib_per_token"] * context_tokens
+    room = free_mib * (1 - MARGIN_SHARE) - MARGIN_MIB - seen["other_mib"]
+    used = max(1, min(wanted, int(room // each) if each > 0 else wanted))
+    return used, {"asked": wanted, "used": used, "because": BY_MEMORY if used < wanted else AS_ASKED,
+                  "memory": {"free_mib": round(free_mib), "model_and_buffers_mib": round(seen["other_mib"]), "each_mib": round(each)}}
+
+
+def _first_log(output: Path, limits: List[int]) -> bytes:
+    try:
+        return (_folder(output, limits[0]) / "private" / "server.log").read_bytes()
+    except OSError:
+        return b""
+
+
+def _asked_any(folder: Path) -> bool:
+    record = _saved(folder)[1]
+    return any(attempt.get("asked") for attempt in (record or {}).get("attempts") or [])
 
 
 def ran_out(item: Mapping[str, Any]) -> bool:
@@ -245,8 +318,12 @@ def assemble(settings: Mapping[str, Any], whole: Mapping[str, Any], output: Path
         done = _complete(folder)
         for attempt in (record or {}).get("attempts") or []:
             attempts.append({**attempt, "rung": limit})
+        several = settings.get("concurrency", 1) > 1 and settings["server"]["mode"] == "managed"
+        chosen = ((record or {}).get("identity") or {}).get("rung", {}).get("at_once")
+        # How many at once: the first rung as the run asks; a later one as its own record says, and nothing before it has one, where that is decided when it starts.
         entry: Dict[str, Any] = {"limit": limit, "context_tokens": rung_request(_as_request(settings), limit, place)["server"].get("context_tokens"),
-                                 "at_once": settings.get("concurrency", 1) if not place else 1,
+                                 "at_once": settings.get("concurrency", 1) if not place else record["identity"].get("concurrency", 1) if record and record.get("identity") else None if several else 1,
+                                 **({"at_once_chosen": chosen} if chosen else {}),
                                  "state": "complete" if done else "incomplete" if record else "not_needed" if waiting == 0 else "not_asked_yet"}
         # A stopped rung's report says what it cost so far. Its replies count only on the first rung, which holds a row for every item:
         # on a later one, an item that it has not reached yet keeps the reply of the rung before.
@@ -386,6 +463,7 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
     record = {"identity": identity, "identity_sha256": lane._digest(identity), "state": "incomplete", "attempts": (previous or {}).get("attempts", [])}
     write_json_atomic(str(record_path), record)
     asks, stopped = list(whole["item_ids"]), None
+    several = request.get("concurrency", 1) if request["server"]["mode"] == "managed" else 1  # a server that somebody else started keeps its re-asks one at a time
     try:
         with lane._Stop() as stop:
             for place, limit in enumerate(limits):
@@ -400,11 +478,30 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                                               "output_token_limit" if used_tokens >= request["limits"]["total_output_tokens"] else None)
                     if stopped:
                         break
-                    folder.mkdir(parents=True, exist_ok=True)
-                    say("reply limit %d: %d of %d items" % (limit, len(asks), len(whole["item_ids"])))
-                    names = {"limit": limit, "of": identity[FIELD]["limits"], "asks": asks}
-                    report = lane._run_locked(rung_request(request, limit, place), folder, cache, (folder / "run.json").is_file(), say, poll_seconds, beside_others,
-                                              rung={"asks": asks, "left": left, "names": names})
+                    at_once, chosen = 1, None
+                    if place and several > 1:
+                        begun = (_saved(folder)[1] or {}).get("identity") or {}
+                        if begun:  # a rung that is continued keeps what it began with
+                            at_once, chosen = begun.get("concurrency", 1), begun.get("rung", {}).get("at_once")
+                        else:
+                            at_once, chosen = slots_that_fit(several, rung_request(request, limit, place)["server"]["context_tokens"],
+                                                             memory_seen(_first_log(output, limits)), free_gpu_mib())
+                    while True:
+                        folder.mkdir(parents=True, exist_ok=True)
+                        say("reply limit %d: %d of %d items%s" % (limit, len(asks), len(whole["item_ids"]), ", %d at once" % at_once if place and several > 1 else ""))
+                        names = {"limit": limit, "of": identity[FIELD]["limits"], "asks": asks, **({"at_once": chosen} if chosen else {})}
+                        try:
+                            report = lane._run_locked(rung_request(request, limit, place, at_once), folder, cache, (folder / "run.json").is_file(), say, poll_seconds, beside_others,
+                                                      rung={"asks": asks, "left": left, "names": names})
+                            break
+                        except lane.HarnessError as error:
+                            if at_once < 2 or not str(error).startswith(NO_ROOM) or _asked_any(folder):
+                                raise
+                            # Most often the cards do not hold that many contexts of this size. The folder holds no reply, and a rung keeps the number it began with.
+                            shutil.rmtree(folder)
+                            say("the server could not load the model for %d at once; trying %d" % (at_once, at_once - 1))
+                            at_once -= 1
+                            chosen = {**(chosen or {"asked": several}), "used": at_once, "because": COULD_NOT_LOAD}
                     if report["state"] != "complete":
                         stopped = report["attempts"][-1]["outcome"]
                         break
