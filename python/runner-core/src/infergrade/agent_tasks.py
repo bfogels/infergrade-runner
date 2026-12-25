@@ -672,8 +672,10 @@ def _fetch_bundle(folder: Path, bundle: Mapping[str, Any]) -> None:
         raise lane.HarnessError("downloads must use https")
     folder.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=str(folder.parent), prefix=".fetching-") as work:
-        archive, digest, size = Path(work) / "tasks.tar.gz", hashlib.sha256(), 0
-        try:
+        archive = Path(work) / "tasks.tar.gz"
+
+        def get() -> Tuple[int, str]:
+            digest, size = hashlib.sha256(), 0
             with urllib.request.urlopen(bundle["url"], timeout=60) as response, open(archive, "wb") as handle:  # https, checked above
                 for block in iter(lambda: response.read(1 << 20), b""):
                     size += len(block)
@@ -681,9 +683,9 @@ def _fetch_bundle(folder: Path, bundle: Mapping[str, Any]) -> None:
                         break
                     digest.update(block)
                     handle.write(block)
-        except OSError as error:
-            raise lane.HarnessError("could not download %s: %s" % (bundle["url"], error)) from None
-        if size != bundle["bytes"] or digest.hexdigest() != bundle["sha256"]:
+            return size, digest.hexdigest()
+
+        if lane.patiently(bundle["url"], get) != (bundle["bytes"], bundle["sha256"]):
             raise lane.HarnessError("%s is not the pinned file" % bundle["url"])
         unpacked = Path(work) / "unpacked"
         unpacked.mkdir()

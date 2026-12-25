@@ -2763,6 +2763,11 @@ def run(args: argparse.Namespace) -> int:
     output.mkdir(parents=True, exist_ok=True)
     say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], args.tier, kind, at_once_words({"slots": slots, "at_once": by_memory}), output))
     unprepared = prepare(panels, say, cache, python=args.python)
+    missing = [name for name in panels if name in unprepared and name not in done]
+    if missing:  # said again where the asking begins: the line above it can be far up
+        say("NOT ASKED in this run: %s. %s" % (left_out_words(missing, panels), "The same command asks what is missing once it can be prepared"))
+        for name in missing:
+            say("   %s %s" % (COMPONENTS[name]["name"], unprepared[name]))
     files.mkdir(parents=True, exist_ok=True)
     with file_lock(files / ".fetch.lock", blocking=True):  # two runs started together must not unpack the same server at once
         found = server_files(files, kind, args.server_binary, say)

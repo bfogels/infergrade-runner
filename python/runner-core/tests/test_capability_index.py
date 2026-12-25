@@ -2677,6 +2677,20 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertIn("IFBench asked by another version, abc", (self.root / "run/index-report.txt").read_text())
         self.assertIn('<tr><th>Runner version</th><td><span class="mono">def</span> · IFBench asked by another version, abc</td></tr>', (self.root / "run/index-report.html").read_text())  # and the page says it too
 
+    def test_a_counted_benchmark_whose_data_could_not_be_fetched_is_named_before_anything_is_asked(self):
+        self.unprepared = {"ifbench": "could not be prepared: could not download https://x/dataset.zip: HTTP Error 503"}
+        code, said = self.call()
+        self.assertEqual((code, [name for name, _ in self.asked]), (2, ["mmlu_pro", "bbeh_mini"]))
+        before = said.split("[1 of 3]")[0]
+        self.assertIn("NOT ASKED in this run: IFBench is left out and context and instructions is not measured. The same command asks what is missing once it can be prepared\n"
+                      "   IFBench could not be prepared: could not download https://x/dataset.zip: HTTP Error 503\n", before)
+        self.unprepared = {}
+        code, said = self.call()
+        self.assertEqual((code, self.asked[2:], "NOT ASKED" in said), (0, [("ifbench", False)], False))
+        # What is finished in the folder is not missing, also when it cannot be prepared today.
+        self.unprepared = {"ifbench": "could not be prepared: no network"}
+        self.assertNotIn("NOT ASKED", self.call()[1])
+
     def test_the_version_that_asked_a_component_survives_a_call_that_could_not_prepare_it(self):
         self.assertEqual(self.call()[0], 0)  # all three asked by abc
         self.unprepared = {"ifbench": "could not be prepared: no network"}

@@ -499,7 +499,10 @@ def harness_home(spec: Mapping[str, Any], cache: Path) -> Path:
     return cache / ("%s-%s-%s" % (spec["name"], spec["packages"][0]["version"], _digest(spec)[:12]))
 
 
-_LONGEST_RETRY_AFTER = 30  # seconds. `prepare` waits this long for a server that asks for it, and no longer
+_LONGEST_RETRY_AFTER = 60  # seconds. `prepare` waits this long for a server that asks for it, and no longer
+_PAUSES = (4, 8, 16, 32)  # seconds between the five tries of a download, a minute in all. Longer where the server asks for it
+# What the datasets library says when the server was busy: "503 Server Error: ..." or "Server error '503 Service Unavailable' ..."
+_BUSY_WORDS = re.compile(r"(?i)\b(?:429|50[234]) (?:client|server) error\b|\b(?:client|server) error '?(?:429|50[234])\b")
 
 
 def _asked_wait(error: OSError) -> Optional[float]:
@@ -526,18 +529,31 @@ def _transient_download_error(error: OSError) -> bool:
         isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN)
 
 
-def _download(url: str, sha256: str, limit: int) -> bytes:
+def patiently(url: str, get: Callable[[], Any], ended: Optional[threading.Event] = None) -> Any:
+    """What `get` returns, which downloads `url` from its start. Tried again after a pause where the server is busy or the
+    connection broke. `ended` is set when nobody waits for it any more."""
+    for pause in (*_PAUSES, None):
+        try:
+            return get()
+        except OSError as error:
+            if pause is None or not _transient_download_error(error):
+                raise HarnessError("could not download %s: %s" % (url, error)) from None
+            wait = max(pause, _asked_wait(error) or 0)
+            if ended is None:
+                time.sleep(wait)
+            elif ended.wait(wait):
+                raise HarnessError("could not download %s: %s" % (url, error)) from None
+
+
+def _download(url: str, sha256: str, limit: int, ended: Optional[threading.Event] = None) -> bytes:
     if urllib.parse.urlsplit(url).scheme != "https":
         raise HarnessError("downloads must use https")
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(url, timeout=60) as response:
-                data = response.read(limit + 1)
-            break
-        except OSError as error:
-            if not _transient_download_error(error) or attempt == 2:
-                raise HarnessError("could not download %s: %s" % (url, error)) from None
-            time.sleep(max(2 ** attempt, _asked_wait(error) or 0))
+
+    def get() -> bytes:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            return response.read(limit + 1)
+
+    data = patiently(url, get, ended)
     if len(data) > limit or hashlib.sha256(data).hexdigest() != sha256:
         raise HarnessError("%s is not the pinned file" % url)
     return data
@@ -640,13 +656,17 @@ def _install(cache: Path, python: Optional[str], name: str) -> Path:
         wanted += [(home / "nltk_data" / (item["path"] + ".zip"), item["url"], item["sha256"], item["max_bytes"])
                    for item in spec.get("nltk_data", [])]
         wanted += [(home / item["path"], item["url"], item["sha256"], item["max_bytes"]) for item in spec.get("files", [])]
+        ended = threading.Event()  # a stop, or one file that cannot be had, ends the pauses of the others
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
-            for (target, *_rest), data in zip(wanted, pool.map(lambda entry: _download(*entry[1:]), wanted)):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-                if target.suffix == ".zip":
-                    with zipfile.ZipFile(str(target)) as archive:
-                        archive.extractall(str(target.parent))
+            try:
+                for (target, *_rest), data in zip(wanted, pool.map(lambda entry: _download(*entry[1:], ended), wanted)):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                    if target.suffix == ".zip":
+                        with zipfile.ZipFile(str(target)) as archive:
+                            archive.extractall(str(target.parent))
+            finally:
+                ended.set()
         _owner_alone_writes(home / "nltk_data")
         env = {key: value for key, value in os.environ.items() if not key.startswith(("PIP_", "UV_", "PYTHON"))}
         slot = _package_environment(cache, spec, chosen, lock, env)
@@ -725,9 +745,13 @@ def _build_environment(home: Path, spec: Mapping[str, Any], chosen: str, lock: P
 def _fetch_dataset(home: Path, repository: str, pin: Mapping[str, Any], env: Mapping[str, str]) -> None:
     """Load a dataset once through the harness's own library, so later runs need no network."""
     code = "import sys; from datasets import load_dataset; [load_dataset(sys.argv[1], split=s, revision=sys.argv[2]) for s in sys.argv[3:]]"
-    done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", code, repository, pin["revision"], *pin["splits"]],
-                          env={**env, "HF_HOME": str(home / "hf"), "HF_HUB_DISABLE_TELEMETRY": "1"},
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    for pause in (*_PAUSES, None):
+        done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", code, repository, pin["revision"], *pin["splits"]],
+                              env={**env, "HF_HOME": str(home / "hf"), "HF_HUB_DISABLE_TELEMETRY": "1"},
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if not done.returncode or pause is None or not _BUSY_WORDS.search(done.stderr):
+            break
+        time.sleep(pause)
     if done.returncode:
         raise HarnessError("could not fetch %s: %s" % (repository, done.stderr.strip()[-400:]))
     _verify_dataset(home, repository, pin)

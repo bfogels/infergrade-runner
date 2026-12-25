@@ -14,7 +14,8 @@ incremental changes only — see the git history.
   value is refused before anything starts, and a folder made that way is neither continued nor regraded. It stays as it is.
   - A stopped SciCode run is continued only if its saved log names Runner's own closed container. Inspect takes the
     container from that log.
-  - `prepare` waits up to 30 seconds and asks again, at most three times in all, where a server says `Retry-After`.
+  - `prepare` tries a download five times over about a minute where the server is busy (429, 500, 502, 503, 504) or the connection
+    broke, and waits up to 60 seconds where it says `Retry-After`. A run says before it asks anything which benchmarks it goes without.
 - Experimental, capability index: **`capability-index-v1.0-candidate.12`: the standard and full tiers ask as many at once
   as the cards hold,** at most 16, and sample on the card for a plain sampler, as the quick tier does.
   - The first standard run took 51 minutes for 100 GPQA Diamond questions at the first limit, with the card 26% busy.
