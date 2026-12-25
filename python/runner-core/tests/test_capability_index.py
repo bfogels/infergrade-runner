@@ -2484,6 +2484,33 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertIs(signal.getsignal(signal.SIGTERM), before)  # and the command leaves the signal as it found it
         self.assertEqual(self.call()[0], 0)
 
+    def test_a_signal_while_a_benchmark_is_asked_ends_the_run_however_the_benchmark_ended(self):
+        import os
+        import signal
+        plain, folder = lane.run, self.root / "run"
+        for number in (signal.SIGTERM, signal.SIGINT):
+            for ending in ("interrupted", "harness_failed", "wall_time_limit", "refused", "finished"):
+                with self.subTest(number=number, ending=ending):
+                    if folder.exists():
+                        __import__("shutil").rmtree(folder)
+                    del self.asked[:]
+
+                    def hears(request, *given, **named):
+                        with lane._Stop():
+                            os.kill(os.getpid(), number)
+                        if ending == "refused":
+                            raise lane.HarnessError("the server exited while it was looked at")
+                        self.breaks = {} if ending == "finished" else {"ifbench": ending, "mmlu_pro": ending}
+                        return plain(request, *given, **named)
+
+                    with mock.patch.object(lane, "run", side_effect=hears) as ran:
+                        code, said = self.call()
+                    self.breaks = {}
+                    self.assertEqual((code, ran.call_count), (3, 1), said)  # neither tried again nor followed by the next benchmark
+                    self.assertIn("stopped. The same command continues.", said)
+                    code, said = self.call()
+                    self.assertEqual((code, all(one["score"] is not None for one in json.loads((folder / "index-report.json").read_text())["components"])), (0, True), said)
+
     def test_without_a_python_for_the_tools_the_run_ends_at_once_and_fetches_nothing(self):
         self.no_python = "the benchmark tools (Inspect) need Python 3.11 to 3.13 to be installed, and the Python that runs this command is 3.10"
         with mock.patch.object(index, "server_files", side_effect=AssertionError("fetched the server")), \

@@ -1503,18 +1503,29 @@ def reasoning_verdict(seen: Mapping[str, Any], summary: Mapping[str, Any]) -> st
 # Run -----------------------------------------------------------------------------------
 
 class _Stop:
-    """Turns Ctrl-C and SIGTERM into an orderly stop."""
+    """Turns Ctrl-C and SIGTERM into an orderly stop.
+
+    One can be entered inside another, as a reply limit's run is inside the whole run. A stop that either has heard counts for both.
+    """
+
+    heard = 0  # how many such signals any of them took in this process, for a caller that has to know after the run has ended
 
     def __enter__(self) -> "_Stop":
-        self.reason: Optional[str] = None
-        self.at: Optional[float] = None  # when the first SIGTERM came: a shutdown sends one to every process, and Ctrl-C reaches Runner alone
+        outer = getattr(signal.getsignal(signal.SIGTERM), "__self__", None)
+        self._outer: Optional[_Stop] = outer if isinstance(outer, _Stop) else None
+        self.reason: Optional[str] = self._outer.reason if self._outer else None
+        self.at: Optional[float] = self._outer.at if self._outer else None  # when the first SIGTERM came: a shutdown sends one to every process, and Ctrl-C reaches Runner alone
         self._old = {s: signal.signal(s, self._set) for s in (signal.SIGINT, signal.SIGTERM)}
         return self
 
     def _set(self, number: int, _frame: Any) -> None:
-        self.reason = "interrupted"
-        if number == signal.SIGTERM:
-            self.at = self.at or time.time()
+        _Stop.heard += 1
+        self._stopped(time.time() if number == signal.SIGTERM else None)
+
+    def _stopped(self, at: Optional[float]) -> None:
+        self.reason, self.at = "interrupted", self.at or at
+        if self._outer:
+            self._outer._stopped(at)
 
     def __exit__(self, *_args: Any) -> None:
         for number, handler in self._old.items():
@@ -1904,9 +1915,11 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 elif now["pressure_level"] == 4:
                     reason = "memory_pressure_critical"
             if reason is None:
-                reason = "finished" if child.returncode == 0 else "harness_failed"
+                # A signal that was sent to Runner may have ended the harness too. That is a stop, and no failure of the harness.
+                failed = stop.reason or "harness_failed"
+                reason = "finished" if child.returncode == 0 else failed
                 if panel["harness"] == "inspect" and _log_of(panel).newest_status(work) != "success":
-                    reason = "harness_failed"
+                    reason = failed
             if confined and reason == "finished":
                 def watch(grading: Any) -> Optional[str]:
                     """Wait for the grading pass under the same limits as the questions. The total of output tokens no longer grows."""

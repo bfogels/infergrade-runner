@@ -7,6 +7,8 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: **SIGTERM and Ctrl-C end a run, however the benchmark in progress ended.** A signal that also
+  ended the harness, or that came while a benchmark was made ready, was lost before and the run went on. The same command continues.
 - Experimental, benchmark lane: **code that a model wrote runs only in a sandbox.** LiveCodeBench's
   `"model_code": "runs_on_this_machine"` and `rescore --model-code-on-this-machine` are gone. A request that names the
   value is refused before anything starts, and a folder made that way is neither continued nor regraded. It stays as it is.

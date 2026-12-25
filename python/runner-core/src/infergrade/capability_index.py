@@ -864,6 +864,7 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
         say("   not asked again: %s" % ending_in_words(json.loads((folder / "report.json").read_text(encoding="utf-8"))))
         note["outcome"] = ended
         return note
+    heard = lane._Stop.heard
     for _ in range(MOST_BREAKDOWNS):
         record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else None
         if record and record.get("state") == "complete" and (folder / "report.json").is_file():
@@ -889,6 +890,8 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
                 continue
             return note
         note["problem"], note["outcome"] = None, last_outcome(report)
+        if lane._Stop.heard != heard:  # stopped. The grades are checked when the same command continues
+            return note
         if report["state"] == "complete" or note["outcome"] not in BREAKDOWNS or note["outcome"] in ("interrupted", "killed"):
             break
         say("   %s; continuing from the saved replies" % note["outcome"])
@@ -2840,6 +2843,7 @@ def run(args: argparse.Namespace) -> int:
             notes.setdefault(name, {})["commit"] = earlier
     write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
     memory: List[Optional[Dict[str, float]]] = []  # what the model's server takes, once it was looked at in this call
+    heard = lane._Stop.heard
     started = time.monotonic()
     for number, (component, panel) in enumerate(panels.items(), 1):
         say("[%d of %d] %s, %s" % (number, len(panels), COMPONENTS[component]["name"], panel))
@@ -2930,7 +2934,8 @@ def run(args: argparse.Namespace) -> int:
         one = next(item for item in (*summary["components"], *summary["extension"]["components"]) if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
                            else "no score (%s)" % (one.get("problem") or in_words(one))))
-        if notes[component].get("outcome") in ("interrupted", "killed"):
+        # The signal itself counts too, however the benchmark ended: it may have ended the harness or come after the last question.
+        if notes[component].get("outcome") in ("interrupted", "killed") or lane._Stop.heard != heard:
             say("stopped. The same command continues.")
             return 3
         if notes[component].get("gave_up"):

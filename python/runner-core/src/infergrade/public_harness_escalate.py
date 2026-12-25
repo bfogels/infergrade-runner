@@ -547,7 +547,7 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
         record["attempts"] = made["attempts"] if made else [{**attempt, "rung": limit} for limit in limits for attempt in (_saved(_folder(output, limit))[1] or {}).get("attempts") or []]
         write_json_atomic(str(record_path), record)
     if not made:
-        raise lane.HarnessError("the first rung left no report")
+        raise lane.HarnessError("interrupted before the first question" if stopped == "interrupted" else "the first rung left no report")
     report = _report(identity, whole, made, stopped)
     record["state"] = report["state"]
     write_json_atomic(str(output / "report.json"), report)

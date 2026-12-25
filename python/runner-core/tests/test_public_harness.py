@@ -514,6 +514,41 @@ class RunTests(unittest.TestCase):
         self.assertEqual((second["state"], len(second["attempts"])), ("complete", 2))
         self.assertEqual(second["attempts"][1]["items_already_answered"], first["summary"]["ungraded"])
 
+    def test_sigterm_that_also_ended_the_harness_is_a_stop_and_no_failure(self):
+        request = make_request(self.work)
+        (self.home / "venv/bin/fail").write_text("")
+        real = lane.leashed
+
+        @contextlib.contextmanager
+        def ended(command, env, log, folder):
+            with real(command, env, log, folder) as child:
+                if log.name == "harness.log":  # Runner is told to stop, and the harness is gone before Runner looks again
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    child.wait(30)
+                yield child
+
+        with mock.patch.object(lane, "leashed", ended):
+            first = self.run_lane(request)
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"]), ("incomplete", "interrupted"))
+        self.assert_nothing_left_running()
+        (self.home / "venv/bin/fail").unlink()
+        self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_a_stop_inside_another_counts_for_both(self):
+        before = signal.getsignal(signal.SIGTERM)
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with lane._Stop() as outer:
+                with lane._Stop() as inner:
+                    self.assertEqual((outer.reason, inner.reason), (None, None))
+                    os.kill(os.getpid(), number)
+                    time.sleep(0.05)
+                self.assertEqual((outer.reason, inner.reason, bool(outer.at)), ("interrupted", "interrupted", number == signal.SIGTERM))
+                with lane._Stop() as later:  # begun after the stop was heard: it is stopped from the start
+                    self.assertEqual((later.reason, later.at), ("interrupted", outer.at))
+        with lane._Stop() as fresh:
+            self.assertIsNone(fresh.reason)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
     def test_a_stop_before_the_harness_saved_its_settings_does_not_spoil_the_run(self):
         stuck = next(self.work.rglob("venv/bin/python")).with_name("stuck")
         stuck.touch()
