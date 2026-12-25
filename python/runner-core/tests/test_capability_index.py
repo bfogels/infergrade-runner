@@ -85,6 +85,14 @@ def regraded(folder, identical=True, authors=None):
     return found
 
 
+def sampled(report, request):
+    """What the lane records of where a run sampled, for a server that does what it is asked."""
+    on_card = bool(request["server"].get("sampling_on_card"))
+    report["identity"]["server"] = {"sampling_on_card": True} if on_card else {}
+    if on_card:
+        report["sampling"] = {"asked": True, "ran_on": "card", "because": "asked", "requests": {}}
+
+
 def left_by_the_lane(target, report, regrade=True, authors=None):
     """One component's folder as the lane leaves it: the report with the digest of its settings, which every report of the lane
     carries, and a regrade of that report. `regrade` says whether it gave the same grades; None leaves the folder without one."""
@@ -2872,6 +2880,8 @@ class MadeUpRuns(unittest.TestCase):
             report = (reports or {}).get(component) or report_of(component, panel, {**self.SHARES, **(shares or {})}.get(component, 0.5))
             if not index.COMPONENTS[component].get("agent"):
                 report["identity"]["model"] = {"sha256": setup["model"]["sha256"]}
+                if setup["slots"] > 1 and not index.COMPONENTS[component].get("one_at_a_time"):
+                    report["identity"].setdefault("concurrency", setup["slots"])
             (folder / "runs" / component).mkdir(parents=True)
             left_by_the_lane(folder / "runs" / component, report)
         (folder / "index-run.json").write_text(json.dumps({"version": index.VERSION, "setup": setup, "notes": notes or {}}))
@@ -3290,20 +3300,19 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         # Two standard runs have whole indexes and no asterisk.
         code, said = self.said("compare", standard, self.made("other-standard", "standard", shares={"mrcr": 0.75})[0])
         self.assertEqual((code, "*" in said, "      MRCR             -25.0" in said), (0, False, True))
-        # Programs tested in another kind of sandbox ran under another Python and another clock. Such runs are compared, and the
-        # comparison names each side's sandbox and the programs that the tests' time limit stopped there, beside the difference.
+        # Programs tested in another kind of sandbox ran under another Python and another clock. That benchmark is left out of the
+        # differences, which names each side's sandbox, and the others are compared.
         elsewhere = self.made("in-a-container", "quick", shares={"livecodebench": 0.2}, reports={"livecodebench": report_of(
             "livecodebench", index.TIERS["quick"]["livecodebench"], 0.2, kind="docker", programs={"no_code_found": 0, "programs_out_of_time": 5, "programs_without_result": 0})})[0]
         code, said = self.said("compare", quick, elsewhere, "--json", self.root / "sandboxes.json", "--html", self.root / "sandboxes.html")
         found = json.loads((self.root / "sandboxes.json").read_text())
-        words = ("model and in-a-container tested the programs of LiveCodeBench v6 in other sandboxes (macOS's own sandbox and a container without network), "
-                 "which is another Python and another clock for the tests' time limit. They are compared all the same")
-        self.assertEqual((code, found["components_left_out"], found["notes"]), (0, [], [
+        words = ("LiveCodeBench v6 is left out of the differences: model and in-a-container had the model's programs tested in other sandboxes (macOS's own sandbox and a container "
+                 "without network), which is another Python and another clock for the tests' time limit")
+        self.assertEqual((code, found["components_left_out"], found["notes"]), (0, ["livecodebench"], [
             {"component": "livecodebench", "name": "LiveCodeBench v6", "runs": ["model", "in-a-container"], "what": "sandbox", "values": ["macos_sandbox_exec", "docker"],
-             "programs_out_of_time": [0, 5], "done": "compared", "words": words}]))
-        self.assertEqual({key: found["pairs"][0]["components"]["livecodebench"][key] for key in ("difference", "sandbox", "programs_out_of_time")},
-                         {"difference": 20.0, "sandbox": {"first": "macos_sandbox_exec", "second": "docker"}, "programs_out_of_time": {"first": 0, "second": 5}})
-        self.assertIn("of 30 questions; programs tested in macOS's own sandbox (0 stopped by the time limit) and in a container without network (5 stopped by the time limit)", said)
+             "programs_out_of_time": [0, 5], "done": "left_out", "words": words}]))
+        self.assertEqual(sorted(found["pairs"][0]["components"]), ["gpqa_diamond", "ifbench", "tau2_retail"])
+        self.assertRegex(said, r"LiveCodeBench v6 .*\n.* 40\.0 .*\n.* 20\.0 ")  # each run's own score is still in the table
         self.assertIn(words + ".", said)
         self.assertIn(words + ".", __import__("html").unescape((self.root / "sandboxes.html").read_text()))
         # Two runs in the same kind of sandbox carry it as data and say nothing of it.
@@ -3871,6 +3880,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
             report = report_of(component, request["panel"], self.SHARES.get(component, 0.5), limit=request["limits"]["output_tokens_per_item"],
                                state="complete" if ending == "finished" else "incomplete", outcome=ending, where=request.get("model_code"))
             (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
+            sampled(report, request)
             left_by_the_lane(folder, report, regrade=None)
             return report
 

@@ -52,6 +52,7 @@ else:
         asked.append(request["panel"])
         folder.mkdir(parents=True, exist_ok=True)
         report = given["reports"][request["panel"]]
+        report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
         (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
         (folder / "report.json").write_text(json.dumps(report))
         return report

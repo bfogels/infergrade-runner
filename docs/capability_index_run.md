@@ -315,8 +315,8 @@ machine. Which sandbox is the [lane's choice](livecodebench.md#in-a-sandbox):
   `--components`, LiveCodeBench is refused in a sentence. `plan` makes the same check.
 
 The report names the sandbox that tested the programs. Another sandbox is another Python and another clock, so
-`compare` says so for two runs whose programs were tested in different kinds, and names beside their difference
-each side's sandbox and the programs that the tests' time limit stopped there. It compares them all the same.
+`compare` leaves the benchmark out for two runs whose programs were tested in different kinds, and names both. Each
+run's own score stays in the table.
 
 **SciCode needs Docker**, because the model's code is tested in a container without network. Only the full tier
 asks it, and it is not counted. Where Docker is not running, the command says so and leaves SciCode out, which the
@@ -348,7 +348,7 @@ thing: a reply can no longer be reproduced from its seed, because the server bat
 once, reads from the server's log what a context and the model take, and from `nvidia-smi` what is free. It leaves 3%
 and 512 MiB free. If the server then cannot load, it tries one fewer. Without those figures it asks the usual 4 or 2.
 Each row records the number and why (`at_once_chosen`). How many were asked at once is no part of a setup, so runs
-with other numbers are pooled and compared.
+with other numbers are pooled and compared, and both commands name the numbers where they differ.
 
 ### Sampling on the card
 
@@ -372,8 +372,12 @@ Which setting causes it is not tested. Spark X2.6 4B, whose sampler is plain, di
 | Tokens a second, on the card | 222 | 523 | 747 | 916 |
 
 - **The sampler settings are the same,** and the lane checks them in the server's log as before.
-- **It is no part of a setup,** like how many are asked at once: runs with either are pooled and compared. One at a
-  time with one seed, 9 of 10 replies of Spark X2.6 4B were the same both ways. With several at once replies do not repeat either way.
+- **It is part of a setup,** benchmark by benchmark and by where it really ran, not by what was asked for. `pool` does
+  not put a benchmark that sampled on the card with one that sampled on the processor, `compare` leaves it out of the
+  differences, and `--batch next` counts neither as held for the other. Partly on the card, or unknown, matches
+  nothing. A run from before this was recorded sampled on the processor, unless it asked for the card.
+  - **What that costs:** a quick run of a model with a plain sampler and one of a model with a top-k or a penalty have no
+    benchmark to compare. Each keeps its own index. The standard and full tiers always sample on the processor.
 - **A run never fails over it.** A server that does not start with the option is started without it. An attempt that breaks
   off with it is continued without it. A server that ignores it samples on the processor.
 - **Each row says where it ran and why** (`sampling`), read from the server's log, and the report has one line.
@@ -1162,11 +1166,13 @@ the compared scores, one item each) and "How to read this".
   - **Another panel of the same benchmark:** the difference is taken over the questions that both runs asked
     (`compared_on_shared_questions`, with `shared_questions`). Panels that share no question leave the component
     out.
-  - **Another kind of sandbox for LiveCodeBench's programs:** another Python and another clock for the tests' time
-    limit. The runs are compared (`done` is `compared`), and the line of that difference names each side's
-    sandbox and how many programs the time limit stopped there. Every pair carries both in the JSON, also when
-    the sandboxes are the same.
-  - **If nothing is left to compare,** the ending is that of runs that share no counted component, below.
+  - **Another place of sampling, another scoring version, another kind of sandbox for LiveCodeBench's programs:** left
+    out in the same way (`what` is `sampling`, `scoring_version` or `sandbox`), as `pool` keeps them apart. For a run
+    from before scoring versions the digest of the lane's code stands in.
+  - **Another number of questions at once** leaves nothing out. It is always said (`at_once`, `done` is `noted`), with
+    each run's number by benchmark in `values`.
+  - **If nothing is left to compare,** no run is named as higher and the exit code is 2. Where that is for sampling,
+    scoring or the sandbox, one sentence gives each run's own index.
 - **A quick and a standard run are compared on the questions that both asked.** The tiers' panels are parts of one
   another for every benchmark: GPQA Diamond (50 of 100 of 198), MMLU-Pro (50 of 100 of 200), IFBench (30 of 90 of
   300), LiveCodeBench (30 of 90 of 168), tau2 retail (12 of 36 of 114) and OpenAI MRCR (48 of 98). tau2 retail is
@@ -1296,8 +1302,8 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
   run-to-run variation, and the one check that a setup on another machine gives the same distribution of answers.
   `--batch 1 --seed 2 --output ...` asks a repeat by hand.
 - **`pool RUN...`** reports the runs of one setup together, each question counted once, and writes nothing into the
-  folders. Two runs are one setup when the model file, the mode, the sampler, the reply limits, the context, the
-  benchmark's tools, the server's build and the benchmark's scoring version are the same. The scoring version is a
+  folders. Two runs are one setup when the model file, the mode, the sampler, where it sampled, the reply limits, the context, the
+  benchmark's tools with the kind of sandbox, the server's build and the benchmark's scoring version are the same. The scoring version is a
   number that the lane keeps by hand for each benchmark and changes only when a change can move a score. The digest
   of the lane's code is in every report for an audit and decides only for a run from before the lane recorded a
   scoring version. A run with another setup is left out with the part that differs.
