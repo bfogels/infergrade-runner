@@ -21,7 +21,7 @@ PINS = LANE + "harnesses.json"
 # these, and nothing that happens to lie beside them in somebody's checkout.
 FOLDERS = {"live_code_bench": ("livecodebench", ("Dockerfile", "macos.sb", "pins.json", "replay_and_grade.py")),
            "scicode": ("scicode", ("Dockerfile", "compose.yaml", "pins.json", "requirements.in", "requirements.lock.txt", "sitecustomize.py"))}
-AGENT_TASKS = ("agent_tasks", ("model-relay.yaml", "network-guard.yaml", "terminal-bench-2.1.json"))  # for a component that an agent works on
+AGENT_TASKS = ("agent_tasks", ("model-relay.yaml", "network-guard.yaml", "terminal-bench-2.1.json", "terminal-bench-4.1.json"))  # for a component that an agent works on
 
 
 def current() -> str:

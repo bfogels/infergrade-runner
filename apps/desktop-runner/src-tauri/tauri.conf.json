@@ -86,6 +86,7 @@
       "../../../runtime/public_harness/agent_tasks/model-relay.yaml": "runtime/public_harness/agent_tasks/model-relay.yaml",
       "../../../runtime/public_harness/agent_tasks/network-guard.yaml": "runtime/public_harness/agent_tasks/network-guard.yaml",
       "../../../runtime/public_harness/agent_tasks/terminal-bench-2.1.json": "runtime/public_harness/agent_tasks/terminal-bench-2.1.json",
+      "../../../runtime/public_harness/agent_tasks/terminal-bench-4.1.json": "runtime/public_harness/agent_tasks/terminal-bench-4.1.json",
       "desktop-python": "python-runtime",
       "native-ifeval": "native-ifeval",
       "public-evaluators": "public-evaluators"
