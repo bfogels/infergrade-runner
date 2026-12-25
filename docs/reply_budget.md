@@ -8,7 +8,7 @@ this model's score on a benchmark depends on how many tokens a reply may take?
 It asks the same questions under several reply limits, a ladder, and sets the rungs side by side:
 
 ```
-GPQA Diamond  (gpqa-diamond-50-v1, 50 questions; the index asks it with 16,384 tokens and counts it)
+GPQA Diamond  (gpqa-diamond-50-v1, 50 questions; the index asks it with 8,192 tokens first and up to 65,536 and counts it)
   RESULT   At 16,384 tokens 16 of 50 replies ran out and the score was 62.0%. At 32,768 tokens 5 ran out, and the
            score rose to 74.0% (difference +12.0 points, 95% interval +4.0 to +23.8 on the same 50 questions).
            More budget than 32,768 tokens was not measured.
@@ -34,7 +34,19 @@ python3 scripts/reply_budget.py run  --model spark-x2.6-4b --panels gpqa-diamond
 
 `--model` is what the [index run](capability_index_run.md) takes: a listed model, a GGUF file with
 `--sampler` and `--sampler-source`, or a model JSON file. `--panels` names one panel for each benchmark.
-Without `--limits` the ladder is the index's own limit for that benchmark, half of it and double it.
+Without `--limits` the ladder is the index's own. Where the index asks a benchmark with
+[escalating limits](capability_index_run.md#reply-limits), as `capability-index-v1.0-candidate.6` does for every
+benchmark in the table below, those are the lane's own limits for it: 8,192, 16,384, 32,768 and 65,536 (up to
+32,768 for OpenAI MRCR and BBEH mini), each asked here as a run of its own with that one fixed limit. Where the
+index has one fixed limit, the ladder is that limit, half of it and double it.
+
+**This script or an escalated index run?** Since the lane escalates, one index run already shows the score at every
+limit: its report's line "What each reply limit gave" and `escalation.rungs` are the ladder from one run, and it
+asks again only the replies that ran out. Use that to see how much a score depends on the limit. Use this script
+when two limits are to be compared on the same questions with an interval, or when it matters whether a reply that
+had ended is the same reply under a larger limit: its rungs are whole runs of every question, which an escalated
+run does not have. This script does not read an escalated run's folder, and the lane's `public-benchmark compare`,
+on which its pairing rests, refuses one.
 
 Each rung is a run of its own through the [public benchmark lane](public_harness_lane.md), with exactly the
 request that the index run would send for that limit: thinking on, the makers' sampler (`reference_v1`),

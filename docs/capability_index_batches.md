@@ -38,8 +38,8 @@ are the prototype's design and evidence, kept as they were written, and say "pro
   named (`--batch 2 --components mrcr`).
 - **`--batch next` begins again** at batch 1 with the next seed after the last batch, in a folder of its own, and a
   run records which asking it is (`round`).
-- **`pool` goes by the scoring version,** a number that the lane keeps by hand for each benchmark, where the lane
-  records one. The digest of the lane's code stays in the report for an audit, and decides only for a run from
+- **`pool` goes by the scoring version,** a number that the lane keeps by hand for each benchmark
+  (`public_harness_scoring.py`, in every run's `identity.runner.scoring_version`), where a run records one. The digest of the lane's code stays in the report for an audit, and decides only for a run from
   before scoring versions. A run that escalated its reply limit is no setup with one that did not.
 - **tau2 retail is counted in a pool that holds 36 conversations,** and shown in each run of 12.
 - **Every pooled report says in one line that a band narrows and not to nothing,** leads each row with the share
@@ -50,7 +50,7 @@ are the prototype's design and evidence, kept as they were written, and say "pro
 
 **Still not built:** a ledger of batches in a Hub, and a batch as a job of the worker; a pooled comparison of two
 models over several folders each (`compare` takes one folder for each model); a correction of the interval for
-covering most of a benchmark; batches for Terminal-Bench, BBEH mini and SciCode. AutomationBench cannot be batched
+covering most of a benchmark; batches for the extension's tasks, BBEH mini and SciCode. AutomationBench cannot be batched
 without a change to how its harness is asked. **Not verified:** no model has been asked a batch after the first.
 
 **The owner's decisions,** to the questions at the end: the tiers are numbers of batches (7); pooling goes by a
@@ -148,6 +148,10 @@ goes with `--tier quick` only. A standard run is batches 1 and 2 of GPQA Diamond
 tau2 retail, and would be 1 to 3 of IFBench after its panel is drawn anew.
 
 ### How a run names its batch and its setup
+
+(As the prototype had it. Since `candidate.6` the lane's code digest is no part of the setup where a run records a
+scoring version, `identity.runner.scoring_version` from `public_harness_scoring.py`: see [above](#what-candidate6-built).
+A batch run's report has the run's own format name.)
 
 - **The batch** is the panel: its name (`gpqa-diamond-batch-2-v1`) and the digest of its questions, which the
   lane already records for every run (`panel_sha256`). The run's setup also holds `"batch": 2`, and its report

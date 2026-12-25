@@ -183,9 +183,8 @@ estimate, as every index of the quick tier is, because that tier does not ask MR
 **The index runs programs that the model wrote, on this machine.** LiveCodeBench, in every tier, tests them in a
 sandbox and nowhere else: macOS's own, Linux's own where the kernel allows it, or a container that the run builds
 where Docker is running ([what each sandbox does](livecodebench.md#in-a-sandbox)). SciCode, in the full tier,
-tests them in a closed container. Allowing the index for a setup allows both. In the full tier, on Linux on x86_64
-with Docker, the index also has an agent work in task containers (Terminal-Bench 2.1), which can take a day; on any
-other machine that benchmark is left out and the report's index is an estimate.
+tests them in a closed container. Allowing the index for a setup allows both. A job asks a tier and nothing that
+runs only on request, so it never asks the extension, whose agent tasks run in containers of their own.
 
 **Which index.** The run asks the index that this copy of Runner defines as its current one, today
 `capability-index-v1.0-candidate.6`. A job that names another index is accepted as a job if Runner still has

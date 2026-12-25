@@ -88,8 +88,20 @@ def supported(panel: str) -> Tuple[str, Dict[str, Any]]:
 
 
 def ladder(component: str, given: Optional[str]) -> List[int]:
-    """The reply limits of one benchmark: the given ones, or the index's own limit for it with half and double."""
-    own = index.COMPONENTS[component]["reply"]
+    """The reply limits of one benchmark: the given ones, or the index's own.
+
+    Where the index asks a benchmark with escalating limits, its own are those limits: the first, twice that, and so on to the
+    last, each here as a run of its own with that one fixed limit. Where the index has one fixed limit, they are that limit
+    with half and double of it.
+    """
+    spec = index.COMPONENTS[component]
+    own, ceiling = spec["reply"], spec.get("reply_ceiling")
+    if given is None and ceiling:
+        factor, limits = (index.DEFINITION.get("reply_limits") or {}).get("factor", 2), []
+        while own < ceiling:
+            limits.append(own)
+            own *= factor
+        return [limit for limit in (*limits, ceiling) if LOWEST <= limit <= HIGHEST]
     if given is None:
         return sorted({limit for limit in (own // 2, own, own * 2) if LOWEST <= limit <= HIGHEST})
     try:
@@ -403,7 +415,7 @@ def one_benchmark(panel: str, component: str, folders: Mapping[int, Path], margi
     notes += ["The rung at %s tokens has no score: %s." % (tokens(rung["limit"]) if rung["limit"] else "an unknown limit", rung["reason"] or "it was not asked yet")
               for rung in rungs if rung["state"] != "measured"]
     found = {"panel": panel, "benchmark": pinned["benchmark"], "component": component, "name": spec["name"], "metric": spec["metric"], "continuous": bool(spec.get("continuous")),
-             "questions": index.scheduled(pinned), "index_reply_limit": spec["reply"], "counted_in_the_index": not spec.get("diagnostic"),
+             "questions": index.scheduled(pinned), "index_reply_limit": spec["reply"], "index_reply_ceiling": spec.get("reply_ceiling"), "counted_in_the_index": not spec.get("diagnostic"),
              "floor": index.floor_of(component, panel), "floor_is": spec.get("without_the_skill", "guessing"),
              "rungs": rungs, "pairs": pairs, "derived_from": have[0]["limit"] if have else None, "derived": below,
              "conclusion": conclusion(rungs, pairs, below), "about_derived": about_derived(pairs), "notes": notes}
@@ -461,7 +473,8 @@ def text_report(result: Mapping[str, Any]) -> str:
     lines += ["Runner    %s" % setup["commit"]] if setup.get("commit") else []
     for one in result["benchmarks"]:
         lines += ["", "%s  (%s, %d questions; the index asks it with %s tokens and %s it)" % (
-            one["name"], one["panel"], one["questions"], tokens(one["index_reply_limit"]), "counts" if one["counted_in_the_index"] else "shows"),
+            one["name"], one["panel"], one["questions"], tokens(one["index_reply_limit"]) + (" first and up to %s" % tokens(one["index_reply_ceiling"]) if one.get("index_reply_ceiling") else ""),
+            "counts" if one["counted_in_the_index"] else "shows"),
             "  RESULT   %s" % one["conclusion"], "",
             "  %-11s %-22s %7s %15s %8s %8s %15s %9s %9s %10s %10s %14s" % (
                 "reply limit", "", "score", "95% interval", "ran out", "reached", "right of those*", "med. tok", "p90 tok", "tok/quest.", "time/quest.", "thinking chars")]

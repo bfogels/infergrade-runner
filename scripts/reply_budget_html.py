@@ -180,7 +180,8 @@ def page(result: Mapping[str, Any]) -> str:
                           escape(result["asked_as"]), escape(", ".join(map(str, result["seeds"])) or "-"), at_once, escape(result["written"]))]
     for one in result["benchmarks"]:
         out.append('<section class="card"><h2>%s <span class="note">%s · %d questions · the index asks it with %s tokens and %s it</span></h2><p class="result">%s</p>' % (
-            escape(one["name"]), escape(one["panel"]), one["questions"], _tokens(one["index_reply_limit"]), "counts" if one["counted_in_the_index"] else "shows", escape(one["conclusion"])))
+            escape(one["name"]), escape(one["panel"]), one["questions"], _tokens(one["index_reply_limit"]) + (" first and up to %s" % _tokens(one["index_reply_ceiling"]) if one.get("index_reply_ceiling") else ""),
+            "counts" if one["counted_in_the_index"] else "shows", escape(one["conclusion"])))
         out.append(_charts(one))
         if any(rung["state"] == "measured" for rung in one["rungs"]):
             out.append(_table(one))
