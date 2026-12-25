@@ -46,9 +46,14 @@ jobs:
       - name: Plan
         run: |
           python3 scripts/capability_index.py plan --model lfm3-1.7b --tier standard
-          # A batch is planned from the panel files alone: the second 50, 30 and 12 of each benchmark of the quick tier.
+          # A batch is planned from the panel files alone: the second 50 or 30 questions of each benchmark of
+          # the quick tier. That tier asks no tau2 retail, which the index counts, and the plan has to say so.
           python3 scripts/capability_index.py plan --model lfm3-1.7b --tier quick --batch 2 | tee "$RUNNER_TEMP/batch.txt"
-          grep -q "gpqa-diamond-batch-2-v1" "$RUNNER_TEMP/batch.txt" && grep -q "tau2-retail-batch-2-v1" "$RUNNER_TEMP/batch.txt"
+          for panel in gpqa-diamond-batch-2-v1 mmlu-pro-compare-batch-2-v1 ifbench-batch-2-v1 livecodebench-v6-batch-2-v1; do
+            grep -q "$panel" "$RUNNER_TEMP/batch.txt" || { echo "the plan does not name $panel"; exit 1; }
+          done
+          if grep -q "tau2-retail-batch" "$RUNNER_TEMP/batch.txt"; then echo "the quick tier planned tau2 retail"; exit 1; fi
+          grep -q "The quick tier does not ask tau2 retail, which the index counts" "$RUNNER_TEMP/batch.txt"
       - name: Stop the run in the middle of IFBench, its second component
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
@@ -165,7 +170,8 @@ jobs:
         with:
           python-version: "3.12"
       # Real Harbor, a real task container and a real small model, with three short agent turns. The task cannot be
-      # solved that way: this proves that the index run starts the agent-tasks lane and reads its result back. A small
+      # solved that way: this proves that the index run starts the agent-tasks lane and reads its result back.
+      # Terminal-Bench is the extension: the report holds it in a place of its own and never among the index's components. A small
       # model can also use up the run's token limit by asking again after replies that were cut off, which proves the same.
       - name: One task, three turns
         run: |
@@ -176,8 +182,9 @@ jobs:
             --output "$RUNNER_TEMP/index" || code=$?
           echo "exit $code"
           cat "$RUNNER_TEMP/index/index-report.txt"
-          jq -e '(.components | length) == 1 and .components[0].component == "terminal_bench" and .components[0].questions == 1
-                 and ((.components[0].problem == null and .components[0].answered == 1) or .components[0].outcome == "output_token_limit")' \
+          jq -e '.components == [] and .index.value == null and (.extension.components | length) == 1
+                 and (.extension.components[0] | .component == "terminal_bench" and .counted == false and .questions == 1
+                      and ((.problem == null and .answered == 1) or .outcome == "output_token_limit"))' \
             "$RUNNER_TEMP/index/index-report.json"
       - name: Keep the reports
         if: always()
