@@ -47,7 +47,6 @@ from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_livecodebench as lcb
 from infergrade import public_harness_sandbox as sandbox
 from infergrade.atomic_json import write_json_atomic
-from infergrade.process_locks import file_lock
 
 FIELD = lane.ESCALATION
 # One reply for each item, so a reply that ran out can be asked again alone. LiveCodeBench's reply is the program, and each
@@ -219,7 +218,7 @@ def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None
     """`memory_seen` of this request's own server, started once for a single item and stopped again. Asks nothing.
     None where the server does not load or logs no cache. A stop meanwhile is the lane's own "interrupted" error."""
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."), \
+    with lane.file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."), \
             tempfile.TemporaryDirectory(prefix="ig-memory-") as folder:
         log, port = Path(folder) / "server.log", lane._free_port()
         say("loading the model once to see how much memory a question needs")
