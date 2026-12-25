@@ -42,6 +42,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from infergrade import public_harness as lane
 from infergrade import public_harness_bfcl as bfcl
+from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_evidence as evidence
 from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_livecodebench as lcb
@@ -216,6 +217,7 @@ def first_slots(most: int, usual: int, context_tokens: int, seen: Optional[Mappi
 
 def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None]) -> Optional[Dict[str, float]]:
     """`memory_seen` of this request's own server, started once for a single item and stopped again. Asks nothing.
+    Without sampling on the card, which takes little memory and which a server may not know: the figures must not depend on it.
     None where the server does not load or logs no cache. A stop meanwhile is the lane's own "interrupted" error."""
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with lane.file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."), \
@@ -223,7 +225,7 @@ def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None
         log, port = Path(folder) / "server.log", lane._free_port()
         say("loading the model once to see how much memory a question needs")
         try:
-            with lane._Stop() as stop, lane.leashed(lane.server_command(request, port), lane._base_env({"HOME": folder}), log, Path(folder)) as process:
+            with lane._Stop() as stop, lane.leashed(lane.server_command(card_sampling.without(request), port), lane._base_env({"HOME": folder}), log, Path(folder)) as process:
                 lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, time.monotonic() + 600, lambda: None)
         except lane.HarnessError as error:
             if str(error).startswith("interrupted"):
@@ -450,6 +452,8 @@ def _report(identity: Mapping[str, Any], whole: Mapping[str, Any], made: Mapping
         "observed": evidence.observed(made["items"], metrics, lane._NON_BINARY, identity[FIELD]["ceiling_tokens"]) if summary["scores"] else None,
         "native_logs": made["native_logs"], FIELD: made["section"],
         **lane.diagnostic_mark(whole["benchmark"]), **lcb.where(identity), **lcb.integrity(identity)}
+    if card_sampling.asked(identity):  # over the servers of all rungs
+        report[card_sampling.SECTION] = card_sampling.section(report["attempts"])
     said = (lane.caveats(summary) + caveats(made)) if summary["scores"] else []
     if said:
         report["caveats"] = said
@@ -582,7 +586,7 @@ def regrade(output: Path, cache: Path, report: Mapping[str, Any], model_code_on_
     if lane._digest(saved.get("identity")) != lane._digest(identity) or report["identity_sha256"] != lane._digest(identity) or saved.get("state") != "complete":
         raise lane.RescoreError("the report is not what this run left behind: run.json holds other settings, or does not say that the run was completed", lane.REGRADE_CONTRADICTED)
     again = _report(identity, whole, made, None)
-    if any(lane._digest(again.get(name)) != lane._digest(report.get(name)) for name in ("items", FIELD, "caveats", "native_logs", "attempts", "state")) \
+    if any(lane._digest(again.get(name)) != lane._digest(report.get(name)) for name in ("items", FIELD, "caveats", "native_logs", "attempts", "state", card_sampling.SECTION)) \
             or not evidence.same(again["summary"], report["summary"]) or not evidence.same(again["observed"], report.get("observed")):
         if reads_as == lane.REGRADE_NOT_RUN:
             raise lane.RescoreError("the report does not say what this version of Runner reads from the folders of its rungs, and another version made the run, so this one cannot check it", reads_as)

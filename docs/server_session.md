@@ -46,7 +46,7 @@ that is done stays done, whatever becomes of the steps before it.
 If the disk fills up, the session says so and ends, with the running step stopped in order. Free some disk
 and type the command again. A bundle that cannot be written does not end it: the text to paste back says so.
 
-**How long.** Nobody knows yet for the whole of today's index, `candidate.8`: no run of it has finished. What
+**How long.** Nobody knows yet for the whole of today's index, `candidate.9`: no run of it has finished. What
 has been measured, on rented machines, with one fixed reply limit each:
 
 | What | Machine | Time |
@@ -56,8 +56,8 @@ has been measured, on rented machines, with one fixed reply limit each:
 | The same 50 questions for a 35B model | two RTX 3090 | about 26 minutes |
 | MMLU-Pro's 200 questions, of which today's quick tier asks 50, for a small model | a rented card, not recorded which | under half an hour |
 
-Today's quick tier also asks IFBench and LiveCodeBench, and comes to about 70 minutes for the 4B model on an RTX 4090,
-worked out and not measured. The standard tier asks two to three times as many questions of each, counts tau2 retail, and shows OpenAI
+Today's quick tier also asks IFBench and LiveCodeBench, and comes to about 78 minutes for the 4B model on an RTX 4090,
+an estimate and not measured. The standard tier asks two to three times as many questions of each, counts tau2 retail, and shows OpenAI
 MRCR besides. Reply limits now escalate for most benchmarks: a reply that ran out is asked again with twice the
 limit, so a run's time depends on how long the model thinks, and the times above are no forecast of it. With several
 at once, which is the default on these cards, a reply to a re-ask is another draw, and each row
@@ -186,5 +186,5 @@ printed on your terminal. The Python for the tools is named at the terminal, nev
 
 Exit status: 0 when every step is done, 3 when stopped, 2 otherwise.
 
-**Not verified:** no session has run on the server yet, and no whole run of `candidate.8` has finished
+**Not verified:** no session has run on the server yet, and no whole run of `candidate.9` has finished
 anywhere. The tests replace every script with a stand-in.

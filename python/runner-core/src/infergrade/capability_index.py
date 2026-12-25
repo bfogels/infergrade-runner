@@ -52,6 +52,8 @@ from infergrade import __version__, agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
+from infergrade import public_harness_bfcl as bfcl  # noqa: E402
+from infergrade import public_harness_card_sampling as card_sampling  # noqa: E402
 from infergrade import public_harness_escalate as escalate  # noqa: E402
 from infergrade import public_harness_livecodebench as lcb  # noqa: E402
 from infergrade import public_harness_sandbox as sandbox  # noqa: E402
@@ -110,6 +112,8 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # that is known (`repository`, `revision`, `provider`). It is no part of what makes two runs the same setup: the file's sha256 is.
 # Added in the same way: `setup.model.sampler_sent`, every sampler setting sent with a request, also those that the card does not name and
 # that are therefore off. `sampler` stays what the card says. The lane's own record of each benchmark has it too, and `pool` compares that.
+# Added with capability-index-v1.0-candidate.9: a row's `sampling`, where its replies were sampled (`ran_on`) and why (`because`), read from the
+# server's log, and the setup's `sampling_on_card`, whether the run asked for the card. Like `at_once`, no part of what makes two runs the same setup.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -497,7 +501,7 @@ def context_for(reply: int, panel: Optional[Mapping[str, Any]] = None) -> int:
 
 def request_for(component: str, panel: str, model: Mapping[str, Any], found: Mapping[str, str], kind: str,
                 slots: int, seed: int, reply: int, hours: float, turns: Optional[int] = None, free_disk: int = 30, ceiling: Optional[int] = None,
-                ladder: Optional[List[int]] = None) -> Dict[str, Any]:
+                ladder: Optional[List[int]] = None, on_card: bool = False) -> Dict[str, Any]:
     hours = max(hours, COMPONENTS[component].get("hours") or 0)  # a benchmark can have a longer time budget than the others
     if COMPONENTS[component].get("agent"):
         spec, tasks = COMPONENTS[component], size_of(component, panel)
@@ -535,6 +539,8 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
                                "context_tokens": CUSTOMER["context_tokens"], "threads": CUSTOMER["threads"]}
     if COMPONENTS[component].get("model_code"):  # graded by running programs that the model wrote: the index only ever asks for a sandbox
         request[lcb.FIELD] = lcb.IN_A_SANDBOX
+    if on_card:
+        request["server"][card_sampling.FIELD] = True
     return with_escalation(request, component, reply, ceiling, count, ladder)
 
 
@@ -708,6 +714,13 @@ def settled_slots(folder: Path) -> Optional[int]:
     if not asked_before(folder):
         return None
     return (json.loads((folder / "run.json").read_text(encoding="utf-8")).get("identity") or {}).get("concurrency", 1)
+
+
+def settled_on_card(folder: Path) -> Optional[bool]:
+    """Whether the run in this folder asked its server to sample on the card, when it has asked any question."""
+    if not asked_before(folder):
+        return None
+    return bool(((json.loads((folder / "run.json").read_text(encoding="utf-8")).get("identity") or {}).get("server") or {}).get(card_sampling.FIELD))
 
 
 def wait_until_free(say: Callable[[str], None], shared: bool = False) -> Optional[str]:
@@ -1278,6 +1291,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
         generation_seconds=summary.get("generation_seconds"), wall_seconds=round(wall, 1),
         slots=report["identity"].get("concurrency", 1),
+        sampling=report.get(card_sampling.SECTION) or {"asked": False, "ran_on": card_sampling.PROCESSOR,
+                                                       "because": card_sampling.TOOLS if offers_tools(component, panel) else card_sampling.NOT_ASKED},
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
         # What the score would have been under a smaller reply limit: a reply counts only if it ended within the limit.
         # Sums as they are, so that the last step of a run without cut-off replies is the score itself; a display rounds them.
@@ -1891,6 +1906,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
     elif fewer:
         lines += ["", "Asked fewer at once than the run's %d, because the server could not load the model for more: %s. Scores are untouched, times are longer." % (
             setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in fewer))]
+    sampled = card_sampling.in_words(summary["components"])
+    if sampled:
+        lines += ["", "Sampling ran %s." % sampled]
     if setup.get("shared_machine"):
         lines += ["", "This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence."]
     lines += ["", "A candidate. An interval covers the choice of questions and the luck of this one run. The index's interval comes from the rows' intervals alone.",
@@ -2158,6 +2176,20 @@ def memory_decides(args: argparse.Namespace, kind: str) -> Optional[int]:
     return definition.most_at_once(DEFINITION, args.tier) if kind == "cuda" and not args.slots else None
 
 
+# Their requests offer tools, and llama-server reads the calls with a grammar, which its sampler on the card cannot apply.
+OFFER_TOOLS = (bfcl.BENCHMARK, bfcl.SINGLE_TURN, *tau2.BENCHMARKS, automation.BENCHMARK)
+
+
+def offers_tools(component: str, panel: str) -> bool:
+    return not COMPONENTS[component].get("agent") and lane.load_panel(panel)["benchmark"] in OFFER_TOOLS
+
+
+def asks_for_the_card(component: str, panel: str, tier: str, kind: str) -> bool:
+    """Whether this benchmark's server is asked to sample on the graphics card: where the tier's definition says so, on NVIDIA cards, for a
+    benchmark that could. Whether it did is read from the server's log."""
+    return definition.samples_on_card(DEFINITION, tier) and kind == "cuda" and not COMPONENTS[component].get("agent") and not offers_tools(component, panel)
+
+
 def default_slots(kind: str, model: Mapping[str, Any]) -> int:
     """Questions at once when --slots is not given. Each one needs its own context, which costs memory beside the weights:
     a file of 16 GB or more leaves room for two on two 24 GB cards. Apple's GPUs gain nothing from more than one."""
@@ -2318,6 +2350,8 @@ def plan(args: argparse.Namespace) -> int:
     if minutes and not args.slots and not args.components:
         print("About %d minutes for %s (%s): %s." % (sum(minutes.values()), about["for"], about["is"], ", ".join(
             "%s %d" % (COMPONENTS[name]["name"], value) for name, value in minutes.items())))
+    if definition.samples_on_card(DEFINITION, args.tier) and kind == "cuda":
+        print("Sampling runs on the graphics card where llama-server can do that, with the same settings. The report says where it ran.")
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
     panels = with_a_sandbox(chosen(args, print), lane.default_cache(), bool(args.components), print)
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), print)
@@ -2575,6 +2609,8 @@ def run(args: argparse.Namespace) -> int:
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
              **({"at_once": {"chosen_by": "the_cards_free_memory", "most": by_memory}} if by_memory else {}),
+             "sampling_on_card": {"asked": definition.samples_on_card(DEFINITION, args.tier) and kind == "cuda", "because": "the_tier_does_not_ask_for_it" if not definition.samples_on_card(
+                 DEFINITION, args.tier) else "the_tier_asks_where_it_works" if kind == "cuda" else "no_nvidia_card"},
              **({"batch": args.batch} if args.batch else {}),  # only a run that asked a batch records one
              **({"round": args.batch_round} if args.batch and args.batch_round > 1 else {})}  # and which asking of that batch this is, from the second on
     rising = {name: ceilings[name] for name in panels if name in ceilings}
@@ -2593,6 +2629,7 @@ def run(args: argparse.Namespace) -> int:
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
         earlier = before.get("commit")  # the version of the last call in this folder
         same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch", "round", "at_once")
+        # `sampling_on_card` is not among them: as with how many the cards' memory allows, each benchmark's row says what it was.
         # A folder from before `hours` was saved may continue. Every other key counts also when it is absent.
         changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
         changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
@@ -2647,6 +2684,7 @@ def run(args: argparse.Namespace) -> int:
                 at_once = min(slots, settled_slots(folder))
             chosen_by = notes.get(component, {}).get("at_once_chosen") if settled_slots(folder) else None
             decides = bool(by_memory) and not settled_slots(folder) and not COMPONENTS[component].get("one_at_a_time") and not COMPONENTS[component].get("agent")
+            on_card = asks_for_the_card(component, panel, args.tier, kind) if settled_on_card(folder) is None else settled_on_card(folder)  # a folder keeps what it began with
             stopped = None
             if decides and not memory:
                 stopped = look_at_memory(memory, request_for(component, panel, model, found, kind, 1, args.seed, limits[component], args.hours), cards, say, cache, shared)
@@ -2674,7 +2712,7 @@ def run(args: argparse.Namespace) -> int:
             while not stopped:
                 request = request_for(component, panel, model, found, kind, at_once, args.seed, ladder[-1] if once else limits[component], args.hours, args.terminal_bench_turns,
                                       args.terminal_bench_free_disk, ceiling=None if once else ceilings.get(component),
-                                      ladder=ladder if ladder and not once and lists_its_limits(args.tier) else None)
+                                      ladder=ladder if ladder and not once and lists_its_limits(args.tier) else None, on_card=on_card)
                 notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(folder, request, cards, say, cache, shared)
                 if not str(notes[component].get("problem") or "").startswith(NO_ROOM) or asked_before(folder):
                     break
