@@ -153,9 +153,9 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.10`. Against `candidate.9`: a quick run on NVIDIA cards
-samples on the card only for a model whose sampler is plain ([Sampling on the card](#sampling-on-the-card)). What is
-asked and counted did not change. Since
+The current definition is `capability-index-v1.0-candidate.11`. Against `candidate.10` it asks and counts the same.
+Where a benchmark's replies were sampled is now part of what makes two runs one setup
+([Sampling on the card](#sampling-on-the-card)). Since
 `candidate.8` a quick run asks as many questions at once as the cards hold ([At once](#what-every-run-uses)),
 LiveCodeBench included, and the quick tier no longer asks tau2 retail. What it counts:
 
@@ -238,7 +238,12 @@ that was begun under one of them is still reported, compared and pooled, by toda
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
 `candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that asked
-with the same. Start a run of `candidate.10` in a new folder: a folder keeps the setup it began with.
+with the same. Start a run of `candidate.11` in a new folder: a folder keeps the setup it began with.
+
+Such a report is no run of today's definition, and says so: `asked_under` names the definition the run was asked under,
+and one sentence stands in the text, on the page, in `compare` and in `pool`. A run records its definition since
+`candidate.11`. For an older folder the report that lies there tells the latest one it can be, and without that the
+report says that it is not recorded.
 
 ## Tiers
 
@@ -822,7 +827,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
 - **The first line says what was measured: this model file, on this machine.** Another file of the model, another
   quantization, another server build or another machine's setup is another measurement. `measured_on` holds it in
   the JSON, and the page says it under the model's name.
-- **With the number stand its interval, the number of questions it rests on, and at most two caveats.** In this
+- **With the number stand its interval, the number of questions it rests on, and at most three caveats.** In this
   order of weight: the index is an estimate (with what is missing, by name), replies never reached an answer (a
   counted benchmark with more than a tenth of its replies without one, with the counts), the scores are not
   verified (by name). A third one is not dropped: everything that is true of the index is said in full under
@@ -844,7 +849,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   lacks. Nothing is hidden or left out for it.
   - **The index is verified when every score counted in it is.** Then a line under "Read before using a score"
     says "Verified: ...", and the page says "Index, verified". Otherwise the benchmarks that lack it are named with
-    the number where there is room among its two caveats, and the line further down reads, for example, `Not
+    the number, and the line further down reads, for example, `Not
     verified: tau2 retail: the offline regrade failed: ...; IFBench: 3 of 300 replies hold thinking text inside the
     answer (1.0%)`. The number carries no mark for it. The asterisk is another thing: there the number stands for less than the index
     is meant to hold. An index can be estimated and verified, or neither.
@@ -1101,7 +1106,12 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   as new fields that change no earlier one: a row's `reply_limits_asked`, every limit it was asked with (one where
   nothing was asked again); `at_once` and `at_once_chosen` in each of a row's `escalation.rungs`; and the setup's
   `reply_ladders` and `escalation.one_limit_where_it_fits`. `reply_ceilings` is the last limit of the run's tier. A row can carry the caveat
-  `reply_limit_not_escalated`. Added with `candidate.9`: a row's `sampling` and the setup's `sampling_on_card`; `candidate.10` added a reason to both. And `batch` is part of this format: a run that asked a batch had a format name of
+  `reply_limit_not_escalated`. Added with `candidate.9`: a row's `sampling` and the setup's `sampling_on_card`; `candidate.10` added a reason to both.
+  Added with `candidate.11`: `asked_under`, the definition that the run was asked under, beside `index`, the one it is
+  read with, and the setup's `definition`; a row's `items_sha256` (the ids of its questions, sorted), `scoring_version`,
+  `lane_sha256`, `model_sha256` and `disputed`; `sandbox` on SciCode's row and `sampling` on agent tasks; and the index's
+  `regrade_once_differed`. A comparison has `runs`, each with its folder, `asked_under` and `report_sha256`, the digest of
+  the `index-report.json` in the folder, and each pair has `report_sha256` for both sides. And `batch` is part of this format: a run that asked a batch had a format name of
   its own in the prototype (`batches_prototype_1`) and has none now. Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
   of what the definition's extension holds (each with `tasks`, `passed` and an interval), which are not among
@@ -1137,6 +1147,8 @@ Closed until opened: "Shape by category" (two or three runs that each count thre
 extension", "Read before comparing" (which runs are verified, what the runs differ in, and the caveats beside
 the compared scores, one item each) and "How to read this".
 
+- **`--json FILE`** writes the comparison for a program: `runs`, `notes`, and `pairs` with each difference and its
+  interval. It is written on this machine and sent nowhere.
 - **It reads the runs, not the reports.** Each folder's report is built again in memory from its saved runs, as
   `report` would build it with this version's index, and nothing is written into the folders. So two folders
   that were reported while the index counted something else are compared by today's index. A folder needs its
@@ -1325,7 +1337,7 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
 
 ## Not here yet
 
-- **A whole run of `candidate.10` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
+- **A whole run of `candidate.11` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
   counted benchmark beside GPQA Diamond in one index, and every batch after the first are not yet run.
 - **Re-asks with several at once, and one asking with the last limit, on real cards.** The tests ran them with a
   stand-in server; how many contexts a real card holds, and what a server does when it does not, is known from

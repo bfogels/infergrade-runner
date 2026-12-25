@@ -10,6 +10,12 @@ incremental changes only — see the git history.
 - Experimental, capability index: **`plan` gives the time as a range from whole runs that were measured,** such as 45 to
   120 minutes for a 4B model on one RTX 4090, where the run took 81. Where no such run was measured it says so.
   - The table of the most a tier can write now says that it is a ceiling, and the explanations are a line each.
+- Experimental, capability index: **`capability-index-v1.0-candidate.11`: runs are pooled and compared only where they
+  sampled in the same place,** and with the same scoring version and kind of sandbox. What is asked and counted is the same.
+  - `pool` refuses folders of two model files, and keeps a batch out whose regrade gave other grades.
+  - A regrade that once gave other grades keeps a score from being verified, also when a later one matches.
+  - A report says which definition its run was asked under. A comparison names each side's report by its digest.
+  - A benchmark's folder is removed and begun again only where its records prove that nothing was asked.
 - Experimental, capability index: **`capability-index-v1.0-candidate.10`: a quick run samples on the graphics card only
   for a model with a plain sampler:** top-k off and no penalty, mirostat or XTC. Others sample on the processor again.
   - LFM3 1.7B, with a top-k and a repeat penalty, had a quick index of 59.2, 60.9 and 57.4 on the processor and 65.6,

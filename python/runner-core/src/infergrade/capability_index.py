@@ -95,7 +95,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # (`too_few_to_count`, with `diagnostic` true and `counted` false in that run), so `tier_leaves_out` and `not_measured` can name a benchmark that
 # the run did ask. (b) A row's `reply_limit` is the first of several where the limit escalates: `reply_ceiling` is the last, `escalation` holds what
 # each limit gave, `cut_off` and `reply_budget.ran_out_of_tokens` then count the replies that ran out at the last limit asked, and `passed_within`
-# is about each question's last reply. (c) The index has `questions`, `says_first` (at most two caveats, the ones a reader needs with the number)
+# is about each question's last reply. (c) The index has `questions`, `says_first` (at most three caveats, the ones a reader needs with the number)
 # and `never_answered`; the report has `measured_on`. (d) `batch` is part of this format: a run that asked a batch no longer has a format name
 # of its own, and its setup can name a `round`. The setup also holds `reply_ceilings` and `escalation`.
 # Added to candidate_7 with the definition capability-index-v1.0-candidate.7, as new fields that change no earlier one: a row has
@@ -113,8 +113,13 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # Added in the same way: `setup.model.sampler_sent`, every sampler setting sent with a request, also those that the card does not name and
 # that are therefore off. `sampler` stays what the card says. The lane's own record of each benchmark has it too, and `pool` compares that.
 # Added with capability-index-v1.0-candidate.9: a row's `sampling`, where its replies were sampled (`ran_on`) and why (`because`), read from the
-# server's log, and the setup's `sampling_on_card`, whether the run asked for the card. Like `at_once`, no part of what makes two runs the same setup.
+# server's log, and the setup's `sampling_on_card`, whether the run asked for the card.
 # Since candidate.10 `because` can also be `the_models_sampler_has_top_k_or_a_penalty`, in both.
+# Added with capability-index-v1.0-candidate.11, as new fields: the report's `asked_under`, the definition that the run was asked under, beside the
+# index's own, which is the one it is read with; the setup's `definition`, where that is recorded; the index's `regrade_once_differed`; a row's
+# `items_sha256`, `scoring_version`, `lane_sha256` and `model_sha256`, `disputed` where its grades are in doubt, `sandbox` for SciCode too, and `sampling`
+# for agent tasks too. `earlier_regrade_differed_on` can stand on any benchmark's row, is null where the number is not known, and such a row is
+# not verified (`regrade_once_differed`). Another reason is `model_not_recorded`. `sampling` is now part of what makes two runs the same setup.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -150,7 +155,7 @@ LONG_PROMPT_MARGIN = 1.2  # a panel that records its lengths counts them with o2
 REQUEST_SECONDS = 3600  # the longest silence of one request
 LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768, 65536)
 NEVER_ANSWERED_MUCH = 0.10  # above this share of a counted benchmark's replies without an answer, the report says so with the index itself
-MOST_FIRST = 2  # how many caveats stand with the index number. The rest is under "Read before using a score"
+MOST_FIRST = 3  # how many caveats stand with the index number. The rest is under "Read before using a score"
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
@@ -1203,6 +1208,11 @@ def mean_and_error(groups: Mapping[str, Tuple[float, float]]) -> Tuple[float, Op
     return mean, math.sqrt(spread) / size
 
 
+def questions_digest(names: Iterable[Any]) -> str:
+    """A digest of the questions that a row was asked, by their ids and in no order: the ids as text, sorted, as the lane digests a list."""
+    return lane._digest(sorted(str(name) for name in names))
+
+
 def scheduled(panel: Mapping[str, Any]) -> int:
     """Replies a panel asks for: its questions, or for SciCode its steps."""
     return sum(panel["steps"]) if "steps" in panel else len(panel["item_ids"])
@@ -1261,6 +1271,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     passed = sum(row.get("passed") is True for row in rows)
     mean, error = mean_and_error({row["task"]: (float(row.get("passed") is True), 1) for row in rows})
     result.update(state="complete", score=mean, error=error, passed=passed, groups=len(rows), interval=wilson(passed, len(rows)), counted=error is not None)
+    result["items_sha256"] = questions_digest(row["task"] for row in rows)
     result.update(measured=True, not_verified=unverified(result))
     result["verified"] = not result["not_verified"]
     if result["diagnostic"]:  # the extension's: a number of its own, and never one of the index
@@ -1422,6 +1433,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result["sandbox"] = ((identity.get("harness") or {}).get("sandbox") or {}).get("kind")
         result["grade_integrity"] = report.get("grade_integrity")
         result["programs"] = {key: summary.get(key) for key in ("no_code_found", "programs_out_of_time", "programs_without_result")}
+    elif spec.get("clustered") and (identity.get("harness") or {}).get("container"):  # SciCode's steps, which its harness tests in Docker and nowhere else
+        result["sandbox"] = sandbox.DOCKER
     scores = summary.get("scores")
     # Questions without a grade: how many, of which kind, and whether the lane counted them as not right beside a score. Not of a run
     # that was only stopped, where they are the questions it has not asked yet.
@@ -1481,6 +1494,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         if lost or (held and held.get("conversations")):
             bound = ((lost or {}).get("scores_if_all_were_right") or {}).get(spec["metric"]) or {}
             result["score_if_all_right"] = min(1.0, bound.get("rate", bound.get("mean", told)) + (held or {}).get("conversations", 0) / result["questions"])
+        result["items_sha256"] = questions_digest(item["item_id"] for item in report["items"])
         result.update(measured=True, not_verified=unverified(result))
         result["verified"] = not result["not_verified"]
         result["remarks"] = remarks(result)
@@ -1863,7 +1877,7 @@ def other_versions(summary: Mapping[str, Any]) -> List[str]:
 
 def about_the_index(summary: Mapping[str, Any]) -> List[str]:
     """Everything that is true of the index beyond its first lines, in full sentences: for the block "Read before using a score"."""
-    index, lines = summary["index"], []
+    index, lines = summary["index"], [words for words in [asked_under_words(summary.get("asked_under"))] if words]
     if index["value"] is None:
         return lines
     if index.get("estimated"):
@@ -1913,7 +1927,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines.append("Batch     %d: %s. %s" % (summary["batch"]["number"], "; ".join("%s %ss %d to %d of %d" % (
             COMPONENTS[name]["name"], unit_of(name), one["first_question"], one["last_question"], one["of_questions"]) for name, one in summary["batch"]["components"].items()),
             summary["batch"]["words"]))
-    lines += ["          " + line for line in other_versions(summary)] + [""]
+    lines += ["          " + line for line in other_versions(summary)]
+    lines += ["Asked     %s" % words for words in [asked_under_words(summary.get("asked_under"))] if words] + [""]
     if index["value"] is None:
         lines.append("INDEX     none: no component is counted (%s)" % "; ".join("%s: %s" % (one["name"], one["why_not_counted"]) for one in summary["components"])
                      if summary["components"] else "INDEX     none: this run asked none of the index's benchmarks")
@@ -1921,7 +1936,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f)   %s · %s" % (
             index["value"], "*" if index.get("estimated") else " ", index["interval"][0], index["interval"][1],
             "%d question%s" % (index.get("questions") or 0, "" if index.get("questions") == 1 else "s"), index["holds"]))
-        # With the number: at most two caveats, the ones a reader needs before the number is used. The rest is said in full under "Read before using a score".
+        # With the number: at most three caveats, the ones a reader needs before the number is used. The rest is said in full under "Read before using a score".
         lines += ["          " + one["words"] for one in index.get("says_first") or []]
         lines.append("          Mean of %d of the draft index's %d categories, each the mean of its components:" % (index["categories_measured"], len(CATEGORIES)))
         for name, label in CATEGORIES.items():
@@ -2027,7 +2042,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
     # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
-    summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
+    summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "asked_under": asked_under(output, setup),
                "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"]), "projection_lacks": projection_lacks(results)}
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
     # Only counted components are parts of the index. Diagnostics are named apart, so that no count of the index holds one.
@@ -2095,7 +2110,7 @@ def first_things(summary: Dict[str, Any]) -> None:
     """What a reader is told with the number, and what waits under "Read before using a score".
 
     The first line of a report says what was measured: this model file, on this machine. With the index stand its interval, the number of
-    questions it rests on, and at most two caveats, in this order of weight: the number is an estimate, replies never reached an answer,
+    questions it rests on, and at most three caveats, in this order of weight: the number is an estimate, replies never reached an answer,
     the scores are not verified. Whatever else is true of the index is said further down, in full.
     """
     index, setup, results = summary["index"], summary["setup"], summary["components"]
@@ -2130,6 +2145,34 @@ def first_things(summary: Dict[str, Any]) -> None:
         found.append({"caveat": "not_verified", "words": "Not verified: %s" % ", ".join(dict.fromkeys(why["name"] for why in index["not_verified"]))})
     index["says_first"], index["says_below"] = found[:MOST_FIRST], [one["caveat"] for one in found[MOST_FIRST:]]
     index["read_before"] = about_the_index(summary)  # the same, and everything else about the index, in full: the text report and the page print it lower down
+
+
+def asked_under(output: Path, setup: Mapping[str, Any]) -> Dict[str, Optional[str]]:
+    """The definition that the run in this folder was asked under, which is not always the one that its report is read with.
+
+    A run records it in its setup (`known_from` is `the_run`). For an older folder the report that lies there names the definition it was
+    last read with: the run is of that one or an earlier one (`an_earlier_report`). Without either nothing says it (`nothing`).
+    """
+    held = setup.get("definition") or {}
+    if held.get("index"):
+        return {"index": held["index"], "definition_sha256": held.get("sha256"), "known_from": "the_run"}
+    try:
+        found = json.loads((output / "index-report.json").read_text(encoding="utf-8"))
+        if found.get("asked_under"):  # this version has rewritten the report since, and carried on what it knew
+            return dict(found["asked_under"])
+        return {"index": found["index"]["index"], "definition_sha256": found["index"].get("definition_sha256"), "known_from": "an_earlier_report"}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {"index": None, "definition_sha256": None, "known_from": "nothing"}
+
+
+def asked_under_words(found: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """One sentence where a run was not asked, or is not known to have been asked, under the definition that it is read with."""
+    if not found or found["known_from"] == "the_run" and (found["index"], found["definition_sha256"]) == (INDEX, DEFINITION["sha256"]):
+        return None
+    if found["index"] is None:
+        return "This run does not record which definition it was asked under. It is read here with %s" % INDEX
+    return "This run was asked under %s%s and is read here with %s. It is no run of that one" % (
+        found["index"], "" if found["known_from"] == "the_run" else " or an earlier definition", INDEX)
 
 
 def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
@@ -2726,7 +2769,7 @@ def run(args: argparse.Namespace) -> int:
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
-             "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours, "left_out": left,
+             "machine": machine(kind), "commit": commit(), "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "shared_machine": shared, "hours": args.hours, "left_out": left,
              **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
@@ -2764,6 +2807,10 @@ def run(args: argparse.Namespace) -> int:
         changed += ["panel of %s" % name for name, panel in panels.items() if before["panels"].get(name) not in (None, panel)]
         # Another customer is another benchmark. A call that asks nothing with a customer keeps the folder's record of it.
         changed += ["customer model"] if before.get("customer") and setup.get("customer") and before["customer"] != setup["customer"] else []
+        if before.get("definition"):  # a folder is a run of the definition it began under
+            setup["definition"] = before["definition"]
+        elif any((output / "runs" / name / "run.json").is_file() for name in before["panels"]):
+            del setup["definition"]
         if before.get("customer") and "customer" not in setup:
             setup["customer"] = before["customer"]
         if changed:
@@ -3066,6 +3113,13 @@ def read_run(folder: Path) -> Dict[str, Any]:
     raise IndexError_("%s cannot be read by this version of the command: %s. Another version made it; ask that model again in a new folder" % (folder, why))
 
 
+def saved_report_digest(folder: Path) -> Optional[str]:
+    try:
+        return lane._digest(json.loads((folder / "index-report.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+
+
 def compare(args: argparse.Namespace) -> int:
     folders = [Path(name).resolve() for name in args.runs]
     summaries = [read_run(folder) for folder in folders]
@@ -3202,6 +3256,7 @@ def compare(args: argparse.Namespace) -> int:
     # What the runs differ in beyond their model, each with what was done about it. Where two runs asked other panels, the table above
     # is no pair of numbers that a difference below lies between, and that is said before any difference is.
     said = list(dict.fromkeys(note["words"] for note in notes))
+    said += ["%s: %s" % (name, words) for name, words in zip(labels, (asked_under_words(summary["asked_under"]) for summary in summaries)) if words]
     if any(note["done"] == "compared_on_shared_questions" and note["component"] in usable for note in notes):
         said.append(SHARED_ONLY)
     if said:
@@ -3240,6 +3295,7 @@ def compare(args: argparse.Namespace) -> int:
             pair["verified"] = {"first": not unsure[a], "second": not unsure[b], "both": not unsure[a] and not unsure[b]}
             pair["not_verified"] = {"first": ["%s: %s" % (why["name"], why["words"]) for why in unsure[a]], "second": ["%s: %s" % (why["name"], why["words"]) for why in unsure[b]]}
             pair["caveats"] = {"first": beside[a], "second": beside[b]}
+            pair["report_sha256"] = {"first": saved_report_digest(folders[a]), "second": saved_report_digest(folders[b])}
             result.append(pair)
             print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)%s  ->  %s%s" % (
                 pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1],
@@ -3255,7 +3311,11 @@ def compare(args: argparse.Namespace) -> int:
         print("\n".join("  " + line for line in beyond["lines"]))
     print("\nEach interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together.")
     if args.json:
-        write_json_atomic(args.json, {"version": VERSION, "experimental": True, "publishable": False, "tier": tiers[0] if len(tiers) == 1 else None, "tiers": tiers,
+        # Which report each run is, by the digest of its index-report.json as it lies in the folder: the one that a worker sends with a report, made
+        # in the same way. None where the folder has none. The scores compared here are read from the run itself, whatever that file says.
+        described = [{"run": folder.name, "label": summary["setup"]["model"]["label"], "model_sha256": summary["setup"]["model"]["sha256"], "report_sha256": saved_report_digest(folder),
+                      "asked_under": summary["asked_under"]} for folder, summary in zip(folders, summaries)]
+        write_json_atomic(args.json, {"version": VERSION, "experimental": True, "publishable": False, "runs": described, "tier": tiers[0] if len(tiers) == 1 else None, "tiers": tiers,
                                       "components_used": usable, "components_left_out": left_out, "notes": notes, "pairs_tested": pairs,
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,
                                       "all_verified": not any(unsure) if usable else None, "pairs": result, "extension": {"results": beyond["results"], "pairs": beyond["pairs"]}})

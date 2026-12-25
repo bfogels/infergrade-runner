@@ -456,6 +456,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     first_setup = summaries[0][1]["setup"]
     return {"version": POOL_VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
+            "asked_under": {name: {**summary["asked_under"], "words": index.asked_under_words(summary["asked_under"])} for name, (_, summary) in zip(names, summaries)},
             "pooled_runs": [name for name, _ in used], "index": found, "components": components, "separated": separated,
             "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
             "pooled_all_the_same": {name: values for name, values in varies.items() if len({json.dumps(value, sort_keys=True) for value in values}) > 1},
@@ -513,6 +514,9 @@ def pooled_text(found: Mapping[str, Any]) -> str:
     sampled = card_sampling.in_words(found["components"])
     if sampled:
         lines += ["", "Sampling ran %s. A run of a benchmark that sampled elsewhere is not in its pool." % sampled]
+    asked_under = ["%s: %s." % (name, found["asked_under"][name]["words"]) for name in found["pooled_runs"] if found["asked_under"][name]["words"]]
+    if asked_under:
+        lines += ["", *asked_under]
     if len(found.get("rounds") or []) > 1:
         lines += ["", "Some of these runs asked batches again with another seed. A question that several runs asked counts once, with the mean of its grades."]
     lines += ["", "A pooled score treats the runs' questions as one sample of the benchmark and each reply as one draw of the model. Its interval is no narrower",

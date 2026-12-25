@@ -695,7 +695,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
     def setup(self, tier="quick", components=("ifbench", "mmlu_pro", "bbeh_mini"), asked=None):
         """The saved setup of a made-up run. `asked` names a panel that the run asked in place of the tier's own."""
         panels = {name: (asked or {}).get(name, index.TIERS[tier][name]) for name in components if name in index.TIERS[tier]}
-        return {"tier": tier, "panels": panels, "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
+        return {"tier": tier, "panels": panels, "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc", "definition": {"index": index.INDEX, "sha256": index.DEFINITION["sha256"]},
                 "reply_limits": {}, "model": {"label": "m", "sha256": "2" * 64}, "machine": {"gpus": [{"name": "RTX 4090"}], "system": "Linux"}}
 
     def test_the_index_is_the_weighted_mean_of_the_scored_components_and_says_what_it_covers(self):
@@ -2869,6 +2869,7 @@ class MadeUpRuns(unittest.TestCase):
     def setup_of(self, tier, components=None, label="m", **more):
         panels = {name: panel for name, panel in index.TIERS[tier].items() if components is None or name in components}
         return {"tier": tier, "panels": panels, "protocol": "reference_v1", "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
+                "definition": {"index": index.INDEX, "sha256": index.DEFINITION["sha256"]},
                 "reply_limits": {name: index.COMPONENTS[name]["reply"] for name in panels}, "model": {"label": label, "sha256": "2" * 64},
                 "machine": {"gpus": [{"name": "RTX 4090"}], "system": "Linux"},
                 **({"customer": self.CUSTOMER} if any(index.COMPONENTS[name].get("needs_customer") for name in more.get("panels", panels)) else {}), **more}
@@ -4251,6 +4252,26 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
                     self.assertEqual(row["counted"], programs and not row["diagnostic"], row["component"])
                     self.assertEqual(programs, row["component"] in ("livecodebench", "scicode"))
 
+    def test_a_folder_stays_a_run_of_the_definition_it_began_under(self):
+        self.breaks["ifbench"] = "wall_time_limit"
+        self.assertEqual(self.run_tier("quick")[0], 2)
+        path = self.root / "run/index-run.json"
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved["setup"]["definition"], {"index": index.INDEX, "sha256": index.DEFINITION["sha256"]})
+        earlier = {"index": "capability-index-v1.0-candidate.0", "sha256": "0" * 64}
+        self.breaks.clear()
+        for held, found in ((earlier, (earlier["index"], "the_run")), (None, (index.INDEX, "an_earlier_report"))):
+            saved["setup"].pop("definition", None)
+            path.write_text(json.dumps({**saved, "setup": {**saved["setup"], **({"definition": held} if held else {})}}))
+            if not held:  # a folder of a version that recorded none, with that version's report
+                report = json.loads((self.root / "run/index-report.json").read_text())
+                del report["asked_under"]
+                (self.root / "run/index-report.json").write_text(json.dumps(report))
+            self.assertEqual(self.run_tier("quick")[0], 0)
+            self.assertEqual(json.loads(path.read_text())["setup"].get("definition"), held)
+            now = json.loads((self.root / "run/index-report.json").read_text())["asked_under"]
+            self.assertEqual((now["index"], now["known_from"]), found)
+
     def test_a_run_of_what_is_only_shown_says_that_it_counts_nothing_and_a_shared_machine_is_said_on_the_page_too(self):
         folder, summary = self.made("shown", "full", components=("mmlu_pro", "bbeh_mini"))
         self.assertEqual((summary["index"]["value"], summary["index"]["holds"], summary["index"]["components_missing"]), (None, "no counted component in this run", []))
@@ -4272,7 +4293,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
 
 
 class DefinitionTests(MadeUpRuns):
-    """The current definition, capability-index-v1.0-candidate.10: what it counts and where it asks it, and what it says of itself."""
+    """The current definition, capability-index-v1.0-candidate.11: what it counts and where it asks it, and what it says of itself."""
 
     COUNTED = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "tau2_retail"]
     SHOWN = ["mrcr", "bbeh_mini", "scicode"]  # asked in a tier, shown and never counted
@@ -4348,7 +4369,7 @@ class DefinitionTests(MadeUpRuns):
 
     def test_the_run_asks_what_the_definition_says(self):
         found = definition.load()
-        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.10",) * 3 + ("reference_v1",))
+        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.11",) * 3 + ("reference_v1",))
         self.assertEqual(index.index_of([])["definition_sha256"], found["sha256"])
         sizes = {tier: {name: index.size_of(name, panel) for name, panel in panels.items()} for tier, panels in index.TIERS.items()}
         self.assertEqual(sizes, {
@@ -4414,8 +4435,8 @@ class DefinitionTests(MadeUpRuns):
                       "IFBench alone, in every tier", "Terminal-Bench leaves the index and becomes the extension", "So coding counts LiveCodeBench v6 alone",
                       "Corrected in place on the day it was written, 24 Dec 2026, before any run named it"):
             self.assertIn(words, found["changes"]["candidate.6"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9", "candidate.10")}, definition.load(CANDIDATE_5)["changes"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9", "candidate.10")}, definition.load(CANDIDATE_6)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11")}, definition.load(CANDIDATE_5)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11")}, definition.load(CANDIDATE_6)["changes"])
         self.assertTrue(any("Weights are equal by category" in limit and "30 to 60 models" in limit and "not built" in limit for limit in found["known_limits"]))
         self.assertTrue(any("A counted long-context benchmark is wanted and none qualifies today" in limit for limit in found["known_limits"]))
         self.assertEqual(found["customer"], definition.load(CANDIDATE_5)["customer"])
@@ -4516,7 +4537,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(code, 0)
         self.assertEqual(text.count("counted and not asked in this tier"), 1)
         self.assertNotIn("Terminal-Bench 2.1 counted", text)
-        for words in ("capability-index-v1.0-candidate.10 (candidate)", "; sampling on the card where that works, for a model whose sampler has no top-k and no penalty\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
+        for words in ("capability-index-v1.0-candidate.11 (candidate)", "; sampling on the card where that works, for a model whose sampler has no top-k and no penalty\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
                       "The extension: What can it do on long agent tasks in a terminal?\n", "  Terminal-Bench 2.1 terminal-bench-2.1, on sample_12 or sample_30. Pointless under about 8B:",
                       "  Terminal-Bench 4.1 terminal-bench-4.1, on sample_6 or sample_12. Pointless under about 25B:",
                       "  counted and not asked in this tier: tau2 retail\n", "Batches: A benchmark's questions are put in one fixed order",
@@ -4536,7 +4557,7 @@ class DefinitionTests(MadeUpRuns):
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
         lines = text.splitlines()
         # First what was measured, then the number with its interval and its questions, then at most two caveats.
-        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.10): measured on this model file, on this machine")
+        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.11): measured on this model file, on this machine")
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         self.assertRegex(lines[first], r"^INDEX     \d+\.\d\*  \(95% interval \d+\.\d to \d+\.\d\)   160 questions · all counted components of this tier$")
         self.assertEqual([line.strip() for line in lines[first + 1:first + 3]], [
@@ -4565,7 +4586,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual((code, "tau2" in said), (0, False), said)
         code, said = self.said("compare", folder, self.made("larger", "standard")[0])
         self.assertEqual((code, "not asked" in said, "no score" in said), (0, True, False), said)
-        # Three such runs with three caveats would still say two with the number: the third is named, and said in full below.
+        # With three caveats all three stand with the number: "not verified" is never the one that is only said below.
         for name in ("gpqa_diamond", "mmlu_pro"):
             (folder / "runs" / name / "rescore.json").unlink()
         cut = report_of("ifbench", "ifbench-30-v1")
@@ -4574,8 +4595,86 @@ class DefinitionTests(MadeUpRuns):
         cut["summary"]["hit_token_cap"] = 20
         left_by_the_lane(folder / "runs" / "ifbench", cut)
         again = index.write_report(folder, summary["setup"], {})["index"]
-        self.assertEqual(([one["caveat"] for one in again["says_first"]], again["says_below"]), (["estimated", "never_answered"], ["not_verified"]))
+        self.assertEqual(([one["caveat"] for one in again["says_first"]], again["says_below"]), (["estimated", "never_answered", "not_verified"], []))
+        self.assertIn("          Not verified: GPQA Diamond, MMLU-Pro\n", (folder / "index-report.txt").read_text().split("Mean of")[0])
         self.assertIn("  The index        Not verified: GPQA Diamond: the offline regrade has not run; MMLU-Pro: the offline regrade has not run", (folder / "index-report.txt").read_text())
+
+    def test_a_run_of_an_earlier_definition_never_reads_as_one_of_todays(self):
+        earlier = "capability-index-v1.0-candidate.9"
+        sha = definition.load(earlier)["sha256"]
+        index.use(definition.load(earlier))
+        try:
+            recorded, unrecorded, silent = (self.made(name, "quick")[0] for name in ("recorded", "unrecorded", "silent"))
+        finally:
+            index.use(definition.load())
+        for folder in (unrecorded, silent):  # as every run before this was recorded
+            record = json.loads((folder / "index-run.json").read_text())
+            del record["setup"]["definition"]
+            (folder / "index-run.json").write_text(json.dumps(record))
+            old = json.loads((folder / "index-report.json").read_text())
+            del old["asked_under"]
+            (folder / "index-report.json").write_text(json.dumps(old))
+        (silent / "index-report.json").unlink()
+        for folder, found, words in (
+                (recorded, {"index": earlier, "definition_sha256": sha, "known_from": "the_run"}, "This run was asked under %s and is read here with %s. It is no run of that one" % (earlier, index.INDEX)),
+                (unrecorded, {"index": earlier, "definition_sha256": sha, "known_from": "an_earlier_report"},
+                 "This run was asked under %s or an earlier definition and is read here with %s. It is no run of that one" % (earlier, index.INDEX)),
+                (silent, {"index": None, "definition_sha256": None, "known_from": "nothing"}, "This run does not record which definition it was asked under. It is read here with %s" % index.INDEX)):
+            for _ in range(2):  # the report is written over the one that named the earlier definition, and that is not lost
+                self.assertEqual(self.said("report", "--output", folder)[0], 0)
+                summary = json.loads((folder / "index-report.json").read_text())
+                self.assertEqual((summary["index"]["index"], summary["asked_under"]), (index.INDEX, found))
+                self.assertIn("\nAsked     %s\n" % words, (folder / "index-report.txt").read_text())
+                self.assertIn(words, __import__("html").unescape((folder / "index-report.html").read_text()))
+        today = self.made("today", "quick", label="other")[0]
+        summary = json.loads((today / "index-report.json").read_text())
+        self.assertEqual((summary["asked_under"], "asked under" in (today / "index-report.txt").read_text()),
+                         ({"index": index.INDEX, "definition_sha256": index.DEFINITION["sha256"], "known_from": "the_run"}, False))
+        code, said = self.said("compare", recorded, today, "--json", self.root / "compare.json")
+        self.assertIn("recorded: This run was asked under %s and is read here" % earlier, said)
+        self.assertEqual([one["asked_under"]["index"] for one in json.loads((self.root / "compare.json").read_text())["runs"]], [earlier, index.INDEX])
+        code, said = self.said("pool", recorded, "--json", self.root / "pool.json")
+        self.assertIn("recorded: This run was asked under %s" % earlier, said)
+        self.assertEqual(json.loads((self.root / "pool.json").read_text())["asked_under"]["recorded"]["index"], earlier)
+
+    def test_the_definition_asks_and_counts_what_the_one_before_it_did(self):
+        now, before = definition.load(), definition.load("capability-index-v1.0-candidate.10")
+        self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "batches", "sha256"})
+        self.assertEqual({name for name in now["batches"] if now["batches"][name] != before["batches"][name]}, {"pooled"})
+        self.assertIn("where the replies were sampled", now["batches"]["pooled"])
+
+    def test_every_scored_row_says_what_a_reader_binds_it_with(self):
+        folder, summary = self.made("full", "full", extension=None)
+        for row in summary["components"]:
+            asked = sorted(str(name) for name in lane.load_panel(row["panel"])["item_ids"])
+            self.assertEqual((row["items_sha256"], row["sampling"]["ran_on"]), (lane._digest(asked), "processor"), row["component"])
+        path = folder / "runs/ifbench/report.json"  # the same questions in another order are the same questions
+        report = json.loads(path.read_text())
+        report["items"].reverse()
+        path.write_text(json.dumps(report))
+        again = {row["component"]: row for row in index.build_report(folder, summary["setup"], {})["components"]}
+        self.assertEqual(again["ifbench"]["items_sha256"], next(row["items_sha256"] for row in summary["components"] if row["component"] == "ifbench"))
+        # SciCode's steps are tested in Docker and nowhere else. Its row says so in the field that LiveCodeBench's row has.
+        path = folder / "runs/scicode/report.json"
+        report = json.loads(path.read_text())
+        self.assertIsNone(again["scicode"].get("sandbox"))
+        report["identity"]["harness"] = {"container": {"definition_sha256": "a" * 64, "architecture": "arm64"}}
+        path.write_text(json.dumps(report))
+        again = {row["component"]: row for row in index.build_report(folder, summary["setup"], {})["components"]}
+        self.assertEqual((again["scicode"]["sandbox"], again["livecodebench"]["sandbox"]), ("docker", "macos_sandbox_exec"))
+        agent = self.made("agent", "quick", components=(), panels={"terminal_bench": "terminal-bench-2.1:sample_12"}, reply_limits={"terminal_bench": 8192})[1]["extension"]["components"][0]
+        self.assertEqual((agent["sampling"]["ran_on"], len(agent["items_sha256"])), ("processor", 64))
+
+    def test_a_comparison_names_the_report_of_each_side_by_the_digest_it_is_sent_with(self):
+        first, second = (self.made(name, "quick")[0] for name in ("first", "second"))
+        self.assertEqual(self.said("compare", first, second, "--json", self.root / "compare.json")[0], 0)
+        found = json.loads((self.root / "compare.json").read_text())
+        digests = [lane._digest(json.loads((folder / "index-report.json").read_text())) for folder in (first, second)]
+        self.assertEqual(([one["report_sha256"] for one in found["runs"]], found["pairs"][0]["report_sha256"], [one["run"] for one in found["runs"]]),
+                         (digests, dict(zip(("first", "second"), digests)), ["first", "second"]))
+        (second / "index-report.json").unlink()
+        self.said("compare", first, second, "--json", self.root / "compare.json")
+        self.assertIsNone(json.loads((self.root / "compare.json").read_text())["pairs"][0]["report_sha256"]["second"])
 
     def test_a_row_whose_limit_escalated_says_what_each_limit_gave(self):
         report = report_of("gpqa_diamond", "gpqa-diamond-50-v1", 0.62)
