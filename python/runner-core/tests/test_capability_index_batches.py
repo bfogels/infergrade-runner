@@ -354,6 +354,10 @@ class BatchRunTests(made.CandidateFiveRunTests):
         # A --reply-limit of some other size is still another measurement than the definition's, and says so.
         code, said = self.run_tier("quick", "--reply-limit", "gpqa_diamond=16384", "--components", "gpqa_diamond", output="runs/fixed")
         self.assertIn("reply_limit_not_escalated", [caveat["caveat"] for caveat in self.read("fixed")["components"][0]["caveats"]])
+        # So is the quick tier's last limit in a tier that goes further and never asks once.
+        for tier, said_there in (("quick", False), ("standard", True)):
+            self.run_tier(tier, "--reply-limit", "gpqa_diamond=32768", "--components", "gpqa_diamond", output="runs/fixed-" + tier)
+            self.assertEqual("reply_limit_not_escalated" in [caveat["caveat"] for caveat in self.read("fixed-" + tier)["components"][0]["caveats"]], said_there, tier)
 
     SPARK = {"cache_mib_per_token": 0.03, "other_mib": 3000.0}  # an invented small model: 1,229 MiB for a question of 40,960 tokens
 

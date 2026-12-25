@@ -1201,7 +1201,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     return result
 
 
-def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None, tier: Optional[str] = None) -> Dict[str, Any]:
     spec = COMPONENTS[component]
     # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic, whatever the definition says.
     held = None if spec.get("agent") else lane.DIAGNOSTIC.get(lane.load_panel(panel)["benchmark"])
@@ -1389,10 +1389,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                     held["conversations"], result["questions"])).rstrip(".")})
         if spec.get("model_code"):
             result["caveats"].append(protection_caveat(result))
-        if spec.get("reply_ceiling") and not rising and limit not in asked_once_with(component):
+        if spec.get("reply_ceiling") and not rising and limit != asked_once_with(component, tier):
             # The definition asks this benchmark with escalating limits, and this run had one fixed limit: --reply-limit named it, the
             # folder is from an earlier definition, or this copy of the lane does not escalate yet. The score is counted, and is another measurement.
-            # Not said where the definition itself has a tier ask once with that limit: there the row's limits say what it was asked with.
+            # Not said where the definition itself has this run's tier ask once with that limit: there the row's limits say what it was asked with.
             result["caveats"].append({"caveat": "reply_limit_not_escalated", "items": result["questions"], "of": result["questions"], "words": (
                 "one fixed reply limit of %s tokens, where the definition escalates to %s: another measurement than the definition's" % (
                     format(limit, ","), format(spec["reply_ceiling"], ",")))})
@@ -1925,7 +1925,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"))
+    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"])
              for component in COMPONENTS if component in setup["panels"]]
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
@@ -2162,9 +2162,10 @@ def lists_its_limits(tier: str) -> bool:
     return bool((((DEFINITION.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("limits"))
 
 
-def asked_once_with(component: str) -> List[int]:
-    """The limits that some tier of the definition may ask this benchmark with once, with nothing asked again: that tier's last."""
-    return [definition.ladder(DEFINITION, component, tier)[-1] for tier in TIERS if definition.one_limit(DEFINITION, tier) and len(definition.ladder(DEFINITION, component, tier)) > 1]
+def asked_once_with(component: str, tier: Optional[str]) -> Optional[int]:
+    """The limit that the definition may have this tier ask this benchmark with once, with nothing asked again: the tier's last. None where it does not, or where no tier is known."""
+    steps = definition.ladder(DEFINITION, component, tier) if tier and definition.one_limit(DEFINITION, tier) else []
+    return steps[-1] if len(steps) > 1 else None
 
 
 def asks_once_first(component: str, tier: str, kind: str, slots: int) -> bool:

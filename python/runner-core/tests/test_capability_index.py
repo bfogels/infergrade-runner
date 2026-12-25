@@ -4261,7 +4261,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual([index.asks_once_first(*case) for case in (("gpqa_diamond", "quick", "cuda", 4), ("gpqa_diamond", "quick", "cuda", 1), ("gpqa_diamond", "quick", "metal", 4),
                                                                     ("gpqa_diamond", "standard", "cuda", 4), ("livecodebench", "quick", "cuda", 4), ("tau2_retail", "quick", "cuda", 4))], [True, False, False, False, True, False])
         self.assertEqual([definition.most_at_once(found, tier) for tier in found["tiers"]] + [definition.most_at_once(earlier, "quick")], [16, None, None, None])
-        self.assertEqual((index.asked_once_with("gpqa_diamond"), index.asked_once_with("tau2_retail")), ([32768], []))
+        self.assertEqual([index.asked_once_with(*case) for case in (("gpqa_diamond", "quick"), ("tau2_retail", "quick"), ("gpqa_diamond", "standard"), ("gpqa_diamond", None))], [32768, None, None, None])
         # A definition whose list is no list of rising limits, or names a tier that it does not have, is refused.
         for by_tier in ({"quick": {"limits": [8192]}}, {"quick": {"limits": [32768, 8192]}}, {"quick": {"limits": [8192, 8192]}}, {"quick": {"limits": [8192, "32768"]}},
                         {"quickest": {"limits": [8192, 32768]}}, {"quick": {"limits": [8192, 32768], "one_limit_where_it_fits": "yes"}}, {"quick": {"limits": [8192, 32768], "factor": 2}}, {"quick": [8192, 32768]},
