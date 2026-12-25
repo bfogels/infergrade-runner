@@ -269,8 +269,9 @@ the interval is not a finding.
 
 **How long a tier takes.** Measured on one RTX 4090, whole quick runs: **81 minutes for a 4B model** that samples on
 the card (GPQA Diamond 25, MMLU-Pro 17, IFBench 16, LiveCodeBench 21), and **43 to 45 for LFM3 1.7B** on the
-processor. The definition holds these runs (`reply_limits.minutes`). `plan` prints the most that each
-tier can write and what the earlier runs of the model wrote ([Reply limits](#reply-limits)). What is known:
+processor. The definition holds these runs (`reply_limits.minutes`). From them `plan` prints a range for a quick run of a
+file of 0.6 to 5.2 GB with 22,000 MiB free on the card: minutes for each GB of the file, divided and multiplied by 1.5. It gives
+none for other runs. It also prints the most that each tier can write and what the earlier runs of the model wrote ([Reply limits](#reply-limits)). What is known:
 
 - **The first real run of `candidate.6`** spent about three hours on the quick tier's 50 GPQA Diamond questions
   alone, with one 4B model on one RTX 4090, and was stopped there. That run is why `candidate.7` exists.
@@ -287,7 +288,7 @@ tier can write and what the earlier runs of the model wrote ([Reply limits](#rep
   questions were 23 of them and tau2 retail's 12 conversations 18.
 - **Not yet run:** the standard and full tiers of any model.
 - `plan` prints a guess in tokens for the first asking of each question. The figures for GPQA Diamond, IFBench and
-  LiveCodeBench in it are guesses, and `plan` marks each and says why. Not in it: replies that are asked again with
+  LiveCodeBench in it are guesses, and `plan` marks each; the definition says why. Not in it: replies that are asked again with
   a larger limit, the customer's replies in tau2 retail, and the time to test LiveCodeBench's programs (about 4, 12
   and 22 minutes for the three tiers, by a guess from stand-in answers).
 
@@ -475,7 +476,7 @@ standard run of this definition, between one limit and two, and between this def
 LiveCodeBench run of `candidate.7` asked with two limits, and one of `candidate.8` asks once where the cards hold it,
 so those two are kept apart too.
 
-**`plan` prints the most a tier can write,** for every tier and benchmark: every reply running to its limit, on
+**`plan` prints the most a tier can write,** a ceiling and not the time to expect, for every tier and benchmark: every reply running to its limit, on
 every limit of the tier, in tokens and in hours at the speeds the definition records or at the model's own where an
 earlier run beside this one measured it. Below it, what each earlier run of the model in that folder wrote: its
 limits, tokens, minutes, tokens a second, and the replies that had not ended at the last limit. `--output` names
@@ -488,7 +489,7 @@ the folder that `run` would use; the runs beside it are read.
 | The default on NVIDIA cards | Several at once on every limit, a larger limit as many as the cards hold | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
 | `--slots 1`, and the default elsewhere | One at a time on every limit, with the same seed | The reply that ran out, with more room. The lane checks that each one begins with the one before it | `re-asks continued` (`continued`) |
 
-`plan` says which of the two a run will be and gives both costs. For the exact continued run in the fewest tokens,
+`plan` says which of the two a run will be. For the exact continued run in the fewest tokens,
 ask once with the last limit: `--reply-limit gpqa_diamond=65536 --slots 1` gives the same final replies, as one
 fixed-limit measurement that says so.
 

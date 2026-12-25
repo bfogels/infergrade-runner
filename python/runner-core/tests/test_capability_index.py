@@ -2945,11 +2945,10 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         for words in ("GPQA Diamond       gpqa-diamond-50-v1                     50           16,384 300,000  (a guess)\n",
                       "LiveCodeBench v6   livecodebench-v6-30-v1                 30           16,384 240,000  (a guess)\n",
                       "IFBench            ifbench-30-v1                          30           16,384 330,000  (a guess)\n", "tau2 retail        tau2-retail-12-v1                      12            8,192 120,000\n",
-                      "GPQA Diamond's figure is a guess: no model has been asked these panels through this command.\n",
-                      "IFBench's figure is a guess: it is the median reply of one 4B model in one run, 10,852 tokens, at a limit that cut off 11 of its 30 replies, so a floor for that model and no measurement of others.\n",
+                      "tokens in all by these figures. A thinking model can write twice that or more.\n",
                       "The quick tier does not ask MRCR, which the index counts: its index is an estimate and says so.",
                       "LiveCodeBench v6 is graded by running the programs that the model writes, one problem at a time, in a sandbox and nowhere else: here macOS's own sandbox.",
-                      "Testing them is in no figure above: about 4 minutes more, by a guess from stand-in answers on another machine.",
+                      "Testing them is not in the tables above: about 4 minutes, by a guess from stand-in answers on another machine.",
                       "Benchmark data that is fetched once, on first use: GPQA Diamond (2 MB), LiveCodeBench v6 (124 MB).\n"):
             self.assertIn(words, quick)
         for words in ("mrcr", "MMLU-Pro", "BBEH", "SciCode", "BFCL", "is a diagnostic"):

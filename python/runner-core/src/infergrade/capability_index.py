@@ -2300,10 +2300,10 @@ def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
         for one in summary["components"]:
             if one.get("tokens_per_second") and one.get("state") == "complete":
                 own.setdefault(one["component"], []).append(one["tokens_per_second"])
-    lines = ["", "The most a tier can write: every reply running to its limit, on every limit that the tier asks with. No run has to come near it; no run can pass it.",
+    lines = ["", "The most a tier can write, which is a ceiling and not the time to expect: every reply running to its limit, on every limit that the tier asks with.",
              "Hours are at %d tokens a second one at a time and %d with several at once%s, or at this model's own speed where an earlier run beside this one measured it (*)." % (
                  alone, several, " (%s)" % speed["measured_on"] if speed.get("measured_on") else ""),
-             "%-9s %-18s %9s %-30s %13s %6s" % ("tier", "component", "questions", "reply limits", "tokens", "hours")]
+             "%-9s %-18s %9s %-30s %13s %6s" % ("tier", "component", "questions", "reply limits", "tokens", "hours, at most")]
     for tier, panels in TIERS.items():
         tokens_in_all, hours_in_all, once_tokens, once_hours = 0, 0.0, 0, 0.0
         for component in sorted(panels, key=RUN_ORDER.index):
@@ -2345,6 +2345,26 @@ def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
     return lines
 
 
+def time_line(args: argparse.Namespace, panels: Mapping[str, str], model: Mapping[str, Any], kind: str) -> Optional[str]:
+    """For `plan`: how long this run may take, as a range from the whole runs that the definition holds, or that no such run says it.
+
+    Those runs asked as many at once as the cards held, so the range is only for a run that will do the same, of the whole tier, with a file of about their size."""
+    about = (DEFINITION.get("reply_limits") or {}).get("minutes") or {}
+    if not about:
+        return None
+    minutes = about.get(args.tier)
+    if not minutes:
+        return "No time estimate: no whole run of the %s tier has been measured." % args.tier
+    place = card_sampling.CARD if card_for_sampling(args.tier, kind, model)["asked"] else card_sampling.PROCESSOR
+    runs, size = [one for one in about.get("runs") or [] if one["sampling"] == place], bytes_of(model) / 1e9
+    if runs and memory_decides(args, kind) and set(panels) == set(TIERS[args.tier]) and not args.reply_limit and min(one["file_gb"] for one in runs) / 2 <= size <= 2 * max(one["file_gb"] for one in runs) \
+            and (packet.on_gpus(model["cards"], escalate.free_gpu_mib) or 0) >= about["at_least_free_mib"]:
+        each = [value / one["file_gb"] for one in runs for value in one["minutes"]]  # minutes for each GB of the file
+        return "Time: about %d to %d minutes, from %d whole runs of files of %s GB on %s." % (
+            5 * round(size * min(each) / 1.5 / 5), 5 * round(size * max(each) * 1.5 / 5), len(each), " and ".join("%.1f" % one for one in sorted({one["file_gb"] for one in runs})), about["measured_on"])
+    return "No time estimate for this run. The whole %s tier takes about %d minutes for %s (%s)." % (args.tier, sum(minutes.values()), about["for"], about["is"])
+
+
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
     ceilings, ladders = reply_ceilings(args), reply_ladders(args)
@@ -2354,11 +2374,6 @@ def plan(args: argparse.Namespace) -> int:
     slots = most or usual
     print("%s, tier %s, on %s, %s" % (model["label"], args.tier, kind, "at most %d questions at once: as many as the cards' free memory holds when the run starts" % most if most else
                                       "%d question%s at once" % (slots, "" if slots == 1 else "s")))
-    about = (DEFINITION.get("reply_limits") or {}).get("minutes") or {}
-    minutes = about.get(args.tier)
-    if minutes and not args.slots and not args.components:
-        print("About %d minutes for %s (%s): %s." % (sum(minutes.values()), about["for"], about["is"], ", ".join(
-            "%s %d" % (COMPONENTS[name]["name"], value) for name, value in minutes.items())))
     on_card = card_for_sampling(args.tier, kind, model)
     if on_card["asked"]:
         print("Sampling runs on the graphics card where llama-server can do that, with the same settings. The report says where it ran.")
@@ -2367,6 +2382,9 @@ def plan(args: argparse.Namespace) -> int:
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
     panels = with_a_sandbox(chosen(args, print), lane.default_cache(), bool(args.components), print)
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), print)
+    expected = time_line(args, panels, model, kind)
+    if expected:
+        print(expected)
     print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limits", "tokens, rough guess"))
     total, guessed = 0, []
     for component, panel in panels.items():
@@ -2379,10 +2397,7 @@ def plan(args: argparse.Namespace) -> int:
             guessed.append(component)
         limit = ", ".join(format(step, ",") for step in ladders[component]) if component in ladders else format(limits[component], ",")
         print("%-18s %-31s %9d %16s %s%s" % (spec["name"], panel, count, limit, format(guess, ","), "  (a guess)" if component in guessed else ""))
-    print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
-    print("that is %.1f hours. A run measures the real figure, and its report projects the other tiers for the components it asked." % (total / 500 / 3600))
-    for component in guessed:
-        print("%s's figure is a guess: %s." % (COMPONENTS[component]["name"], COMPONENTS[component]["tokens_guess_is_a_guess"]))
+    print("\nAbout %s tokens in all by these figures. A thinking model can write twice that or more." % format(total, ","))
     for component in panels:
         if COMPONENTS[component].get("diagnostic"):
             print("%s is a diagnostic: shown beside the index, never counted.%s" % (
@@ -2390,19 +2405,13 @@ def plan(args: argparse.Namespace) -> int:
     rising = [component for component in panels if component in ceilings]
     rule = DEFINITION.get("reply_limits") or {}
     if rising:
-        print("Reply limits escalate for %s: every question is asked with the first limit, and a reply that ran out is asked again with the next, up to the last." % (
+        print("Reply limits escalate for %s: a reply that ran out is asked again with the next limit, up to the last." % (
             ", ".join(COMPONENTS[component]["name"] for component in rising)))
-        print("So the time depends on how long this model thinks, and no figure above knows that: a question whose reply runs out is asked more than once.")
-        for line in (rule.get("cost"), rule.get("at_once")):
-            if line:
-                print(line)
         once = [component for component in rising if asks_once_first(component, args.tier, kind, slots)]
         if once:
-            print("Where the cards hold %d questions at once with the last limit, %s %s asked once with it and nothing again; the run finds out when the server loads, and its report says which it was." % (
-                usual, ", ".join(COMPONENTS[component]["name"] for component in once), "is" if len(once) == 1 else "are"))
+            print("Where the cards hold %d questions at once with the last limit, every question is asked once with it and nothing again." % usual)
         if slots > 1 and any(not COMPONENTS[component].get("one_at_a_time") for component in rising):
-            print("This run asks several at once, and a larger limit as many as the cards hold with its larger context, so its re-asks are new draws and its report says so. "
-                  "--slots 1 asks one at a time throughout.")
+            print("This run asks several at once, so a re-ask is a new draw. --slots 1 asks one at a time throughout.")
         else:
             print("This run asks one at a time throughout, so a re-ask continues the reply that ran out, which its report checks.")
         seconds = rule.get("seconds_a_question") or {}
@@ -2430,7 +2439,7 @@ def plan(args: argparse.Namespace) -> int:
             print("%s is graded by running the programs that the model writes, one problem at a time, in a sandbox and nowhere else: here %s%s." % (
                 spec["name"], SANDBOXES[where], ", which `run` builds first if it is not there (about 1.5 GB)" if where == sandbox.DOCKER else ""))
             if spec.get("test_seconds_guess"):
-                print("Testing them is in no figure above: about %d minutes more, by a guess from stand-in answers on another machine." % round(
+                print("Testing them is not in the tables above: about %d minutes, by a guess from stand-in answers on another machine." % round(
                     spec["test_seconds_guess"] * size_of(component, panel) / 60))
     customer = MODELS.get(CUSTOMER.get("model", ""))
     for component in panels:

@@ -7,6 +7,9 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: **`plan` gives the time as a range from whole runs that were measured,** such as 45 to
+  120 minutes for a 4B model on one RTX 4090, where the run took 81. Where no such run was measured it says so.
+  - The table of the most a tier can write now says that it is a ceiling, and the explanations are a line each.
 - Experimental, capability index: **`capability-index-v1.0-candidate.10`: a quick run samples on the graphics card only
   for a model with a plain sampler:** top-k off and no penalty, mirostat or XTC. Others sample on the processor again.
   - LFM3 1.7B, with a top-k and a repeat penalty, had a quick index of 59.2, 60.9 and 57.4 on the processor and 65.6,

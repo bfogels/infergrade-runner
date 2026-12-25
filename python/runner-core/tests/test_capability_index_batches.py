@@ -532,6 +532,29 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertEqual(index.most_tokens("mrcr", "mrcr-8needle-32k-48-v1", "full"), 48 * (8192 + 16384 + 32768))
         self.assertIsNone(index.most_tokens("terminal_bench", "terminal-bench-2.1:sample_12", "full"))
 
+    def test_plan_gives_a_range_of_minutes_where_whole_runs_were_measured_and_says_so_where_not(self):
+        def line(*words, kind="cuda", free=24563.0):
+            with mock.patch.object(index, "accelerator", lambda: kind), mock.patch.object(escalate, "free_gpu_mib", lambda: free):
+                code, said = self.said("plan", *words)
+            self.assertEqual(code, 0, said)
+            self.assertNotIn("hours. A run measures", said)
+            return next(one for one in said.splitlines() if one.startswith(("Time: ", "No time estimate")))
+        spark, lfm3 = ("--model", "spark-x2.6-4b"), ("--model", "lfm3-1.7b")
+        # The whole commands took 81 minutes with sampling on the card, and 43 to 45 on the processor.
+        self.assertEqual(line(*spark), "Time: about 45 to 120 minutes, from 4 whole runs of files of 1.1 and 2.6 GB on one RTX 4090 with 24 GB.")
+        self.assertEqual(line(*lfm3), "Time: about 30 to 70 minutes, from 4 whole runs of files of 1.1 and 2.6 GB on one RTX 4090 with 24 GB.")
+        for one in definition.load()["reply_limits"]["minutes"]["runs"]:  # every run that the range comes from lies in it
+            name = "spark-x2.6-4b" if one["file_gb"] == 2.6 else "lfm3-1.7b"
+            settings = {"temperature": 1.0, "top_k": 0 if one["sampling"] == "card" else 20}
+            with mock.patch.dict(index.MODELS, {name: {**index.MODELS[name], "sampler": {**index.MODELS[name]["sampler"], "settings": settings}}}):
+                low, high = [int(word) for word in line("--model", name).split() if word.isdigit()][:2]
+            self.assertTrue(all(low < value < high for value in one["minutes"]), one)
+        none = "No time estimate for this run. The whole quick tier takes about 79 minutes for a 4B model at Q4_K_M on one RTX 4090 (measured)."
+        for words, named in (((*spark, "--slots", "4"), {}), (spark, {"free": 12000.0}), (spark, {"free": None}), (spark, {"kind": "metal"}), (("--model", "minicpm5-15b-a2.5b"), {}),
+                             ((*spark, "--components", "ifbench"), {}), ((*spark, "--reply-limit", "ifbench=8192"), {}), ((*spark, "--tool-use-diagnostic"), {})):
+            self.assertEqual(line(*words, **named), none, (words, named))
+        self.assertEqual(line(*spark, "--tier", "standard"), "No time estimate: no whole run of the standard tier has been measured.")
+
     def test_next_continues_a_run_of_its_batch_that_did_not_finish(self):
         self.breaks = {"ifbench": "harness_failed"}
         self.assertEqual(self.batch("next", "a")[0], 2)
