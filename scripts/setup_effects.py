@@ -84,6 +84,18 @@ def component_of(benchmark: str) -> Optional[str]:
     return None
 
 
+def index_role(benchmark: str) -> Optional[str]:
+    """What the capability index does with this benchmark: "counted", or "diagnostic" (shown, never part of the number). None: it is not in the index."""
+    component = component_of(benchmark)
+    return None if not component else "diagnostic" if index.COMPONENTS[component].get("diagnostic") else "counted"
+
+
+def pooled_on(rows: Sequence[Mapping[str, Any]]) -> str:
+    """What a variant's result rests on, by name: one benchmark, or the ones that were pooled."""
+    names = [row["name"] for row in rows]
+    return names[0] if len(names) == 1 else "%s and %s, pooled" % (", ".join(names[:-1]), names[-1])
+
+
 def named(benchmark: str) -> Tuple[str, str]:
     """(what the benchmark is called, the grade that counts): the index's where it has the benchmark, else the lane's first."""
     component = component_of(benchmark)
@@ -229,8 +241,11 @@ SHORT = {"loss": "loses %.1f points", "no_loss_shown": "no loss shown", "not_eno
 
 
 def in_words(answer: Mapping[str, Any], margin: float, depends: Sequence[str] = (), weak: Sequence[str] = (),
-             check: Optional[Mapping[str, Any]] = None) -> Tuple[str, str]:
+             check: Optional[Mapping[str, Any]] = None, on: Optional[str] = None) -> Tuple[str, str]:
     """(the kind of result, the result in plain words), from the lane's own statements about an interval.
+
+    `on` names what the questions are, for a result that stands for a whole variant: "loses 16.7 points on BFCL single-turn (120 questions)".
+    A number without its benchmark reads as a loss of the model on everything.
 
     `change_detected` says whether the whole interval is on one side of zero, and `verdict` on which side of the tolerated loss it lies.
     A statement that depends on how cut-off replies are counted is none, and neither is one that the exact check takes back.
@@ -242,7 +257,7 @@ def in_words(answer: Mapping[str, Any], margin: float, depends: Sequence[str] = 
                                           "counted as won, the answer is not the same")
     if answer["interval"] is None:
         return "not_enough", "not enough questions to tell: %s, so there is no interval" % (answer.get("withheld_because") or "too few answers changed")
-    points, over = 100 * margin, "over %s questions" % format(answer["items"], ",")
+    points, over = 100 * margin, ("on %s (%s questions)" % (on, format(answer["items"], ",")) if on else "over %s questions" % format(answer["items"], ","))
     change, verdict = (check["change"], check["verdict"]) if check else (answer["change_detected"], answer["verdict"])
     difference, (low, high) = 100 * answer["difference"], (100 * end for end in answer["interval"])
     if change == "loss":
@@ -266,10 +281,10 @@ def each_way(found: Mapping[str, Any], margin: float, questions: int) -> str:
     return "; ".join(told)
 
 
-def said(answer: Mapping[str, Any], margin: float, alpha: float, depends: Sequence[str] = (), weak: Sequence[str] = ()) -> Dict[str, Any]:
-    """The result of one benchmark or of the pool: its kind, its words, and what the exact check took back."""
+def said(answer: Mapping[str, Any], margin: float, alpha: float, depends: Sequence[str] = (), weak: Sequence[str] = (), on: Optional[str] = None) -> Dict[str, Any]:
+    """The result of one benchmark or of the pool: its kind, its words, and what the exact check took back. `on`: see `in_words`."""
     check = exact_check(answer, margin, alpha) if "gains" in answer and answer["verdict"] != "withheld" and not depends else None
-    kind, words = in_words(answer, margin, depends, weak, check)
+    kind, words = in_words(answer, margin, depends, weak, check, on)
     if check and check["taken_back"]:
         words += ". The interval alone would also say %s; the exact check does not confirm it" % " and ".join(check["taken_back"])
     short = SHORT[kind] % -(100 * answer["difference"]) if kind == "loss" else SHORT[kind]
@@ -304,7 +319,7 @@ def one_benchmark(reference: Path, variant: Path, margin: float, alpha: float) -
     row: Dict[str, Any] = {
         "state": "withheld" if answer["verdict"] == "withheld" else "compared", "panel": found["panel_id"], "benchmark": benchmark, "name": name, "metric": metric,
         "protocol": found["protocol"], "reply_limit": found.get("output_tokens_per_item_limit") or found.get("output_tokens_per_reply_limit"),
-        "questions": found["items"], "diagnostic": benchmark in lane.DIAGNOSTIC,
+        "questions": found["items"], "diagnostic": benchmark in lane.DIAGNOSTIC, "index_role": index_role(benchmark),
         "score": {side: (answer["passed"][key] / found["items"] if binary else answer["mean"][key]) for side, key in (("reference", "comparator"), ("variant", "candidate"))},
         "difference_points": 100 * answer["difference"], "interval_points": [100 * end for end in answer["interval"]] if answer["interval"] else None,
         "counts": {"both_right": answer["answers"]["both_right"], "both_wrong": answer["answers"]["both_wrong"],
@@ -371,13 +386,17 @@ def pooled(rows: Sequence[Mapping[str, Any]], ways: Sequence[Mapping[str, List[i
     answer = answers["as_graded"]
     depends = [name for name in pair._STATEMENTS if len({str(way[name]) for way in answers.values()}) > 1]  # the lane's rule for one benchmark, on the pool
     right = {side: sum(round(row["score"][side] * row["questions"]) for row in rows) for side in ("reference", "variant")}
+    result = said(answer, margin, alpha, depends, on=pooled_on(rows))
+    shown_only = [row["name"] for row in rows if row.get("index_role") == "diagnostic"]
+    if shown_only:  # a loss on a benchmark that the index never counts is no loss of the index
+        result["words"] += ". The capability index shows %s as a diagnostic and never counts it" % " and ".join(shown_only)
     return {"benchmarks": [row["name"] for row in rows], "panels": [row["panel"] for row in rows], "questions": answer["items"],
             "score": {side: right[side] / answer["items"] for side in right},
             "difference_points": 100 * answer["difference"], "interval_points": [100 * end for end in answer["interval"]],
             "counts": {key: sum(row["counts"][key] for row in rows) for key in ("both_right", "both_wrong", "only_reference_right", "only_variant_right")},
             "cut_off_in_either": sum(row["cut_off_in_either"] for row in rows), "depends_on_reply_limit": bool(depends),
             "cut_off_check": {way: {"difference_points": 100 * one["difference"], "interval_points": [100 * end for end in one["interval"]]} for way, one in answers.items()},
-            "result": said(answer, margin, alpha, depends), "lane": {name: answer[name] for name in pair._STATEMENTS},
+            "result": result, "lane": {name: answer[name] for name in pair._STATEMENTS},
             "more_questions": questions_needed(answer["gains"] + answer["losses"], answer["items"], alpha),
             "other_methods": other_methods(changes["as_graded"], answer["interval"]), "_changes": changes["as_graded"]}
 
@@ -418,10 +437,10 @@ def one_variant(reference: Mapping[str, Any], variant: Mapping[str, Any], margin
         found["result"] = found["pooled"]["result"]
         if left:
             found["notes"].append("Not in the pooled figure: %s. Only single replies that are graded right or wrong, that carry a result of their own and "
-                                  "that the lane does not call a diagnostic are pooled." % ", ".join(left))
+                                  "that the benchmark runner does not call a diagnostic are pooled." % ", ".join(left))
         others = found["pooled"]["other_methods"]
         if not others["agree"]:
-            found["notes"].append("The paired tools of this repository do not agree here. Tango's score interval, which the lane and the draft rules use, is %s. "
+            found["notes"].append("The paired tools of this repository do not agree here. Tango's score interval, which the comparison and the draft rules use, is %s. "
                                   "paired_analysis gives %s, and `capability_index.py compare` %s." % tuple(
                                       "%+.1f to %+.1f (%s)" % (*one["interval_points"], one["says"] or "no loss or gain") for one in (
                                           others["paired_difference"], others["paired_analysis"], others["capability_index_compare"])))
@@ -491,7 +510,7 @@ def build_report(reference_paths: Sequence[Any], variant_paths: Sequence[Sequenc
         for one in judged_ones:
             changes = one["pooled"]["_changes"]
             again = said(judged(changes.count(1), changes.count(-1), len(changes), margin, split), margin, split,
-                         ["the reply limit"] if one["pooled"]["depends_on_reply_limit"] else [])
+                         ["the reply limit"] if one["pooled"]["depends_on_reply_limit"] else [], on=" and ".join(one["pooled"]["benchmarks"]))
             one["pooled"]["with_error_rate_split"] = {"alpha": split, "variants": len(judged_ones), **{key: again[key] for key in ("kind", "words")}}
             if again["kind"] != one["result"]["kind"]:
                 one["notes"].append("With the error rate split over the %d variants of this report, as the draft index rules ask for planned claims, the result would be: %s." % (
@@ -558,7 +577,8 @@ def text_report(result: Mapping[str, Any]) -> str:
         if variant["benchmarks"]:
             lines += ["", "  %-18s %9s %10s %8s %11s %15s %11s %11s %10s %8s  %s" % (
                 "benchmark", "questions", "reference", "variant", "difference", "95% interval", "both right", "both wrong", "only ref.", "only var.", "result")]
-        for row in variant["benchmarks"] + ([{**pool, "name": "all, pooled"}] if pool else []):
+        several = bool(pool) and len(pool["benchmarks"]) > 1  # a pool of one benchmark is that benchmark's row again
+        for row in variant["benchmarks"] + ([{**pool, "name": "all, pooled"}] if several else []):
             counts = row["counts"] or dict.fromkeys(("both_right", "both_wrong", "only_reference_right", "only_variant_right"), "-")
             lines.append("  %-18s %9s %9.1f%% %7.1f%% %+11.1f %15s %11s %11s %10s %8s  %s" % (
                 row["name"], format(row["questions"], ","), 100 * row["score"]["reference"], 100 * row["score"]["variant"], row["difference_points"],
@@ -568,7 +588,7 @@ def text_report(result: Mapping[str, Any]) -> str:
             lines += ["  Differences are the variant minus the reference, in points. \"Only ref.\" counts questions that only the reference got right."]
         if pool:
             more = pool["more_questions"]
-            lines += ["  " + POOLED, "",
+            lines += (["  " + POOLED] if several else []) + ["",
                       "  More questions   %d of %s answers differ (%.1f%%). To tell a loss of 1, 2 or 5 points from none at that rate takes about %s questions drawn at" % (
                           more["answers_that_differ"], format(pool["questions"], ","), 100 * more["share"], _numbers(more["drawn_at_random"])),
                       "                   random from a large pool, and about %s for a fixed set of questions. Both are estimates, for four chances in five." % _numbers(more["fixed_set"])]
@@ -585,6 +605,8 @@ def text_report(result: Mapping[str, Any]) -> str:
             if row["state"] == "withheld" or row["depends_on_reply_limit"]:
                 lines.append("  %-16s %s" % (row["name"], row["result"]["words"]))
             lines += ["  %-16s %s" % (row["name"], line) for line in row["beside_the_result"]]
+            if row.get("index_role") == "diagnostic":
+                lines.append("  %-16s a diagnostic in the capability index: shown there, never counted" % row["name"])
         lines += ["  Read first       %s" % note for note in variant["notes"]] + [""]
     lines += ["Read first: %s" % note for note in result["notes"]]
     lines += ["Token-level record not used: %s (%s)" % (one["file"], one["reason"]) for one in result["token_level_not_used"]]
@@ -701,6 +723,7 @@ def run(args: argparse.Namespace) -> int:
     setup = {"reference": setups[0]["name"], "reference_sha256": setups[0]["sha256"], "protocol": PROTOCOL, "reply_limit": args.reply_limit, "slots": slots, "cards": cards,
              "hours": args.hours, "server_sha256": found["server_sha256"], "runtime": found["runtime"], "names_cache_types": bool(args.kv_cache), "panels": panels,
              "setups": {one["name"]: {"sha256": one["sha256"], kv_cache.FIELD: one[kv_cache.FIELD]} for one in setups}, "commit": index.commit()}
+    sizes = {one["name"]: Path(one["path"]).stat().st_size for one in setups}  # what a smaller file saves: the trade a reader is making
     saved = output / "effects-run.json"
     notes: Dict[str, Dict[str, Any]] = {}
     if saved.is_file():
@@ -743,6 +766,8 @@ def run(args: argparse.Namespace) -> int:
     if setups[0] not in asked or len(asked) < 2:
         raise EffectsError("there is no run to compare yet; see the lines above")
     result = build_report([output / "runs" / setups[0]["name"]], [[output / "runs" / one["name"]] for one in asked[1:]], args.divergence or (), args.margin)
+    for one in (result["reference"], *result["variants"]):
+        one["file_bytes"] = sizes.get(one["label"])
     write_report(output, result)
     say("")
     say(text_report(result))

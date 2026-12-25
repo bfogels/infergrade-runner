@@ -16,6 +16,7 @@ from .paths import runner_root
 SERVERS = "runtime/llama_cpp_native_releases.json"  # where the run reads which llama-server to fetch
 LANE = "runtime/public_harness/"
 PINS = LANE + "harnesses.json"
+STYLE = "runtime/capability_index/report.css"  # the look of the report page, which capability_index_html inlines: without it a page is plain
 # What a benchmark reads beside its panel and the lock file of its tools: the files of one folder. They are named one by
 # one, because the lane takes a sandbox's identity from every file that lies in its folder: a copy of Runner carries
 # these, and nothing that happens to lie beside them in somebody's checkout.
@@ -70,7 +71,8 @@ def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
     files = [current(), SERVERS, PINS]
     found, pins = _read(root, files[0]), _read(root, PINS)
     if found is None or pins is None:
-        return files
+        return files + [STYLE]
+    files.append(STYLE)
     try:
         for component, panels in asked(found, on_request, root).items():
             spec = found["components"][component]

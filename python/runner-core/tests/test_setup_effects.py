@@ -117,6 +117,10 @@ Q8 = {MMLU: range(80), BFCL: range(30), IFBENCH: range(50)}
 Q4 = {MMLU: [*range(75), *range(80, 93)], BFCL: range(36), IFBENCH: range(2, 52)}
 
 
+POOLED_ON = "on MMLU-Pro, BFCL single-turn and IFBench, pooled (420 questions)"
+SHOWN_ONLY = ". The capability index shows BFCL single-turn as a diagnostic and never counts it"
+
+
 class ArithmeticTests(Made):
     def test_every_benchmark_and_the_pool_are_counted_question_by_question(self):
         self.setup("q8", wrong=Q8)
@@ -144,24 +148,46 @@ class ArithmeticTests(Made):
         self.assertEqual(pool["interval_points"], [100 * end for end in paired.score_interval(7, 21, 420)])
         self.assertAlmostEqual(pool["score"]["reference"], 260 / 420)
         self.assertEqual((variant["result"]["kind"], variant["result"]["short"]), ("loss", "loses 3.3 points"))
-        self.assertEqual(variant["result"]["words"], "loses 3.3 points (0.9 to 6.1) over 420 questions. Whether that is more than the tolerated 3 points is open")
+        # The result names what it rests on, and says which of it the index never counts: a number alone reads as a loss on everything.
+        self.assertEqual(variant["result"]["words"], "loses 3.3 points (0.9 to 6.1) %s. Whether that is more than the tolerated 3 points is open%s" % (POOLED_ON, SHOWN_ONLY))
+        self.assertEqual({name: row["index_role"] for name, row in rows.items()}, {"MMLU-Pro": "counted", "BFCL single-turn": "diagnostic", "IFBench": "counted"})
+        self.assertEqual(rows["BFCL single-turn"]["diagnostic"], False)  # the benchmark runner's own word is about another benchmark, and is kept as it was
         self.assertIn("every question counts once", found["statistics"]["pooled"])
         # 28 of 420 answers differ. For a random draw: 28/420 * ((1.959964 + 0.841621) / loss) ** 2, rounded up.
         more = pool["more_questions"]
         self.assertEqual((more["answers_that_differ"], more["drawn_at_random"]), (28, {"1": 5233, "2": 1309, "5": 210}))
         self.assertEqual(more["fixed_set"], {"1": 9909, "2": 2473, "5": 433})  # a fixed set takes about twice as many
         text = effects.text_report(found)
-        self.assertIn("RESULT   Against the reference: loses 3.3 points (0.9 to 6.1) over 420 questions.", text)
+        self.assertIn("RESULT   Against the reference: loses 3.3 points (0.9 to 6.1) %s." % POOLED_ON, text)
         self.assertIn("all, pooled", text)
         self.assertIn("This is not the capability index's weighting by category.", text)
         self.assertIn("28 of 420 answers differ (6.7%). To tell a loss of 1, 2 or 5 points from none at that rate takes about 5,233 / 1,309 / 210 questions", text)
+
+    def test_a_result_on_one_benchmark_names_it_and_draws_no_pooled_row(self):
+        """A pool of one benchmark is that benchmark again. The result says which one and how many questions, and that the index never counts it."""
+        self.setup("q8", wrong=Q8, panels=(BFCL,))
+        found = self.report(self.setup("q4", "m-q4_k_m", "b" * 64, {BFCL: range(50)}, panels=(BFCL,)))
+        variant = found["variants"][0]
+        self.assertEqual((variant["pooled"]["benchmarks"], variant["pooled"]["questions"], variant["result"]["short"]), (["BFCL single-turn"], 120, "loses 16.7 points"))
+        self.assertTrue(variant["result"]["words"].startswith("loses 16.7 points ("), variant["result"]["words"])
+        self.assertIn(") on BFCL single-turn (120 questions). That is more than the tolerated 3 points. The capability index shows BFCL single-turn as a diagnostic "
+                      "and never counts it", variant["result"]["words"])
+        self.assertNotIn("over 120 questions", variant["result"]["words"])
+        page, text = effects.setup_effects_html.page(found), effects.text_report(found)
+        self.assertIn('<p class="result">Loses 16.7 points on BFCL single-turn (120 questions, a diagnostic that the index never counts)</p>', page)
+        self.assertEqual((page.count("All, pooled"), text.count("all, pooled"), text.count("every question counts once"), page.count("every question counts once")), (0, 0, 0, 0))
+        self.assertEqual(page.count('<div class="ci-group"><span>BFCL single-turn</span>'), 1)
+        self.assertIn("RESULT   Against the reference: loses 16.7 points (", text)
+        self.assertIn("on BFCL single-turn (120 questions).", text)
+        self.assertIn("BFCL single-turn a diagnostic in the capability index: shown there, never counted", text)
+        self.assertIn("How many questions would settle it: 20 of 120 answers differ", page)  # the pool's own figures stay, behind a click
 
     def test_no_changed_answer_still_leaves_an_interval(self):
         self.setup("q8", wrong=Q8)
         pool = self.report(self.setup("same", "m-q6_k", "b" * 64, Q8))["variants"][0]["pooled"]
         # Tango's interval without a changed answer is z^2 / (n + z^2) each way: 3.8415 / 423.8415 = 0.906 points.
         self.assertEqual((pool["difference_points"], [round(end, 3) for end in pool["interval_points"]]), (0.0, [-0.906, 0.906]))
-        self.assertEqual(pool["result"]["words"], "no loss shown: over 420 questions the difference is +0.0 points (-0.9 to +0.9), so any loss is smaller than the tolerated 3 points")
+        self.assertEqual(pool["result"]["words"], "no loss shown: %s the difference is +0.0 points (-0.9 to +0.9), so any loss is smaller than the tolerated 3 points%s" % (POOLED_ON, SHOWN_ONLY))
         self.assertEqual(pool["more_questions"]["share_assumed"], 3 / 420)  # no changed answer still allows about 3 in 420
 
     def test_cut_off_replies_that_could_decide_it_make_the_pooled_result_depend_on_the_limit(self):
@@ -448,9 +474,21 @@ class LadderTests(Made):
         saved = json.loads((self.work / "out/effects-report.json").read_text())
         self.assertEqual((saved["version"], saved["variants"][0]["pooled"]["counts"]["only_reference_right"]), (effects.VERSION, 21))
         self.assertEqual((self.work / "out/effects-report.txt").read_text(), effects.text_report(saved))
-        for needed in ("Setup effects against m-q8_0", "Loses 3.3 points", "loses 3.3 points (0.9 to 6.1) over 420 questions", "All, pooled", "<td>239</td><td>153</td><td>21</td><td>7</td>",
-                       "81.9%", "it is not the same model: its label names other", "every question counts once", "prefers-color-scheme: dark"):
+        for needed in ("Setup effects against m-q8_0", "Loses 3.3 points", "loses 3.3 points (0.9 to 6.1) %s" % POOLED_ON, "All, pooled", "<td>239</td><td>153</td><td>21</td><td>7</td>",
+                       "81.9%", "it is not the same model: its label names other", "every question counts once", "prefers-color-scheme:dark", "[data-theme=dark]", 'class="ig-report"'):
             self.assertIn(needed, page)
+        # The headline of a variant names what it rests on and how many questions that is.
+        self.assertIn('<p class="result">Loses 3.3 points %s</p>' % POOLED_ON, page)
+        # One chart: a group for each benchmark and for the pool, and in it a row for each variant that has it.
+        self.assertEqual([page.count('<div class="ci-group"><span>%s</span>' % name) for name in ("MMLU-Pro", "BFCL single-turn", "IFBench", "All, pooled")], [1, 1, 1, 1])
+        self.assertIn("a diagnostic in the capability index: shown there, never counted", page.split('<div class="ci-group"><span>BFCL single-turn</span>')[1].split("</div>")[0])
+        self.assertNotIn("a diagnostic in the capability index", page.split('<div class="ci-group"><span>MMLU-Pro</span>')[1].split("</div>")[0])
+        # Each variant's table and notes are closed until asked for, and no number is said as "about more than".
+        self.assertIn('<details class="card"><summary><h2>m-q4_k_m: every figure</h2>', page)
+        self.assertNotIn("<details open", page)
+        self.assertNotIn("about more than", page)
+        self.assertNotIn("paired_v1", page)
+        self.assertIn("thinking off, greedy decoding", page)
         for unwanted in ("<script", "http://", "https://", "<link", "<img"):
             self.assertNotIn(unwanted, page)
         self.assertEqual(page.count("<svg"), page.count("</svg>"))
@@ -525,7 +563,11 @@ class RunTests(unittest.TestCase):
             self.assertTrue((self.root / "run" / name).is_file(), name)
         saved = json.loads((self.root / "run/effects-report.json").read_text())
         self.assertEqual([(one["label"], one["result"]["kind"], one["pooled"]["questions"]) for one in saved["variants"]], [("model-q4_k_m", "loss", 420), ("model-q2_k", "loss", 420)])
-        self.assertIn("RESULT   Against the reference: loses 3.3 points (0.9 to 6.1) over 420 questions.", said)
+        self.assertIn("RESULT   Against the reference: loses 3.3 points (0.9 to 6.1) %s." % POOLED_ON, said)
+        # What each file weighs is the trade a reader is making, so the run writes it down for the page.
+        self.assertEqual([(one["label"], one["file_bytes"]) for one in (saved["reference"], *saved["variants"])],
+                         [(name, len(name)) for name in ("model-q8_0", "model-q4_k_m", "model-q2_k")])
+        self.assertEqual(json.loads((self.root / "run/effects-run.json").read_text())["setup"]["setups"]["model-q8_0"], {"sha256": saved["reference"]["sha256"], "kv_cache": None})
         self.assertIn("[9 of 9] model-q2_k, ifbench-100-v1", said)
         code, _ = self.call()
         self.assertEqual((code, len(self.asked)), (0, 9))
