@@ -260,7 +260,7 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
     """What one benchmark's run was asked with, as far as it decides how a reply comes out: two runs are pooled only if all of it is the same.
 
     From the lane's own record of the run and the folder's record of its setup. Left out on purpose: the panel, which is what
-    differs between batches; the seed, the machine and how many questions were asked at once, which change single replies and
+    differs between batches; the seed, the machine, how many questions were asked at once and whether the server sampled on the card, which change single replies and
     not what they are drawn from; ports, time budgets and the model's label.
 
     How a benchmark is scored is its scoring version: a number kept by hand for each benchmark, which changes only when a change
@@ -414,7 +414,10 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     found["estimated"] = bool(found["not_measured"]) and found["value"] is not None
     used = [(name, summary["setup"]) for name, (_, summary) in zip(names, summaries) if any(each["run"] == name for one in components for each in one["runs"])]
     varies = {"machine": [", ".join(gpu["name"] for gpu in setup["machine"].get("gpus") or []) or setup["machine"].get("chip") or setup["machine"].get("system") for _, setup in used],
-              "seed": [setup.get("seed") for _, setup in used], "at once": [setup.get("slots") for _, setup in used], "Runner": [setup.get("commit") for _, setup in used],
+              "seed": [setup.get("seed") for _, setup in used], "at once": [setup.get("slots") for _, setup in used],
+              "where sampling ran": [", ".join(sorted({row["sampling"]["ran_on"] for row in summary["components"] if row.get("sampling")})) or "unknown"
+                                     for name, (_, summary) in zip(names, summaries) if name in {one for one, _ in used}],
+              "Runner": [setup.get("commit") for _, setup in used],
               # For an audit: runs with one scoring version are pooled whatever the digest of the lane's code that asked them.
               "lane code": [sorted({each["lane_sha256"] for one in components for each in one["runs"] if each["run"] == name and each["lane_sha256"]}) for name, _ in used]}
     first_setup = summaries[0][1]["setup"]

@@ -20,6 +20,7 @@ import capability_index_definition as definition  # noqa: E402
 import capability_index_panels as panel_files  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
+from infergrade import public_harness_card_sampling as card_sampling  # noqa: E402
 from infergrade import public_harness_escalate as escalate  # noqa: E402
 import test_capability_index as made  # noqa: E402 - its made-up machine and run folders
 
@@ -369,6 +370,9 @@ class BatchRunTests(made.CandidateFiveRunTests):
             report = plain(request, folder, *given, **named)
             if "concurrency" in request:  # as the lane records it
                 report["identity"]["concurrency"] = request["concurrency"]
+                if request["server"].get(card_sampling.FIELD):
+                    report["identity"]["server"] = {**(report["identity"].get("server") or {}), card_sampling.FIELD: True}
+                    report["sampling"] = {"asked": True, "ran_on": "card", "because": card_sampling.ASKED, "requests": {}}
                 made.left_by_the_lane(folder, report, regrade=None)
                 (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {"concurrency": request["concurrency"]}, "attempts": [{"asked": True}]}))
             return report
@@ -404,6 +408,54 @@ class BatchRunTests(made.CandidateFiveRunTests):
         # How many were asked at once is no part of a setup: the two runs are pooled.
         code, said = self.said("pool", self.root / "runs/many", self.root / "runs/hand", "--json", self.root / "pool.json")
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["separated"], [])
+
+    def test_a_quick_run_on_cards_asks_to_sample_there_and_that_is_no_part_of_a_setup(self):
+        code, said, looks, _ = self.on_cards("card")
+        self.assertEqual((code, [request["server"].get(card_sampling.FIELD) for request in self.requests], card_sampling.FIELD in looks[0]["server"]), (0, [True] * 4, False), said)
+        self.assertEqual(self.read("card")["setup"]["sampling_on_card"], {"asked": True, "because": "the_tier_asks_where_it_works"})
+        self.assertEqual({one["sampling"]["ran_on"] for one in self.read("card")["components"]}, {"card"})
+        page = (self.root / "runs/card/index-report.html").read_text()
+        self.assertEqual((said.count("Sampling ran on the graphics card.\n"), page.count("<tr><th>Sampling ran</th><td>on the graphics card</td></tr>")), (1, 1))
+        # The same run on the processor: the same setup for the pool, for a comparison and for `--batch next`, and each says where it was.
+        with mock.patch.object(index, "asks_for_the_card", lambda *_: False):
+            code, said, _, _ = self.on_cards("processor", "--seed", "2")
+        self.assertEqual((code, [card_sampling.FIELD in request["server"] for request in self.requests]), (0, [False] * 4))
+        self.assertIn("Sampling ran on the processor (not asked for the card).\n", said)
+        code, said = self.said("pool", self.root / "runs/card", self.root / "runs/processor", "--json", self.root / "pool.json")
+        found = json.loads((self.root / "pool.json").read_text())
+        self.assertEqual((code, found["separated"], found["pooled_all_the_same"]["where sampling ran"]), (0, [], ["card", "processor"]))
+        self.assertIn("where sampling ran (card; processor)", said)
+        code, said = self.said("compare", self.root / "runs/card", self.root / "runs/processor", "--json", self.root / "compare.json")
+        found = json.loads((self.root / "compare.json").read_text())
+        self.assertEqual((code, found["notes"], found["components_left_out"]), (0, [], []), said)
+        setups = [self.read(name, "index-run.json")["setup"] for name in ("card", "processor")]
+        self.assertTrue(batches.same_run_setup(setups[0], {**setups[1], "sampling_on_card": {"asked": False}}))
+        # A folder from before the setting is continued as it was: the setup is the same one, and what is finished is not asked again.
+        saved = self.read("card", "index-run.json")
+        del saved["setup"]["sampling_on_card"]
+        (self.root / "runs/card/index-run.json").write_text(json.dumps(saved))
+        code, said, _, asked = self.on_cards("card")
+        self.assertEqual((code, asked), (0, []), said)
+
+    def test_a_benchmark_that_has_begun_keeps_the_place_it_began_with(self):
+        self.breaks["ifbench"] = "wall_time_limit"
+        with mock.patch.object(index, "asks_for_the_card", lambda *_: False):
+            self.on_cards("begun")
+        self.assertEqual(index.settled_on_card(self.root / "runs/begun/runs/ifbench"), False)
+        self.breaks.clear()
+        code, said, _, _ = self.on_cards("begun")
+        self.assertEqual((code, [card_sampling.FIELD in request["server"] for request in self.requests]), (0, [False]), said)
+
+    def test_who_asks_for_the_card(self):
+        panels = {**index.TIERS["quick"], "tau2_retail": "tau2-retail-12-v1"}
+        self.assertEqual([name for name, panel in panels.items() if index.asks_for_the_card(name, panel, "quick", "cuda")], ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"])
+        self.assertFalse(any(index.asks_for_the_card(name, panel, tier, kind) for tier, kind in (("standard", "cuda"), ("full", "cuda"), ("quick", "metal"), ("quick", "cpu")) for name, panel in panels.items()))
+        on_request = {name: one.get("panel") or next(iter(one["panels"].values())) for name, one in index.DEFINITION["on_request"].items()
+                      if not index.COMPONENTS[name].get("agent")}
+        self.assertEqual(sorted(name for name, panel in on_request.items() if index.offers_tools(name, panel)), ["automation_bench", "bfcl", "bfcl_single"])
+        self.assertEqual(self.run_tier("quick", output="runs/mac")[0], 0)  # a stand-in machine without an NVIDIA card
+        self.assertEqual((self.read("mac")["setup"]["sampling_on_card"], self.read("mac")["components"][0]["sampling"]),
+                         ({"asked": False, "because": "no_nvidia_card"}, {"asked": False, "ran_on": "processor", "because": "not_asked"}))
 
     def test_less_memory_asks_fewer_and_too_little_for_the_usual_number_begins_with_the_first_limit(self):
         code, said, _, asked = self.on_cards("ten", free=16900.0)

@@ -20,6 +20,7 @@ import time
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from . import capability_index_definition as definition
+from . import public_harness_card_sampling as card_sampling
 from .paths import runner_root
 
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
@@ -337,6 +338,9 @@ def _setup(summary: Mapping[str, Any]) -> str:
     unnamed = [name for name in ("top_k", "top_p", "min_p") if name in (model.get("sampler_sent") or {}) and name not in (sampler.get("settings") or {})]
     if unnamed:
         rows.append(("Not named there, so sent as off", escape(", ".join("%s %s" % (name.replace("_", " "), model["sampler_sent"][name]) for name in unnamed))))
+    sampled = card_sampling.in_words(components)
+    if sampled:
+        rows.append(("Sampling ran", escape(sampled)))
     if setup.get("customer"):
         rows.append(("Customer model", escape("%s plays the customer in the tool-use conversations" % setup["customer"]["label"])))
     rows += [("Question sets", escape("; ".join("%s: %s" % (one["name"], one["panel"]) for one in components) or MISSING)),

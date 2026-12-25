@@ -7,6 +7,13 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: **`capability-index-v1.0-candidate.9`: a quick run samples on the graphics card,**
+  on NVIDIA, where `llama-server` can (`--backend-sampling`). The sampler settings are the same.
+  - On one RTX 4090 with a 4B model and short replies: 916 tokens a second at 16 at once, where it was 532. The quick
+    tier is estimated at about 78 minutes, where `candidate.8` took 105. No whole run has measured it.
+  - Each row says where it ran and why (`sampling`). It is no part of a setup: such runs are pooled and compared.
+  - A server that cannot do it samples on the processor, and the run keeps its score.
+  - The benchmark lane takes `server.sampling_on_card`.
 - Experimental, capability index: a run's report records every sampler setting that was sent
   (`setup.model.sampler_sent`), beside what the model card says. What is sent does not change.
 - Experimental, capability index: **`capability-index-v1.0-candidate.8`: a quick run in about 70 minutes,** worked out for

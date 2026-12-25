@@ -22,7 +22,8 @@ writes it.
 Since candidate.7 a file can also say which reply limits each tier asks with (`reply_limits.by_tier`): a list in
 place of a doubling, and whether a run may ask once with the list's last limit where the machine holds it. Since
 candidate.8 also the most questions at once, where the cards' memory decides how many (`most_at_once`), and about how
-long a tier takes (`minutes`).
+long a tier takes (`minutes`). Since candidate.9 also that a tier samples on the graphics card where that works
+(`sampling_on_card`).
 """
 
 from __future__ import annotations
@@ -37,7 +38,8 @@ from .public_harness_documents import MAX_CONCURRENCY
 
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
-CURRENT = "capability-index-v1.0-candidate.8"
+CURRENT = "capability-index-v1.0-candidate.9"
+WHERE_IT_WORKS = "where_it_works"  # the one value of a tier's `sampling_on_card`: a wish, never a condition of the run
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
 ROLES = ("counted", "diagnostic")  # a diagnostic is asked and shown, and never part of the number
 EXTENSION = "extension"  # a third role: asked only on request, reported as its own number beside the index, and in no category's score
@@ -139,9 +141,11 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
     for tier, one in ((definition.get("reply_limits") or {}).get("by_tier") or {}).items():
         steps = one.get("limits") if isinstance(one, dict) else None
         if tier not in definition["tiers"] or not isinstance(steps, list) or len(steps) < 2 or not all(type(step) is int for step in steps) or steps != sorted(set(steps)) \
-                or type(one.get("one_limit_where_it_fits", False)) is not bool or set(one) - {"limits", "one_limit_where_it_fits", "most_at_once"} \
+                or type(one.get("one_limit_where_it_fits", False)) is not bool or set(one) - {"limits", "one_limit_where_it_fits", "most_at_once", "sampling_on_card"} \
+                or one.get("sampling_on_card", WHERE_IT_WORKS) != WHERE_IT_WORKS \
                 or type(one.get("most_at_once", 2)) is not int or not 2 <= one.get("most_at_once", 2) <= MAX_CONCURRENCY:
-            return "the reply limits of the tier %s have to be a tier's, two or more, and rising; one_limit_where_it_fits is true or false, most_at_once 2 to %d" % (tier, MAX_CONCURRENCY)
+            return "the reply limits of the tier %s have to be a tier's, two or more, and rising; one_limit_where_it_fits is true or false, most_at_once 2 to %d, sampling_on_card %s" % (
+                tier, MAX_CONCURRENCY, WHERE_IT_WORKS)
     flags = [one.get("flag") for one in definition["on_request"].values()]
     for name, one in definition["on_request"].items():
         shape = r"--[a-z]+(-[a-z]+)*" if "panel" in one else r"--[a-z]+(-[a-z]+)* [A-Z]+" if "panels" in one else None  # a switch, or an option that takes the choice
@@ -241,7 +245,8 @@ def described(definition: Mapping[str, Any]) -> str:
             if limits.get("by_tier"):
                 lines.append("  %-9s %s" % (tier, "every doubling up to the benchmark's last limit" if not one else "%s%s" % (
                     ", ".join(format(step, ",") for step in one["limits"]), "; one asking with the last where the cards hold it" if one.get("one_limit_where_it_fits") else "") + (
-                        "; at most %d at once, as many as the cards' free memory holds" % one["most_at_once"] if one.get("most_at_once") else "")))
+                        "; at most %d at once, as many as the cards' free memory holds" % one["most_at_once"] if one.get("most_at_once") else "") + (
+                        "; sampling on the card where that works" if one.get("sampling_on_card") else "")))
         lines.append("")
     customer = definition.get("customer")
     if customer:
@@ -280,6 +285,11 @@ def one_limit(definition: Mapping[str, Any], tier: str) -> bool:
 def most_at_once(definition: Mapping[str, Any], tier: str) -> Optional[int]:
     """The most questions at once where the cards' memory decides how many. None where the tier leaves that to a fixed number."""
     return (((definition.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("most_at_once")
+
+
+def samples_on_card(definition: Mapping[str, Any], tier: str) -> bool:
+    """Whether a run of this tier asks its server to sample on the graphics card, where that works."""
+    return (((definition.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("sampling_on_card") == WHERE_IT_WORKS
 
 
 def left_out_by(definition: Mapping[str, Any], tier: str) -> List[str]:
