@@ -4,13 +4,13 @@ Draft rules, and a command that holds finished benchmark runs against them. The 
 written down before any confirmation result exists, so that no result can bend them.
 
 **These rules are older than the index's definition files, and are not what the index run counts.** What a run
-counts is `runtime/capability_index/capability-index-v1.0-candidate.6.json`
+counts is `runtime/capability_index/capability-index-v1.0-candidate.7.json`
 ([the index is a definition file](capability_index_run.md#the-index-is-a-definition-file)). The table below is this
-rules file's own list and differs from it: in `candidate.6`, Terminal-Bench is the extension, reported beside the
+rules file's own list and differs from it: in `candidate.7`, Terminal-Bench is the extension, reported beside the
 index and never in it; OpenAI MRCR is shown and not counted; BBEH mini and SciCode are shown in the full tier;
 GPQA Diamond, LiveCodeBench v6 and tau2 retail are counted and are not in these rules; and the panels are the
 definition's batches. This command also refuses a run whose reply limits escalated, as the index's runs of
-`candidate.6` do by default: hold it against runs with one fixed limit (`--reply-limit`).
+`candidate.6` and later do by default: hold it against runs with one fixed limit (`--reply-limit`).
 
 **This is a draft.** Nothing is frozen. Components are judged and shown one by one. There is no
 combined number and no automatic winner. Results are private working evidence, and

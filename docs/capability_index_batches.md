@@ -6,6 +6,12 @@ batches of each benchmark, its tiers are numbers of batches, and the owner's dec
 made. [What is built now](#what-candidate6-built) says what changed against the prototype; the sections after it
 are the prototype's design and evidence, kept as they were written, and say "prototype" where they describe it.
 
+**Since `candidate.7` a setup includes every reply limit a benchmark was asked with,** not only the first and the
+last, and the tiers ask with different ones: quick with 8,192 and 32,768, standard with 8,192, 32,768 and 65,536.
+So a standard run is no longer a run of the quick tier's setup: `--batch next` does not count its batches as held,
+and `pool` keeps it apart. Batches of the quick tier pool with each other as before. See
+[Reply limits](capability_index_run.md#reply-limits).
+
 ## What candidate.6 built
 
 - **Tiers are numbers of batches.** `quick` is batch 1, `standard` the first two (GPQA Diamond, MMLU-Pro, OpenAI

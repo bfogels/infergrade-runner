@@ -153,7 +153,8 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.6`:
+The current definition is `capability-index-v1.0-candidate.7`. It counts and asks what `candidate.6` did, and
+lists the [reply limits](#reply-limits) of each tier:
 
 | Category | Counted | Shown, never counted | On request |
 |---|---|---|---|
@@ -229,11 +230,12 @@ a benchmark's floor and how published numbers of it were made; that a benchmark 
 one that counts; that a reply limit is the first of several; the batches of each benchmark; and which benchmark runs
 only with an option of its own, on one panel or on a choice of several.
 
-The files of `candidate.3` to `candidate.5` are still there, unchanged, for the reports that name them. A folder
+The files of `candidate.3` to `candidate.6` are still there, unchanged, for the reports that name them. A folder
 that was begun under one of them is still reported, compared and pooled, by today's definition. For a quick run of
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
-score that had one fixed reply limit says that this is another measurement than today's. Start a run of
-`candidate.6` in a new folder.
+score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
+`candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that asked
+with the same. Start a run of `candidate.7` in a new folder: a folder keeps the limits it began with.
 
 ## Tiers
 
@@ -262,7 +264,11 @@ is the interval in the table, which is Wilson's for a score of 50% on that many 
 with its interval and the number of questions it rests on, and a difference between two models that lies inside
 the interval is not a finding.
 
-**How long a tier takes is not known: no whole run of `candidate.6` exists.** What is known:
+**How long a tier takes is not known: no whole run of `candidate.7` exists.** `plan` prints the most that each
+tier can write and what the earlier runs of the model wrote ([Reply limits](#reply-limits)). What is known:
+
+- **The first real run of `candidate.6`** spent about three hours on the quick tier's 50 GPQA Diamond questions
+  alone, with one 4B model on one RTX 4090, and was stopped there. That run is why `candidate.7` exists.
 
 - **MMLU-Pro:** its 200 questions took under half an hour for a small model, with a fixed limit of 8,192 tokens.
 - **GPQA Diamond:** one 4B model at Q4_K_M on one RTX 4090 took 31, 53 and 90 seconds a question on the first 50,
@@ -351,24 +357,85 @@ IFBench: at a fixed 8,192, one 4B model had 11 and 20 of 30 replies cut off whil
 what a benchmark measures.
 
 **So the limits escalate.** Every question of a benchmark of one reply, and of LiveCodeBench, is asked with 8,192
-tokens. A reply that ran out is asked again with twice as many, and again, up to 65,536 or to what the model's
-context allows. The replies that end cost nothing more, and only the others are asked again. The score is of each
-question's last reply. OpenAI MRCR and BBEH mini stop at 32,768: MRCR's conversation already takes up to 39,000
+tokens. A reply that ran out is asked again with the next limit of the run's tier, up to the tier's last. The
+replies that end cost nothing more, and only the others are asked again. The score is of each question's last
+reply.
+
+| Tier | Reply limits | |
+|---|---|---|
+| quick | 8,192, then 32,768 | Or once with 32,768 and nothing again, where the cards hold it. See below |
+| standard | 8,192, then 32,768, then 65,536 | |
+| full | 8,192, 16,384, 32,768, 65,536 | Every doubling, as every tier of `candidate.6` |
+
+The lists are data: `reply_limits.by_tier` in the definition file. A tier without a list doubles. OpenAI MRCR and
+BBEH mini stop at 32,768 in every tier: MRCR's conversation already takes up to 39,000
 tokens of the context, and on BBEH mini small models write to the limit on most questions, where a reply that never
 ends costs every limit on the way. Conversations (tau2 retail, AutomationBench, BFCL multi-turn), SciCode's steps
 and the extension's replies keep one fixed limit: one item of theirs is many replies.
 
 **What escalating costs, and what it buys.** A reply that ran out is asked again from its first token: the
-unmodified harness can only ask again. So escalating writes more tokens than asking once with the last limit. On
-one real ladder (50 GPQA Diamond questions; 24 replies ran out at 8,192 and 19 at 16,384) about 508,000 tokens were
-written twice. What it buys is that the first limit can ask several questions at once in a small context, and that
-one run shows the score at every limit.
+unmodified harness can only ask again. So escalating saves no tokens: it writes more than asking once with the last
+limit. A reply that never ends is written at every limit, 122,880 tokens for the four limits of the full tier and
+40,960 for the two of the quick tier. What it buys is a small context for the first limit, so several questions at
+once where memory is short, and a place for a tier to stop.
+
+**Why the quick and standard tiers ask with fewer limits.** The first real run of `candidate.6`, one 4B model at
+Q4_K_M on one RTX 4090, on the quick tier's 50 GPQA Diamond questions:
+
+| Reply limit | At once | Asked | Ran out | Minutes |
+|---|---|---|---|---|
+| 8,192 | 4 | 50 | 22 | 12 |
+| 16,384 | 1 | 22 | 18 | 31 |
+| 32,768 | 1 | 18 | | on course for about 50 |
+| 65,536 | 1 | | | on course for more than 60 |
+
+About three hours for one benchmark of five. The limit of 16,384 ended 4 of 22 replies for 31 minutes, and every
+re-ask ran at under half the speed of the first limit, because it was asked alone. Two things changed:
+
+- **A re-ask is asked several at once too.** A larger limit needs a larger context for each question, so it asks as
+  many as the cards hold beside the model, and never more than the first limit: worked out from what the first
+  server logged about its own memory and what `nvidia-smi` says the run's cards have free, and one fewer each time
+  the server cannot load. The line under the table says how many each limit asked at once
+  (`escalation.rungs[].at_once`, and `at_once_chosen` with the figures behind it).
+- **The quick tier stops at 32,768 and leaves 16,384 out; the standard tier leaves 16,384 out.**
+
+**Once with the last limit, where the cards hold it** (`one_limit_where_it_fits`, the quick tier). A run that asks
+several at once on NVIDIA cards first starts the server for that many questions with the tier's last limit each. If
+it loads, every question is asked once with that limit and nothing is asked again: the replies that end cost the
+same, and nothing is written twice. If the server ends while it loads, the cards do not hold that, the run says so
+and asks with 8,192 and then 32,768 instead. The row says which it was (`reply_limits_asked`: `[32768]` or
+`[8192, 32768]`), and how many replies had not ended at the last limit. `--slots 1` never does this.
+
+Worked out for the 50 questions above, from that run's counts and speeds, and not run:
+
+| | Tokens written | Minutes |
+|---|---|---|
+| `candidate.6`: 8,192 four at once, then 16,384, 32,768, 65,536 alone | about 1,900,000 | about 157 |
+| 8,192 and then 32,768, four at once | about 880,000 | about 36 |
+| Once with 32,768, four at once | about 700,000 | about 29 |
+| 8,192 four at once and then 32,768 alone, where the cards hold no more | about 880,000 | about 65 |
+
+Behind it: 185 tokens a second alone and 406 with four at once, both from that run; 12 replies running out at
+32,768, as with a fixed limit; 4,000 tokens for a reply that ended under 8,192 and the midpoint for one that ended
+between two limits, which are assumptions.
+
+**These are different measurements, and are kept apart.** A lower last limit leaves more replies without an answer,
+and with several at once a re-ask is another draw. So a row names the limits it was asked with, `compare` leaves a
+benchmark out of the differences of two runs that asked it with other limits, `pool` does not put them in one pool,
+and `--batch next` does not count a run with other limits as a batch of the setup. That holds between a quick and a
+standard run of this definition, between one limit and two, and between this definition and `candidate.6`.
+
+**`plan` prints the most a tier can write,** for every tier and benchmark: every reply running to its limit, on
+every limit of the tier, in tokens and in hours at the speeds the definition records or at the model's own where an
+earlier run beside this one measured it. Below it, what each earlier run of the model in that folder wrote: its
+limits, tokens, minutes, tokens a second, and the replies that had not ended at the last limit. `--output` names
+the folder that `run` would use; the runs beside it are read.
 
 **Asked again, or continued.** These are two things, and a row says which its score is:
 
 | | How | What a reply to a re-ask is | The row says |
 |---|---|---|---|
-| The default on NVIDIA cards | Several at once on the first limit (`--slots`, 4 or 2), one at a time on every larger one | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
+| The default on NVIDIA cards | Several at once on every limit (`--slots`, 4 or 2), a larger limit as many as the cards hold | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
 | `--slots 1`, and the default elsewhere | One at a time on every limit, with the same seed | The reply that ran out, with more room. The lane checks that each one begins with the one before it | `re-asks continued` (`continued`) |
 
 `plan` says which of the two a run will be and gives both costs. For the exact continued run in the fewest tokens,
@@ -397,7 +464,8 @@ fixed-limit measurement that says so.
 - **[`reply_budget.py`](reply_budget.md) or an escalated run?** One escalated run already gives the score at every
   limit. The reply-budget script asks each limit as a run of its own with that one fixed limit, which is what a
   paired comparison of two limits on the same questions needs.
-- **Not yet run:** a whole benchmark with escalating limits through this command, with a real model.
+- **Not yet run:** a re-ask with several at once, and one asking with the last limit, with a real model. One real
+  run asked with `candidate.6`'s limits, its re-asks alone.
 
 Every report still prints, for its own run, how many replies passed and ended within 1,024, 2,048 … tokens, by each
 question's last reply.
@@ -945,7 +1013,10 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   first of several where the limit escalates, with `reply_ceiling` and `escalation` beside it, and `cut_off`,
   `reply_budget` and `passed_within` are then about each question's last reply. The index has `questions`,
   `says_first`, `says_below`, `read_before` and `never_answered`, the report `measured_on`, and the setup
-  `reply_ceilings`, `escalation` and, for a batch asked again, `round`. A row can carry the caveat
+  `reply_ceilings`, `escalation` and, for a batch asked again, `round`. Added under the same name with `candidate.7`,
+  as new fields that change no earlier one: a row's `reply_limits_asked`, every limit it was asked with (one where
+  nothing was asked again); `at_once` and `at_once_chosen` in each of a row's `escalation.rungs`; and the setup's
+  `reply_ladders` and `escalation.one_limit_where_it_fits`. `reply_ceilings` is the last limit of the run's tier. A row can carry the caveat
   `reply_limit_not_escalated`. And `batch` is part of this format: a run that asked a batch had a format name of
   its own in the prototype (`batches_prototype_1`) and has none now. Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
@@ -1156,10 +1227,14 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
 
 ## Not here yet
 
-- **A whole run of `candidate.6` with a real model.** Its times, the reply lengths behind `plan`, MMLU-Pro as a
+- **A whole run of `candidate.7` with a real model.** Its times, the reply lengths behind `plan`, MMLU-Pro as a
   counted benchmark beside GPQA Diamond in one index, and every batch after the first are not yet run.
-- **Escalating reply limits through this command with a real model.** The lane has them and its own tests ran them
-  with a stand-in server ([Reply limits](#reply-limits)).
+- **Re-asks with several at once, and one asking with the last limit, on real cards.** The tests ran them with a
+  stand-in server; how many contexts a real card holds, and what a server does when it does not, is known from
+  llama-server's own log and from one run that asked its re-asks alone ([Reply limits](#reply-limits)).
+- **One server for every limit.** Each limit that asks something still starts the server once, seconds to a minute.
+- **LiveCodeBench several at once.** It is asked one at a time, as its harness's tests have time limits, also where
+  a sandbox tests the programs only after every reply is in. That is about a quarter of a quick run's time.
 - **The extension on real hardware from this command,** Terminal-Bench 4.1 anywhere, and an automatic gate from the
   index's coding score, which is not planned.
 - Weights by how well a benchmark separates models, in place of equal weights. It needs a fit of our own over 30

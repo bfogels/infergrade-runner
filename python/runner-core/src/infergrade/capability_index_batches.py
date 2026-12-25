@@ -173,13 +173,29 @@ def parsed(word: Optional[str]) -> Optional[Any]:
     return int(word)
 
 
+def planned_limits(setup: Mapping[str, Any], name: str) -> List[Any]:
+    """The reply limits that a run's setup says one benchmark is asked with, in order: one, or the first and each larger one
+    that a reply that ran out is asked again with. A setup from before the limits were listed names the last and the factor.
+    What a run was asked with in the end is in its row (`reply_limits_asked`): a run may ask once with the last limit alone."""
+    first, last, rule = (setup.get("reply_limits") or {}).get(name), (setup.get("reply_ceilings") or {}).get(name), setup.get("escalation") or {}
+    if not last or not first or not rule.get("by_the_lane"):
+        return [first]
+    if name in (setup.get("reply_ladders") or {}):
+        return list(setup["reply_ladders"][name])
+    steps = [first]
+    while steps[-1] * rule.get("factor", 2) < last:
+        steps.append(steps[-1] * rule.get("factor", 2))
+    return steps + [last]
+
+
 def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     """Whether two run folders hold the same setup, as far as their own records say before anything is asked: the model by its
-    label, the sampler, the mode and each reply limit that both name. `pool` checks more, from what the lane recorded of each run."""
+    label, the sampler, the mode and the reply limits of each benchmark that both name, the first and those that a reply is asked
+    again with. `pool` checks more, from what the lane recorded of each run."""
     limits = [name for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {})]
     return (one["model"]["label"], (one["model"].get("sampler") or {}).get("settings"), one.get("protocol")) == (
         other["model"]["label"], (other["model"].get("sampler") or {}).get("settings"), other.get("protocol")) and all(
-        one["reply_limits"][name] == other["reply_limits"][name] for name in limits)
+        planned_limits(one, name) == planned_limits(other, name) for name in limits)
 
 
 def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mapping[str, str]], finished: Callable[[Path], Sequence[str]],

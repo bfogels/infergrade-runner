@@ -39,6 +39,8 @@ BBEH_46 = {"bbeh_mini": "bbeh-mini-46-v1"}
 # `TodaysIndexTests` go by whatever the current definition is.
 EARLIER = "capability-index-v1.0-candidate.4"
 CANDIDATE_5 = "capability-index-v1.0-candidate.5"
+CANDIDATE_6 = "capability-index-v1.0-candidate.6"
+MOST, AFTER_MOST = "The most a tier can write", "Not in these figures"  # where `plan`'s table of every tier begins, and the line that ends it
 
 
 class WithTheEarlierDefinition:
@@ -204,6 +206,7 @@ class CandidateFiveDefinitionTests(WithCandidateFive, unittest.TestCase):
         self.assertEqual(definition.load("capability-index-v1.0-candidate.3")["sha256"], "8ca10a8cd4de7d765b5be2a3fcc74a1c5e59dccf5a20f6ee943f044089a7ca1c")
         self.assertEqual(definition.load(EARLIER)["sha256"], "b5bf23cbfb44ab26e5ab463cb9e3b6379a4a9e65c48157bb66ea0ded507e1b61")
         self.assertEqual(definition.load(CANDIDATE_5)["sha256"], "d8501b044eceb56b52ebd35ff0bb2739417132691c9c5b42ffa7e33872b51beb")
+        self.assertEqual(definition.load(CANDIDATE_6)["sha256"], "e60538b93c6f41eb25b8690e1f9306051122fefec90d759ce9c66b8a457c4438")
         # They say nothing of what scores a floor or how published numbers were made: those words were in the code then, and still reach them.
         earlier = definition.tables(definition.load(EARLIER))[0]
         self.assertEqual((earlier["tau2_retail"]["without_the_skill"], earlier["mrcr"]["without_the_skill"], earlier["bfcl_single"]["without_the_skill"]),
@@ -2864,7 +2867,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
                       "Benchmark data that is fetched once, on first use: GPQA Diamond (2 MB), LiveCodeBench v6 (124 MB).\n"):
             self.assertIn(words, quick)
         for words in ("mrcr", "MMLU-Pro", "BBEH", "SciCode", "BFCL", "is a diagnostic"):
-            self.assertNotIn(words, quick)
+            self.assertNotIn(words, quick.split(MOST)[0] + quick.split(AFTER_MOST)[1])  # the table of what every tier can write names every tier's benchmarks
         code, standard = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "standard")
         self.assertIn("MRCR               mrcr-8needle-32k-48-v1                 48            8,192 288,000\n", standard)
         self.assertNotIn("does not ask", standard)
@@ -3301,7 +3304,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(code, 0)
         self.assertIn("AutomationBench    automation-bench-12-v1                 12            8,192 84,000  (a guess)\n", text)
         for words in ("tau2", "customer", "is a diagnostic"):
-            self.assertNotIn(words, text)
+            self.assertNotIn(words, text.split(MOST)[0] + text.split(AFTER_MOST)[1])
         for tier, panel in ((tier, index.TIERS[tier]["automation_bench"]) for tier in index.TIERS):
             checked = lane.validate_request(index.request_for("automation_bench", panel, index.MODELS["spark-x2.6-4b"], FOUND, "cuda", 4, 1, 8192, 12))
             self.assertEqual((checked["server"]["context_tokens"], "concurrency" in checked, "customer" in checked, automation.request_problem(checked, lane.load_panel(panel))), (65536, False, False, None))
@@ -4115,15 +4118,65 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
 
 
 class DefinitionTests(MadeUpRuns):
-    """The current definition, capability-index-v1.0-candidate.6: what it counts and where it asks it, and what it says of itself."""
+    """The current definition, capability-index-v1.0-candidate.7: what it counts and where it asks it, and what it says of itself."""
 
     COUNTED = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "tau2_retail"]
     SHOWN = ["mrcr", "bbeh_mini", "scicode"]  # asked in a tier, shown and never counted
     EXTENSION = ["terminal_bench", "terminal_bench_4"]  # asked on request, reported beside the index, in no tier
 
+    def test_each_tier_asks_with_the_reply_limits_that_the_definition_lists_for_it(self):
+        found = definition.load()
+        self.assertEqual(found["reply_limits"]["by_tier"], {"quick": {"limits": [8192, 32768], "one_limit_where_it_fits": True}, "standard": {"limits": [8192, 32768, 65536]}})
+        ladders = {tier: {name: definition.ladder(found, name, tier) for name in ("gpqa_diamond", "livecodebench", "mrcr", "bbeh_mini", "tau2_retail", "scicode")} for tier in found["tiers"]}
+        self.assertEqual(ladders, {
+            # Quick stops at 32,768. A benchmark whose own last limit is lower stops there, and one of many replies keeps its one limit.
+            "quick": {"gpqa_diamond": [8192, 32768], "livecodebench": [8192, 32768], "mrcr": [8192, 32768], "bbeh_mini": [8192, 32768], "tau2_retail": [8192], "scicode": [16384]},
+            "standard": {"gpqa_diamond": [8192, 32768, 65536], "livecodebench": [8192, 32768, 65536], "mrcr": [8192, 32768], "bbeh_mini": [8192, 32768], "tau2_retail": [8192], "scicode": [16384]},
+            # Full names no list, so it doubles up to each benchmark's last limit, as every tier of candidate.6 did.
+            "full": {"gpqa_diamond": [8192, 16384, 32768, 65536], "livecodebench": [8192, 16384, 32768, 65536], "mrcr": [8192, 16384, 32768], "bbeh_mini": [8192, 16384, 32768],
+                     "tau2_retail": [8192], "scicode": [16384]}})
+        self.assertEqual([definition.one_limit(found, tier) for tier in ("quick", "standard", "full")], [True, False, False])
+        earlier = definition.load(CANDIDATE_6)  # which lists nothing: every tier doubles
+        self.assertEqual({definition.ladder(earlier, "gpqa_diamond", tier)[-1] for tier in earlier["tiers"]} | {len(definition.ladder(earlier, "gpqa_diamond", "quick"))}, {65536, 4})
+        self.assertFalse(any(definition.one_limit(earlier, tier) for tier in earlier["tiers"]))
+        # The run reads them from there: for a tier, for --reply-limit, which fixes one benchmark, and into the lane's request.
+        import argparse
+        quick, full = argparse.Namespace(tier="quick", reply_limit=None), argparse.Namespace(tier="full", reply_limit=["gpqa_diamond=16384"])
+        self.assertEqual((index.reply_ladders(quick)["gpqa_diamond"], index.reply_ceilings(quick)["mrcr"], "tau2_retail" in index.reply_ladders(quick)), ([8192, 32768], 32768, False))
+        self.assertEqual(("gpqa_diamond" in index.reply_ladders(full), index.reply_ladders(full)["mmlu_pro"], index.reply_ceilings(full)["bbeh_mini"]), (False, [8192, 16384, 32768, 65536], 32768))
+        self.assertEqual((index.lists_its_limits("quick"), index.lists_its_limits("standard"), index.lists_its_limits("full")), (True, True, False))
+        model = index.MODELS["minicpm5-15b-a2.5b"]
+        listed = lane.validate_request(index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 8192, 12, ceiling=32768, ladder=[8192, 32768]))
+        from infergrade import public_harness_escalate as escalate
+        self.assertEqual((listed["escalation"], escalate.limits_of(listed), listed["server"]["context_tokens"]), ({"ceiling_tokens": 32768, "limits": [8192, 32768]}, [8192, 32768], 8192 + index.PROMPT_ROOM))
+        # The budget of tokens is for every limit together: a reply that never ends is written at each.
+        self.assertEqual(listed["limits"]["total_output_tokens"], (50 + 8) * (8192 + 32768))
+        # Asked once with the last limit: one fixed limit, no escalation, and each question's context is the last limit's.
+        once = lane.validate_request(index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 32768, 12))
+        self.assertEqual(("escalation" in once, once["concurrency"], once["server"]["context_tokens"]), (False, 4, 32768 + index.PROMPT_ROOM))
+        # When that is tried first: where the tier's definition says so, on NVIDIA cards, several at once, for a benchmark that is asked several at once.
+        self.assertEqual([index.asks_once_first(*case) for case in (("gpqa_diamond", "quick", "cuda", 4), ("gpqa_diamond", "quick", "cuda", 1), ("gpqa_diamond", "quick", "metal", 4),
+                                                                    ("gpqa_diamond", "standard", "cuda", 4), ("livecodebench", "quick", "cuda", 4))], [True, False, False, False, False])
+        self.assertEqual((index.asked_once_with("gpqa_diamond"), index.asked_once_with("tau2_retail")), ([32768], []))
+        # A definition whose list is no list of rising limits, or names a tier that it does not have, is refused.
+        for by_tier in ({"quick": {"limits": [8192]}}, {"quick": {"limits": [32768, 8192]}}, {"quick": {"limits": [8192, 8192]}}, {"quick": {"limits": [8192, "32768"]}},
+                        {"quickest": {"limits": [8192, 32768]}}, {"quick": {"limits": [8192, 32768], "one_limit_where_it_fits": "yes"}}, {"quick": {"limits": [8192, 32768], "factor": 2}}, {"quick": [8192, 32768]}):
+            changed = {**{key: value for key, value in found.items() if key != "sha256"}, "reply_limits": {**found["reply_limits"], "by_tier": by_tier}}
+            self.assertIn("reply limits of the tier", definition.problem_in(changed, found["index"]), by_tier)
+        # Where the setup of a run says what it asks with: listed, or from before lists the last limit and the factor.
+        from infergrade import capability_index_batches as batches
+        before = {"reply_limits": {"gpqa_diamond": 8192, "tau2_retail": 8192}, "reply_ceilings": {"gpqa_diamond": 65536}, "escalation": {"factor": 2, "by_the_lane": True}}
+        self.assertEqual((batches.planned_limits(before, "gpqa_diamond"), batches.planned_limits(before, "tau2_retail")), ([8192, 16384, 32768, 65536], [8192]))
+        self.assertEqual(batches.planned_limits({**before, "reply_ladders": {"gpqa_diamond": [8192, 65536]}}, "gpqa_diamond"), [8192, 65536])
+        self.assertEqual(batches.planned_limits({**before, "escalation": {"factor": 2, "by_the_lane": False}}, "gpqa_diamond"), [8192])  # a lane that did not escalate asked with the first alone
+        one = {"model": {"label": "m", "sampler": {"settings": {"temperature": 1.0}}}, "protocol": "reference_v1", **before}
+        self.assertTrue(batches.same_run_setup(one, {**one, "reply_ladders": {"gpqa_diamond": [8192, 16384, 32768, 65536]}}))
+        self.assertFalse(batches.same_run_setup(one, {**one, "reply_ladders": {"gpqa_diamond": [8192, 32768, 65536]}}))
+        self.assertFalse(batches.same_run_setup(one, {**one, "reply_ceilings": {"gpqa_diamond": 32768}}))
+
     def test_the_run_asks_what_the_definition_says(self):
         found = definition.load()
-        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.6",) * 3 + ("reference_v1",))
+        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.7",) * 3 + ("reference_v1",))
         self.assertEqual(index.index_of([])["definition_sha256"], found["sha256"])
         sizes = {tier: {name: index.size_of(name, panel) for name, panel in panels.items()} for tier, panels in index.TIERS.items()}
         self.assertEqual(sizes, {
@@ -4189,7 +4242,8 @@ class DefinitionTests(MadeUpRuns):
                       "IFBench alone, in every tier", "Terminal-Bench leaves the index and becomes the extension", "So coding counts LiveCodeBench v6 alone",
                       "Corrected in place on the day it was written, 24 Dec 2026, before any run named it"):
             self.assertIn(words, found["changes"]["candidate.6"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name != "candidate.6"}, definition.load(CANDIDATE_5)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7")}, definition.load(CANDIDATE_5)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name != "candidate.7"}, definition.load(CANDIDATE_6)["changes"])
         self.assertTrue(any("Weights are equal by category" in limit and "30 to 60 models" in limit and "not built" in limit for limit in found["known_limits"]))
         self.assertTrue(any("A counted long-context benchmark is wanted and none qualifies today" in limit for limit in found["known_limits"]))
         self.assertEqual(found["customer"], definition.load(CANDIDATE_5)["customer"])
@@ -4290,7 +4344,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(code, 0)
         self.assertNotIn("counted and not asked in this tier", text)
         self.assertNotIn("Terminal-Bench 2.1 counted", text)
-        for words in ("capability-index-v1.0-candidate.6 (candidate)", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
+        for words in ("capability-index-v1.0-candidate.7 (candidate)", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
                       "The extension: What can it do on long agent tasks in a terminal?\n", "  Terminal-Bench 2.1 terminal-bench-2.1, on sample_12 or sample_30. Pointless under about 8B:",
                       "  Terminal-Bench 4.1 terminal-bench-4.1, on sample_6 or sample_12. Pointless under about 25B:",
                       "  asked and shown, not counted in this tier: tau2 retail, which counts from 36 conversations on\n", "Batches: A benchmark's questions are put in one fixed order",
@@ -4313,7 +4367,7 @@ class DefinitionTests(MadeUpRuns):
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
         lines = text.splitlines()
         # First what was measured, then the number with its interval and its questions, then at most two caveats.
-        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.6): measured on this model file, on this machine")
+        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.7): measured on this model file, on this machine")
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         self.assertRegex(lines[first], r"^INDEX     \d+\.\d\*  \(95% interval \d+\.\d to \d+\.\d\)   160 questions · all counted components of this tier$")
         self.assertEqual([line.strip() for line in lines[first + 1:first + 3]], [
