@@ -114,6 +114,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # that are therefore off. `sampler` stays what the card says. The lane's own record of each benchmark has it too, and `pool` compares that.
 # Added with capability-index-v1.0-candidate.9: a row's `sampling`, where its replies were sampled (`ran_on`) and why (`because`), read from the
 # server's log, and the setup's `sampling_on_card`, whether the run asked for the card. Like `at_once`, no part of what makes two runs the same setup.
+# Since candidate.10 `because` can also be `the_models_sampler_has_top_k_or_a_penalty`, in both.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -1198,7 +1199,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     return result
 
 
-def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any]) -> Dict[str, Any]:
+def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     spec = COMPONENTS[component]
     # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic, whatever the definition says.
     held = None if spec.get("agent") else lane.DIAGNOSTIC.get(lane.load_panel(panel)["benchmark"])
@@ -1292,7 +1293,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         generation_seconds=summary.get("generation_seconds"), wall_seconds=round(wall, 1),
         slots=report["identity"].get("concurrency", 1),
         sampling=report.get(card_sampling.SECTION) or {"asked": False, "ran_on": card_sampling.PROCESSOR,
-                                                       "because": card_sampling.TOOLS if offers_tools(component, panel) else card_sampling.NOT_ASKED},
+                                                       "because": card_sampling.TOOLS if offers_tools(component, panel) else
+                                                       card_sampling.SAMPLER if (on_card or {}).get("because") == card_sampling.SAMPLER else card_sampling.NOT_ASKED},
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
         # What the score would have been under a smaller reply limit: a reply counts only if it ended within the limit.
         # Sums as they are, so that the last step of a run without cut-off replies is the score itself; a display rounds them.
@@ -1921,7 +1923,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}))
+    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"))
              for component in COMPONENTS if component in setup["panels"]]
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
@@ -2184,10 +2186,17 @@ def offers_tools(component: str, panel: str) -> bool:
     return not COMPONENTS[component].get("agent") and lane.load_panel(panel)["benchmark"] in OFFER_TOOLS
 
 
-def asks_for_the_card(component: str, panel: str, tier: str, kind: str) -> bool:
-    """Whether this benchmark's server is asked to sample on the graphics card: where the tier's definition says so, on NVIDIA cards, for a
-    benchmark that could. Whether it did is read from the server's log."""
-    return definition.samples_on_card(DEFINITION, tier) and kind == "cuda" and not COMPONENTS[component].get("agent") and not offers_tools(component, panel)
+def card_for_sampling(tier: str, kind: str, model: Mapping[str, Any]) -> Dict[str, Any]:
+    """Whether a run of this model asks its servers to sample on the graphics card, and why: where the tier's definition says so, on NVIDIA cards."""
+    asked, because = definition.samples_on_card(DEFINITION, tier, lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}))
+    if kind != "cuda" and because != "the_tier_does_not_ask_for_it":
+        asked, because = False, "no_nvidia_card"
+    return {"asked": asked, "because": because}
+
+
+def asks_for_the_card(component: str, panel: str, tier: str, kind: str, model: Mapping[str, Any]) -> bool:
+    """The same for one benchmark, which has to be one that could. Whether its server did is read from the server's log."""
+    return card_for_sampling(tier, kind, model)["asked"] and not COMPONENTS[component].get("agent") and not offers_tools(component, panel)
 
 
 def default_slots(kind: str, model: Mapping[str, Any]) -> int:
@@ -2291,10 +2300,10 @@ def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
         for one in summary["components"]:
             if one.get("tokens_per_second") and one.get("state") == "complete":
                 own.setdefault(one["component"], []).append(one["tokens_per_second"])
-    lines = ["", "The most a tier can write: every reply running to its limit, on every limit that the tier asks with. No run has to come near it; no run can pass it.",
+    lines = ["", "The most a tier can write, which is a ceiling and not the time to expect: every reply running to its limit, on every limit that the tier asks with.",
              "Hours are at %d tokens a second one at a time and %d with several at once%s, or at this model's own speed where an earlier run beside this one measured it (*)." % (
                  alone, several, " (%s)" % speed["measured_on"] if speed.get("measured_on") else ""),
-             "%-9s %-18s %9s %-30s %13s %6s" % ("tier", "component", "questions", "reply limits", "tokens", "hours")]
+             "%-9s %-18s %9s %-30s %13s %6s" % ("tier", "component", "questions", "reply limits", "tokens", "hours, at most")]
     for tier, panels in TIERS.items():
         tokens_in_all, hours_in_all, once_tokens, once_hours = 0, 0.0, 0, 0.0
         for component in sorted(panels, key=RUN_ORDER.index):
@@ -2336,6 +2345,26 @@ def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
     return lines
 
 
+def time_line(args: argparse.Namespace, panels: Mapping[str, str], model: Mapping[str, Any], kind: str) -> Optional[str]:
+    """For `plan`: how long this run may take, as a range from the whole runs that the definition holds, or that no such run says it.
+
+    Those runs asked as many at once as the cards held, so the range is only for a run that will do the same, of the whole tier, with a file of about their size."""
+    about = (DEFINITION.get("reply_limits") or {}).get("minutes") or {}
+    if not about:
+        return None
+    minutes = about.get(args.tier)
+    if not minutes:
+        return "No time estimate: no whole run of the %s tier has been measured." % args.tier
+    place = card_sampling.CARD if card_for_sampling(args.tier, kind, model)["asked"] else card_sampling.PROCESSOR
+    runs, size = [one for one in about.get("runs") or [] if one["sampling"] == place], bytes_of(model) / 1e9
+    if runs and memory_decides(args, kind) and set(panels) == set(TIERS[args.tier]) and not args.reply_limit and min(one["file_gb"] for one in runs) / 2 <= size <= 2 * max(one["file_gb"] for one in runs) \
+            and (packet.on_gpus(model["cards"], escalate.free_gpu_mib) or 0) >= about["at_least_free_mib"]:
+        each = [value / one["file_gb"] for one in runs for value in one["minutes"]]  # minutes for each GB of the file
+        return "Time: about %d to %d minutes, from %d whole runs of files of %s GB on %s." % (
+            5 * round(size * min(each) / 1.5 / 5), 5 * round(size * max(each) * 1.5 / 5), len(each), " and ".join("%.1f" % one for one in sorted({one["file_gb"] for one in runs})), about["measured_on"])
+    return "No time estimate for this run. The whole %s tier takes about %d minutes for %s (%s)." % (args.tier, sum(minutes.values()), about["for"], about["is"])
+
+
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
     ceilings, ladders = reply_ceilings(args), reply_ladders(args)
@@ -2345,16 +2374,17 @@ def plan(args: argparse.Namespace) -> int:
     slots = most or usual
     print("%s, tier %s, on %s, %s" % (model["label"], args.tier, kind, "at most %d questions at once: as many as the cards' free memory holds when the run starts" % most if most else
                                       "%d question%s at once" % (slots, "" if slots == 1 else "s")))
-    about = (DEFINITION.get("reply_limits") or {}).get("minutes") or {}
-    minutes = about.get(args.tier)
-    if minutes and not args.slots and not args.components:
-        print("About %d minutes for %s (%s): %s." % (sum(minutes.values()), about["for"], about["is"], ", ".join(
-            "%s %d" % (COMPONENTS[name]["name"], value) for name, value in minutes.items())))
-    if definition.samples_on_card(DEFINITION, args.tier) and kind == "cuda":
+    on_card = card_for_sampling(args.tier, kind, model)
+    if on_card["asked"]:
         print("Sampling runs on the graphics card where llama-server can do that, with the same settings. The report says where it ran.")
+    elif on_card["because"] == card_sampling.SAMPLER:
+        print("Sampling runs on the processor, because this model's sampler has a top-k or a penalty.")
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
     panels = with_a_sandbox(chosen(args, print), lane.default_cache(), bool(args.components), print)
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), print)
+    expected = time_line(args, panels, model, kind)
+    if expected:
+        print(expected)
     print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limits", "tokens, rough guess"))
     total, guessed = 0, []
     for component, panel in panels.items():
@@ -2367,10 +2397,7 @@ def plan(args: argparse.Namespace) -> int:
             guessed.append(component)
         limit = ", ".join(format(step, ",") for step in ladders[component]) if component in ladders else format(limits[component], ",")
         print("%-18s %-31s %9d %16s %s%s" % (spec["name"], panel, count, limit, format(guess, ","), "  (a guess)" if component in guessed else ""))
-    print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
-    print("that is %.1f hours. A run measures the real figure, and its report projects the other tiers for the components it asked." % (total / 500 / 3600))
-    for component in guessed:
-        print("%s's figure is a guess: %s." % (COMPONENTS[component]["name"], COMPONENTS[component]["tokens_guess_is_a_guess"]))
+    print("\nAbout %s tokens in all by these figures. A thinking model can write twice that or more." % format(total, ","))
     for component in panels:
         if COMPONENTS[component].get("diagnostic"):
             print("%s is a diagnostic: shown beside the index, never counted.%s" % (
@@ -2378,19 +2405,13 @@ def plan(args: argparse.Namespace) -> int:
     rising = [component for component in panels if component in ceilings]
     rule = DEFINITION.get("reply_limits") or {}
     if rising:
-        print("Reply limits escalate for %s: every question is asked with the first limit, and a reply that ran out is asked again with the next, up to the last." % (
+        print("Reply limits escalate for %s: a reply that ran out is asked again with the next limit, up to the last." % (
             ", ".join(COMPONENTS[component]["name"] for component in rising)))
-        print("So the time depends on how long this model thinks, and no figure above knows that: a question whose reply runs out is asked more than once.")
-        for line in (rule.get("cost"), rule.get("at_once")):
-            if line:
-                print(line)
         once = [component for component in rising if asks_once_first(component, args.tier, kind, slots)]
         if once:
-            print("Where the cards hold %d questions at once with the last limit, %s %s asked once with it and nothing again; the run finds out when the server loads, and its report says which it was." % (
-                usual, ", ".join(COMPONENTS[component]["name"] for component in once), "is" if len(once) == 1 else "are"))
+            print("Where the cards hold %d questions at once with the last limit, every question is asked once with it and nothing again." % usual)
         if slots > 1 and any(not COMPONENTS[component].get("one_at_a_time") for component in rising):
-            print("This run asks several at once, and a larger limit as many as the cards hold with its larger context, so its re-asks are new draws and its report says so. "
-                  "--slots 1 asks one at a time throughout.")
+            print("This run asks several at once, so a re-ask is a new draw. --slots 1 asks one at a time throughout.")
         else:
             print("This run asks one at a time throughout, so a re-ask continues the reply that ran out, which its report checks.")
         seconds = rule.get("seconds_a_question") or {}
@@ -2418,7 +2439,7 @@ def plan(args: argparse.Namespace) -> int:
             print("%s is graded by running the programs that the model writes, one problem at a time, in a sandbox and nowhere else: here %s%s." % (
                 spec["name"], SANDBOXES[where], ", which `run` builds first if it is not there (about 1.5 GB)" if where == sandbox.DOCKER else ""))
             if spec.get("test_seconds_guess"):
-                print("Testing them is in no figure above: about %d minutes more, by a guess from stand-in answers on another machine." % round(
+                print("Testing them is not in the tables above: about %d minutes, by a guess from stand-in answers on another machine." % round(
                     spec["test_seconds_guess"] * size_of(component, panel) / 60))
     customer = MODELS.get(CUSTOMER.get("model", ""))
     for component in panels:
@@ -2609,8 +2630,7 @@ def run(args: argparse.Namespace) -> int:
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
              **({"at_once": {"chosen_by": "the_cards_free_memory", "most": by_memory}} if by_memory else {}),
-             "sampling_on_card": {"asked": definition.samples_on_card(DEFINITION, args.tier) and kind == "cuda", "because": "the_tier_does_not_ask_for_it" if not definition.samples_on_card(
-                 DEFINITION, args.tier) else "the_tier_asks_where_it_works" if kind == "cuda" else "no_nvidia_card"},
+             "sampling_on_card": card_for_sampling(args.tier, kind, model),
              **({"batch": args.batch} if args.batch else {}),  # only a run that asked a batch records one
              **({"round": args.batch_round} if args.batch and args.batch_round > 1 else {})}  # and which asking of that batch this is, from the second on
     rising = {name: ceilings[name] for name in panels if name in ceilings}
@@ -2684,7 +2704,7 @@ def run(args: argparse.Namespace) -> int:
                 at_once = min(slots, settled_slots(folder))
             chosen_by = notes.get(component, {}).get("at_once_chosen") if settled_slots(folder) else None
             decides = bool(by_memory) and not settled_slots(folder) and not COMPONENTS[component].get("one_at_a_time") and not COMPONENTS[component].get("agent")
-            on_card = asks_for_the_card(component, panel, args.tier, kind) if settled_on_card(folder) is None else settled_on_card(folder)  # a folder keeps what it began with
+            on_card = asks_for_the_card(component, panel, args.tier, kind, model) if settled_on_card(folder) is None else settled_on_card(folder)  # a folder keeps what it began with
             stopped = None
             if decides and not memory:
                 stopped = look_at_memory(memory, request_for(component, panel, model, found, kind, 1, args.seed, limits[component], args.hours), cards, say, cache, shared)

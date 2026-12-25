@@ -22,7 +22,7 @@ FLAG = "--backend-sampling"
 # Where a run sampled.
 CARD, PROCESSOR, BOTH, UNKNOWN = "card", "processor", "both", "unknown"
 # Why it sampled there.
-ASKED, NOT_ASKED, TOOLS = "asked", "not_asked", "not_asked_its_tools_need_a_grammar"
+ASKED, NOT_ASKED, TOOLS, SAMPLER = "asked", "not_asked", "not_asked_its_tools_need_a_grammar", "the_models_sampler_has_top_k_or_a_penalty"
 UNKNOWN_OPTION, DID_NOT_START, ENDED, NOT_USED = ("asked_and_the_server_does_not_know_the_option", "asked_and_the_server_did_not_start_with_it",
                                                   "asked_and_an_attempt_with_it_broke_off", "asked_and_the_server_did_not_use_it")
 NO_REPLY = "asked_and_no_reply_was_logged"
@@ -38,6 +38,13 @@ LEFT_LOG = "server-with-card-sampling.log"  # what a server wrote that did not s
 def asked(settings: Mapping[str, Any]) -> bool:
     """Whether a request, or a run's identity, asks for sampling on the card."""
     return bool(settings["server"].get(FIELD))
+
+
+def plain_sampler(sent: Mapping[str, Any]) -> bool:
+    """Whether these sampler settings, as they are sent, are ones that the card was seen to follow like the processor: top-k named and off, no
+    penalty, no mirostat and no XTC. Temperature, top-p and min-p may be anything."""
+    return sent.get("top_k") == 0 and sent.get("repeat_penalty", 1) == 1 and not any(
+        sent.get(name) for name in ("frequency_penalty", "presence_penalty", "dry_multiplier", "mirostat", "xtc_probability"))
 
 
 def arguments(server: Mapping[str, Any]) -> List[str]:
@@ -109,7 +116,7 @@ def recorded_problem(report: Mapping[str, Any], log: Optional[bytes] = None) -> 
 # Said in a report ------------------------------------------------------------------------------
 
 _PLACES = {CARD: "on the graphics card", PROCESSOR: "on the processor", BOTH: "partly on the graphics card and partly on the processor", UNKNOWN: "in a place that no log shows"}
-_REASONS = {NOT_ASKED: "not asked for the card", TOOLS: "its tools need a grammar, which the card cannot apply", UNKNOWN_OPTION: "asked for the card, which this llama-server cannot do",
+_REASONS = {NOT_ASKED: "not asked for the card", SAMPLER: "the model's sampler has a top-k or a penalty", TOOLS: "its tools need a grammar, which the card cannot apply", UNKNOWN_OPTION: "asked for the card, which this llama-server cannot do",
             DID_NOT_START: "asked for the card, and the server did not start with it", ENDED: "asked for the card, and an attempt with it broke off",
             NOT_USED: "asked for the card, and the server did not use it", NO_REPLY: "asked for the card, and no reply was logged"}
 

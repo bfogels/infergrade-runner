@@ -153,8 +153,9 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.9`. Against `candidate.8`: a quick run on NVIDIA cards
-samples on the card where that works ([Sampling on the card](#sampling-on-the-card)). Nothing else changed. Since
+The current definition is `capability-index-v1.0-candidate.10`. Against `candidate.9`: a quick run on NVIDIA cards
+samples on the card only for a model whose sampler is plain ([Sampling on the card](#sampling-on-the-card)). What is
+asked and counted did not change. Since
 `candidate.8` a quick run asks as many questions at once as the cards hold ([At once](#what-every-run-uses)),
 LiveCodeBench included, and the quick tier no longer asks tau2 retail. What it counts:
 
@@ -237,7 +238,7 @@ that was begun under one of them is still reported, compared and pooled, by toda
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
 `candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that asked
-with the same. Start a run of `candidate.9` in a new folder: a folder keeps the setup it began with.
+with the same. Start a run of `candidate.10` in a new folder: a folder keeps the setup it began with.
 
 ## Tiers
 
@@ -266,10 +267,11 @@ is the interval in the table, which is Wilson's for a score of 50% on that many 
 with its interval and the number of questions it rests on, and a difference between two models that lies inside
 the interval is not a finding.
 
-**How long a tier takes.** No whole run of `candidate.9` exists. For a 4B model on one RTX 4090 the quick
-tier comes to **about 78 minutes, an estimate and not measured**: GPQA Diamond 23, MMLU-Pro 13, IFBench
-17, LiveCodeBench 25. The definition says from what (`reply_limits.minutes`). `plan` prints the most that each
-tier can write and what the earlier runs of the model wrote ([Reply limits](#reply-limits)). What is known:
+**How long a tier takes.** Measured on one RTX 4090, whole quick runs: **81 minutes for a 4B model** that samples on
+the card (GPQA Diamond 25, MMLU-Pro 17, IFBench 16, LiveCodeBench 21), and **43 to 45 for LFM3 1.7B** on the
+processor. The definition holds these runs (`reply_limits.minutes`). From them `plan` prints a range for a quick run of a
+file of 0.6 to 5.2 GB with 22,000 MiB free on the card: minutes for each GB of the file, divided and multiplied by 1.5. It gives
+none for other runs. It also prints the most that each tier can write and what the earlier runs of the model wrote ([Reply limits](#reply-limits)). What is known:
 
 - **The first real run of `candidate.6`** spent about three hours on the quick tier's 50 GPQA Diamond questions
   alone, with one 4B model on one RTX 4090, and was stopped there. That run is why `candidate.7` exists.
@@ -284,9 +286,9 @@ tier can write and what the earlier runs of the model wrote ([Reply limits](#rep
   model thinks: a question whose reply runs out is asked more than once. `plan` prints these figures.
 - **A quick tier of `candidate.4`,** for a 4B model on an RTX 3090, took 110 minutes of benchmark time; IFBench's 30
   questions were 23 of them and tau2 retail's 12 conversations 18.
-- **Not yet run:** a whole run that samples on the card, and the standard and full tiers of any model.
+- **Not yet run:** the standard and full tiers of any model.
 - `plan` prints a guess in tokens for the first asking of each question. The figures for GPQA Diamond, IFBench and
-  LiveCodeBench in it are guesses, and `plan` marks each and says why. Not in it: replies that are asked again with
+  LiveCodeBench in it are guesses, and `plan` marks each; the definition says why. Not in it: replies that are asked again with
   a larger limit, the customer's replies in tau2 retail, and the time to test LiveCodeBench's programs (about 4, 12
   and 22 minutes for the three tiers, by a guess from stand-in answers).
 
@@ -351,7 +353,18 @@ with other numbers are pooled and compared.
 ### Sampling on the card
 
 `llama-server` usually picks each token on the processor. With many questions at once a fast card waits for that. The
-quick tier starts the server with `--backend-sampling`, so that the card does it.
+quick tier starts the server with `--backend-sampling`, so that the card does it, for a model whose sampler is plain.
+
+**Plain** means: top-k off, no repeat, frequency, presence or DRY penalty, no mirostat and no XTC. Temperature, top-p
+and min-p may be anything. Any other sampler runs on the processor, because of these quick indexes of LFM3 1.7B
+(top-k 50, repeat penalty 1.1), three runs each way on RTX 4090s:
+
+| LFM3 1.7B sampled | Quick index |
+|---|---|
+| On the processor | 59.2, 60.9, 57.4 |
+| On the card | 65.6, 67.2, 64.4 |
+
+Which setting causes it is not tested. Spark X2.6 4B, whose sampler is plain, differed by 1.4 points in one run each way.
 
 | At once, 4B model, one RTX 4090, short replies | 1 | 4 | 8 | 16 |
 |---|---|---|---|---|
@@ -360,13 +373,13 @@ quick tier starts the server with `--backend-sampling`, so that the card does it
 
 - **The sampler settings are the same,** and the lane checks them in the server's log as before.
 - **It is no part of a setup,** like how many are asked at once: runs with either are pooled and compared. One at a
-  time with one seed, 9 of 10 replies were the same both ways. With several at once replies do not repeat either way.
+  time with one seed, 9 of 10 replies of Spark X2.6 4B were the same both ways. With several at once replies do not repeat either way.
 - **A run never fails over it.** A server that does not start with the option is started without it. An attempt that breaks
   off with it is continued without it. A server that ignores it samples on the processor.
 - **Each row says where it ran and why** (`sampling`), read from the server's log, and the report has one line.
-- **Not asked for:** in the standard and full tiers, on other machines than NVIDIA, for the extension, and for tau2
-  retail, BFCL and AutomationBench. Those offer tools, whose calls `llama-server` reads with a grammar, and then it
-  samples on the processor.
+- **Not asked for:** a sampler that is not plain (`the_models_sampler_has_top_k_or_a_penalty`), the standard and full
+  tiers, other machines than NVIDIA, the extension, and tau2 retail, BFCL and AutomationBench. Those last offer tools,
+  whose calls `llama-server` reads with a grammar, and then it samples on the processor.
 
 ### Fewer at once
 
@@ -463,7 +476,7 @@ standard run of this definition, between one limit and two, and between this def
 LiveCodeBench run of `candidate.7` asked with two limits, and one of `candidate.8` asks once where the cards hold it,
 so those two are kept apart too.
 
-**`plan` prints the most a tier can write,** for every tier and benchmark: every reply running to its limit, on
+**`plan` prints the most a tier can write,** a ceiling and not the time to expect, for every tier and benchmark: every reply running to its limit, on
 every limit of the tier, in tokens and in hours at the speeds the definition records or at the model's own where an
 earlier run beside this one measured it. Below it, what each earlier run of the model in that folder wrote: its
 limits, tokens, minutes, tokens a second, and the replies that had not ended at the last limit. `--output` names
@@ -476,7 +489,7 @@ the folder that `run` would use; the runs beside it are read.
 | The default on NVIDIA cards | Several at once on every limit, a larger limit as many as the cards hold | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
 | `--slots 1`, and the default elsewhere | One at a time on every limit, with the same seed | The reply that ran out, with more room. The lane checks that each one begins with the one before it | `re-asks continued` (`continued`) |
 
-`plan` says which of the two a run will be and gives both costs. For the exact continued run in the fewest tokens,
+`plan` says which of the two a run will be. For the exact continued run in the fewest tokens,
 ask once with the last limit: `--reply-limit gpqa_diamond=65536 --slots 1` gives the same final replies, as one
 fixed-limit measurement that says so.
 
@@ -1078,7 +1091,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   as new fields that change no earlier one: a row's `reply_limits_asked`, every limit it was asked with (one where
   nothing was asked again); `at_once` and `at_once_chosen` in each of a row's `escalation.rungs`; and the setup's
   `reply_ladders` and `escalation.one_limit_where_it_fits`. `reply_ceilings` is the last limit of the run's tier. A row can carry the caveat
-  `reply_limit_not_escalated`. Added with `candidate.9`: a row's `sampling` and the setup's `sampling_on_card`. And `batch` is part of this format: a run that asked a batch had a format name of
+  `reply_limit_not_escalated`. Added with `candidate.9`: a row's `sampling` and the setup's `sampling_on_card`; `candidate.10` added a reason to both. And `batch` is part of this format: a run that asked a batch had a format name of
   its own in the prototype (`batches_prototype_1`) and has none now. Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
   of what the definition's extension holds (each with `tasks`, `passed` and an interval), which are not among
@@ -1291,7 +1304,7 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
 
 ## Not here yet
 
-- **A whole run of `candidate.9` with a real model.** Its times, the reply lengths behind `plan`, MMLU-Pro as a
+- **A whole run of `candidate.10` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
   counted benchmark beside GPQA Diamond in one index, and every batch after the first are not yet run.
 - **Re-asks with several at once, and one asking with the last limit, on real cards.** The tests ran them with a
   stand-in server; how many contexts a real card holds, and what a server does when it does not, is known from

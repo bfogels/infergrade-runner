@@ -2945,11 +2945,10 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         for words in ("GPQA Diamond       gpqa-diamond-50-v1                     50           16,384 300,000  (a guess)\n",
                       "LiveCodeBench v6   livecodebench-v6-30-v1                 30           16,384 240,000  (a guess)\n",
                       "IFBench            ifbench-30-v1                          30           16,384 330,000  (a guess)\n", "tau2 retail        tau2-retail-12-v1                      12            8,192 120,000\n",
-                      "GPQA Diamond's figure is a guess: no model has been asked these panels through this command.\n",
-                      "IFBench's figure is a guess: it is the median reply of one 4B model in one run, 10,852 tokens, at a limit that cut off 11 of its 30 replies, so a floor for that model and no measurement of others.\n",
+                      "tokens in all by these figures. A thinking model can write twice that or more.\n",
                       "The quick tier does not ask MRCR, which the index counts: its index is an estimate and says so.",
                       "LiveCodeBench v6 is graded by running the programs that the model writes, one problem at a time, in a sandbox and nowhere else: here macOS's own sandbox.",
-                      "Testing them is in no figure above: about 4 minutes more, by a guess from stand-in answers on another machine.",
+                      "Testing them is not in the tables above: about 4 minutes, by a guess from stand-in answers on another machine.",
                       "Benchmark data that is fetched once, on first use: GPQA Diamond (2 MB), LiveCodeBench v6 (124 MB).\n"):
             self.assertIn(words, quick)
         for words in ("mrcr", "MMLU-Pro", "BBEH", "SciCode", "BFCL", "is a diagnostic"):
@@ -4222,7 +4221,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
 
 
 class DefinitionTests(MadeUpRuns):
-    """The current definition, capability-index-v1.0-candidate.9: what it counts and where it asks it, and what it says of itself."""
+    """The current definition, capability-index-v1.0-candidate.10: what it counts and where it asks it, and what it says of itself."""
 
     COUNTED = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "tau2_retail"]
     SHOWN = ["mrcr", "bbeh_mini", "scicode"]  # asked in a tier, shown and never counted
@@ -4230,7 +4229,7 @@ class DefinitionTests(MadeUpRuns):
 
     def test_each_tier_asks_with_the_reply_limits_that_the_definition_lists_for_it(self):
         found = definition.load()
-        self.assertEqual(found["reply_limits"]["by_tier"], {"quick": {"limits": [8192, 32768], "one_limit_where_it_fits": True, "most_at_once": 16, "sampling_on_card": "where_it_works"}, "standard": {"limits": [8192, 32768, 65536]}})
+        self.assertEqual(found["reply_limits"]["by_tier"], {"quick": {"limits": [8192, 32768], "one_limit_where_it_fits": True, "most_at_once": 16, "sampling_on_card": "where_the_sampler_is_plain"}, "standard": {"limits": [8192, 32768, 65536]}})
         ladders = {tier: {name: definition.ladder(found, name, tier) for name in ("gpqa_diamond", "livecodebench", "mrcr", "bbeh_mini", "tau2_retail", "scicode")} for tier in found["tiers"]}
         self.assertEqual(ladders, {
             # Quick stops at 32,768. A benchmark whose own last limit is lower stops there, and one of many replies keeps its one limit.
@@ -4281,9 +4280,24 @@ class DefinitionTests(MadeUpRuns):
         self.assertFalse(batches.same_run_setup(one, {**one, "reply_ladders": {"gpqa_diamond": [8192, 32768, 65536]}}))
         self.assertFalse(batches.same_run_setup(one, {**one, "reply_ceilings": {"gpqa_diamond": 32768}}))
 
+    def test_the_card_samples_for_a_plain_sampler_only_and_candidate_9_asks_for_every_model(self):
+        found, before = definition.load(), definition.load("capability-index-v1.0-candidate.9")
+        plain = lane.sampler({"protocol": index.PROTOCOL, "sampler": index.MODELS["spark-x2.6-4b"]["sampler"]})
+        self.assertEqual(definition.samples_on_card(found, "quick", plain), (True, "the_tier_asks_where_the_sampler_is_plain"))
+        others = [{"top_k": 50}, {"top_k": 1}, {"repeat_penalty": 1.1}, {"repeat_penalty": 0.9}, {"frequency_penalty": 0.1}, {"presence_penalty": -0.5}, {"dry_multiplier": 0.5},
+                  {"mirostat": 2}, {"xtc_probability": 0.1}]
+        for other in others:
+            self.assertEqual(definition.samples_on_card(found, "quick", {**plain, **other}), (False, "the_models_sampler_has_top_k_or_a_penalty"), other)
+            self.assertEqual(definition.samples_on_card(before, "quick", {**plain, **other}), (True, "the_tier_asks_where_it_works"), other)
+        self.assertTrue(definition.samples_on_card(found, "quick", {**plain, "temperature": 0.3, "top_p": 0.8, "min_p": 0.05})[0])
+        self.assertFalse(definition.samples_on_card(found, "quick", {"temperature": 1.0})[0])  # a top-k that is not named is the server's own, which is on
+        for old in (found, before):
+            self.assertEqual(definition.samples_on_card(old, "standard", plain), (False, "the_tier_does_not_ask_for_it"))
+        self.assertIn("; sampling on the card where that works\n", definition.described(before))
+
     def test_the_run_asks_what_the_definition_says(self):
         found = definition.load()
-        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.9",) * 3 + ("reference_v1",))
+        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.10",) * 3 + ("reference_v1",))
         self.assertEqual(index.index_of([])["definition_sha256"], found["sha256"])
         sizes = {tier: {name: index.size_of(name, panel) for name, panel in panels.items()} for tier, panels in index.TIERS.items()}
         self.assertEqual(sizes, {
@@ -4349,8 +4363,8 @@ class DefinitionTests(MadeUpRuns):
                       "IFBench alone, in every tier", "Terminal-Bench leaves the index and becomes the extension", "So coding counts LiveCodeBench v6 alone",
                       "Corrected in place on the day it was written, 24 Dec 2026, before any run named it"):
             self.assertIn(words, found["changes"]["candidate.6"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9")}, definition.load(CANDIDATE_5)["changes"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9")}, definition.load(CANDIDATE_6)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9", "candidate.10")}, definition.load(CANDIDATE_5)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9", "candidate.10")}, definition.load(CANDIDATE_6)["changes"])
         self.assertTrue(any("Weights are equal by category" in limit and "30 to 60 models" in limit and "not built" in limit for limit in found["known_limits"]))
         self.assertTrue(any("A counted long-context benchmark is wanted and none qualifies today" in limit for limit in found["known_limits"]))
         self.assertEqual(found["customer"], definition.load(CANDIDATE_5)["customer"])
@@ -4451,7 +4465,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(code, 0)
         self.assertEqual(text.count("counted and not asked in this tier"), 1)
         self.assertNotIn("Terminal-Bench 2.1 counted", text)
-        for words in ("capability-index-v1.0-candidate.9 (candidate)", "; sampling on the card where that works\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
+        for words in ("capability-index-v1.0-candidate.10 (candidate)", "; sampling on the card where that works, for a model whose sampler has no top-k and no penalty\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
                       "The extension: What can it do on long agent tasks in a terminal?\n", "  Terminal-Bench 2.1 terminal-bench-2.1, on sample_12 or sample_30. Pointless under about 8B:",
                       "  Terminal-Bench 4.1 terminal-bench-4.1, on sample_6 or sample_12. Pointless under about 25B:",
                       "  counted and not asked in this tier: tau2 retail\n", "Batches: A benchmark's questions are put in one fixed order",
@@ -4471,7 +4485,7 @@ class DefinitionTests(MadeUpRuns):
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
         lines = text.splitlines()
         # First what was measured, then the number with its interval and its questions, then at most two caveats.
-        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.9): measured on this model file, on this machine")
+        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.10): measured on this model file, on this machine")
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         self.assertRegex(lines[first], r"^INDEX     \d+\.\d\*  \(95% interval \d+\.\d to \d+\.\d\)   160 questions · all counted components of this tier$")
         self.assertEqual([line.strip() for line in lines[first + 1:first + 3]], [

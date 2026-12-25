@@ -412,7 +412,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
     def test_a_quick_run_on_cards_asks_to_sample_there_and_that_is_no_part_of_a_setup(self):
         code, said, looks, _ = self.on_cards("card")
         self.assertEqual((code, [request["server"].get(card_sampling.FIELD) for request in self.requests], card_sampling.FIELD in looks[0]["server"]), (0, [True] * 4, False), said)
-        self.assertEqual(self.read("card")["setup"]["sampling_on_card"], {"asked": True, "because": "the_tier_asks_where_it_works"})
+        self.assertEqual(self.read("card")["setup"]["sampling_on_card"], {"asked": True, "because": "the_tier_asks_where_the_sampler_is_plain"})
         self.assertEqual({one["sampling"]["ran_on"] for one in self.read("card")["components"]}, {"card"})
         page = (self.root / "runs/card/index-report.html").read_text()
         self.assertEqual((said.count("Sampling ran on the graphics card.\n"), page.count("<tr><th>Sampling ran</th><td>on the graphics card</td></tr>")), (1, 1))
@@ -437,6 +437,14 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said, _, asked = self.on_cards("card")
         self.assertEqual((code, asked), (0, []), said)
 
+    def test_a_model_with_a_top_k_or_a_penalty_samples_on_the_processor_and_the_report_says_why(self):
+        for name, sampler in (("top-k", "temperature=0.6,top_k=20"), ("penalty", "temperature=0.6,repeat_penalty=1.1")):
+            code, said, _, _ = self.on_cards(name, "--sampler", sampler)
+            self.assertEqual((code, [card_sampling.FIELD in request["server"] for request in self.requests]), (0, [False] * 4), said)
+            self.assertEqual(self.read(name)["setup"]["sampling_on_card"], {"asked": False, "because": card_sampling.SAMPLER})
+            self.assertEqual([one["sampling"] for one in self.read(name)["components"]], [{"asked": False, "ran_on": "processor", "because": card_sampling.SAMPLER}] * 4)
+            self.assertIn("Sampling ran on the processor (the model's sampler has a top-k or a penalty).\n", said)
+
     def test_a_benchmark_that_has_begun_keeps_the_place_it_began_with(self):
         self.breaks["ifbench"] = "wall_time_limit"
         with mock.patch.object(index, "asks_for_the_card", lambda *_: False):
@@ -447,9 +455,10 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertEqual((code, [card_sampling.FIELD in request["server"] for request in self.requests]), (0, [False]), said)
 
     def test_who_asks_for_the_card(self):
-        panels = {**index.TIERS["quick"], "tau2_retail": "tau2-retail-12-v1"}
-        self.assertEqual([name for name, panel in panels.items() if index.asks_for_the_card(name, panel, "quick", "cuda")], ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"])
-        self.assertFalse(any(index.asks_for_the_card(name, panel, tier, kind) for tier, kind in (("standard", "cuda"), ("full", "cuda"), ("quick", "metal"), ("quick", "cpu")) for name, panel in panels.items()))
+        panels, spark, lfm3 = {**index.TIERS["quick"], "tau2_retail": "tau2-retail-12-v1"}, index.MODELS["spark-x2.6-4b"], index.MODELS["lfm3-1.7b"]
+        self.assertEqual([name for name, panel in panels.items() if index.asks_for_the_card(name, panel, "quick", "cuda", spark)], ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"])
+        self.assertFalse(any(index.asks_for_the_card(name, panel, "quick", "cuda", lfm3) for name, panel in panels.items()))  # its card names a top-k and a repeat penalty
+        self.assertFalse(any(index.asks_for_the_card(name, panel, tier, kind, spark) for tier, kind in (("standard", "cuda"), ("full", "cuda"), ("quick", "metal"), ("quick", "cpu")) for name, panel in panels.items()))
         on_request = {name: one.get("panel") or next(iter(one["panels"].values())) for name, one in index.DEFINITION["on_request"].items()
                       if not index.COMPONENTS[name].get("agent")}
         self.assertEqual(sorted(name for name, panel in on_request.items() if index.offers_tools(name, panel)), ["automation_bench", "bfcl", "bfcl_single"])
@@ -522,6 +531,29 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertEqual(index.most_tokens("gpqa_diamond", "gpqa-diamond-50-v1", "quick"), 50 * (8192 + 32768))
         self.assertEqual(index.most_tokens("mrcr", "mrcr-8needle-32k-48-v1", "full"), 48 * (8192 + 16384 + 32768))
         self.assertIsNone(index.most_tokens("terminal_bench", "terminal-bench-2.1:sample_12", "full"))
+
+    def test_plan_gives_a_range_of_minutes_where_whole_runs_were_measured_and_says_so_where_not(self):
+        def line(*words, kind="cuda", free=24563.0):
+            with mock.patch.object(index, "accelerator", lambda: kind), mock.patch.object(escalate, "free_gpu_mib", lambda: free):
+                code, said = self.said("plan", *words)
+            self.assertEqual(code, 0, said)
+            self.assertNotIn("hours. A run measures", said)
+            return next(one for one in said.splitlines() if one.startswith(("Time: ", "No time estimate")))
+        spark, lfm3 = ("--model", "spark-x2.6-4b"), ("--model", "lfm3-1.7b")
+        # The whole commands took 81 minutes with sampling on the card, and 43 to 45 on the processor.
+        self.assertEqual(line(*spark), "Time: about 45 to 120 minutes, from 4 whole runs of files of 1.1 and 2.6 GB on one RTX 4090 with 24 GB.")
+        self.assertEqual(line(*lfm3), "Time: about 30 to 70 minutes, from 4 whole runs of files of 1.1 and 2.6 GB on one RTX 4090 with 24 GB.")
+        for one in definition.load()["reply_limits"]["minutes"]["runs"]:  # every run that the range comes from lies in it
+            name = "spark-x2.6-4b" if one["file_gb"] == 2.6 else "lfm3-1.7b"
+            settings = {"temperature": 1.0, "top_k": 0 if one["sampling"] == "card" else 20}
+            with mock.patch.dict(index.MODELS, {name: {**index.MODELS[name], "sampler": {**index.MODELS[name]["sampler"], "settings": settings}}}):
+                low, high = [int(word) for word in line("--model", name).split() if word.isdigit()][:2]
+            self.assertTrue(all(low < value < high for value in one["minutes"]), one)
+        none = "No time estimate for this run. The whole quick tier takes about 79 minutes for a 4B model at Q4_K_M on one RTX 4090 (measured)."
+        for words, named in (((*spark, "--slots", "4"), {}), (spark, {"free": 12000.0}), (spark, {"free": None}), (spark, {"kind": "metal"}), (("--model", "minicpm5-15b-a2.5b"), {}),
+                             ((*spark, "--components", "ifbench"), {}), ((*spark, "--reply-limit", "ifbench=8192"), {}), ((*spark, "--tool-use-diagnostic"), {})):
+            self.assertEqual(line(*words, **named), none, (words, named))
+        self.assertEqual(line(*spark, "--tier", "standard"), "No time estimate: no whole run of the standard tier has been measured.")
 
     def test_next_continues_a_run_of_its_batch_that_did_not_finish(self):
         self.breaks = {"ifbench": "harness_failed"}
