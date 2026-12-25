@@ -893,11 +893,13 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
             # A regrade runs saved programs again where a benchmark has any. Never outside a sandbox: the index asked for none to run there.
             doubt = contradiction(folder, report)
             regrade = None if doubt else regraded_before(folder, report)
-            if regrade and differs(regrade) and runs_programs(report) and not earlier_regrade(folder, report):
-                # Programs run again under their time limits, and one near a limit can come out either way. So a regrade of programs
-                # that differs is made once more, and the first one is kept beside it. Two that differ are not made a third time.
-                say("   the regrade gave other grades. Programs near a time limit can come out either way, so they are graded once more")
-                first, regrade = regrade, lane.rescore(folder, cache, model_code_on_this_machine=False)
+            if regrade and differs(regrade) and runs_programs(report) and (earlier_regrade(folder, report) or {SECOND_BEGUN: True}).get(SECOND_BEGUN):
+                # A regrade of programs that differs is made once more. The first one is kept beside it from before the second begins, so
+                # that a stop in between does not lose that it differed. Two that differ are not made a third time.
+                say("   the regrade gave other grades than the run. The programs are graded once more, and the first regrade stays on record")
+                first = regrade
+                write_json_atomic(str(folder / EARLIER_REGRADE), {**first, SECOND_BEGUN: True})
+                regrade = lane.rescore(folder, cache, model_code_on_this_machine=False)
                 write_json_atomic(str(folder / EARLIER_REGRADE), first)
             regrade = regrade or lane.rescore(folder, cache, model_code_on_this_machine=False)
             note["regrade"] = "differs" if differs(regrade) else "matches"
@@ -914,6 +916,8 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
 
 
 EARLIER_REGRADE = "rescore-earlier.json"  # the first regrade of a benchmark's programs, kept when it differed and a second one was made
+SECOND_BEGUN = "second_regrade_begun"  # in that file until the second one has ended with grades
+ONCE_DIFFERED = "regrade_once_differed"  # why a row is not verified, and the index's list of such benchmarks
 
 
 def differs(regrade: Mapping[str, Any]) -> bool:
@@ -946,6 +950,25 @@ def earlier_regrade(folder: Path, report: Mapping[str, Any]) -> Optional[Dict[st
         return None
     same = report.get("identity_sha256") and earlier.get("identity_sha256") == report["identity_sha256"] and earlier.get("report_sha256") == lane._digest(report)
     return earlier if same else None
+
+
+def differs_on(regrade: Mapping[str, Any]) -> Optional[int]:
+    """On how many questions a regrade gave other grades, or None where it does not say."""
+    return len({*differing(regrade, "harness_regrade"), *differing(regrade, "authors_scorer")}) or None
+
+
+def noted_difference(folder: Path, note: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """For the run's own record: of which report a regrade once gave other grades, and on how many questions. None where none did.
+
+    The lane keeps only its last regrade. So this is noted, and a later regrade that matches, by `run` or by hand, does not remove it.
+    """
+    if not (folder / "report.json").is_file():
+        return None
+    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    for regrade in (earlier_regrade(folder, report), regraded_before(folder, report)):
+        if regrade and differs(regrade):
+            return {"report_sha256": lane._digest(report), "on": differs_on(regrade)}
+    return note.get("regrade_differed") or ({"report_sha256": lane._digest(report), "on": None} if note.get("regrade") == "differs" else None)
 
 
 def differing(regrade: Mapping[str, Any], key: str) -> List[str]:
@@ -1255,6 +1278,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                               # Measured: the harness graded it and there is a score. Verified is more, see `unverified`.
                               "measured": False, "verified": False, "not_verified": [],
                               "diagnostic": bool(spec.get("diagnostic")) or held is not None, "remarks": [], **note}
+    noted = result.pop("regrade_differed", None)  # the run's own record of a regrade that differed, see `noted_difference`
     if spec.get("extension"):
         result.update(extension=True, benchmark=agent_benchmark(component), tasks=result["questions"], why_diagnostic="it is part of the extension, which is reported beside the index")
     elif result["diagnostic"]:
@@ -1297,6 +1321,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     # by the same check. A regrade of another run, or of answers that changed since, says nothing about this score, and neither does
     # an earlier call's note that a regrade matched. A note that it failed or gave other grades stands until such a regrade is there.
     # The lane also leaves a note of a regrade that ended without grades, and of which kind that was, for exactly one report.
+    noted = noted or ({"report_sha256": lane._digest(report), "on": None} if result.get("regrade") == "differs" else {})
     second, failed = regraded_before(folder, report), lane.failed_regrade(folder, report)
     doubt = contradiction(folder, report) or (None if second else result.get("regrade_problem"))
     if doubt:
@@ -1310,21 +1335,22 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             result["regrade_differs_on"] = {"harness": len(other["harness_regrade"]), "of": second.get("items"),
                                             "authors_scorer": len(other["authors_scorer"]) if second.get("authors_scorer_identical") is not None else None,
                                             "items": sorted({*other["harness_regrade"], *other["authors_scorer"]})}
-        # Programs that the model wrote are run again for a regrade, under time limits, and one near a limit can come out either
-        # way. So for them a regrade that differs is made once more by `run`, and does not take the score out: what is said is on which
-        # programs the two differed, and how many of those the run's own time limit had stopped, which is all that the reports hold of why.
-        first = earlier_regrade(folder, report) if runs_programs(report) else None
-        if result["regrade"] == "differs" and runs_programs(report):
-            found = result.setdefault("regrade_differs_on", {})
-            ended = {str(item.get("item_id")): item.get("program_ended") for item in report["items"]}
-            found.update(programs=True, regrades=2 if first else 1,
-                         stopped_by_the_time_limit_in_the_run=sum(ended.get(name) == "out_of_time" for name in found["items"]) if spec.get("model_code") and found.get("items") else None)
-        elif first and differs(first):  # the second regrade gave the run's own grades
-            result["earlier_regrade_differed_on"] = len({*differing(first, "harness_regrade"), *differing(first, "authors_scorer")})
     elif failed and result.get("regrade") != "differs":
         result["regrade"] = "failed: %s" % failed["reason"]
     elif result.get("regrade") != "differs" and not str(result.get("regrade") or "").startswith("failed"):
         result["regrade"] = ANOTHER_RUN if (folder / "rescore.json").is_file() else None
+    earlier = earlier_regrade(folder, report)
+    if result["regrade"] == "differs" and runs_programs(report):
+        # Programs that the model wrote are run again for a regrade, under time limits. So for them a regrade that differs is made once
+        # more by `run`, and does not take the score out: what is said is on which programs the two differed, and how many of those the run's
+        # own time limit had stopped. The row always says that programs were run again, also where only a note is left of the regrade.
+        found = result.setdefault("regrade_differs_on", {})
+        ended = {str(item.get("item_id")): item.get("program_ended") for item in report["items"]}
+        found.update(programs=True, regrades=2 if earlier and not earlier.get(SECOND_BEGUN) else 1,
+                     stopped_by_the_time_limit_in_the_run=sum(ended.get(name) == "out_of_time" for name in found["items"]) if spec.get("model_code") and found.get("items") else None)
+    # Once a regrade of this very report gave other grades, a later one that matches does not take that away. The field is there only then.
+    if result["regrade"] != "differs" and (earlier and differs(earlier) or noted.get("report_sha256") == lane._digest(report)):
+        result["earlier_regrade_differed_on"] = differs_on(earlier) if earlier and differs(earlier) else noted["on"]
     summary, rows, silent = report["summary"], replies_of(report, spec), without_a_reply(report, spec)
     limit = report["identity"]["limits"]["output_tokens_per_item"]
     # With escalating limits that is the first one: a reply that ran out was asked again with a larger limit, up to the ceiling, and
@@ -1476,16 +1502,24 @@ def differs_words(one: Mapping[str, Any]) -> str:
     found, unit = one.get("regrade_differs_on") or {}, unit_of(one["component"])
     if not found.get("of"):
         return "the offline regrade gave other grades than the run" + (
-            ". The model's programs are run again for a regrade, under time limits, so the run's own grade stays counted" if found.get("programs") else "")
+            ". The model's programs are run again for a regrade, and the run's own grade stays counted" if found.get("programs") else "")
     by = (["the harness's own regrade on %d" % found["harness"]] if found.get("harness") else []) + (["the authors' scorer on %d" % found["authors_scorer"]] if found.get("authors_scorer") else [])
     words = "the offline regrade gave other grades than the run: %s of %d %ss" % (" and ".join(by) or "on some", found["of"], unit)
     if not found.get("programs"):
         return words
     stopped = found.get("stopped_by_the_time_limit_in_the_run")
-    return "%s%s. The model's programs are run again for a regrade, under time limits, and one near a limit can come out either way: the run's own grade stays counted%s" % (
+    return "%s%s. The model's programs are run again for a regrade, and the run's own grade stays counted%s" % (
         words, ", in two regrades" if found.get("regrades") == 2 else "",
         ". The time limit of their tests had stopped %d of those programs in the run" % stopped if stopped else
         "" if found.get("regrades") == 2 else ". The next `run` grades them once more")
+
+
+def once_differed_words(one: Mapping[str, Any]) -> str:
+    """Of a row whose last regrade did not differ, and an earlier one did."""
+    count = one["earlier_regrade_differed_on"]
+    return "an earlier offline regrade gave other grades than the run%s%s. Why is not known" % (
+        " on %d %s%s" % (count, unit_of(one["component"]), "" if count == 1 else "s") if count else "",
+        ", and a later one gave the run's own" if one.get("regrade") == "matches" else "")
 
 
 def contradicted_words(one: Mapping[str, Any]) -> str:
@@ -1496,7 +1530,7 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
     """Why a measured score is not verified: each reason as a word for a program and a sentence for a reader. Empty: it is verified.
 
     Measured means that the harness graded the replies and the lane reported a score. Verified is more: an offline regrade
-    of exactly this report's saved answers gave the same grades (`component_result` reads it), and no answer is known to
+    of exactly this report's saved answers gave the same grades (`component_result` reads it) and none before it gave others, and no answer is known to
     hold thinking text, which the harness grades as part of the answer. A benchmark without an offline regrade is measured
     and never verified. Whether a score is counted in the index is another question, answered in `component_result`.
     """
@@ -1515,6 +1549,8 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
         found.append(("regrade_missing", "the offline regrade has not run"))
     if "model_sha256" in one and not one["model_sha256"] and regrade != "graded once":
         found.append(("model_not_recorded", "its saved run does not record which model file it asked"))
+    if "earlier_regrade_differed_on" in one:
+        found.append((ONCE_DIFFERED, once_differed_words(one)))
     if one.get("thinking_in_answers"):
         found.append(("thinking_in_answers", thinking_words(one)))
     return [{"reason": reason, "words": words} for reason, words in found]
@@ -1561,9 +1597,8 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("NOT COUNTED: %s" % contradicted_words(one))
     elif one.get("regrade") != "matches":
         said.append("%s, so the score rests on the run's own grading alone" % next(why["words"] for why in unverified(one) if why["reason"].startswith("regrade")))
-    if one.get("earlier_regrade_differed_on"):
-        said.append("a first offline regrade gave other grades on %d %ss and a second one the run's own: programs near a time limit can come out either way" % (
-            one["earlier_regrade_differed_on"], unit_of(one["component"])))
+    if "earlier_regrade_differed_on" in one:
+        said.append(once_differed_words(one))
     if one.get("error") is None:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
@@ -1665,7 +1700,9 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
                              "diagnostics": [one["component"] for one in results if one["diagnostic"]],
                              "categories_measured": len(categories), "categories": {}, "not_in_this_run": NOT_IN_THIS_RUN,
                              # An index is verified only when every score counted in it is. Without a number there is nothing to verify.
-                             "verified": None, "not_verified": []}
+                             "verified": None, "not_verified": [],
+                             # Every row of which a regrade ever gave other grades, counted or not.
+                             ONCE_DIFFERED: [one["component"] for one in results if "earlier_regrade_differed_on" in one or one.get("regrade") == "differs" or one.get(ONCE_DIFFERED)]}
     if not categories:
         return index
     value, low, high = together([(100 / len(categories) / len(category["ones"]), one["score"], one["interval"])
@@ -2797,7 +2834,11 @@ def run(args: argparse.Namespace) -> int:
                 request = request_for(component, panel, model, found, kind, at_once, args.seed, ladder[-1] if once else limits[component], args.hours, args.terminal_bench_turns,
                                       args.terminal_bench_free_disk, ceiling=None if once else ceilings.get(component),
                                       ladder=ladder if ladder and not once and lists_its_limits(args.tier) else None, on_card=on_card)
+                differed = noted_difference(folder, notes.get(component, {}))
                 notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(folder, request, cards, say, cache, shared)
+                differed = noted_difference(folder, notes[component]) or differed
+                if differed:
+                    notes[component]["regrade_differed"] = differed
                 if not str(notes[component].get("problem") or "").startswith(NO_ROOM) or asked_before(folder):
                     break
                 if decides and at_once > (usual if once else 1):  # the estimate was a little high

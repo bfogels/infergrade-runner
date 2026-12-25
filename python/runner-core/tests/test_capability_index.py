@@ -4151,21 +4151,41 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
             self.assertEqual((code, row["counted"], row["regrade"], row["verified"], found["complete"], found["components_counted"], found["verified"]),
                              (0, True, "differs", False, True, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"], False))
             self.assertEqual({key: row["regrade_differs_on"][key] for key in ("harness", "of", "programs", "regrades")}, {"harness": 2, "of": 30, "programs": True, "regrades": 1})
-            words = ("the offline regrade gave other grades than the run: the harness's own regrade on 2 of 30 questions. The model's programs are run again for a regrade, under time "
-                     "limits, and one near a limit can come out either way: the run's own grade stays counted. The next `run` grades them once more")
+            words = ("the offline regrade gave other grades than the run: the harness's own regrade on 2 of 30 questions. The model's programs are run again for a regrade, "
+                     "and the run's own grade stays counted. The next `run` grades them once more")
             self.assertEqual((row["not_verified"], words in row["remarks"]), ([{"reason": "regrade_differs", "words": words}], True))
             self.assertNotIn("NOT COUNTED", said)
             self.assertIn("ok, regrade differs", said)
-            # The same command again grades the programs once more, and only them. This time the grades are the run's own.
+            self.assertEqual((found["regrade_once_differed"], "earlier_regrade_differed_on" in row), (["livecodebench"], False))
+            # The same command again grades the programs once more, and only them. This time the grades are the run's own. That is said, and does
+            # not make the score verified: two gradings of the same answers disagreed.
             self.regraded.clear()
             code, said = self.run_tier("quick")
             row, found = coding()
-            self.assertEqual((code, self.regraded, row["regrade"], row["verified"], row["earlier_regrade_differed_on"], found["verified"]), (0, ["livecodebench"], "matches", True, 2, True))
-            self.assertIn("a first offline regrade gave other grades on 2 questions and a second one the run's own: programs near a time limit can come out either way", row["remarks"])
-            self.assertIn("the regrade gave other grades. Programs near a time limit can come out either way, so they are graded once more", said)
-            # And that is the end of it: a third call grades nothing.
+            self.assertEqual((code, self.regraded, row["regrade"], row["verified"], row["earlier_regrade_differed_on"], found["verified"]), (0, ["livecodebench"], "matches", False, 2, False))
+            words = "an earlier offline regrade gave other grades than the run on 2 questions, and a later one gave the run's own. Why is not known"
+            self.assertEqual((row["counted"], row["score"], row["not_verified"], words in row["remarks"], found["regrade_once_differed"], [why["reason"] for why in found["not_verified"]]),
+                             (True, 0.4, [{"reason": "regrade_once_differed", "words": words}], True, ["livecodebench"], ["regrade_once_differed"]))
+            self.assertIn("the regrade gave other grades than the run. The programs are graded once more, and the first regrade stays on record", said)
+            self.assertNotIn("either way", said + json.dumps(row))
+            # And that is the end of it: a third call grades nothing. The mark stays, also where the file of the first regrade is lost.
             self.regraded.clear()
             self.assertEqual((self.run_tier("quick")[0], self.regraded), (0, []))
+            (self.root / "run/runs/livecodebench" / index.EARLIER_REGRADE).unlink()
+            for command in (lambda: self.run_tier("quick"), lambda: self.said("report", "--output", self.root / "run")):
+                command()
+                row, found = coding()
+                self.assertEqual((self.regraded, row["regrade"], row["earlier_regrade_differed_on"], row["verified"], found["verified"]), ([], "matches", 2, False, False))
+
+            # A run that is killed while it grades again has not lost that the first regrade differed.
+            answers["livecodebench"] = ["differs"]
+            self.run_tier("quick", output="cut")
+            with mock.patch.object(lane, "rescore", side_effect=lambda folder, *_, **__: (lane_rescore(folder, None), (_ for _ in ()).throw(KeyboardInterrupt()))):
+                self.assertEqual(self.run_tier("quick", output="cut")[0], 3)
+            self.regraded.clear()
+            self.run_tier("quick", output="cut")
+            row = next(one for one in json.loads((self.root / "cut/index-report.json").read_text())["components"] if one["component"] == "livecodebench")
+            self.assertEqual((self.regraded, row["regrade"], row["earlier_regrade_differed_on"], row["verified"]), ([], "matches", 2, False))
 
             # In another folder both regrades differ. The second is the last, the score stays counted, and the report says so.
             answers["livecodebench"] = ["differs", "differs"]
@@ -4175,7 +4195,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
                 code, said = self.run_tier("quick", output="twice")
             row = next(one for one in json.loads((self.root / "twice/index-report.json").read_text())["components"] if one["component"] == "livecodebench")
             self.assertEqual((code, self.regraded, row["counted"], row["regrade_differs_on"]["regrades"]), (0, ["livecodebench"], True, 2))
-            self.assertIn("on 2 of 30 questions, in two regrades. The model's programs are run again for a regrade", row["not_verified"][0]["words"])
+            self.assertIn("on 2 of 30 questions, in two regrades. The model's programs are run again for a regrade, and the run's own grade stays counted", row["not_verified"][0]["words"])
             self.assertNotIn("The next `run`", row["not_verified"][0]["words"])
             # The run's report says which programs its own time limit had stopped: of the two that differed, here one.
             report = json.loads((self.root / "twice/runs/livecodebench/report.json").read_text())
@@ -4197,6 +4217,29 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
             row = next(one for one in json.loads((self.root / "answers/index-report.json").read_text())["components"] if one["component"] == "gpqa_diamond")
             self.assertEqual((code, self.regraded, row["counted"], row["regrade"], "programs" in row["regrade_differs_on"]), (2, [], False, "differs", False))
             self.assertIn("GPQA Diamond     NOT COUNTED: the offline regrade gave other grades than the run: the harness's own regrade on 2 of 50 questions", said)
+            # Regraded by hand, which replaces the lane's file, and now with the run's grades: counted again, as any regrade that matches, and never verified.
+            regraded(self.root / "answers/runs/gpqa_diamond")
+            for command in (lambda: self.said("report", "--output", self.root / "answers"), lambda: self.run_tier("quick", output="answers")):
+                command()
+                summary = json.loads((self.root / "answers/index-report.json").read_text())
+                row = summary["components"][0]
+                self.assertEqual((row["regrade"], row["counted"], row["earlier_regrade_differed_on"], row["verified"], summary["index"]["verified"], summary["index"]["regrade_once_differed"]),
+                                 ("matches", True, 2, False, False, ["gpqa_diamond"]))
+
+    def test_no_row_whose_regrade_differs_is_counted_without_saying_that_programs_were_run_again(self):
+        """What a reader of the report relies on, for every benchmark and every way in which a folder can say that its regrade differed."""
+        for tier in index.TIERS:
+            for how in ("file", "note", "both"):
+                noted = {name: {"outcome": "finished", "regrade": "differs", "problem": None} for name in index.TIERS[tier]} if how != "file" else {}
+                folder, _ = self.made("%s-%s" % (tier, how), tier)
+                for component in index.TIERS[tier]:
+                    place = folder / "runs" / component
+                    regraded(place, identical=False) if how != "note" else (place / "rescore.json").unlink()
+                for row in index.write_report(folder, self.setup_of(tier, label="m"), noted)["components"]:
+                    programs = (row.get("regrade_differs_on") or {}).get("programs") is True
+                    self.assertEqual((row["regrade"], row["verified"], [why["reason"] for why in row["not_verified"]]), ("differs", False, ["regrade_differs"]), row["component"])
+                    self.assertEqual(row["counted"], programs and not row["diagnostic"], row["component"])
+                    self.assertEqual(programs, row["component"] in ("livecodebench", "scicode"))
 
     def test_a_run_of_what_is_only_shown_says_that_it_counts_nothing_and_a_shared_machine_is_said_on_the_page_too(self):
         folder, summary = self.made("shown", "full", components=("mmlu_pro", "bbeh_mini"))

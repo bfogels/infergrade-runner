@@ -861,13 +861,16 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     folder (`rescore-failed.json`), so `report` and `compare` know it too. The next `run` tries again. A
     contradiction stands until a regrade ends with grades.
   - **A regrade of programs is another matter.** For LiveCodeBench, and for SciCode's steps, a regrade runs the
-    model's programs again under their time limits, and a program near a limit can come out either way. So a
+    model's programs again under their time limits. A
     regrade of programs that differs does not take the score out: the run's own grade stays counted and is not
     verified. The next `run` in the folder grades once more, and only once: the first regrade is kept beside the
-    second as `rescore-earlier.json`. If the second gives the run's own grades, the score is verified and the row
-    says that a first regrade differed. If both differ, the row says on how many programs, which ones
+    second as `rescore-earlier.json`. If the second gives the run's own grades, the row's `regrade` is `matches`. If both differ, the row says on how many programs, which ones
     (`regrade_differs_on.items`), and how many of those the tests' time limit had stopped in the run, which is all
     that the saved reports hold of why.
+  - **A regrade that once differed stays on record,** for every benchmark. If a later one matches, by `run` or by
+    hand, the number stands and the score is still not verified (`regrade_once_differed`), and neither is an index
+    that counts it. The row says on how many questions they differed (`earlier_regrade_differed_on`), and the index
+    lists such benchmarks (`regrade_once_differed`). The report gives no cause, because nothing establishes one.
   - **A regrade belongs to a report, and `run`, `report` and `compare` check that in one way.** A regrade names
     the run's settings and the digest of the whole report, which holds every reply's digest and grade. A
     `rescore.json` that names other settings or another report says nothing about this score, whatever it says

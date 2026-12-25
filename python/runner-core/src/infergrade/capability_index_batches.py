@@ -416,6 +416,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             "asked_more_than_once": repeated, "runs": each, "setup": members[0]["setup"], "setup_sha256": digest(members[0]["setup"]),
             "batches": held or None, "of_batches": len(whole["batches"]) if whole else None, "of_questions": whole["questions"] if whole else None,
             "verified": all(member["row"].get("verified") for member in members),
+            **({index.ONCE_DIFFERED: True} if any("earlier_regrade_differed_on" in member["row"] or member["row"].get("regrade") == "differs" for member in members) else {}),
             "not_verified": [{"run": member["run"], **why} for member in members for why in member["row"].get("not_verified") or []]})
     found = index.index_of(components)
     asked_names = {one["component"] for one in components}
