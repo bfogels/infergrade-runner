@@ -270,6 +270,16 @@ def page(summary: Mapping[str, Any]) -> str:
                    ("" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
                        ", ".join(one["name"] for one in components if not one["counted"] and not one.get("diagnostic"))))
                    + (" It holds %s." % escape(index["holds"].rstrip(".")) if index.get("holds") and index.get("complete") and index["value"] is not None else "")))
+    # The extension: apart from the index, each benchmark with its own number of tasks passed.
+    beyond = summary.get("extension") or {}
+    if beyond.get("components") or beyond.get("left_out"):
+        out.append('<section class="card"><h2>%s</h2><p class="note" style="margin:0 0 12px">%s Its own numbers, never part of the index and not averaged with each other.</p><div class="rows">' % (
+            escape(beyond.get("name") or "The extension"), escape(beyond.get("question") or "")))
+        for one in beyond.get("components") or []:
+            out.append('<div class="name">%s<div class="meta">%s</div></div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
+                escape(one["name"]), escape(one["panel"]), _bar(one), "%d of %d tasks" % (one["passed"], one["tasks"]) if one["score"] is not None else "no result",
+                "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else escape(_state(one))))
+        out.append("</div>%s</section>" % "".join('<p class="note">%s was not asked: %s.</p>' % (escape(name), escape(why)) for name, why in (beyond.get("left_out") or {}).items()))
     # The shape across the benchmarks.
     drawn = _radar([(one["component"], one["name"], one.get("floor") or 0.0, _mark([one])) for one in _by_category(components)],
                    [(setup["model"]["label"], {one["component"]: one for one in components})])
@@ -291,6 +301,7 @@ def page(summary: Mapping[str, Any]) -> str:
         " A dashed tick marks the floor where it is not zero, which is what scores: %s." % "; ".join(floors) if floors else ""))
     # What a reader must know first.
     noted = [("The index", line) for line in index.get("read_before") or []] + [(one["name"], line) for one in components for line in one.get("remarks", [])] + [
+        (one["name"], line) for one in beyond.get("components") or [] for line in one.get("remarks", [])] + [
         (one["name"], _state(one)) for one in components if one["score"] is None]
     if noted:
         out.append('<section class="card"><h2>Read before using a score</h2>')
@@ -342,7 +353,7 @@ def _row_bar(label: str, score: Optional[float], interval: Optional[List[float]]
 
 
 def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
-                    no_shared: str = "", verified_note: Optional[str] = None, said: Sequence[str] = (), told: Sequence[str] = ()) -> str:
+                    no_shared: str = "", verified_note: Optional[str] = None, said: Sequence[str] = (), told: Sequence[str] = (), extension: Sequence[str] = ()) -> str:
     """Several models on the same panels: their index and each component as rows on one scale, then every pair's difference.
     `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
     Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so.
@@ -407,6 +418,9 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
                        escape(", ".join(name for component, name, _ in names if component in used))))
         out += ['<p class="note flag">%s − %s: %s.</p>' % (escape(pair["first"]), escape(pair["second"]), escape(pair["caution"])) for pair in pairs if pair.get("caution")]
         out.append("</section>")
+    if extension:  # apart from the index: each run's tasks passed, and each pair on the tasks that both asked
+        out.append('<section class="card"><h2>The extension</h2><p class="note" style="margin:0 0 8px">Its own numbers, never part of an index or of its difference.</p>%s</section>' % "".join(
+            '<p class="note flag">%s.</p>' % escape(line) for line in extension))
     out.append('<p class="note">Each interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together. '
                "Scores belong to each model file, its sampler and the reply limits used, and are not comparable with published numbers.</p>"
                '<p class="note">%s</p></div></body></html>' % COMPARISON_STAYS_HERE)

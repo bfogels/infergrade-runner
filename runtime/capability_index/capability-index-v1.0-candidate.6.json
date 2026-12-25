@@ -6,7 +6,7 @@
  "protocol": "reference_v1",
  "aggregation": "The mean of the measured categories, each the mean of its counted components. A missing component is never a zero. An index that lacks a counted component is an estimate, whatever the reason: the machine could not run it, it has no score, or the tier does not ask it.",
  "changes": {
-  "candidate.6": "Tiers are numbers of batches. A batch is a stretch of a benchmark's fixed order, of the size of the quick tier's panel: quick is batch 1, standard the first two or three batches, full all of them, and `batches` says how the next batch is chosen and how runs are pooled. MMLU-Pro is counted again, beside GPQA Diamond: on 200 questions it put four models in the order of their size (35B 80.0%, 30B 73.5%, 4B 57.5%, 1.7B 54.0%) in under half an hour for a small model, and 16 of 112 releases cite it; the 5 of 31 behind candidate.5 was an undercount. Terminal-Bench 2.1 is counted in the full tier, on its fixed sample of 30 tasks, where the machine is Linux on x86_64 with Docker: 23 of 112 releases cite it, as many as cite AutomationBench and more than cite any other benchmark here, and a published item-response fit has it among the benchmarks that separate models best. It adds little for models under about 8B, which pass almost none of its tasks. tau2 retail counts from 36 conversations on, which is the standard tier; in the quick tier it is asked and shown, so a quick index has no tool-use category. At 12 conversations it was a quarter of the quick index, a 1.7B model passed 10 of 12 where a 35B model passed 6, and a published fit gives it about a tenth of the information of the quick tier. Reply limits escalate for the benchmarks of one reply and for LiveCodeBench: every question is asked with 8,192 tokens, and a reply that ran out is asked again with twice as many, up to 65,536 (32,768 for OpenAI MRCR and BBEH mini); `reply_limits` has the runs that show why. Conversations keep fixed limits. IFBench's batches are its 30 and then the other 270 by a hash, so its standard panel is 90 questions, batches 1 to 3, in place of the 100 that cut across them. MMLU-Pro's batches are drawn within its subjects. MRCR, named OpenAI MRCR from here on, is shown in the standard and full tiers and no longer counted, by the retirement rule: none of the 112 releases cites it as an evaluation (the tool's one match was a mention of 'MRCR-style' training data), two cards list 'MRCR 200k' under synthetic training data, and in the one real run a 4B model scored 20.7% against a floor of 0.19. 'MRCR v2', which three cards cite, is another benchmark by Google DeepMind and no newer version of it. So context and instructions counts IFBench alone, in every tier. citation_count is the count that scripts/benchmark_citations.py made of 112 releases, in place of a count by hand of 31. AutomationBench stays on request and shown: it passed no task with a 4B model, its tools need a C++ compiler, and the pinned server fails on one large model's chat template with it. SciCode and BBEH mini are shown in the full tier, as before. Weights stay equal by category: see known_limits.",
+  "candidate.6": "Tiers are numbers of batches. A batch is a stretch of a benchmark's fixed order, of the size of the quick tier's panel: quick is batch 1, standard the first two or three batches, full all of them, and `batches` says how the next batch is chosen and how runs are pooled. MMLU-Pro is counted again, beside GPQA Diamond: on 200 questions it put four models in the order of their size (35B 80.0%, 30B 73.5%, 4B 57.5%, 1.7B 54.0%) in under half an hour for a small model, and 16 of 112 releases cite it; the 5 of 31 behind candidate.5 was an undercount. Terminal-Bench leaves the index and becomes the extension: a harder set of tasks, asked only on request and reported as its own numbers, never part of the index (see extension). 23 of 112 releases cite Terminal-Bench 2.1, as many as cite AutomationBench and more than cite any other benchmark here, and a published item-response fit has it among the benchmarks that separate models best; but it adds little for models under about 8B, which pass almost none of its tasks, and an index that every model runs cannot wait a day for it. So coding counts LiveCodeBench v6 alone, and no tier's index is an estimate for want of Terminal-Bench. tau2 retail counts from 36 conversations on, which is the standard tier; in the quick tier it is asked and shown, so a quick index has no tool-use category. At 12 conversations it was a quarter of the quick index, a 1.7B model passed 10 of 12 where a 35B model passed 6, and a published fit gives it about a tenth of the information of the quick tier. Reply limits escalate for the benchmarks of one reply and for LiveCodeBench: every question is asked with 8,192 tokens, and a reply that ran out is asked again with twice as many, up to 65,536 (32,768 for OpenAI MRCR and BBEH mini); `reply_limits` has the runs that show why. Conversations keep fixed limits. IFBench's batches are its 30 and then the other 270 by a hash, so its standard panel is 90 questions, batches 1 to 3, in place of the 100 that cut across them. MMLU-Pro's batches are drawn within its subjects. MRCR, named OpenAI MRCR from here on, is shown in the standard and full tiers and no longer counted, by the retirement rule: none of the 112 releases cites it as an evaluation (the tool's one match was a mention of 'MRCR-style' training data), two cards list 'MRCR 200k' under synthetic training data, and in the one real run a 4B model scored 20.7% against a floor of 0.19. 'MRCR v2', which three cards cite, is another benchmark by Google DeepMind and no newer version of it. So context and instructions counts IFBench alone, in every tier. citation_count is the count that scripts/benchmark_citations.py made of 112 releases, in place of a count by hand of 31. AutomationBench stays on request and shown: it passed no task with a 4B model, its tools need a C++ compiler, and the pinned server fails on one large model's chat template with it. SciCode and BBEH mini are shown in the full tier, as before. Weights stay equal by category: see known_limits. Corrected in place on the day it was written, 24 Dec 2026, before any run named it: the first file of this name counted Terminal-Bench 2.1 in the full tier, which made every quick and standard index an estimate, so that the asterisk said nothing. This file has it in the extension, with Terminal-Bench 4.1 beside it, and says of AutomationBench what would bring it to a counted place. A report names this file's sha256.",
   "candidate.5": "The counted benchmarks are ones that current model cards cite, by the count in citation_count. GPQA Diamond is the counted benchmark for reasoning and knowledge, in place of MMLU-Pro and BBEH mini. LiveCodeBench v6 is the counted benchmark for coding, in place of SciCode, and the model's programs are only ever run in a sandbox. MMLU-Pro, BBEH mini and SciCode are shown in the full tier and no longer counted, on 200 questions, 115 questions and 20 problems. BFCL single-turn runs only on request. The quick tier asks the anchors only, one counted benchmark for each category, so it leaves out MRCR and its index is an estimate. The agent of tau2 retail gets a context of 49,152 tokens in place of 32,768, because one conversation that outgrows the context costs the whole component its score. IFBench keeps its reply limit of 16,384 tokens, and its entry now records why: at 8,192, a 4B model had 11 and 20 of 30 replies cut off while it was still thinking. AutomationBench, which came into the lane on the day of this definition, runs on request and is shown, not counted.",
   "candidate.4": "Tool use is counted: tau2-bench retail, with a small customer model on the processor. The quick tier asks one BBEH question a task (23) in place of two. MMLU-Pro's floor is read per panel.",
   "candidate.3": "BFCL single-turn is shown and no longer counted: it does not tell models apart.",
@@ -254,26 +254,6 @@
    "published_differs": "model cards do not say which LiveCodeBench problems they asked, and seven problems are left out here",
    "note": "The 168 problems that release 6 added and that have one accepted answer, in one fixed hash order, cut into five batches of 30 and one of 18; the standard tier asks the first 90. On the first 30 it was the one component that put five models in the order of their size: 76.7%, 60.0%, 53.3%, 46.7% and 26.7%. Grading runs programs that the model wrote, so the index asks for a sandbox and for nothing else: macOS's own, Linux's own where the machine allows it, or a container. A machine without one does not measure coding. One problem at a time, because the tests have time limits. The reply limit is the first one: a reply that ran out is asked again with twice as many tokens, up to reply_limit_escalates_to. See reply_limits. A reply cut off before its closing fence has no program and fails. test_seconds_guess is a guess: the time for testing one problem's program and regrading it, from 922 and 455 seconds for 168 stand-in answers on a busy Mac."
   },
-  "terminal_bench": {
-   "name": "Terminal-Bench 2.1",
-   "category": "coding",
-   "role": "counted",
-   "measures": "Working in a terminal as an agent until a task's own tests pass.",
-   "cited_in_2026_cards": [
-    "24 Dec 2026: 23 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
-   ],
-   "agent": true,
-   "one_at_a_time": true,
-   "needs_docker": true,
-   "harness": "harbor",
-   "reply_limit_tokens": 8192,
-   "context_tokens": 65536,
-   "turns": 100,
-   "time_budget_hours": 30,
-   "tokens_guess": 60000,
-   "floor": 0.0,
-   "note": "Terminal-Bench 2.1 through Harbor 0.30.0 and its Terminus 2 agent. Counted in the full tier since candidate.6, on the fixed sample of 30 of its 89 tasks, one task at a time; the shorter tiers ask it only with --terminal-bench. Linux on x86_64 with Docker only: on any other machine it is not measured, and the index is an estimate, as for any counted benchmark that was not measured. A task takes from 15 minutes to hours, and the 30 tasks may take up to 12 hours of agent time and as long again for their tests, so it has a time budget of its own, 30 hours, where one component otherwise has 12. Models under about 8B pass almost none of its tasks, so for them it adds time and little else. Its tasks are not cut into batches and are not pooled."
-  },
   "tau2_retail": {
    "name": "tau2 retail",
    "category": "tool_use",
@@ -309,6 +289,13 @@
     "24 Dec 2026: 23 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
    ],
    "why_diagnostic": "it does not tell models apart here yet, and it does not run everywhere: it passed no task with a 4B model, its tools need a C++ compiler to install, and the pinned server fails on one large model's chat template with it. As many releases cite it as cite Terminal-Bench 2.1, more than any other benchmark here, so it stays on request and shown until it runs",
+   "path_to_counted": [
+    "The fix for a null field in a tool call's arguments goes into llama.cpp upstream, so that the pinned server no longer fails on that model's chat template. It is prepared and not yet posted.",
+    "The pin moves from AutomationBench 1.0.5 to 1.0.6, the version that seven recent cards cite.",
+    "A prebuilt, pinned wheel takes the place of the C++ compiler that its harness needs to install.",
+    "It is run on a small, a mid-sized and a large model and scored on partial credit, the share of checks that hold, which has room where the pass rate has none.",
+    "Its harness takes a seed and a number of tasks for each domain, not which tasks, so it cannot be cut into batches: a counted place would be on fixed panels, outside the batches."
+   ],
    "metric": "pass_rate",
    "also_reported": [
     "partial_credit"
@@ -409,11 +396,51 @@
    "floor": 0.0,
    "note": "About 400 replies that each read the whole conversation again. Each reply has one fixed limit.",
    "conversations": true
+  },
+  "terminal_bench": {
+   "name": "Terminal-Bench 2.1",
+   "category": "coding",
+   "role": "extension",
+   "measures": "Working in a terminal as an agent until a task's own tests pass.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 23 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "agent": true,
+   "benchmark": "terminal-bench-2.1",
+   "one_at_a_time": true,
+   "needs_docker": true,
+   "harness": "harbor",
+   "reply_limit_tokens": 8192,
+   "context_tokens": 65536,
+   "turns": 100,
+   "tokens_guess": 60000,
+   "floor": 0.0,
+   "note": "Terminal-Bench 2.1 through Harbor 0.30.0 and its Terminus 2 agent, one task at a time, on a fixed sample of 12 or 30 of its 89 tasks. Part of the extension since candidate.6: asked only on request, reported as tasks passed with an interval, never part of the index. Counted when asked for until candidate.5. Linux on x86_64 with Docker only. A task takes from 15 minutes to hours: the 30 tasks may take up to 12 hours of agent time and as long again for their tests, and the run gives them that time whatever --hours says. Models under about 8B pass almost none of its tasks. Its tasks are not cut into batches and are not pooled."
+  },
+  "terminal_bench_4": {
+   "name": "Terminal-Bench 4.1",
+   "category": "coding",
+   "role": "extension",
+   "measures": "Working in a terminal as an agent on 52 harder tasks, each written to take an expert hours, until a task's own tests pass.",
+   "cited_in_2026_cards": [],
+   "agent": true,
+   "benchmark": "terminal-bench-4.1",
+   "one_at_a_time": true,
+   "needs_docker": true,
+   "harness": "harbor",
+   "reply_limit_tokens": 8192,
+   "context_tokens": 65536,
+   "turns": 100,
+   "free_disk_gb": 60,
+   "tokens_guess": 60000,
+   "floor": 0.0,
+   "published_differs": "published Terminal-Bench 4.1 scores come from all 66 tasks or the CPU set of 63, eight hours a task, three to five tries a task and another agent; here it is 6, 12 or 52 tasks, one try, one hour a task, 100 turns of Terminus 2 and a quantised model",
+   "note": "Terminal-Bench 4.1 (3 November 2026) through Harbor 0.30.0 and its Terminus 2 agent: another set of tasks than 2.1, and their scores do not compare. A fixed sample of 6 or 12 of the 52 tasks that run here; 14 of the 66 are left out, 3 that need a GPU and 11 that start other containers. The agent gets one hour a task where upstream gives eight, and the run gives the tasks an hour each and their tests' own time whatever --hours says. Its tests run in a container of their own, which Harbor starts outside the lane's network guard: run it on a machine that holds nothing sensitive. It needs Docker with 8 CPUs and 8 to 16 GB of memory and about 60 GB of free disk, and its task files are a download of 460 MB. Built and tested with stand-ins: no task of it has run here. Published scores, under easier conditions, are 0 for a 15B and an older 31B model, about 5.6 for a 27B model, and about 22 and 35 for two recent models of 30 to 35B, so under about 25B expect no task to pass. The citation snapshot of 24 Dec 2026 holds 7 of 112 releases that cite Terminal-Bench 4.1 and 12 that cite 4.0, nearly all of them large models; citation_count has no line for it, because the tool counted for the components of the definition it was run against, and this was none."
   }
  },
  "tiers": {
   "quick": {
-   "for": "Batch 1 of GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench, and 12 conversations of tau2 retail, which are shown and not counted. Does it run, how long does the model think, how fast is it. Its index is an estimate: it holds no tool use and no Terminal-Bench. Not for comparing models.",
+   "for": "Batch 1 of GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench, and 12 conversations of tau2 retail, which are shown and not counted. Does it run, how long does the model think, how fast is it. Its index is an estimate: it holds no tool use. Not for comparing models.",
    "panels": {
     "gpqa_diamond": "gpqa-diamond-50-v1",
     "mmlu_pro": "mmlu-pro-compare-batch-1-v1",
@@ -426,7 +453,7 @@
    ]
   },
   "standard": {
-   "for": "A usable first number: the first two or three batches of every counted benchmark but Terminal-Bench, which only the full tier asks, so its index is an estimate. OpenAI MRCR is asked and shown.",
+   "for": "A usable first number: the first two or three batches of every counted benchmark. OpenAI MRCR is asked and shown.",
    "panels": {
     "gpqa_diamond": "gpqa-diamond-100-v1",
     "mmlu_pro": "mmlu-pro-compare-batches-1-2-v1",
@@ -437,14 +464,13 @@
    }
   },
   "full": {
-   "for": "Every batch of every counted benchmark, Terminal-Bench's 30 tasks where the machine can run them, and the benchmarks that are shown beside the index.",
+   "for": "Every batch of every counted benchmark, and the benchmarks that are shown beside the index.",
    "panels": {
     "gpqa_diamond": "gpqa-diamond-198-v1",
     "mmlu_pro": "mmlu-pro-compare-200-v1",
     "ifbench": "ifbench-300-v1",
     "mrcr": "mrcr-8needle-32k-v1",
     "livecodebench": "livecodebench-v6-168-v1",
-    "terminal_bench": "terminal-bench-2.1:sample_30",
     "tau2_retail": "tau2-retail-114-v1",
     "bbeh_mini": "bbeh-mini-115-v1",
     "scicode": "scicode-20-v1"
@@ -505,7 +531,7 @@
     "standard": 3
    }
   },
-  "not_batched": "Terminal-Bench's tasks, BBEH mini, SciCode and what runs on request have no batches. AutomationBench cannot have any: its harness takes a seed and a number of tasks for each domain, not which tasks."
+  "not_batched": "The extension's tasks, BBEH mini, SciCode and what runs on request have no batches. AutomationBench cannot have any: its harness takes a seed and a number of tasks for each domain, not which tasks."
  },
  "reply_limits": {
   "escalating": "A benchmark with reply_limit_escalates_to asks every question with reply_limit_tokens first. A reply that ran out of tokens is asked again with twice as many, and so on up to the ceiling or to what the model's context allows. The score is of each question's last reply. Conversations, SciCode's steps and agent tasks keep one fixed limit: one item of theirs is many replies. `--reply-limit COMPONENT=TOKENS` asks one benchmark with one fixed limit, which is another measurement.",
@@ -542,7 +568,40 @@
   },
   "terminal_bench": {
    "flag": "--terminal-bench TASKS",
-   "help": "Run Terminal-Bench 2.1 on sample_12, sample_30, all, or one task's name: in the quick and standard tiers, which do not ask it, or in place of the full tier's sample_30. Takes hours. Needs Linux on x86_64 with Docker."
+   "help": "The extension: run Terminal-Bench 2.1 on sample_12, sample_30, all, or one task's name. The same as --extension terminal-bench-2.1:TASKS. Reported as its own number, never part of the index. Takes hours. Needs Linux on x86_64 with Docker."
+  },
+  "terminal_bench_4": {
+   "flag": "--extension BENCHMARK:TASKS",
+   "help": "The extension: also run agent tasks in a terminal, such as terminal-bench-2.1:sample_12 or terminal-bench-4.1:sample_6. May be given more than once. Reported as its own numbers, never part of the index. Takes hours to a day. Needs Linux on x86_64 with Docker."
+  }
+ },
+ "extension": {
+  "name": "The extension",
+  "question": "What can it do on long agent tasks in a terminal?",
+  "what": "The index is one number on one scale that every model can run. The extension is harder and is for models that clear the index: agent tasks in a terminal, each benchmark reported as the number of its tasks that passed, with an interval. It is never averaged into the index, and its benchmarks are not averaged with each other.",
+  "asked": "Only on request, with --extension BENCHMARK:TASKS (or --terminal-bench TASKS for Terminal-Bench 2.1). No tier asks it, and a job of the worker does not.",
+  "needs": "Linux on x86_64 with Docker. On any other machine a request for it is refused.",
+  "look_first": "Look at the index's coding score before asking for it: a model that solves few of LiveCodeBench's problems passes no task here, and there is no automatic gate.",
+  "components": {
+   "terminal_bench": {
+    "benchmark": "terminal-bench-2.1",
+    "samples": [
+     "sample_12",
+     "sample_30"
+    ],
+    "pointless_under": "about 8B",
+    "why": "models under about 8B pass almost none of its tasks, so for them it adds hours and little else"
+   },
+   "terminal_bench_4": {
+    "benchmark": "terminal-bench-4.1",
+    "samples": [
+     "sample_6",
+     "sample_12"
+    ],
+    "pointless_under": "about 25B",
+    "why": "published scores are 0 for a 15B and an older 31B model, about 5.6 for a 27B model, and about 22 and 35 for two recent models of 30 to 35B",
+    "not_comparable": "its tests run in a container outside the lane's network guard, and a score here (6, 12 or 52 tasks, one try, one hour a task, a quantised model) does not compare with published scores"
+   }
   }
  },
  "run_order": [
@@ -551,13 +610,14 @@
   "ifbench",
   "livecodebench",
   "tau2_retail",
-  "terminal_bench",
   "mrcr",
   "scicode",
   "bbeh_mini",
   "bfcl_single",
   "bfcl",
-  "automation_bench"
+  "automation_bench",
+  "terminal_bench",
+  "terminal_bench_4"
  ],
  "admission": [
   "Cited in current model release cards, by a count that the definition records with its date, or on an actively updated public list.",
@@ -571,7 +631,7 @@
  "known_limits": [
   "Weights are equal by category, and inside a category by benchmark. A published item-response fit suggests weighting each benchmark by how well it separates models. We have no fit of our own: it would need 30 to 60 models run on every benchmark. Planned for a later definition, not built.",
   "An interval covers the choice of questions and the luck of one run together. Pooling batches narrows it, and not to nothing: see batches.limit.",
-  "Terminal-Bench is counted only where it can run, so an index from a machine without Docker, and every quick and standard index, is an estimate of the full one. For models under about 8B it adds little.",
+  "The index holds no long agent task. Those are the extension, which is asked on request, needs Linux with Docker and takes hours to a day, and whose numbers stand beside the index and never in it.",
   "Context and instructions counts one benchmark, IFBench, and nothing that needs a long context. A counted long-context benchmark is wanted and none qualifies today: OpenAI MRCR is not cited, and MRCR v2 has almost nothing at lengths a local model is run at. LongBench v2's short bucket, and MRCR v2 at longer lengths, are the ones to assess.",
   "No whole run of this definition exists yet: its times and the reply lengths behind `plan` are guesses or come from single benchmarks' runs."
  ],

@@ -296,7 +296,7 @@ class PoolTests(made.MadeUpRuns):
         # The other benchmarks are the first run's alone. tau2 retail's 12 conversations are shown, as in a quick run, and the index is an estimate without tool use.
         self.assertEqual(([(one["component"], one["questions"], one["counted"]) for one in found["components"]], found["index"]["value"], found["index"]["estimated"], found["index"]["not_measured"]),
                          ([("gpqa_diamond", 100, True), ("mmlu_pro", 50, True), ("ifbench", 30, True), ("livecodebench", 30, True), ("tau2_retail", 12, False)],
-                          round(((55 + 76) / 2 + 50 + 40) / 3, 1), True, ["Terminal-Bench 2.1", "tau2 retail"]))
+                          round(((55 + 76) / 2 + 50 + 40) / 3, 1), True, ["tau2 retail"]))
         lines = said.splitlines()
         self.assertEqual(lines[0], "InferGrade capability index, pooled over 2 runs of one setup (experimental, %s): measured on this model file, on the machines of these runs" % definition.CURRENT)
         # Every score with its interval and its questions, each row led by the share of replies that reached an answer, and one line on what batches cannot do.

@@ -95,6 +95,10 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # is about each question's last reply. (c) The index has `questions`, `says_first` (at most two caveats, the ones a reader needs with the number)
 # and `never_answered`; the report has `measured_on`. (d) `batch` is part of this format: a run that asked a batch no longer has a format name
 # of its own, and its setup can name a `round`. The setup also holds `reply_ceilings` and `escalation`.
+# Added to candidate_7 on the day it was first written, before anything read it, so without a new name: `extension`, a part of the report of its
+# own. What the definition's extension holds (Terminal-Bench 2.1 and 4.1) has its rows there and not among `components`: each with `tasks`,
+# `passed` and an interval, never in the index and in no category. A comparison's file has `extension` too, with the difference of each pair on
+# the tasks that both runs asked.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 
@@ -109,6 +113,7 @@ INDEX = DEFINITION["index"]
 COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(DEFINITION)
 CUSTOMER = DEFINITION.get("customer") or {}  # the fixed small model that plays the customer in tau2 conversations
 TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's setup, before sample_12, sample_30, all or one task's name
+LINUX_ONLY = "Terminal-Bench needs Linux on x86_64: its task containers are built for it"
 THINKING_MUCH = 0.10  # above this share of answers with thinking text inside, the report says so beside the index itself. The score stays counted at any share
 CONTRADICTED = "contradicted"  # what a row's `regrade` says when the regrade found that the report is not what its own saved files say
 ANOTHER_RUN = "of another run"  # what a row's `regrade` says when the regrade in its folder does not name this report
@@ -154,6 +159,39 @@ def use(found: Mapping[str, Any]) -> None:
 def expected() -> List[str]:
     """The counted components that the index is meant to hold: every one that some tier asks. One that runs only on request is not."""
     return [name for name, spec in COMPONENTS.items() if not spec.get("diagnostic") and any(name in panels for panels in TIERS.values())]
+
+
+def agent_benchmark(component: str) -> str:
+    """Which set of agent tasks a component asks: Terminal-Bench 2.1 where a definition names none, as every definition before the extension."""
+    return COMPONENTS[component].get("benchmark") or agent_tasks.BENCHMARKS[0]
+
+
+def agent_prefix(component: str) -> str:
+    """How an agent component's panel is written in a run's setup, before the name of its sample or task: terminal-bench-4.1:sample_6."""
+    return agent_benchmark(component) + ":"
+
+
+def agent_pins(component: str) -> Dict[str, Any]:
+    """The pinned task list of an agent component's benchmark."""
+    name = agent_benchmark(component)
+    return agent_tasks.load_tasks() if name == agent_tasks.BENCHMARKS[0] else agent_tasks.load_tasks(name)
+
+
+def agent_tasks_of(component: str, panel: str) -> List[Dict[str, Any]]:
+    return agent_tasks.chosen_tasks(agent_pins(component), panel[len(agent_prefix(component)):])
+
+
+def agent_seconds(component: str, panel: str) -> int:
+    """The time an agent component's tasks may take, by their own limits: each task's time for the agent, cut to the benchmark's cap
+    here (an hour a task for Terminal-Bench 4.1), and for its tests, and a quarter more for images and containers."""
+    pins = agent_pins(component)
+    cap = pins.get("agent_seconds_per_task")
+    return int(1.25 * sum(min(task["agent_seconds"], cap or task["agent_seconds"]) + task["verifier_seconds"] for task in agent_tasks_of(component, panel)))
+
+
+def extension_names() -> List[str]:
+    """The components of the definition's extension: asked on request, reported in a place of their own, never in the index."""
+    return [name for name, spec in COMPONENTS.items() if spec.get("extension")]
 
 
 def too_few(component: str, panel: str) -> bool:
@@ -429,10 +467,15 @@ def context_for(reply: int, panel: Optional[Mapping[str, Any]] = None) -> int:
 
 def request_for(component: str, panel: str, model: Mapping[str, Any], found: Mapping[str, str], kind: str,
                 slots: int, seed: int, reply: int, hours: float, turns: Optional[int] = None, free_disk: int = 30, ceiling: Optional[int] = None) -> Dict[str, Any]:
-    hours = max(hours, COMPONENTS[component].get("hours") or 0)  # a benchmark can have a longer time budget than the others: Terminal-Bench's 30 tasks
+    hours = max(hours, COMPONENTS[component].get("hours") or 0)  # a benchmark can have a longer time budget than the others
     if COMPONENTS[component].get("agent"):
         spec, tasks = COMPONENTS[component], size_of(component, panel)
-        return {"request_version": agent_tasks.REQUEST_VERSION, "tasks": panel[len(TERMINAL_BENCH):], "trials": 1, "protocol": PROTOCOL,
+        if spec.get("extension"):
+            # An extension's tasks get the time their own limits allow, whatever --hours says: a run that ends at 12 hours with tasks left has no score.
+            hours = min(14 * 24, max(hours, agent_seconds(component, panel) / 3600))
+            free_disk = max(free_disk, spec.get("free_disk_gb") or 0)
+        named = {} if agent_benchmark(component) == agent_tasks.BENCHMARKS[0] else {"benchmark": agent_benchmark(component)}  # without a name the lane runs 2.1, as it always did
+        return {"request_version": agent_tasks.REQUEST_VERSION, **named, "tasks": panel[len(agent_prefix(component)):], "trials": 1, "protocol": PROTOCOL,
                 "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
                 "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
                            "context_tokens": spec["context"], "gpu_layers": 0 if kind == "cpu" else 99},
@@ -1038,7 +1081,7 @@ def floor_of(component: str, panel: str) -> float:
 def size_of(component: str, panel: str) -> int:
     """What a component's score is a share of: questions, SciCode steps or Terminal-Bench tasks."""
     if COMPONENTS[component].get("agent"):
-        return len(agent_tasks.chosen_tasks(agent_tasks.load_tasks(), panel[len(TERMINAL_BENCH):]))
+        return len(agent_tasks_of(component, panel))
     return scheduled(lane.load_panel(panel))
 
 
@@ -1052,6 +1095,12 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     rows, summary = report["trials"], report["summary"]
     tokens = sorted(row.get("output_tokens") or 0 for row in rows)
     wall = report.get("wall_seconds") or 0
+    if COMPONENTS[result["component"]].get("extension"):
+        # What a reader of an extension's number has to know of its setting, from the task list that the run was pinned to.
+        pins = agent_pins(result["component"])
+        result.update(extension=True, benchmark=agent_benchmark(result["component"]), tasks=result["questions"],
+                      agent_seconds_per_task=report["identity"]["request"]["limits"].get("agent_seconds_per_task", pins.get("agent_seconds_per_task")),
+                      tests_outside_the_guard=agent_tasks.separate_tests(agent_tasks_of(result["component"], result["panel"])))
     result.update(
         state=report["state"], answered=len(rows), reply_limit=report["identity"]["request"]["limits"]["output_tokens_per_reply"], thinking=None,
         cut_off=None, cut_off_and_passed=0, output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
@@ -1068,6 +1117,8 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     result.update(state="complete", score=mean, error=error, passed=passed, groups=len(rows), interval=wilson(passed, len(rows)), counted=error is not None)
     result.update(measured=True, not_verified=unverified(result))
     result["verified"] = not result["not_verified"]
+    if result["diagnostic"]:  # the extension's: a number of its own, and never one of the index
+        result["counted"] = False
     result["remarks"] = remarks(result)
     return result
 
@@ -1082,7 +1133,9 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                               # Measured: the harness graded it and there is a score. Verified is more, see `unverified`.
                               "measured": False, "verified": False, "not_verified": [],
                               "diagnostic": bool(spec.get("diagnostic")) or held is not None, "remarks": [], **note}
-    if result["diagnostic"]:
+    if spec.get("extension"):
+        result.update(extension=True, benchmark=agent_benchmark(component), tasks=result["questions"], why_diagnostic="it is part of the extension, which is reported beside the index")
+    elif result["diagnostic"]:
         result["why_diagnostic"] = spec.get("why_diagnostic") or "the public benchmark lane holds it back: %s" % held
     elif spec.get("counted_from") and result["questions"] < spec["counted_from"]:
         # A benchmark that counts only from a number of questions on: this run asks fewer, so it is asked and shown, as a diagnostic is.
@@ -1095,7 +1148,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     report = json.loads(path.read_text(encoding="utf-8"))
     # The saved run says what it asked. Under another panel's name it would be another measurement with this one's label.
     identity = report.get("identity") or {}
-    asked = TERMINAL_BENCH + str(identity["request"]["tasks"]) if spec.get("agent") and "tasks" in (identity.get("request") or {}) else identity.get("panel_id")
+    asked = "%s:%s" % (identity["request"].get("benchmark", agent_tasks.BENCHMARKS[0]), identity["request"]["tasks"]) if spec.get("agent") and "tasks" in (identity.get("request") or {}) \
+        else identity.get("panel_id")
     if asked and asked != panel:
         result["problem"] = "its saved run asked %s, and this run asks %s. Ask it again in a new folder" % (asked, panel)
         return result
@@ -1338,6 +1392,14 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     said, questions = [], one["questions"]
     if one.get("too_few_to_count"):
         said.append("shown and not counted in this run: %s" % one["why_diagnostic"])
+    elif one.get("extension"):
+        said.append("part of the extension: its own number, never part of the index and not averaged with another benchmark's")
+        if one.get("tests_outside_the_guard"):
+            said.append("its tasks' tests ran in a container of their own, which Harbor starts outside the lane's network guard")
+        if COMPONENTS[one["component"]].get("published_differs"):
+            said.append("not comparable with published scores: %s" % COMPONENTS[one["component"]]["published_differs"])
+        elif one.get("agent_seconds_per_task"):
+            said.append("the agent had %d minutes a task" % round(one["agent_seconds_per_task"] / 60))
     elif one.get("diagnostic"):
         said.append("a diagnostic, shown and never counted in the index: %s" % one["why_diagnostic"])
     if one["thinking_in_answers"]:  # a caveat at any share: the score is shown and counted, and can be off by that many
@@ -1637,6 +1699,22 @@ def about_the_index(summary: Mapping[str, Any]) -> List[str]:
     return lines
 
 
+def extension_lines(summary: Mapping[str, Any]) -> List[str]:
+    """The extension's block of a text report: under the index and apart from it, one line for each benchmark with its tasks passed."""
+    found = summary.get("extension") or {}
+    if not found.get("components") and not found.get("left_out"):
+        return []
+    lines = ["", "EXTENSION %s Its own numbers, never part of the index and not averaged with each other." % (found.get("question") or "")]
+    for one in found.get("components") or []:
+        if one["score"] is not None:
+            result = "%d of %d tasks passed  (%.1f%%, 95%% interval %.1f to %.1f)" % (one["passed"], one["tasks"], 100 * one["score"], 100 * one["interval"][0], 100 * one["interval"][1])
+        else:
+            result = "no result: %s (%s of %d tasks done)" % (one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one)), one.get("answered", 0), one["tasks"])
+        lines.append("          %-18s %s   %s%s" % (one["name"], result, one["panel"], " · %s" % duration(one["wall_seconds"]) if one.get("wall_seconds") else ""))
+    lines += ["          %-18s not asked: %s" % (COMPONENTS[name]["name"], why) for name, why in (found.get("left_out") or {}).items()]
+    return lines
+
+
 def text_report(summary: Mapping[str, Any]) -> str:
     index, setup = summary["index"], summary["setup"]
     lines = ["InferGrade capability index, experimental candidate (%s): %s" % (index["index"], (summary.get("measured_on") or {}).get("words") or "measured on this model file, on this machine"), "",
@@ -1652,7 +1730,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
             summary["batch"]["words"]))
     lines += ["          " + line for line in other_versions(summary)] + [""]
     if index["value"] is None:
-        lines.append("INDEX     none: no component is counted (%s)" % "; ".join("%s: %s" % (one["name"], one["why_not_counted"]) for one in summary["components"]))
+        lines.append("INDEX     none: no component is counted (%s)" % "; ".join("%s: %s" % (one["name"], one["why_not_counted"]) for one in summary["components"])
+                     if summary["components"] else "INDEX     none: this run asked none of the index's benchmarks")
     else:
         lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f)   %s · %s" % (
             index["value"], "*" if index.get("estimated") else " ", index["interval"][0], index["interval"][1],
@@ -1678,6 +1757,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
                     label, "no counted score: " + ", ".join(here) if here else ", ".join(missing),
                     ". %s: %s" % ("Shown, not counted in this run" if any(one.get("too_few_to_count") for one in summary["components"] if one["category"] == name)
                                   else "Diagnostic only, not counted", ", ".join(shown)) if shown else ""))
+    lines += extension_lines(summary)
     lines += ["", "%-18s %8s %7s %15s %9s %7s  %-31s %9s %8s %8s  %s" % ("component", "answered", "score", "95% interval", "questions", "ran out", "panel", "med.tok", "time", "tok/s", "state")]
     for one in summary["components"]:
         interval = "%4.1f to %4.1f" % (100 * one["interval"][0], 100 * one["interval"][1]) if one.get("interval") else "-"
@@ -1703,7 +1783,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
                   "ran out: the share that the reply limit cut off, or for conversations the share with such a reply. A reply cut off in its thinking has no answer at all.",
                   "Every score stands with its 95% interval and the number of questions it rests on."]
         lines += ["No share that reached an answer for %s." % "; ".join(without)] if without else []
-    noted = [("The index", line) for line in index.get("read_before") or []] + [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])]
+    noted = [("The index", line) for line in index.get("read_before") or []] + [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])] \
+        + [(one["name"], line) for one in (summary.get("extension") or {}).get("components") or [] for line in one.get("remarks", [])]
     if noted:
         lines += ["", "Read before using a score:"] + ["  %-16s %s" % pair for pair in noted]
     climbed = [one for one in summary["components"] if (one.get("escalation") or {}).get("rungs") and one["score"] is not None]
@@ -1747,8 +1828,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    results = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}))
-               for component in COMPONENTS if component in setup["panels"]]
+    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}))
+             for component in COMPONENTS if component in setup["panels"]]
+    # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
+    results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
     # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
     summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
                "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"]), "projection_lacks": projection_lacks(results)}
@@ -1801,6 +1884,15 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         summary["batch"] = batches.described(TIERS, setup["batch"], setup["panels"], DEFINITION.get("batches"), setup.get("round", 1))
         for one in results:
             one["batch"] = summary["batch"]["components"].get(one["component"])
+    held = DEFINITION.get("extension") or {}
+    for one in beyond:
+        if one.get("outcome") in ENDINGS:
+            one["outcome_in_words"] = in_words(one)
+        one["why_not_counted"] = "part of the extension"
+    summary["extension"] = {
+        "name": held.get("name"), "question": held.get("question"), "what": held.get("what"), "components": beyond,
+        "unfinished": ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one))) for one in beyond if one["score"] is None],
+        "left_out": {name: why for name, why in (setup.get("left_out") or {}).items() if name in COMPONENTS and COMPONENTS[name].get("extension")}}
     first_things(summary)
     return summary
 
@@ -1885,18 +1977,27 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
             raise IndexError_("batch %d asks nothing here: %s" % (number, "; ".join("%s: %s" % (COMPONENTS[name]["name"], why) for name, why in gone.items())))
         if left is not None:
             left.update(gone)
-    asked_for_agent = getattr(args, "terminal_bench", None)
-    if asked_for_agent:
-        agent_tasks.chosen_tasks(agent_tasks.load_tasks(), asked_for_agent)  # refuses an unknown sample or task
+    # Agent tasks, by their own options: --terminal-bench TASKS is Terminal-Bench 2.1, and --extension BENCHMARK:TASKS names the benchmark too.
+    asked_agents = ([TERMINAL_BENCH + args.terminal_bench] if getattr(args, "terminal_bench", None) else []) + list(getattr(args, "extension", None) or [])
+    by_benchmark = {agent_benchmark(name): name for name, spec in COMPONENTS.items() if spec.get("agent")}
+    for word in asked_agents:
+        benchmark, _, tasks = word.partition(":")
+        if benchmark not in by_benchmark or not tasks:
+            raise IndexError_("--extension takes BENCHMARK:TASKS, such as %s" % " or ".join(
+                "%s:%s" % (name, (DEFINITION.get("extension") or {}).get("components", {}).get(component, {}).get("samples", ["sample_12"])[0]) for name, component in by_benchmark.items()))
+        component = by_benchmark[benchmark]
+        if component in panels and panels[component] != word and any(other.partition(":")[0] == benchmark and other != word for other in asked_agents):
+            raise IndexError_("%s was asked for twice, with other tasks" % COMPONENTS[component]["name"])
+        agent_tasks.chosen_tasks(agent_pins(component), tasks)  # refuses an unknown sample or task
         if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
-            raise IndexError_("Terminal-Bench needs Linux on x86_64: its task containers are built for it")
-        panels["terminal_bench"] = TERMINAL_BENCH + asked_for_agent  # also in place of the sample that a tier asks
+            raise IndexError_(LINUX_ONLY)
+        panels[component] = word  # also in place of a sample that a tier of an older definition asks
     # A tier can ask a benchmark that an agent works on. Its task containers are built for Linux on x86_64: elsewhere it is left out, as
     # a benchmark without Docker is, unless it was named.
     elsewhere = [name for name in panels if COMPONENTS[name].get("agent") and name not in done] if (platform.system(), platform.machine()) != ("Linux", "x86_64") else []
     if elsewhere:
         if any(name in wanted for name in elsewhere):
-            raise IndexError_("Terminal-Bench needs Linux on x86_64: its task containers are built for it")
+            raise IndexError_(LINUX_ONLY)
         if not wanted:
             say("%s: its task containers are built for Linux on x86_64, and this machine is another" % left_out_words(elsewhere, panels))
             if left is not None:
@@ -1925,7 +2026,7 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
     if needy and not docker_ready():
         new = [name for name in needy if name not in done]  # `done`: finished in this folder by an earlier call, so nothing of it is left out
         stays([name for name in needy if name in done], "Docker is not running here", say)
-        if new and (args.components or asked_for_agent):
+        if new and (args.components or any(COMPONENTS[name].get("agent") for name in new)):  # named, or asked for with an option of its own
             raise IndexError_("%s need%s Docker, which is not running here" % (" and ".join(COMPONENTS[name]["name"] for name in new), "s" if len(new) == 1 else ""))
         if new:
             say("Docker is not running here, so %s" % left_out_words(new, names))
@@ -2081,9 +2182,17 @@ def plan(args: argparse.Namespace) -> int:
             print("in about %d GB of memory beside the model. Its replies are in no figure above, and waiting for them is not in the hours either." % CUSTOMER["memory_gb"])
     if any(COMPONENTS[component]["harness"] == automation.HARNESS for component in panels):
         print("AutomationBench's tools are an environment of their own, about 0.8 GB more, and need Python 3.13 to be installed.")
-    if "terminal_bench" in panels:
-        print("Terminal-Bench is not in that estimate: each task runs until it is done or its own time is up, from 15 minutes to hours, one task at a time.")
-        print("Models under about 8B pass almost none of its tasks: for them it adds hours and little else.")
+    held = DEFINITION.get("extension") or {}
+    for component in [name for name in panels if COMPONENTS[name].get("agent")]:
+        spec, about = COMPONENTS[component], held.get("components", {}).get(component, {})
+        print("%s is not in that estimate: each task runs until it is done or its own time is up, one task at a time. By the tasks' own limits this sample may take up to %.0f hours, "
+              "and the run gives it that time." % (spec["name"], agent_seconds(component, panels[component]) / 3600))
+        if spec.get("extension"):
+            print("%s is part of the extension: %s Its number stands beside the index and is never part of it." % (spec["name"], held.get("question", "")))
+        if about.get("pointless_under"):
+            print("For a model under %s it is pointless: %s. %s" % (about["pointless_under"], about["why"], held.get("look_first", "")))
+        if about.get("not_comparable"):
+            print("%s: %s." % (spec["name"], about["not_comparable"][0].upper() + about["not_comparable"][1:]))
     fetched_too = customer and any(COMPONENTS[component].get("needs_customer") for component in panels) and customer["file"] != model.get("file")
     if not model.get("path") or fetched_too:
         files = (["the model (%.1f GB)" % (model["bytes"] / 1e9)] if not model.get("path") else []) + (["the customer model (%.1f GB)" % (customer["bytes"] / 1e9)] if fetched_too else [])
@@ -2188,8 +2297,13 @@ def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Option
                 say("preparing SciCode: 1 GB of test data and its test container")
                 scicode.prepare(cache, homes["inspect"])
             if COMPONENTS[name].get("agent"):
-                say("preparing Terminal-Bench: the pinned tasks and the network guard")
-                agent_tasks.fetch_tasks(homes["harbor"], agent_tasks.load_tasks()["source"])
+                pins = agent_pins(name)
+                say("preparing %s: the pinned tasks and the network guard" % COMPONENTS[name]["name"])
+                if "bundle" in pins["source"]:  # a release that publishes its task files as one archive, which is checked against the pinned digest of every task
+                    say("   its task files are a download of %d MB" % round(pins["source"]["bundle"]["bytes"] / 1e6))
+                    agent_tasks.fetch_tasks(homes["harbor"], pins["source"], pins["tasks"])
+                else:
+                    agent_tasks.fetch_tasks(homes["harbor"], pins["source"])
                 with contextlib.suppress(lane.HarnessError, OSError, subprocess.SubprocessError):  # the run fetches it itself if this fails
                     agent_tasks.docker("pull", "-q", "--platform", "linux/amd64", agent_tasks.guard_image(), timeout=600)
         except (lane.HarnessError, OSError, subprocess.SubprocessError, urllib.error.URLError) as error:
@@ -2321,7 +2435,7 @@ def run(args: argparse.Namespace) -> int:
                 notes[component]["commit"] = asked_by
         write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
-        one = next(item for item in summary["components"] if item["component"] == component)
+        one = next(item for item in (*summary["components"], *summary["extension"]["components"]) if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
                            else "no score (%s)" % (one.get("problem") or in_words(one))))
         if notes[component].get("outcome") in ("interrupted", "killed"):
@@ -2334,11 +2448,14 @@ def run(args: argparse.Namespace) -> int:
     say(text_report(summary))
     say("%s  (%s in this call)" % (output / "index-report.txt", duration(time.monotonic() - started)))
     # Done when the index is complete. A run of diagnostics alone has no index, and is done when each ran to its end.
-    only_diagnostics = summary["components"] and all(one["diagnostic"] and one["state"] == "complete" for one in summary["components"])
+    beside = [*summary["components"], *summary["extension"]["components"]]
+    only_diagnostics = beside and all(one["diagnostic"] and one["state"] == "complete" for one in beside)
     if not (summary["index"].get("complete") or only_diagnostics):
         return 2
     if summary["index"]["diagnostics_unfinished"]:  # the index does not need it, so the run is done; it is still said
         say("complete; a diagnostic did not finish: %s" % ", ".join(summary["index"]["diagnostics_unfinished"]))
+    if summary["extension"]["unfinished"]:  # nor does the index need the extension
+        say("complete; of the extension, without a result: %s" % ", ".join(summary["extension"]["unfinished"]))
     return 0
 
 
@@ -2435,7 +2552,7 @@ def difference(first: Path, second: Path, components: List[str], alpha: float = 
 def asked_of(component: str, panel: str) -> Dict[str, Optional[str]]:
     """The questions of a panel by their id, each with the digest of the question where the panel records one."""
     if COMPONENTS[component].get("agent"):
-        return {task["name"]: None for task in agent_tasks.chosen_tasks(agent_tasks.load_tasks(), panel[len(TERMINAL_BENCH):])}
+        return {task["name"]: None for task in agent_tasks_of(component, panel)}
     pinned = lane.load_panel(panel)
     return dict(zip(map(str, pinned["item_ids"]), pinned.get("item_sha256") or [None] * len(pinned["item_ids"])))
 
@@ -2512,7 +2629,7 @@ def compare(args: argparse.Namespace) -> int:
             both = (here.name, there.name)
         if one.get("protocol") != other.get("protocol"):
             raise IndexError_("%s and %s differ in their mode (%s and %s), so their scores cannot be set side by side." % (*both, one.get("protocol"), other.get("protocol")))
-        for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"]]:
+        for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not COMPONENTS[name].get("extension")]:
             spec, about = COMPONENTS[name], {"component": name, "name": COMPONENTS[name]["name"], "runs": list(both)}
             if one["reply_limits"].get(name) != other["reply_limits"].get(name):
                 notes.append({**about, "what": "reply_limit", "values": [one["reply_limits"].get(name), other["reply_limits"].get(name)], "done": "left_out"})
@@ -2539,7 +2656,7 @@ def compare(args: argparse.Namespace) -> int:
     for note in notes:
         note["words"] = note_words(note)
     left_out = [name for name in COMPONENTS if any(note["component"] == name and note["done"] == "left_out" for note in notes)]
-    components = [name for name in COMPONENTS if any(name in summary["setup"]["panels"] for summary in summaries)]
+    components = [name for name in COMPONENTS if any(name in summary["setup"]["panels"] for summary in summaries) and not COMPONENTS[name].get("extension")]
 
     def part(summary: Mapping[str, Any], name: str) -> Dict[str, Any]:
         found = [one for one in summary["components"] if one["component"] == name]
@@ -2655,16 +2772,61 @@ def compare(args: argparse.Namespace) -> int:
                     "; programs tested in %s" % " and in ".join("%s (%s stopped by the time limit)" % (
                         SANDBOXES.get(part["sandbox"][side], part["sandbox"][side]), "-" if part["programs_out_of_time"][side] is None else part["programs_out_of_time"][side])
                         for side in ("first", "second")) if apart else ""))
+    beyond = extension_differences(folders, summaries, FAMILY_ALPHA / max(1, len(folders) * (len(folders) - 1) // 2))
+    if beyond["lines"]:
+        print("\nThe extension, apart from the index and never part of its difference:")
+        print("\n".join("  " + line for line in beyond["lines"]))
     print("\nEach interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together.")
     if args.json:
         write_json_atomic(args.json, {"version": VERSION, "experimental": True, "publishable": False, "tier": tiers[0] if len(tiers) == 1 else None, "tiers": tiers,
                                       "components_used": usable, "components_left_out": left_out, "notes": notes, "pairs_tested": pairs,
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,
-                                      "all_verified": not any(unsure) if usable else None, "pairs": result})
+                                      "all_verified": not any(unsure) if usable else None, "pairs": result, "extension": {"results": beyond["results"], "pairs": beyond["pairs"]}})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, usable, widened, NO_SHARED, verified_note, said, told), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, usable, widened, NO_SHARED, verified_note, said, told, beyond["lines"]), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
     return 0 if usable else 2
+
+
+def extension_differences(folders: Sequence[Path], summaries: Sequence[Mapping[str, Any]], alpha: float) -> Dict[str, Any]:
+    """The extension of several runs side by side: each run's own results, and for each pair the difference on the tasks that both asked.
+
+    Task by task, with the interval for paired pass or fail, as a counted benchmark's questions are compared. Never part of an index
+    difference, and one benchmark's tasks are never set against another's. Runs that gave the agent another number of turns or another
+    reply limit are not compared on that benchmark, and the line says so.
+    """
+    lines, results, pairs = [], [], []
+    names = [summary["setup"]["model"]["label"] for summary in summaries]
+    if len(set(names)) != len(names):
+        names = [folder.name for folder in folders]
+    rows = [{one["component"]: one for one in (summary.get("extension") or {}).get("components") or []} for summary in summaries]
+    for name, found in zip(names, rows):
+        for one in found.values():
+            results.append({"run": name, "component": one["component"], "name": one["name"], "panel": one["panel"], "tasks": one["tasks"], "passed": one.get("passed"),
+                            "score": one["score"], "interval": one.get("interval")})
+            lines.append("%s, %s: %s (%s)" % (name, one["name"], "%d of %d tasks passed, 95%% interval %.1f to %.1f%%" % (
+                one["passed"], one["tasks"], 100 * one["interval"][0], 100 * one["interval"][1]) if one["score"] is not None else "no result", one["panel"]))
+    for a, b in itertools.combinations(range(len(summaries)), 2):
+        for component in [name for name in rows[a] if name in rows[b]]:
+            mine, theirs, about = rows[a][component], rows[b][component], {"first": names[a], "second": names[b], "component": component, "name": COMPONENTS[component]["name"]}
+            ours, others = summaries[a]["setup"], summaries[b]["setup"]
+            same = asked_by_both(component, mine["panel"], theirs["panel"])
+            why = "one of them has no result" if mine["score"] is None or theirs["score"] is None else \
+                "the agent had another reply limit or another most number of turns" if (ours["reply_limits"].get(component), ours.get("terminal_bench_turns")) != (
+                    others["reply_limits"].get(component), others.get("terminal_bench_turns")) else "they share no task" if not same else None
+            if why:
+                pairs.append({**about, "compared": False, "why": why})
+                lines.append("%s vs %s, %s: not compared, %s" % (names[a], names[b], COMPONENTS[component]["name"], why))
+                continue
+            first, second = ({task: points for task, points in _points(folder, component).items() if task in set(same)} for folder in (folders[a], folders[b]))
+            mean, low, high, how = paired_interval(component, first, second, alpha)
+            gains, losses = sum(first[task][0] > second[task][0] for task in first), sum(first[task][0] < second[task][0] for task in first)
+            verdict = "%s passed more" % names[a] if low > 0 else "%s passed more" % names[b] if high < 0 else "no clear difference"
+            pairs.append({**about, "compared": True, "tasks": len(same), "difference": round(100 * mean, 1), "interval": [round(100 * max(-1.0, low), 1), round(100 * min(1.0, high), 1)],
+                          "interval_from": how, "level": 1 - alpha, "only_first_passed": gains, "only_second_passed": losses, "verdict": verdict})
+            lines.append("%s vs %s, %s on the %d tasks both asked: %+.1f points (%+.1f to %+.1f), %d passed only by the first, %d only by the second  ->  %s" % (
+                names[a], names[b], COMPONENTS[component]["name"], len(same), 100 * mean, 100 * max(-1.0, low), 100 * min(1.0, high), gains, losses, verdict))
+    return {"lines": lines, "results": results, "pairs": pairs}
 
 
 def pool(args: argparse.Namespace) -> int:
@@ -2722,6 +2884,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                     COMPONENTS[component]["name"], ", ".join(one["panels"])))
         sub.add_argument("--terminal-bench", metavar="TASKS", help=(DEFINITION["on_request"].get("terminal_bench") or {}).get("help") or (
             "Also run Terminal-Bench 2.1: sample_12, sample_30, all, or one task's name. Takes hours. Needs Linux on x86_64 with Docker."))
+        sub.add_argument("--extension", action="append", metavar="BENCHMARK:TASKS", help=(DEFINITION["on_request"].get("terminal_bench_4") or {}).get("help") or (
+            "Also run agent tasks in a terminal, such as terminal-bench-2.1:sample_12. Takes hours. Needs Linux on x86_64 with Docker."))
         if name == "run":
             sub.add_argument("--output", help="Folder of this run. Default: index-runs/<model>-<tier>")
             sub.add_argument("--files", help="Folder for the model and the server. Default: beside the run folder.")

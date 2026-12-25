@@ -34,6 +34,7 @@ FOLDER = ROOT / "runtime/capability_index"
 CURRENT = "capability-index-v1.0-candidate.6"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
 ROLES = ("counted", "diagnostic")  # a diagnostic is asked and shown, and never part of the number
+EXTENSION = "extension"  # a third role: asked only on request, reported as its own number beside the index, and in no category's score
 _NAMES = {"reply_limit_tokens": "reply", "context_tokens": "context", "reply_limit_escalates_to": "reply_ceiling", "counted_from_questions": "counted_from",
           "time_budget_hours": "hours"}  # written out in the file, short in the code
 ORDERS = ("the_panels_own", "first_then_by_hash", "within_strata")  # how a benchmark's questions are ordered for its batches (capability_index_batches)
@@ -71,10 +72,22 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
     for name, one in components.items():
         if one["category"] not in categories:
             return "%s is in the category %s, which the index does not have" % (name, one["category"])
+        if one["role"] == EXTENSION:  # what the extension holds: named there with what it is for, asked on request and by no tier
+            if name not in (definition.get("extension") or {}).get("components", {}) or name not in definition["on_request"] or any(
+                    name in tier["panels"] for tier in definition["tiers"].values()):
+                return "%s is part of the extension, so the extension has to name it, it runs on request, and no tier asks it" % name
+            continue
         if one["role"] not in ROLES or (one["role"] == "diagnostic") != bool(one.get("why_diagnostic")):
             return "%s has to be counted, or a diagnostic with the reason why" % name
         if not one.get("measures"):
             return "%s does not say what it measures" % name
+    extension = definition.get("extension")
+    if extension is not None:
+        if not all(extension.get(key) for key in ("question", "what", "asked", "components")):
+            return "the extension needs its question, what it is, how it is asked and its components"
+        for name, one in extension["components"].items():
+            if components.get(name, {}).get("role") != EXTENSION or components[name].get("benchmark") != one.get("benchmark") or not one.get("samples") or not one.get("pointless_under"):
+                return "the extension names %s, which has to be a component with that role and benchmark, with its samples and the size of model under which it is pointless" % name
     asked = {name for tier in definition["tiers"].values() for name in tier["panels"]} | set(definition["on_request"])
     for name, one in definition["on_request"].items():
         if "panel" in one and "panels" in one:
@@ -155,6 +168,8 @@ def tables(definition: Mapping[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], Di
         spec.update({key: words[name] for key, words in earlier.items() if name in words})
         if one["role"] == "diagnostic":
             spec["diagnostic"] = True
+        if one["role"] == EXTENSION:  # never part of the index, as a diagnostic is not, and reported in a place of its own
+            spec["diagnostic"] = spec["extension"] = True
         if "floor_strata" in spec:
             spec["floor_strata"] = tuple(spec["floor_strata"])
         components[name] = spec
@@ -170,7 +185,7 @@ def described(definition: Mapping[str, Any]) -> str:
     for category in definition["categories"]:
         lines.append("%s: %s" % (category["name"], category["question"]))
         for name, one in definition["components"].items():
-            if one["category"] != category["id"]:
+            if one["category"] != category["id"] or one["role"] == EXTENSION:
                 continue
             where = ", ".join("%s %s" % (tier, spec["panels"][name]) for tier, spec in definition["tiers"].items() if name in spec["panels"]) \
                 or "on request, %s%s" % (definition["on_request"][name]["flag"], " (%s)" % ", ".join(definition["on_request"][name]["panels"]) if "panels" in definition["on_request"][name] else "")
@@ -191,6 +206,14 @@ def described(definition: Mapping[str, Any]) -> str:
             lines.append("  asked and shown, not counted in this tier: %s, which counts from %d %s on" % (
                 definition["components"][name]["name"], definition["components"][name]["counted_from_questions"], "conversations" if definition["components"][name].get("conversations") else "questions"))
     lines.append("")
+    extension = definition.get("extension")
+    if extension:
+        lines += ["%s: %s" % (extension["name"], extension["question"]), "  " + extension["what"], "  " + extension["asked"], "  " + extension["needs"], "  " + extension["look_first"]]
+        for name, one in extension["components"].items():
+            lines.append("  %-18s %s, on %s. Pointless under %s: %s" % (definition["components"][name]["name"], one["benchmark"], " or ".join(one["samples"]), one["pointless_under"], one["why"]))
+            if one.get("not_comparable"):
+                lines.append("  %-18s %s" % ("", one["not_comparable"]))
+        lines.append("")
     batches = definition.get("batches")
     if batches:
         lines += ["Batches: " + batches["what"], "  " + batches["tiers"], "  " + batches["next"], "  " + batches["pooled"], "  " + batches["limit"]]

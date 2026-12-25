@@ -199,7 +199,7 @@ class Files(unittest.TestCase):
         panels = lambda found: {name[len(files.LANE + "panels/"):-len(".json")] for name in found if name.startswith(files.LANE + "panels/")}  # noqa: E731
         # An agent's benchmark names tasks of the task list, which is one of the listed files, and no panel file.
         in_tiers = {panel for tier in index.TIERS.values() for name, panel in tier.items() if not index.COMPONENTS[name].get("agent")}
-        self.assertTrue(any(index.COMPONENTS[name].get("agent") for tier in index.TIERS.values() for name in tier) and files.LANE + "agent_tasks/terminal-bench-2.1.json" in tiers)
+        self.assertFalse(any(index.COMPONENTS[name].get("agent") for tier in index.TIERS.values() for name in tier))  # the extension is in no tier
         on_request = {panel for one in index.DEFINITION["on_request"].values() for panel in ([one["panel"]] if "panel" in one else one.get("panels", {}).values())}
         self.assertLessEqual(in_tiers, panels(tiers))
         self.assertLessEqual(in_tiers | on_request, panels(needed))
@@ -214,7 +214,7 @@ class Files(unittest.TestCase):
             self.assertEqual(sorted(names), sorted(path.name for path in (ROOT / files.LANE / folder).iterdir() if path.is_file()), folder)
             self.assertEqual({name for name in needed if name.startswith(files.LANE + folder + "/")}, {files.LANE + "%s/%s" % (folder, name) for name in names})
         self.assertTrue({name for name in tiers if "/livecodebench/" in name} and {name for name in tiers if "/scicode/" in name})
-        # The task list of an agent's benchmark is carried for a job too since the full tier asks Terminal-Bench, and with it the batch panels that only `run --batch` asks are not.
+        # The task lists of the extension are carried for a run by hand and not for a job, which asks a tier, and so are the batch panels that only `run --batch` asks.
         self.assertEqual(any("/agent_tasks/" in name for name in needed), any(spec.get("agent") for spec in index.DEFINITION["components"].values()))
         self.assertEqual(any("/agent_tasks/" in name for name in tiers), any(index.COMPONENTS[name].get("agent") for tier in index.TIERS.values() for name in tier))
         self.assertTrue({"gpqa-diamond-batch-2-v1", "ifbench-batch-10-v1", "tau2-retail-batch-10-v1", "mrcr-8needle-32k-batch-4-v1"} <= panels(needed) - panels(tiers))

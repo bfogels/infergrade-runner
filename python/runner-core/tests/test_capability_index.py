@@ -2742,8 +2742,9 @@ def report_of(component, panel, share=0.5, limit=None, state="complete", outcome
     """A run of one component of the index as the lane writes it, with this share of its questions right. No model, no harness."""
     spec = index.COMPONENTS[component]
     if spec.get("agent"):  # Terminal-Bench: this share of the sample's tasks passed their own tests, each graded once in its container
-        names = [task["name"] for task in index.agent_tasks.chosen_tasks(index.agent_tasks.load_tasks(), panel[len(index.TERMINAL_BENCH):])]
-        return {"state": state, "stopped_by": None, "wall_seconds": 7200.0, "identity": {"request": {"limits": {"output_tokens_per_reply": limit or spec["reply"]}, "tasks": panel[len(index.TERMINAL_BENCH):]}},
+        names, benchmark = [task["name"] for task in index.agent_tasks_of(component, panel)], index.agent_benchmark(component)
+        return {"state": state, "stopped_by": None, "wall_seconds": 7200.0, "benchmark": benchmark, "identity": {"request": {
+            "limits": {"output_tokens_per_reply": limit or spec["reply"]}, "tasks": panel[len(index.agent_prefix(component)):], **({} if benchmark == "terminal-bench-2.1" else {"benchmark": benchmark})}},
                 "trials": [{"task": name, "trial": 0, "status": "graded", "passed": number < round(share * len(names)), "ending": "finished", "output_tokens": 40000} for number, name in enumerate(names)],
                 "summary": {"scheduled": len(names), "output_tokens": 40000 * len(names), "out_of_time": 0, "turns": 20 * len(names)}}
     count = len(lane.load_panel(panel)["item_ids"])
@@ -4035,8 +4036,9 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
 class DefinitionTests(MadeUpRuns):
     """The current definition, capability-index-v1.0-candidate.6: what it counts and where it asks it, and what it says of itself."""
 
-    COUNTED = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "terminal_bench", "tau2_retail"]
+    COUNTED = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "tau2_retail"]
     SHOWN = ["mrcr", "bbeh_mini", "scicode"]  # asked in a tier, shown and never counted
+    EXTENSION = ["terminal_bench", "terminal_bench_4"]  # asked on request, reported beside the index, in no tier
 
     def test_the_run_asks_what_the_definition_says(self):
         found = definition.load()
@@ -4046,15 +4048,15 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(sizes, {
             "quick": {"gpqa_diamond": 50, "mmlu_pro": 50, "ifbench": 30, "livecodebench": 30, "tau2_retail": 12},
             "standard": {"gpqa_diamond": 100, "mmlu_pro": 100, "ifbench": 90, "mrcr": 48, "livecodebench": 90, "tau2_retail": 36},
-            "full": {"gpqa_diamond": 198, "mmlu_pro": 200, "ifbench": 300, "mrcr": 98, "livecodebench": 168, "terminal_bench": 30, "tau2_retail": 114, "bbeh_mini": 115, "scicode": 83}})
+            "full": {"gpqa_diamond": 198, "mmlu_pro": 200, "ifbench": 300, "mrcr": 98, "livecodebench": 168, "tau2_retail": 114, "bbeh_mini": 115, "scicode": 83}})
         self.assertEqual((index.expected(), index.NOT_IN_THIS_RUN), (self.COUNTED, {}))
         self.assertEqual([name for name, spec in index.COMPONENTS.items() if spec.get("diagnostic") and any(name in panels for panels in index.TIERS.values())], self.SHOWN)
-        # Reasoning and knowledge counts two benchmarks, context and instructions IFBench alone, coding two in the full tier.
+        # Reasoning and knowledge counts two benchmarks, and every other category one: coding is LiveCodeBench alone, in every tier.
         self.assertEqual({category: [name for name in self.COUNTED if index.COMPONENTS[name]["category"] == category] for category in index.CATEGORIES},
-                         {"reasoning_and_knowledge": ["gpqa_diamond", "mmlu_pro"], "context_and_instructions": ["ifbench"], "coding": ["livecodebench", "terminal_bench"], "tool_use": ["tau2_retail"]})
-        # What each tier leaves out of the index: Terminal-Bench in the two shorter ones, and in the quick tier tau2 retail, which it asks and shows.
+                         {"reasoning_and_knowledge": ["gpqa_diamond", "mmlu_pro"], "context_and_instructions": ["ifbench"], "coding": ["livecodebench"], "tool_use": ["tau2_retail"]})
+        # What each tier leaves out of the index: nothing but, in the quick tier, tau2 retail, which it asks and shows. So only a quick index is an estimate.
         self.assertEqual({tier: (definition.left_out_by(found, tier), definition.shown_by(found, tier)) for tier in index.TIERS},
-                         {"quick": (["terminal_bench"], ["tau2_retail"]), "standard": (["terminal_bench"], []), "full": ([], [])})
+                         {"quick": ([], ["tau2_retail"]), "standard": ([], []), "full": ([], [])})
         tools = index.COMPONENTS["tau2_retail"]
         self.assertEqual((tools["counted_from"], bool(tools.get("diagnostic")), [index.too_few("tau2_retail", index.TIERS[tier]["tau2_retail"]) for tier in index.TIERS]), (36, False, [True, False, False]))
         self.assertIn("a 1.7B model passed 10 of 12 where a 35B model passed 6", tools["shown_below_that_because"])
@@ -4064,12 +4066,34 @@ class DefinitionTests(MadeUpRuns):
         for words in ("by the retirement rule", "a 4B model scored 20.7% against a floor of 0.19"):
             self.assertIn(words, recall["why_diagnostic"])
         self.assertIn("published by Google DeepMind on 19 Feb 2026", recall["note"])
-        # Terminal-Bench: counted, in the full tier, on its sample of 30, with a time budget of its own; the option still asks for other tasks.
-        agent = index.COMPONENTS["terminal_bench"]
-        self.assertEqual((agent["name"], bool(agent.get("diagnostic")), index.TIERS["full"]["terminal_bench"], agent["hours"], found["on_request"]["terminal_bench"]["flag"]),
-                         ("Terminal-Bench 2.1", False, "terminal-bench-2.1:sample_30", 30, "--terminal-bench TASKS"))
-        self.assertIn("Models under about 8B pass almost none of its tasks", agent["note"])
-        self.assertEqual(sorted(found["on_request"]), ["automation_bench", "bfcl", "bfcl_single", "terminal_bench"])
+        # Terminal-Bench is the extension: two benchmarks of agent tasks, asked on request, in no tier, never counted and in no list of the index's.
+        self.assertEqual((index.extension_names(), [index.agent_benchmark(name) for name in self.EXTENSION], [index.agent_prefix(name) for name in self.EXTENSION]),
+                         (self.EXTENSION, ["terminal-bench-2.1", "terminal-bench-4.1"], ["terminal-bench-2.1:", "terminal-bench-4.1:"]))
+        for name in self.EXTENSION:
+            spec = index.COMPONENTS[name]
+            self.assertEqual((spec["diagnostic"], spec["agent"], spec["needs_docker"], spec["context"], spec["reply"], spec["turns"], spec["floor"], any(name in panels for panels in index.TIERS.values())),
+                             (True, True, True, 65536, 8192, 100, 0.0, False), name)
+            self.assertNotIn(name, index.expected())
+        held = found["extension"]
+        self.assertEqual((held["question"], {name: (one["benchmark"], one["samples"], one["pointless_under"]) for name, one in held["components"].items()}),
+                         ("What can it do on long agent tasks in a terminal?", {"terminal_bench": ("terminal-bench-2.1", ["sample_12", "sample_30"], "about 8B"),
+                                                                                "terminal_bench_4": ("terminal-bench-4.1", ["sample_6", "sample_12"], "about 25B")}))
+        for name, one in held["components"].items():  # every sample is one the lane's pinned task list has
+            self.assertLessEqual(set(one["samples"]), set(index.agent_tasks.samples(index.agent_pins(name))), name)
+        for words in ("never averaged into the index", "not averaged with each other"):
+            self.assertIn(words, held["what"])
+        self.assertIn("there is no automatic gate", held["look_first"])
+        self.assertIn("0 for a 15B and an older 31B model, about 5.6 for a 27B model, and about 22 and 35 for two recent models of 30 to 35B", held["components"]["terminal_bench_4"]["why"])
+        self.assertIn("outside the lane's network guard", held["components"]["terminal_bench_4"]["not_comparable"])
+        self.assertEqual((index.COMPONENTS["terminal_bench_4"]["free_disk_gb"], found["on_request"]["terminal_bench"]["flag"], found["on_request"]["terminal_bench_4"]["flag"]),
+                         (60, "--terminal-bench TASKS", "--extension BENCHMARK:TASKS"))
+        self.assertIn("Models under about 8B pass almost none of its tasks", index.COMPONENTS["terminal_bench"]["note"])
+        # AutomationBench stays on request, and its entry says what would bring it to a counted place, and that it cannot be batched.
+        path = " ".join(found["components"]["automation_bench"]["path_to_counted"])
+        for words in ("llama.cpp upstream", "prepared and not yet posted", "from AutomationBench 1.0.5 to 1.0.6, the version that seven recent cards cite", "prebuilt, pinned wheel",
+                      "a small, a mid-sized and a large model and scored on partial credit", "takes a seed and a number of tasks for each domain", "cannot be cut into batches"):
+            self.assertIn(words, path)
+        self.assertEqual(sorted(found["on_request"]), ["automation_bench", "bfcl", "bfcl_single", "terminal_bench", "terminal_bench_4"])
         self.assertIn("it passed no task with a 4B model, its tools need a C++ compiler", index.COMPONENTS["automation_bench"]["why_diagnostic"])
         self.assertEqual(set(index.RUN_ORDER), set(index.COMPONENTS))
         self.assertLess(max(index.RUN_ORDER.index(name) for name in self.COUNTED), min(index.RUN_ORDER.index(name) for name in self.SHOWN))  # what counts is asked first
@@ -4080,8 +4104,9 @@ class DefinitionTests(MadeUpRuns):
         self.assertLessEqual({panels["mmlu_pro"] for panels in index.TIERS.values()}, set(found["components"]["mmlu_pro"]["floor_by_panel"]))
         self.assertEqual([index.floor_of("tau2_retail", index.TIERS[tier]["tau2_retail"]) for tier in ("quick", "standard", "full")], [0.0, 3 / 36, 7 / 114])
         # What changed is said with its evidence, the earlier entries are as they were, and the equal weights are a known limit.
-        for words in ("35B 80.0%, 30B 73.5%, 4B 57.5%, 1.7B 54.0%", "16 of 112 releases cite it", "23 of 112 releases cite it", "a 1.7B model passed 10 of 12 where a 35B model passed 6",
-                      "IFBench alone, in every tier", "It adds little for models under about 8B"):
+        for words in ("35B 80.0%, 30B 73.5%, 4B 57.5%, 1.7B 54.0%", "16 of 112 releases cite it", "23 of 112 releases cite Terminal-Bench 2.1", "a 1.7B model passed 10 of 12 where a 35B model passed 6",
+                      "IFBench alone, in every tier", "Terminal-Bench leaves the index and becomes the extension", "So coding counts LiveCodeBench v6 alone",
+                      "Corrected in place on the day it was written, 24 Dec 2026, before any run named it"):
             self.assertIn(words, found["changes"]["candidate.6"])
         self.assertEqual({name: text for name, text in found["changes"].items() if name != "candidate.6"}, definition.load(CANDIDATE_5)["changes"])
         self.assertTrue(any("Weights are equal by category" in limit and "30 to 60 models" in limit and "not built" in limit for limit in found["known_limits"]))
@@ -4092,13 +4117,14 @@ class DefinitionTests(MadeUpRuns):
         found = definition.load()
         snapshot = json.loads((ROOT / "runtime/capability_index/citations/2026-10-14_2026-12-24/citations.json").read_text())["definition"]["citation_count"]
         count = json.loads(json.dumps(found["citation_count"]))
-        self.assertEqual((count["releases"], count["releases_that_cite_a_benchmark"]["all"], sorted(count["cited_by"])), (112, 58, sorted(found["components"])))
+        # Terminal-Bench 4.1 came into the definition after the count was made for its components, so it has no line of it.
+        self.assertEqual((count["releases"], count["releases_that_cite_a_benchmark"]["all"], sorted(count["cited_by"])), (112, 58, sorted(set(found["components"]) - {"terminal_bench_4"})))
         # One figure is not the tool's: its one match for MRCR was a mention of training data. The definition says so and names no other difference.
         self.assertEqual((snapshot["cited_by"]["mrcr"]["all"], count["cited_by"]["mrcr"], sorted(count.pop("corrected"))), (1, {"all": 0, "small": 0, "medium": 0, "large": 0}, ["mrcr"]))
         count["cited_by"]["mrcr"] = snapshot["cited_by"]["mrcr"]
         self.assertEqual(count, snapshot)
         for name, one in found["components"].items():
-            self.assertEqual(one["cited_in_2026_cards"], [definition.cited_line(found["citation_count"], name)], name)
+            self.assertEqual(one["cited_in_2026_cards"], [definition.cited_line(found["citation_count"], name)] if name != "terminal_bench_4" else [], name)
         self.assertEqual(found["components"]["mmlu_pro"]["cited_in_2026_cards"][0][:28], "24 Dec 2026: 16 of 112 relea")
         self.assertEqual(found["components"]["mrcr"]["cited_in_2026_cards"][0][:27], "24 Dec 2026: 0 of 112 relea")
 
@@ -4173,8 +4199,11 @@ class DefinitionTests(MadeUpRuns):
     def test_the_index_can_be_read_as_a_tree(self):
         code, text = self.said("describe")
         self.assertEqual(code, 0)
-        for words in ("capability-index-v1.0-candidate.6 (candidate)", "  MMLU-Pro           counted\n", "  Terminal-Bench 2.1 counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
-                      "full terminal-bench-2.1:sample_30\n", "  counted and not asked in this tier: Terminal-Bench 2.1\n",
+        self.assertNotIn("counted and not asked in this tier", text)
+        self.assertNotIn("Terminal-Bench 2.1 counted", text)
+        for words in ("capability-index-v1.0-candidate.6 (candidate)", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
+                      "The extension: What can it do on long agent tasks in a terminal?\n", "  Terminal-Bench 2.1 terminal-bench-2.1, on sample_12 or sample_30. Pointless under about 8B:",
+                      "  Terminal-Bench 4.1 terminal-bench-4.1, on sample_6 or sample_12. Pointless under about 25B:",
                       "  asked and shown, not counted in this tier: tau2 retail, which counts from 36 conversations on\n", "Batches: A benchmark's questions are put in one fixed order",
                       "  IFBench            batches of 30, the standard tier asks 3 of them\n", "Reply limits: A benchmark with reply_limit_escalates_to asks every question",
                       "Escalating: GPQA Diamond 8,192 to 65,536; MMLU-Pro 8,192 to 65,536;", "Known limits:\n  - Weights are equal by category"):
@@ -4187,8 +4216,9 @@ class DefinitionTests(MadeUpRuns):
         tools = rows["tau2_retail"]
         self.assertEqual((tools["score"], tools["counted"], tools["diagnostic"], tools["too_few_to_count"]), (0.5, False, True, {"questions": 12, "counted_from": 36}))
         self.assertEqual((found["components_counted"], found["categories_measured"], found["complete"], found["estimated"], found["tier_leaves_out"], found["holds"]),
-                         (["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"], 3, True, True, ["Terminal-Bench 2.1", "tau2 retail"], "all counted components of this tier"))
-        self.assertEqual(found["not_measured"], ["Terminal-Bench 2.1 (not part of the quick tier)", "Tool use (tau2 retail, asked and shown: it counts from 36 conversations on)"])
+                         (["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"], 3, True, True, ["tau2 retail"], "all counted components of this tier"))
+        self.assertEqual(found["not_measured"], ["Tool use (tau2 retail, asked and shown: it counts from 36 conversations on)"])
+        self.assertEqual((summary["extension"]["components"], summary["extension"]["unfinished"]), ([], []))  # not asked: its place in the report is there and empty
         self.assertEqual(found["beside"], ["Shown and not counted in this run: tau2 retail 50.0% of 12 conversations (it counts from 36 on)"])
         self.assertEqual(tools["remarks"][0][:66], "shown and not counted in this run: this run asks 12 conversations ")
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
@@ -4198,10 +4228,15 @@ class DefinitionTests(MadeUpRuns):
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         self.assertRegex(lines[first], r"^INDEX     \d+\.\d\*  \(95% interval \d+\.\d to \d+\.\d\)   160 questions · all counted components of this tier$")
         self.assertEqual([line.strip() for line in lines[first + 1:first + 3]], [
-            "* Estimated: not everything that the index counts was measured. Missing: Terminal-Bench 2.1, Tool use", "Not verified: " if False else lines[first + 2].strip()])
+            "* Estimated: not everything that the index counts was measured. Missing: Tool use", lines[first + 2].strip()])
+        self.assertNotIn("EXTENSION", text)
         self.assertEqual((found["questions"], [one["caveat"] for one in found["says_first"]], lines[first + 2].strip()[:10]), (160, ["estimated"], "Mean of 3 "))
         self.assertIn("            Tool use                       -   not measured (tau2 retail). Shown, not counted in this run: tau2 retail 50.0%\n", text)
-        self.assertIn("  The index        * Estimated: the mean of what was measured stands in for the whole. Not measured: Terminal-Bench 2.1 (not part of the quick tier), Tool use (tau2 retail, asked and shown", text)
+        self.assertIn("  The index        * Estimated: the mean of what was measured stands in for the whole. Not measured: Tool use (tau2 retail, asked and shown", text)
+        # A standard and a full run count all five benchmarks: their index is no estimate.
+        for tier in ("standard", "full"):
+            whole = self.made(tier, tier)[1]["index"]
+            self.assertEqual((whole["estimated"], whole["not_measured"], whole["tier_leaves_out"], whole["categories"]["coding"]["components"]), (False, [], [], ["livecodebench"]), tier)
         self.assertIn("measured on this model file, on this machine", page)
         self.assertIn("· 160 questions</div>", page)
         # The made-up replies had one fixed limit, where the definition escalates: each such score says that it is another measurement.
@@ -4258,32 +4293,144 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(code, 2, said)
         self.assertIn("GPQA Diamond is left out of the differences: climbed and fixed had the same first reply limit and asked again what ran out up to other limits (32,768 tokens and not at all)", said)
 
-    def test_the_full_tier_leaves_terminal_bench_out_where_it_cannot_run_and_says_so(self):
-        # This machine is a Mac in these tests. The full tier brings Terminal-Bench, which is left out with a line; named, it is refused.
+    def test_the_extension_is_asked_only_on_request_and_only_where_it_can_run(self):
+        model = index.MODELS["minicpm5-15b-a2.5b"]
+        # No tier asks it. This machine is a Mac in these tests, where a request for it is refused in a sentence.
+        for words in (("--extension", "terminal-bench-4.1:sample_6"), ("--terminal-bench", "sample_12")):
+            code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full", *words)
+            self.assertEqual((code, text.splitlines()[-1]), (2, "capability index: Terminal-Bench needs Linux on x86_64: its task containers are built for it"))
         code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
-        self.assertEqual(code, 0, text)
-        self.assertIn("Terminal-Bench 2.1 is left out and the index is an estimate without it: its task containers are built for Linux on x86_64, and this machine is another\n", text)
-        self.assertNotIn("terminal-bench-2.1:sample_30", text)
-        code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full", "--components", "terminal_bench")
-        self.assertEqual((code, text.splitlines()[-1]), (2, "capability index: Terminal-Bench needs Linux on x86_64: its task containers are built for it"))
-        left: dict = {}
+        self.assertEqual((code, "Terminal-Bench" in text), (0, False))
         with mock.patch.object(index.platform, "system", lambda: "Linux"), mock.patch.object(index.platform, "machine", lambda: "x86_64"):
-            args = index.argparse.Namespace(tier="full", components=None, terminal_bench=None, **{index.flag_of(name): None for name in index.DEFINITION["on_request"] if name != "terminal_bench"})
-            self.assertEqual(index.chosen(args)["terminal_bench"], "terminal-bench-2.1:sample_30")
-            args.terminal_bench = "sample_12"  # the option asks for other tasks than the tier's
-            self.assertEqual(index.chosen(args)["terminal_bench"], "terminal-bench-2.1:sample_12")
-            self.docker = False  # Linux without Docker: left out too, with SciCode, and the report's index is an estimate that says why
-            args.terminal_bench = None
-            self.assertEqual(("terminal_bench" in index.chosen(args, left=left), left["terminal_bench"]), (False, "Docker is not running here"))
-        # A full run without it: complete for what it asked, an estimate, and coding is LiveCodeBench alone.
-        folder, summary = self.made("mac", "full", components=[name for name in index.TIERS["full"] if name != "terminal_bench"],
-                                    left_out={"terminal_bench": "it needs Linux on x86_64 with Docker, and this machine is another"})
-        found = summary["index"]
-        self.assertEqual((found["estimated"], found["not_measured"], found["categories"]["coding"]["components"], found["categories"]["tool_use"]["components"]),
-                         (True, ["Terminal-Bench 2.1 (it needs Linux on x86_64 with Docker, and this machine is another)"], ["livecodebench"], ["tau2_retail"]))
-        # With it, the full tier's index lacks nothing and coding is the mean of the two.
-        whole = self.made("linux", "full")[1]["index"]
-        self.assertEqual((whole["estimated"], whole["not_measured"], whole["categories"]["coding"]["components"]), (False, [], ["livecodebench", "terminal_bench"]))
+            code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "quick", "--extension", "terminal-bench-2.1:sample_12", "--extension", "terminal-bench-4.1:sample_6")
+            self.assertEqual(code, 0, text)
+            for words in ("%-18s %-31s %9d" % ("Terminal-Bench 2.1", "terminal-bench-2.1:sample_12", 12), "%-18s %-31s %9d" % ("Terminal-Bench 4.1", "terminal-bench-4.1:sample_6", 6),
+                          "Terminal-Bench 4.1 is part of the extension: What can it do on long agent tasks in a terminal? Its number stands beside the index and is never part of it.",
+                          "For a model under about 8B it is pointless: models under about 8B pass almost none of its tasks",
+                          "For a model under about 25B it is pointless: published scores are 0 for a 15B and an older 31B model, about 5.6 for a 27B model",
+                          "Look at the index's coding score before asking for it", "Its tests run in a container outside the lane's network guard",
+                          "By the tasks' own limits this sample may take up to 9 hours"):  # six tasks of an hour each and their tests, and a quarter more
+                self.assertIn(words, text)
+            # --terminal-bench is the same as --extension for 2.1; unknown names and tasks are refused; so is one benchmark asked twice with other tasks.
+            args = index.argparse.Namespace(tier="quick", components=None, terminal_bench="sample_30", extension=None, **{
+                index.flag_of(name): None for name in index.DEFINITION["on_request"] if not index.COMPONENTS[name].get("agent")})
+            self.assertEqual({name: panel for name, panel in index.chosen(args).items() if name in self.EXTENSION}, {"terminal_bench": "terminal-bench-2.1:sample_30"})
+            args.terminal_bench, args.extension = None, ["terminal-bench-2.1:sample_30", "terminal-bench-4.1:sample_12"]
+            self.assertEqual(list(index.chosen(args))[-2:], self.EXTENSION)  # after everything of the index
+            for words, sentence in ((["terminal-bench-9:all"], "--extension takes BENCHMARK:TASKS, such as terminal-bench-2.1:sample_12 or terminal-bench-4.1:sample_6"),
+                                    (["terminal-bench-4.1"], "--extension takes BENCHMARK:TASKS"), (["terminal-bench-4.1:sample_30"], "tasks must be sample_6, sample_12, all or the name of one task"),
+                                    (["terminal-bench-2.1:sample_12", "terminal-bench-2.1:sample_30"], "Terminal-Bench 2.1 was asked for twice, with other tasks")):
+                args.extension = words
+                with self.assertRaisesRegex((index.IndexError_, lane.HarnessError), sentence):
+                    index.chosen(args)
+            # On a machine without Docker it is refused too, by name: it was asked for.
+            self.docker, args.extension = False, ["terminal-bench-4.1:sample_6"]
+            with self.assertRaisesRegex(index.IndexError_, "Terminal-Bench 4.1 needs Docker, which is not running here"):
+                index.chosen(args)
+        # The requests are the agent-task lane's: 2.1 as it always was, 4.1 by name, with its own disk and the time its tasks' limits allow.
+        old = index.agent_tasks.validate_request(index.request_for("terminal_bench", "terminal-bench-2.1:sample_12", model, FOUND, "cuda", 4, 1, 8192, 12))
+        new = index.agent_tasks.validate_request(index.request_for("terminal_bench_4", "terminal-bench-4.1:sample_6", model, FOUND, "cuda", 4, 1, 8192, 12))
+        self.assertEqual(("benchmark" in old, old["tasks"], old["limits"]["free_disk_gb"], new["benchmark"], new["tasks"], new["limits"]["free_disk_gb"], new["server"]["context_tokens"],
+                          new["limits"]["turns_per_task"], new["limits"]["output_tokens_per_reply"], "traffic_gb" in new["limits"]),
+                         (False, "sample_12", 30, "terminal-bench-4.1", "sample_6", 60, 65536, 100, 8192, False))
+        tasks = index.agent_tasks.chosen_tasks(index.agent_tasks.load_tasks("terminal-bench-4.1"), "sample_6")
+        needed = int(1.25 * sum(3600 + task["verifier_seconds"] for task in tasks))  # an hour a task and its tests, and a quarter more
+        short = index.request_for("terminal_bench_4", "terminal-bench-4.1:sample_6", model, FOUND, "cuda", 4, 1, 8192, 1)["limits"]["wall_seconds"]  # --hours 1 does not cut its tasks short
+        self.assertEqual((new["limits"]["wall_seconds"], short), (12 * 3600, needed))
+        self.assertGreaterEqual(needed, 6 * 3600 + sum(task["verifier_seconds"] for task in tasks))
+        thirty = index.request_for("terminal_bench", "terminal-bench-2.1:sample_30", model, FOUND, "cuda", 4, 1, 8192, 12)["limits"]["wall_seconds"]
+        self.assertGreater(thirty, 24 * 3600)  # the thirty tasks of 2.1 get what their own limits allow, not twelve hours
+
+    def with_extension(self, name, tier="standard", passed=None, **more):
+        """A run of a tier with the extension asked beside it: this many of each benchmark's sample passed, or no finished run of it for None."""
+        panels = {**index.TIERS[tier], "terminal_bench": "terminal-bench-2.1:sample_12", "terminal_bench_4": "terminal-bench-4.1:sample_6"}
+        reports = {}
+        for component, count in (passed or {}).items():
+            reports[component] = report_of(component, panels[component], 0.0)
+            if count is None:
+                reports[component].update(state="incomplete", stopped_by="wall_time_limit")
+            for row in reports[component]["trials"][:count or 0]:
+                row["passed"] = True
+        return self.made(name, tier, panels=panels, reply_limits={component: index.COMPONENTS[component]["reply"] for component in panels}, reports=reports, **more)
+
+    def test_the_extension_has_its_own_place_in_the_report_and_never_touches_the_index(self):
+        plain = self.made("plain", "standard")[1]
+        folder, summary = self.with_extension("asked", passed={"terminal_bench": 3, "terminal_bench_4": 1})
+        # The index, its interval, its categories and its rows are what they are without the extension.
+        for key in ("value", "interval", "categories", "components_counted", "components_missing", "diagnostics", "complete", "estimated", "not_measured", "questions", "beside", "holds"):
+            self.assertEqual(summary["index"][key], plain["index"][key], key)
+        self.assertEqual([one["component"] for one in summary["components"]], [one["component"] for one in plain["components"]])
+        found = summary["extension"]
+        self.assertEqual((found["question"], [(one["component"], one["benchmark"], one["tasks"], one["passed"], one["score"], one["counted"], one["extension"]) for one in found["components"]], found["unfinished"]),
+                         ("What can it do on long agent tasks in a terminal?", [("terminal_bench", "terminal-bench-2.1", 12, 3, 0.25, False, True), ("terminal_bench_4", "terminal-bench-4.1", 6, 1, 1 / 6, False, True)], []))
+        self.assertEqual([one["interval"] for one in found["components"]], [index.wilson(3, 12), index.wilson(1, 6)])
+        second = found["components"][1]
+        self.assertEqual((second["tests_outside_the_guard"], second["agent_seconds_per_task"], found["components"][0]["tests_outside_the_guard"]), (True, 3600, False))
+        said = " ".join(second["remarks"])
+        for words in ("part of the extension: its own number, never part of the index", "its tasks' tests ran in a container of their own, which Harbor starts outside the lane's network guard",
+                      "not comparable with published scores: published Terminal-Bench 4.1 scores come from all 66 tasks or the CPU set of 63", "one try, one hour a task"):
+            self.assertIn(words, said)
+        text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
+        lines = text.splitlines()
+        start = lines.index("EXTENSION What can it do on long agent tasks in a terminal? Its own numbers, never part of the index and not averaged with each other.")
+        self.assertEqual(lines[start + 1:start + 3], ["          Terminal-Bench 2.1 3 of 12 tasks passed  (25.0%, 95% interval 8.9 to 53.2)   terminal-bench-2.1:sample_12 · 2.0 h",
+                                                     "          Terminal-Bench 4.1 1 of 6 tasks passed  (16.7%, 95% interval 3.0 to 56.4)   terminal-bench-4.1:sample_6 · 2.0 h"])
+        self.assertLess(next(number for number, line in enumerate(lines) if line.startswith("INDEX ")), start)  # under the index
+        self.assertLess(start, next(number for number, line in enumerate(lines) if line.startswith("component ")))
+        self.assertFalse(any(line.startswith("Terminal-Bench") for line in lines))  # no row among the index's
+        self.assertNotIn("Terminal-Bench", "".join(line for line in lines if "   from " in line or "Shown beside" in line))  # in no category and not among the diagnostics
+        self.assertIn("<h2>The extension</h2>", page)
+        self.assertIn("3 of 12 tasks", page)
+        self.assertLess(page.index("<h2>The extension</h2>"), page.index("Across the benchmarks"))
+        # One benchmark of the extension stopped without a result, the other never begun: the index is the same number, complete and no estimate, and the extension says what is missing.
+        folder, broken = self.with_extension("broken", passed={"terminal_bench": None})
+        __import__("shutil").rmtree(folder / "runs" / "terminal_bench_4")
+        broken = index.write_report(folder, broken["setup"], {})
+        for key in ("value", "interval", "complete", "estimated", "not_measured", "verified"):
+            self.assertEqual(broken["index"][key], plain["index"][key], key)
+        self.assertEqual((broken["extension"]["unfinished"], [one["score"] for one in broken["extension"]["components"]]),
+                         (["Terminal-Bench 2.1 (wall_time_limit)", "Terminal-Bench 4.1 (not run)"], [None, None]))
+        text = (folder / "index-report.txt").read_text()
+        self.assertIn("          Terminal-Bench 2.1 no result: wall_time_limit (12 of 12 tasks done)   terminal-bench-2.1:sample_12", text)
+        self.assertIn("          Terminal-Bench 4.1 no result: not run (0 of 6 tasks done)   terminal-bench-4.1:sample_6", text)
+        self.assertIn("INDEX     %.1f " % plain["index"]["value"], text)
+        # The extension alone: no index, and its own numbers.
+        alone = self.made("alone", "quick", panels={"terminal_bench_4": "terminal-bench-4.1:sample_6"}, reply_limits={"terminal_bench_4": 8192})
+        self.assertEqual((alone[1]["index"]["value"], alone[1]["components"], alone[1]["extension"]["components"][0]["passed"]), (None, [], 3))
+        self.assertIn("INDEX     none: this run asked none of the index's benchmarks", (alone[0] / "index-report.txt").read_text())
+
+    def test_two_runs_extensions_are_compared_task_by_task_and_never_in_the_index_difference(self):
+        ours, theirs = self.with_extension("ours", passed={"terminal_bench": 9, "terminal_bench_4": 1})[0], self.with_extension("theirs", passed={"terminal_bench": 1, "terminal_bench_4": 1})[0]
+        plain = [self.made(name, "standard")[0] for name in ("ours-plain", "theirs-plain")]
+        code, said = self.said("compare", ours, theirs, "--json", self.root / "both.json", "--html", self.root / "both.html")
+        self.assertEqual(self.said("compare", *plain, "--json", self.root / "plain.json")[0], 0)
+        both, without = json.loads((self.root / "both.json").read_text()), json.loads((self.root / "plain.json").read_text())
+        self.assertEqual(code, 0, said)
+        # The index's comparison is what it is without the extension: the same components, the same difference.
+        self.assertEqual((both["components_used"], both["components_left_out"], both["pairs"][0]["index_difference"], both["pairs"][0]["interval"], sorted(both["pairs"][0]["components"])),
+                         (without["components_used"], without["components_left_out"], without["pairs"][0]["index_difference"], without["pairs"][0]["interval"], sorted(without["pairs"][0]["components"])))
+        self.assertNotIn("terminal_bench", both["components_used"])
+        self.assertEqual((without["extension"], [(one["run"], one["component"], one["passed"], one["tasks"]) for one in both["extension"]["results"]]),
+                         ({"results": [], "pairs": []}, [("ours", "terminal_bench", 9, 12), ("ours", "terminal_bench_4", 1, 6), ("theirs", "terminal_bench", 1, 12), ("theirs", "terminal_bench_4", 1, 6)]))
+        first, second = both["extension"]["pairs"]
+        self.assertEqual((first["component"], first["compared"], first["tasks"], first["difference"], first["only_first_passed"], first["only_second_passed"], first["verdict"]),
+                         ("terminal_bench", True, 12, 66.7, 8, 0, "ours passed more"))
+        self.assertGreater(first["interval"][0], 0)
+        self.assertEqual((second["component"], second["tasks"], second["difference"], second["verdict"]), ("terminal_bench_4", 6, 0.0, "no clear difference"))
+        for words in ("The extension, apart from the index and never part of its difference:", "  ours, Terminal-Bench 2.1: 9 of 12 tasks passed, 95% interval",
+                      "  ours vs theirs, Terminal-Bench 2.1 on the 12 tasks both asked: +66.7 points (", "8 passed only by the first, 0 only by the second  ->  ours passed more",
+                      "  ours vs theirs, Terminal-Bench 4.1 on the 6 tasks both asked: +0.0 points ("):
+            self.assertIn(words, said)
+        self.assertIn("<h2>The extension</h2>", (self.root / "both.html").read_text())
+        # Another sample of the same benchmark is compared on the tasks that both hold; a run without a result, or with other turns for the agent, is not compared and says why.
+        larger = self.made("larger", "standard", panels={**index.TIERS["standard"], "terminal_bench": "terminal-bench-2.1:sample_30"},
+                           reply_limits={name: index.COMPONENTS[name]["reply"] for name in (*index.TIERS["standard"], "terminal_bench")})[0]
+        code, said = self.said("compare", ours, larger)
+        self.assertIn("Terminal-Bench 2.1 on the 12 tasks both asked:", said)
+        fewer = self.with_extension("fewer-turns", passed={"terminal_bench": 2, "terminal_bench_4": None}, terminal_bench_turns=20)[0]
+        code, said = self.said("compare", ours, fewer)
+        self.assertIn("  ours vs fewer-turns, Terminal-Bench 2.1: not compared, the agent had another reply limit or another most number of turns", said)
+        self.assertIn("  ours vs fewer-turns, Terminal-Bench 4.1: not compared, one of them has no result", said)
 
 
 class TodaysIndexTests(MadeUpRuns):
@@ -4303,10 +4450,7 @@ class TodaysIndexTests(MadeUpRuns):
             for component, panel in panels.items():
                 self.assertIn("%-18s %-31s" % (index.COMPONENTS[component]["name"], panel), text)
                 request = index.request_for(component, panel, model, FOUND, "cuda", 4, 1, index.COMPONENTS[component]["reply"], 12, ceiling=index.COMPONENTS[component].get("reply_ceiling"))
-                if index.COMPONENTS[component].get("agent"):  # the agent-tasks lane has its own request
-                    checked = index.agent_tasks.validate_request(request)
-                    self.assertEqual((checked["tasks"], checked["limits"]["wall_seconds"]), (panel[len(index.TERMINAL_BENCH):], int(index.COMPONENTS[component]["hours"] * 3600)))
-                    continue
+                self.assertFalse(index.COMPONENTS[component].get("extension"), component)  # no tier asks what the extension holds
                 checked = lane.validate_request(request)
                 self.assertIsNone(index.lcb.request_problem(checked, lane.load_panel(panel)), component)
                 self.assertNotEqual(checked.get("model_code"), "runs_on_this_machine")  # whatever a definition asks, never that
