@@ -99,8 +99,19 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # own. What the definition's extension holds (Terminal-Bench 2.1 and 4.1) has its rows there and not among `components`: each with `tasks`,
 # `passed` and an interval, never in the index and in no category. A comparison's file has `extension` too, with the difference of each pair on
 # the tasks that both runs asked.
+# Added to candidate_7 in the same way, optional and read by nothing yet: `setup.model.source`, where the model file came from when
+# that is known (`repository`, `revision`, `provider`). It is no part of what makes two runs the same setup: the file's sha256 is.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
+_HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
+
+
+def model_source(url: Any) -> Optional[Dict[str, str]]:
+    """Where a model file came from, when its address says so: the Hugging Face repository, the revision and the repository's owner, who
+    made this file (for a GGUF, the quantization). Only from a huggingface.co address of a file at a revision. Anything else, and a local
+    file, has no source: a file's name is no evidence of who made it."""
+    found = _HF_FILE.fullmatch(url) if isinstance(url, str) else None
+    return {"repository": "%s/%s" % found.group(1, 2), "revision": found.group(3), "provider": found.group(1)} if found else None
 
 # What is asked ---------------------------------------------------------------------------------------
 # The index is data: runtime/capability_index/<index>.json names its categories, the benchmarks in each, whether each is
@@ -129,17 +140,14 @@ MOST_FIRST = 2  # how many caveats stand with the index number. The rest is unde
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
-STAYS_HERE = ("This report is experimental. The run uploads nothing: only a worker that took the run as a job from a Hub sends "
-              "the report there.")
+STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there."
 SHARED_ONLY = ("Where two runs asked other panels of a benchmark, the index and the scores in the table are each run's own, over all the questions it asked, "
                "and the differences are over the questions that both asked. So such a difference is not the difference of the two numbers in the table")
 NO_SHARED = "These runs share no counted component, so their indexes cannot be set side by side. No index is shown for any of them, and there is nothing to compare by question."
 FEW_SHARED = 100  # below this many shared questions a pair's verdict rests on a handful of answers, and the comparison says so
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look
-CUT_OFF_WORDS = ("Such a score may say how often the model stops in time and not what its benchmark measures, and it is part of this index. "
-                 "A larger --reply-limit is another measurement.")
-THINKING_WORDS = ("The harness grades that text as part of the answer, so such a score can be off by that share, and it is part of this index. "
-                  "It most often means that the server did not keep the model's thinking apart from its reply.")
+CUT_OFF_WORDS = "Such a score may measure stopping in time, not the benchmark's skill. It is part of this index."
+THINKING_WORDS = "The harness grades that text as answer, so such a score can be off by that share. It is part of this index."
 SANDBOXES = {sandbox.MACOS: "macOS's own sandbox", sandbox.LINUX: "Linux's own sandbox", sandbox.DOCKER: "a container without network"}
 
 
@@ -1148,8 +1156,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     elif spec.get("counted_from") and result["questions"] < spec["counted_from"]:
         # A benchmark that counts only from a number of questions on: this run asks fewer, so it is asked and shown, as a diagnostic is.
         result.update(diagnostic=True, too_few_to_count={"questions": result["questions"], "counted_from": spec["counted_from"]},
-                      why_diagnostic="this run asks %d %ss of it, and it counts from %d on: %s" % (
-                          result["questions"], unit_of(component), spec["counted_from"], spec.get("shown_below_that_because") or "fewer say too little"))
+                      why_diagnostic="this run asks %d %ss and it counts from %d on" % (result["questions"], unit_of(component), spec["counted_from"]),
+                      why_from_there=spec.get("shown_below_that_because") or "fewer say too little")
     path = folder / "report.json"
     if not path.is_file():
         return result
@@ -1317,8 +1325,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             # The definition asks this benchmark with escalating limits, and this run had one fixed limit: --reply-limit named it, the
             # folder is from an earlier definition, or this copy of the lane does not escalate yet. The score is counted, and is another measurement.
             result["caveats"].append({"caveat": "reply_limit_not_escalated", "items": result["questions"], "of": result["questions"], "words": (
-                "asked with one fixed reply limit of %s tokens, where the index's definition asks again, with up to %s, a reply that ran out. "
-                "That is another measurement than the definition's" % (format(limit, ","), format(spec["reply_ceiling"], ",")))})
+                "one fixed reply limit of %s tokens, where the definition escalates to %s: another measurement than the definition's" % (
+                    format(limit, ","), format(spec["reply_ceiling"], ",")))})
         if lost or (held and held.get("conversations")):
             bound = ((lost or {}).get("scores_if_all_were_right") or {}).get(spec["metric"]) or {}
             result["score_if_all_right"] = min(1.0, bound.get("rate", bound.get("mean", told)) + (held or {}).get("conversations", 0) / result["questions"])
@@ -1399,10 +1407,11 @@ def not_verified_words(entries: Iterable[Mapping[str, Any]]) -> str:
 def remarks(one: Mapping[str, Any]) -> List[str]:
     """What a reader has to know before trusting or comparing this score. Each line is a fact of this run."""
     said, questions = [], one["questions"]
+    unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))
     if one.get("too_few_to_count"):
-        said.append("shown and not counted in this run: %s" % one["why_diagnostic"])
+        said.append("shown, not counted: %s" % one["why_diagnostic"])
     elif one.get("extension"):
-        said.append("part of the extension: its own number, never part of the index and not averaged with another benchmark's")
+        said.append("part of the extension: its own number, never part of the index")
         if one.get("tests_outside_the_guard"):
             said.append("its tasks' tests ran in a container of their own, which Harbor starts outside the lane's network guard")
         if COMPONENTS[one["component"]].get("published_differs"):
@@ -1410,7 +1419,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         elif one.get("agent_seconds_per_task"):
             said.append("the agent had %d minutes a task" % round(one["agent_seconds_per_task"] / 60))
     elif one.get("diagnostic"):
-        said.append("a diagnostic, shown and never counted in the index: %s" % one["why_diagnostic"])
+        said.append("a diagnostic, shown and never counted: %s" % one["why_diagnostic"])
     if one["thinking_in_answers"]:  # a caveat at any share: the score is shown and counted, and can be off by that many
         said.append("%s, %s. The score can be off by that many %ss" % (
             thinking_words(one), "so the server did not keep thinking apart from the reply" if COMPONENTS[one["component"]]["category"] == "tool_use"
@@ -1436,16 +1445,20 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
         ended = ""  # what the replies that were not cut off scored tells how much the limit may hide
         if one.get("ended") and not COMPONENTS[one["component"]].get("conversations") and one.get("passed") is not None:
-            ended = "; of the %d that ended on their own, %g passed" % (one["ended"], one["ended_points"])
-        said.append("%d of %d %s cut off at %s tokens, %sso the reply limit may decide this score%s" % (
-            one["cut_off"], questions, "%ss had a reply" % unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "replies were",
-            format(one.get("reply_ceiling") or one["reply_limit"], ","), "the last of the limits they were asked with, " if one.get("reply_ceiling") else "", ended))
+            ended = "; %g of the %d that ended passed" % (one["ended_points"], one["ended"])
+        # A reply that the harness could not read an answer in is often one that was cut off. Where the two counts are equal they are said
+        # together, as two counts: the report does not know that they are the same replies.
+        said.append("%d of %d %s cut off at %s tokens%s%s, so the limit may decide this score%s" % (
+            one["cut_off"], questions, "%ss had a reply" % unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "replies",
+            format(one.get("reply_ceiling") or one["reply_limit"], ","), ", the last limit" if one.get("reply_ceiling") else "",
+            " and %d had no readable answer" % unread if unread == one["cut_off"] else "", ended))
+        unread = 0 if unread == one["cut_off"] else unread
     if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all
         said.append("%g replies were cut off before any call and still pass, because their requests want no call. Without them the score is %.1f%%" % (
             one["cut_off_and_passed"], 100 * (one["score"] - one["cut_off_and_passed"] / questions)))
     if one.get("customer"):
-        said.append("the customer was played by %s on the processor. A score depends on the customer, so compare it only with runs that had the same one, "
-                    "and not with published numbers, whose customer is a larger model" % (one["customer"].get("label") or "a second model"))
+        said.append("customer played by %s on the processor. Compare only with runs that had the same customer, not with published numbers" % (
+            one["customer"].get("label") or "a second model"))
         talks = one.get("conversations") or {}
         limited = sum(count for ending, count in (talks.get("ended") or {}).items() if ending in ("turn_limit", "message_limit"))
         if limited:
@@ -1474,19 +1487,19 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("the benchmark's %s is %.1f%%. It is shown here, and %s is the number of this row" % (name, 100 * value, COMPONENTS[one["component"]]["metric"]))
     if one.get("model_code"):
         programs = one.get("programs") or {}
-        said.append("the model's programs were tested in %s. Compare this score only with runs whose programs were tested in the same kind of sandbox" % (
+        said.append("programs tested in %s. Compare only with runs that used the same kind of sandbox" % (
             SANDBOXES.get(one.get("sandbox"), "a sandbox that the report does not name")))
         if programs.get("no_code_found"):
-            said.append("the harness found no program in %d replies, which fail" % programs["no_code_found"])
+            said.append("%d %s held no program and fail%s" % (programs["no_code_found"], "reply" if programs["no_code_found"] == 1 else "replies", "s" if programs["no_code_found"] == 1 else ""))
         if programs.get("programs_out_of_time"):
-            said.append("%d programs were stopped by the time limit of their tests, which depends on this machine's speed and on what else it was doing" % programs["programs_out_of_time"])
+            said.append("%d program%s hit the time limit of the tests, which depends on this machine's speed" % (
+                programs["programs_out_of_time"], "" if programs["programs_out_of_time"] == 1 else "s"))
         if programs.get("programs_without_result"):
             said.append("%d failed programs left no result: the process crashed, was killed or could not be started" % programs["programs_without_result"])
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
         said.append("not clearly above %s, which scores %.1f%%" % (one.get("floor_is") or definition.GUESSING, 100 * one["floor"]))
-    unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))
     if unread:
-        said.append("the harness could not read an answer in %d replies and counts them as wrong" % unread)
+        said.append("%d replies had no readable answer and count as wrong" % unread)
     if one.get("in_doubt"):
         said.append("%d passed steps may not have been tested: their code can end the program before the tests run. Without them the score is %.1f%%" % (
             one["in_doubt"], 100 * one["score_without_doubt"]))
@@ -1688,7 +1701,7 @@ def about_the_index(summary: Mapping[str, Any]) -> List[str]:
     if index["value"] is None:
         return lines
     if index.get("estimated"):
-        lines.append("* Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
+        lines.append("* Estimated from what was measured. Not measured: %s" % ", ".join(index["not_measured"]))
     if index.get("cut_off_much"):
         lines.append("REPLY LIMIT: %s. %s" % ("; ".join(index["cut_off_much"]), CUT_OFF_WORDS))
     if index.get("thinking_much"):
@@ -1700,8 +1713,7 @@ def about_the_index(summary: Mapping[str, Any]) -> List[str]:
     elif index.get("verified") is False:
         lines.append("Not verified: %s" % not_verified_words(index["not_verified"]))
     lines += list(index["beside"])
-    lines.append("Compare it only with an index from the same tier and the same components. Where two models' intervals overlap, the indexes decide nothing between them: "
-                 "`compare` pairs their answers question by question.")
+    lines.append("Compare only with an index of the same tier and components. Overlapping intervals decide nothing: `compare` pairs the answers.")
     return lines
 
 
@@ -1724,7 +1736,8 @@ def extension_lines(summary: Mapping[str, Any]) -> List[str]:
 def text_report(summary: Mapping[str, Any]) -> str:
     index, setup = summary["index"], summary["setup"]
     lines = ["InferGrade capability index, experimental candidate (%s): %s" % (index["index"], (summary.get("measured_on") or {}).get("words") or "measured on this model file, on this machine"), "",
-             "Model     %s  (sha256 %s...)" % (setup["model"]["label"], setup["model"]["sha256"][:16]),
+             "Model     %s  (sha256 %s...)%s" % (setup["model"]["label"], setup["model"]["sha256"][:16], " · quant by %s (%s)" % (
+                 setup["model"]["source"]["provider"], setup["model"]["source"]["repository"]) if (setup["model"].get("source") or {}).get("provider") else ""),
              "Machine   %s" % (", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]),
              "Setup     tier %s · thinking on, the makers' sampler · seed %s · %d at once · cards %s · %s%s" % (
                  setup["tier"], setup["seed"], setup["slots"], setup["cards"] or "-", setup["runtime"],
@@ -1787,9 +1800,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if any(one.get("reply_budget") for one in summary["components"]):
         without = ["%s: %s" % (one["name"], one["reply_budget"]["no_reached_an_answer_because"]) for one in summary["components"]
                    if one.get("reply_budget") and one["reply_budget"]["no_reached_an_answer_because"]]
-        lines += ["", "answered: the share of replies that reached an answer: the reply ended on its own with text outside its thinking, or for programs the harness found one.",
-                  "ran out: the share that the reply limit cut off, or for conversations the share with such a reply. A reply cut off in its thinking has no answer at all.",
-                  "Every score stands with its 95% interval and the number of questions it rests on."]
+        lines += ["", "answered: replies that ended on their own with text outside their thinking, or for programs with a program.",
+                  "ran out: replies that the reply limit cut off, or for conversations those with such a reply."]
         lines += ["No share that reached an answer for %s." % "; ".join(without)] if without else []
     noted = [("The index", line) for line in index.get("read_before") or []] + [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])] \
         + [(one["name"], line) for one in (summary.get("extension") or {}).get("components") or [] for line in one.get("remarks", [])]
@@ -1828,12 +1840,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
             setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in fewer))]
     if setup.get("shared_machine"):
         lines += ["", "This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence."]
-    lines += ["", "Read this as a candidate. An interval treats each question as one draw, so it covers the choice of questions and the",
-              "luck of this one run together. More seeds would narrow it. The index's interval is put together from the intervals",
-              "of the rows above and from nothing else.",
-              "Scores belong to this model file, this sampler, these reply limits and this machine's setup. A cut-off reply counts as the harness graded it."]
+    lines += ["", "A candidate. An interval covers the choice of questions and the luck of this one run. The index's interval comes from the rows' intervals alone.",
+              "Scores belong to this model file, sampler, reply limits and machine. A cut-off reply counts as the harness graded it."]
     differs = [COMPONENTS[one["component"]]["published_differs"] for one in summary["components"] if COMPONENTS[one["component"]].get("published_differs")]
-    lines += ["They are not comparable with published numbers%s" % (":" if differs else ".")] + ["  %s%s" % (words, ";" if number < len(differs) - 1 else ".") for number, words in enumerate(differs)]
+    lines += ["Not comparable with published numbers%s" % (":" if differs else ".")] + ["  %s%s" % (words, ";" if number < len(differs) - 1 else ".") for number, words in enumerate(differs)]
     lines += ["", STAYS_HERE, ""]
     return "\n".join(lines)
 
@@ -1937,10 +1947,11 @@ def first_things(summary: Dict[str, Any]) -> None:
     index["never_answered"] = never
     found = []
     if index.get("estimated"):
-        found.append({"caveat": "estimated", "words": "* Estimated: not everything that the index counts was measured. Missing: %s" % ", ".join(
-            entry.split(" (")[0] for entry in index["not_measured"])})
+        missing = [entry.split(" (")[0] for entry in index["not_measured"]]
+        found.append({"caveat": "estimated", "words": "* Estimated: %s %s not measured" % (
+            missing[0] if len(missing) == 1 else "%s and %s" % (", ".join(missing[:-1]), missing[-1]), "was" if len(missing) == 1 else "were")})
     if never and index["value"] is not None:
-        found.append({"caveat": "never_answered", "words": "Never answered, and so graded as wrong: %s" % ", ".join(
+        found.append({"caveat": "never_answered", "words": "Never answered, graded wrong: %s" % ", ".join(
             "%s %d of %d replies" % (one["name"], one["never_answered"], one["replies"]) if one["never_answered"] is not None else
             "%s %d of %d %ss with a reply that ran out" % (one["name"], one["ran_out"], one["replies"], unit_of(one["component"])) for one in never)})
     if index.get("verified") is False:
@@ -2373,7 +2384,8 @@ def run(args: argparse.Namespace) -> int:
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
-             "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"]},
+             "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
+                       **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
              "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours, "left_out": left,
              **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
@@ -2755,7 +2767,7 @@ def compare(args: argparse.Namespace) -> int:
     # models about one comparison in three showed at least one. So each interval is widened for the number of pairs.
     pairs = len(folders) * (len(folders) - 1) // 2 if usable else 0
     alpha = FAMILY_ALPHA / max(1, pairs)
-    widened = None if pairs < 2 else "%d pairs are tested, so each interval of a difference is widened, to %s%%, for all %d to hold together at 95%%" % (
+    widened = None if pairs < 2 else "%d pairs are tested, so each difference's interval is widened to %s%%, for all %d to hold together at 95%%" % (
         pairs, ("%.2f" % (100 * (1 - alpha))).rstrip("0").rstrip("."), pairs)
     if pairs:
         print("\nDifferences on the same questions (first minus second)%s:" % (", with 95% intervals" if pairs == 1 else ". " + widened))

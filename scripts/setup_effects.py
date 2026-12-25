@@ -51,10 +51,8 @@ REPLY_LIMIT = 2048  # with thinking off a reply is an answer alone
 RESOLVE = (0.01, 0.02, 0.05)  # the losses, as fractions, for which the report says how many questions would settle them
 WAYS = ("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won")
 DEFAULT_CACHE = "f16"  # what llama-server uses when a request names no KV cache types
-POOLED = ("Pooled question by question: every question counts once, so a benchmark with more questions weighs more. "
-          "This is not the capability index's weighting by category.")
-SCOPE = ("This is not a capability score. A result holds for this model, these questions and this mode. The reference is "
-         "what the variant is measured against, not the truth.")
+POOLED = "Pooled question by question: every question counts once, so a larger benchmark weighs more. Not the capability index's weighting."
+SCOPE = "Not a capability score. A result holds for this model, these questions and this mode. The reference is a yardstick, not the truth."
 NOT_QUALITY = "It says how far the file's choice of the next token moved on a text, not how good its answers are."
 
 
@@ -275,7 +273,7 @@ def in_words(answer: Mapping[str, Any], margin: float, depends: Sequence[str] = 
 def each_way(found: Mapping[str, Any], margin: float, questions: int) -> str:
     """What each of the lane's three ways of counting cut-off replies says, in the short words of a result."""
     told = []
-    for way, before in zip(WAYS, ("as graded", "with every cut-off reply counted as lost", "with every one counted as won")):
+    for way, before in zip(WAYS, ("as graded", "counted as lost", "counted as won")):
         kind, _words = in_words({**found[way], "items": questions}, margin)
         told.append("%s, %s" % (before, SHORT[kind] % -(100 * found[way]["difference"]) if kind == "loss" else SHORT[kind]))
     return "; ".join(told)
@@ -425,19 +423,16 @@ def one_variant(reference: Mapping[str, Any], variant: Mapping[str, Any], margin
             kept.append((row, ways))
         for side, cut in row["cut_off"].items():  # the draft rules are stricter here than the comparison
             if cut_off_share * row["questions"] < cut:
-                found["notes"].append("%s: %d of %d replies of the %s were cut off. Above %g%% the draft index rules ask for a second run with twice the reply limit before a "
-                                      "result counts; the comparison itself withholds a result only if counting the cut-off replies as lost or as won changes it." % (
-                                          row["name"], cut, row["questions"], side, 100 * cut_off_share))
+                found["notes"].append("%s: %d of %d replies of the %s were cut off. Above %g%% the draft index rules ask for a second run with twice the reply limit." % (
+                    row["name"], cut, row["questions"], side, 100 * cut_off_share))
         if row["protocol"] != PROTOCOL:
-            found["notes"].append("%s was not asked with thinking off and greedy decoding (%s). Replies are then drawn at random, so part of what differs is the "
-                                  "luck of the draw and not the setup." % (row["name"], row["protocol"]))
+            found["notes"].append("%s was not asked with thinking off and greedy decoding (%s), so part of what differs is the luck of the draw." % (row["name"], row["protocol"]))
     found["pooled"] = pooled([row for row, _ in kept], [ways for _, ways in kept], margin, alpha)
     left = [row["name"] for row in found["benchmarks"] if row not in [one for one, _ in kept]]
     if found["pooled"]:
         found["result"] = found["pooled"]["result"]
         if left:
-            found["notes"].append("Not in the pooled figure: %s. Only single replies that are graded right or wrong, that carry a result of their own and "
-                                  "that the benchmark runner does not call a diagnostic are pooled." % ", ".join(left))
+            found["notes"].append("Not pooled: %s. Only right-or-wrong single replies with a result of their own are." % ", ".join(left))
         others = found["pooled"]["other_methods"]
         if not others["agree"]:
             found["notes"].append("The paired tools of this repository do not agree here. Tango's score interval, which the comparison and the draft rules use, is %s. "
@@ -503,8 +498,7 @@ def build_report(reference_paths: Sequence[Any], variant_paths: Sequence[Sequenc
     judged_ones = [one for one in variants if one["pooled"]]
     notes = []
     if not any(one["result"]["kind"] == "loss" for one in variants) and any(one["result"]["kind"] == "no_loss_shown" for one in variants):
-        notes.append("No variant here shows a loss on these questions. The draft index rules count \"no loss\" only beside a control that does show one on the "
-                     "same questions: a very low-bit file of the same model. Without it these questions may be too blunt to show a loss.")
+        notes.append("No variant here shows a loss. The draft index rules count \"no loss\" only beside a control that does show one: a very low-bit file of the same model.")
     if len(judged_ones) > 1:  # the draft rules split the error rate over all planned claims
         split = paired.family_alpha(len(judged_ones), alpha)
         for one in judged_ones:
@@ -515,8 +509,8 @@ def build_report(reference_paths: Sequence[Any], variant_paths: Sequence[Sequenc
             if again["kind"] != one["result"]["kind"]:
                 one["notes"].append("With the error rate split over the %d variants of this report, as the draft index rules ask for planned claims, the result would be: %s." % (
                     len(judged_ones), again["words"]))
-        notes.append("Each interval is 95%% for its own variant. The draft index rules split the 5%% over all planned claims: with %d variants each would get a %.1f%% "
-                     "interval. A variant's notes say where that changes its result." % (len(judged_ones), 100 * (1 - split)))
+        notes.append("Each interval is 95%% for its own variant. Split over %d variants, as the draft index rules ask, each would be %.1f%%; a variant's notes say where "
+                     "that changes its result." % (len(judged_ones), 100 * (1 - split)))
     for one in variants:
         if one["pooled"]:
             del one["pooled"]["_changes"]
@@ -542,7 +536,9 @@ def _digest(sha256: Optional[str]) -> str:
 
 
 def _what(variant: Mapping[str, Any]) -> str:
-    return "the same file with %s" % cache_words(variant[kv_cache.FIELD]) if variant["differs_in"] == kv_cache.FIELD else "another file, %s" % _digest(variant["sha256"])
+    maker = (variant.get("source") or {}).get("provider")
+    return ("the same file with %s" % cache_words(variant[kv_cache.FIELD]) if variant["differs_in"] == kv_cache.FIELD else "another file, %s" % _digest(variant["sha256"])) + (
+        ", quant by %s" % maker if maker else "")
 
 
 def _numbers(found: Mapping[str, Any]) -> str:
@@ -567,7 +563,9 @@ def text_report(result: Mapping[str, Any]) -> str:
     reference = result["reference"]
     lines = ["InferGrade setup effects (experimental)", "",
              "What another setup of a model loses against a reference setup of the same model, on the same questions.", SCOPE, "",
-             "Reference   %s%s  (%s)" % (reference["label"], cache_words(reference[kv_cache.FIELD], ", "), _digest(reference["sha256"])),
+             "Reference   %s%s  (%s%s)" % (reference["label"], cache_words(reference[kv_cache.FIELD], ", "), _digest(reference["sha256"]),
+                                          ", quant by %s" % reference["source"]["provider"] if (reference.get("source") or {}).get("provider") else ""),
+             *([setup_effects_html.other_providers([reference, *result["variants"]])] if setup_effects_html.other_providers([reference, *result["variants"]]) else []),
              "Mode        %s" % _mode(result["protocols"]),
              "Tolerated   a loss of %g points (%s)" % (100 * result["margin"], result["margin_source"]), ""]
     for variant in result["variants"]:
@@ -606,12 +604,11 @@ def text_report(result: Mapping[str, Any]) -> str:
                 lines.append("  %-16s %s" % (row["name"], row["result"]["words"]))
             lines += ["  %-16s %s" % (row["name"], line) for line in row["beside_the_result"]]
             if row.get("index_role") == "diagnostic":
-                lines.append("  %-16s a diagnostic in the capability index: shown there, never counted" % row["name"])
+                lines.append("  %-16s a diagnostic in the index, never counted" % row["name"])
         lines += ["  Read first       %s" % note for note in variant["notes"]] + [""]
     lines += ["Read first: %s" % note for note in result["notes"]]
     lines += ["Token-level record not used: %s (%s)" % (one["file"], one["reason"]) for one in result["token_level_not_used"]]
-    lines += ["", "An interval treats the questions as a random draw from questions like them. It covers the choice of questions, not what a whole run shares,",
-              "such as a busy machine.", ""]
+    lines += ["", "An interval covers the choice of questions, not what a whole run shares, such as a busy machine.", ""]
     return "\n".join(lines)
 
 
@@ -678,6 +675,17 @@ def setups_of(args: argparse.Namespace) -> List[Dict[str, Any]]:
     return setups
 
 
+def sources_from(words: Sequence[str], names: Sequence[str]) -> Dict[str, Dict[str, str]]:
+    """`--source NAME=owner/repo`, for each setup whose file's Hugging Face repository the caller knows: {name: {repository, provider}}."""
+    found = {}
+    for word in words:
+        name, _, repository = word.partition("=")
+        if name not in names or not re.fullmatch(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*", repository):
+            raise EffectsError("--source takes NAME=owner/repo, with NAME one of: %s" % ", ".join(names))
+        found[name] = {"repository": repository, "provider": repository.split("/")[0]}
+    return found
+
+
 def request_for(panel: str, setup: Mapping[str, Any], found: Mapping[str, str], kind: str, slots: int, reply: int, hours: float) -> Dict[str, Any]:
     """The index run's request for this panel, in the mode for comparing setups: no sampler, no seed, thinking off."""
     component = component_of(lane.load_panel(panel)["benchmark"])
@@ -724,6 +732,8 @@ def run(args: argparse.Namespace) -> int:
              "hours": args.hours, "server_sha256": found["server_sha256"], "runtime": found["runtime"], "names_cache_types": bool(args.kv_cache), "panels": panels,
              "setups": {one["name"]: {"sha256": one["sha256"], kv_cache.FIELD: one[kv_cache.FIELD]} for one in setups}, "commit": index.commit()}
     sizes = {one["name"]: Path(one["path"]).stat().st_size for one in setups}  # what a smaller file saves: the trade a reader is making
+    # Who made each file, where the caller says so: `--source model-q4_k_m=owner/repo`. A local file names no repository itself, and its name is no evidence.
+    setup["sources"] = sources_from(args.source or [], [one["name"] for one in setups])
     saved = output / "effects-run.json"
     notes: Dict[str, Dict[str, Any]] = {}
     if saved.is_file():
@@ -735,6 +745,7 @@ def run(args: argparse.Namespace) -> int:
         if changed:
             raise EffectsError("%s holds a run with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
         setup["panels"] = list(dict.fromkeys([*before["panels"], *panels]))
+        setup["sources"] = {**(before.get("sources") or {}), **setup["sources"]}  # no part of what makes a folder the same setup: the files' sha256 are
         setup["setups"] = {**before["setups"], **setup["setups"]}
     write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
     count, code = 0, 0
@@ -768,6 +779,8 @@ def run(args: argparse.Namespace) -> int:
     result = build_report([output / "runs" / setups[0]["name"]], [[output / "runs" / one["name"]] for one in asked[1:]], args.divergence or (), args.margin)
     for one in (result["reference"], *result["variants"]):
         one["file_bytes"] = sizes.get(one["label"])
+        if one["label"] in setup["sources"]:
+            one["source"] = setup["sources"][one["label"]]
     write_report(output, result)
     say("")
     say(text_report(result))
@@ -794,6 +807,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     asked.add_argument("--hours", type=float, default=2.0, help="Most hours for one panel of one setup. Default 2.")
     asked.add_argument("--cards", help="NVIDIA cards to use, such as 0 or 0,1. Default 0.")
     asked.add_argument("--server-binary", help="A llama-server to use in place of the pinned one.")
+    asked.add_argument("--source", action="append", metavar="NAME=OWNER/REPO", help="The Hugging Face repository a setup's file is from, so that the report can say who made "
+                       "the quantization. NAME is the setup's name in the report. Repeat for each file.")
     for sub in (shown, asked):
         sub.add_argument("--divergence", nargs="+", metavar="RECORD", help="Records written by `python -m infergrade.quant_divergence compare` against the reference file.")
         sub.add_argument("--margin", type=float, help="The loss you accept, as a fraction. Default: 0.03, from the draft index rules.")

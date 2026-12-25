@@ -47,17 +47,13 @@ LOWEST, HIGHEST = 64, lane.LIMITS["output_tokens_per_item"][1]  # what the index
 # many questions were asked at once. That number changes which replies are drawn, not what they are drawn from: two rungs are then
 # two draws, as two rungs asked several at once already are, and the report says so from the replies themselves.
 MAY_DIFFER = ("generation.max_tokens", "limits.output_tokens_per_item", "limits.total_output_tokens", "limits.wall_seconds", "server.context_tokens", "concurrency")
-SCOPE = ("This is not a capability score and not a recommendation of a reply limit. A result holds for this model file, this sampler, "
-         "this seed and these questions.")
-REACHED = ("The score among the replies that reached an answer is a diagnostic. It is biased by which questions got answered: the replies "
-           "that ran out are not a random part of the questions, so it is not the score that a larger limit would give.")
-DERIVED = ("A derived point is worked out from one run's token counts, as the index report does: what was earned by the replies that ended "
-           "within that many tokens. No model was asked at that limit. It cannot see a cut-off reply that the harness grades right all the "
-           "same, and it says nothing above the run's own limit.")
-INTERVAL = ("An interval treats the questions as a random draw from questions like them. Where two rungs hold the same replies it covers the "
-            "choice of questions alone; where they are separate draws it also holds the luck of both.")
+SCOPE = "Not a capability score and not a recommendation of a reply limit. A result holds for this model file, sampler, seed and questions."
+REACHED = "The score among replies that reached an answer is a diagnostic. It is biased by which questions got answered, so it is not what a larger limit would give."
+DERIVED = ("A derived point is what one run's replies that ended within that many tokens earned. No model was asked at that limit. "
+           "It cannot see a cut-off reply that is graded right all the same.")
+INTERVAL = "An interval covers the choice of questions; where two rungs are separate draws, also the luck of both."
 MANY_AT_ONCE = ("Questions were asked several at once (%s). The benchmark runner's guide says that replies are then not reproducible from the seed, so two "
-                "rungs are two draws, and a derived point need not be what a run at that limit scores.")
+                "rungs are two draws.")
 FEW_CHECKED = 10  # below this many replies that could be checked, "the same replies" rests on little, and the report says so
 THINKING_UNIT = "A run records the characters of a reply's thinking text, not its tokens."
 
@@ -349,10 +345,9 @@ def difference_words(found: Mapping[str, Any]) -> str:
         return words + "."
     if found["change"]:  # the interval and the exact check say a change, and the sign test on the questions that changed does not
         check = found.get("exact_check") or {}
-        return words + ". The interval%s would call that a %s. An exact sign test on the %d question%s whose grade changed (%d up, %d down) gives p = %.3f, and %.2f is needed, so by the stricter test it is not told apart from no change." % (
-            " and the exact check (p = %.3f, and %.3f is needed)" % (check["p_value"], check["needed"]) if check.get("p_value") is not None else "",
-            "rise" if found["change"] == "gain" else "fall", found["gained"] + found["lost"], "" if found["gained"] + found["lost"] == 1 else "s",
-            found["gained"], found["lost"], found["sign_test"]["p_value"], found["sign_test"]["needed"])
+        return words + ". Not told apart from no change: %d up and %d down is p = %.3f by the sign test. The interval%s alone would call it a %s." % (
+            found["gained"], found["lost"], found["sign_test"]["p_value"],
+            " and the exact check (p = %.3f)" % check["p_value"] if check.get("p_value") is not None else "", "rise" if found["change"] == "gain" else "fall")
     taken_back = found["exact_check"] and not found["exact_check"]["confirms"]
     return words + (". The interval alone would say a change; the exact check does not confirm it (p = %.3f, and %.3f is needed)." % (
         found["exact_check"]["p_value"], found["exact_check"]["needed"]) if taken_back else ", which is not told apart from no change.")
@@ -424,17 +419,17 @@ def about_derived(pairs: Sequence[Mapping[str, Any]]) -> str:
     if not checked and not any(found["replies_repeat"] is False for found in compared):
         return "On these rungs no reply had ended under a smaller limit, so nothing shows whether a larger limit continues the same replies. %s" % DERIVED
     if not any(found["replies_repeat"] is False for found in compared):
-        return ("Checked on these rungs: %s under the next larger one, and no reply that had "
-                "run out came back shorter. So here a smaller limit gave the same replies cut short, and a derived point is what a run at that limit scores%s. "
-                "That holds for this machine, this server build and this way of asking; it is checked, not proven: llama-server does not log the seed.%s" % (
+        return ("Checked on these rungs: %s under the next larger one. "
+                "So here a derived point is what a run at that limit scores%s. "
+                "For this machine and server build it is checked, not proven: llama-server does not log the seed.%s" % (
                     "the 1 reply that had ended under a smaller limit is the same reply" if checked == 1 else
                     "%d of the %d replies that had ended under a smaller limit are the same reply" % (same, checked),
-                    ", except for cut-off replies that are graded right all the same (%d here), which it cannot see and which make it too low" % unseen
-                    if unseen else ", except that it cannot see a cut-off reply that is graded right all the same",
+                    ", except for cut-off replies that are graded right all the same (%d here), which make it too low" % unseen
+                    if unseen else ", except for a cut-off reply that is graded right all the same",
                     " With %d repl%s to check, that rests on little." % (checked, "y" if checked == 1 else "ies") if checked < FEW_CHECKED else ""))
     return ("Checked on these rungs: %d of the %d replies that had ended under a smaller limit are the same reply under the next larger one. The others are "
             "another reply, so these rungs are in part separate draws. A derived point then says what this run's replies would have scored if cut short, "
-            "not what another run at that limit scores, and a difference between two rungs holds the luck of the draw as well." % (same, checked))
+            "and a difference between two rungs holds the luck of the draw." % (same, checked))
 
 
 def one_benchmark(panel: str, component: str, folders: Mapping[int, Path], margin: float, alpha: float) -> Dict[str, Any]:
@@ -558,7 +553,7 @@ def text_report(result: Mapping[str, Any]) -> str:
         lines += ["", "  Derived points   %s" % one["about_derived"]]
         lines += ["  Read first       %s" % note for note in one["notes"]]
     lines += [""] + ["Read first: %s" % note for note in result["notes"]]
-    lines += [INTERVAL, "It does not cover what a whole run shares, such as a busy machine.", ""]
+    lines += [INTERVAL, ""]
     return "\n".join(lines)
 
 

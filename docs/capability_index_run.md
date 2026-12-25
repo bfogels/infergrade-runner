@@ -639,7 +639,7 @@ Machine   NVIDIA GeForce RTX 4090
 Setup     tier standard · thinking on, the makers' sampler · seed 1 · 4 at once · cards 0 · llama-cpp-b13368-linux-x86_64-cuda · customer spark-x2.6-4b-q4_k_m
 
 INDEX     51.9   (95% interval 46.4 to 57.4)   416 questions · all counted components of this tier
-          Never answered, and so graded as wrong: IFBench 12 of 90 replies
+          Never answered, graded wrong: IFBench 12 of 90 replies
           Mean of 4 of the draft index's 4 categories, each the mean of its components:
             Reasoning and knowledge     67.5   from GPQA Diamond, MMLU-Pro
             Context and instructions    50.0   from IFBench
@@ -656,19 +656,18 @@ IFBench                 87%   50.0%    39.9 to 60.1        90     13%  ifbench-b
 OpenAI MRCR             92%   50.0%    42.7 to 57.3        48      8%  mrcr-8needle-32k-48-v1                900   40 min     20.1  diagnostic, not counted
 tau2 retail               -   50.0%    34.5 to 65.5        36      0%  tau2-retail-36-v1                      28    1.5 h      0.2  ok, verified
 
-answered: the share of replies that reached an answer: the reply ended on its own with text outside its thinking, or for programs the harness found one.
-ran out: the share that the reply limit cut off, or for conversations the share with such a reply. A reply cut off in its thinking has no answer at all.
-Every score stands with its 95% interval and the number of questions it rests on.
+answered: replies that ended on their own with text outside their thinking, or for programs with a program.
+ran out: replies that the reply limit cut off, or for conversations those with such a reply.
 No share that reached an answer for tau2 retail: a conversation is many replies and has no single answer.
 
 Read before using a score:
-  The index        Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text.
+  The index        Verified: an offline regrade gave the same grades for every counted score, and no answer holds thinking text.
   The index        Shown beside the index and never counted: OpenAI MRCR 50.0%
-  The index        Compare it only with an index from the same tier and the same components. Where two models' intervals overlap, the indexes decide nothing between them: `compare` pairs their answers question by question.
-  IFBench          12 of 90 replies were cut off at 65,536 tokens, the last of the limits they were asked with, so the reply limit may decide this score; of the 78 that ended on their own, 45 passed
+  The index        Compare only with an index of the same tier and components. Overlapping intervals decide nothing: `compare` pairs the answers.
+  IFBench          12 of 90 replies cut off at 65,536 tokens, the last limit, so the limit may decide this score; 45 of the 78 that ended passed
   LiveCodeBench v6 A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the result. Nobody independent has checked this arrangement. Do not use these grades as a trusted public score
-  LiveCodeBench v6 the model's programs were tested in Linux's own sandbox. Compare this score only with runs whose programs were tested in the same kind of sandbox
-  tau2 retail      the customer was played by spark-x2.6-4b-q4_k_m on the processor. A score depends on the customer, so compare it only with runs that had the same one, and not with published numbers, whose customer is a larger model
+  LiveCodeBench v6 programs tested in Linux's own sandbox. Compare only with runs that used the same kind of sandbox
+  tau2 retail      customer played by spark-x2.6-4b-q4_k_m on the processor. Compare only with runs that had the same customer, not with published numbersodel
 
 What each reply limit gave: the score had the run stopped after that limit, and the replies that ran out there and were asked again with the next.
   GPQA Diamond       8,192: 48.0% (24 of 100 ran out)   16,384: 56.0% (11 of 24 ran out)   32,768: 59.0% (5 of 11 ran out)   65,536: 60.0% (3 of 5 ran out)   · re-asks are new draws, 420,000 of 1,230,000 tokens written twice
@@ -676,18 +675,18 @@ What each reply limit gave: the score had the run stopped after that limit, and 
 At the speed and reply lengths seen here, the components of this run would need about: quick 1.4 h, standard 4.1 h, full 9.0 h
 Not in those figures, because this run did not ask them: full BBEH mini, SciCode
 ...
-They are not comparable with published numbers:
+Not comparable with published numbers:
   GPQA Diamond is asked once for each question, where a published score can be the average of several askings;
   IFBench's authors run at temperature 0;
   ...
-This report is experimental. The run uploads nothing: only a worker that took the run as a job from a Hub sends the report there.
+Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there.
 ```
 
 A quick run, which asks everything its tier has, counts four benchmarks in three categories and shows tau2 retail:
 
 ```
 INDEX     52.7*  (95% interval 44.4 to 61.2)   160 questions · all counted components of this tier
-          * Estimated: not everything that the index counts was measured. Missing: Tool use
+          * Estimated: Tool use was not measured
           Mean of 3 of the draft index's 4 categories, each the mean of its components:
             Coding                      40.0   from LiveCodeBench v6
             Tool use                       -   not measured (tau2 retail). Shown, not counted in this run: tau2 retail 50.0%
@@ -790,7 +789,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     with no answer at all (still thinking, or for programs without one). The page shows both shares under each
     benchmark's name and both counts in its table.
 - **Replies that never reached an answer are said with the index.** Where more than a tenth of a counted
-  benchmark's replies reached none, the line `Never answered, and so graded as wrong:` stands with the number, with
+  benchmark's replies reached none, the line `Never answered, graded wrong:` stands with the number in the text report, with
   the counts (`never_answered` in the JSON). Every row with more than a tenth of its replies cut off says so under
   "Read before using a score", with what the replies that ended scored. Where more than a quarter of a counted
   benchmark's replies were cut off, a line `REPLY LIMIT:` stands among the index's lines there, and `cut_off_much`
@@ -843,14 +842,36 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   - *Where replies hit the reply limit, the row says so beside the score:* "21 of 30 hit the reply limit", in
     strong type where that is more than a tenth of the replies and quietly where it is fewer, and not at all
     where none did. With escalating limits it counts the replies that ran out even at the last limit.
-  - *Closed until you open them:* "Read before using a score" (the index's own lines, then one line for each
-    benchmark), the reply-limit curves, "All figures" (every number with its decimal, the shares that reached
-    an answer and that ran out, times and speeds) and "Setup" (model file and its sha256, machine, sampler and
-    where it is from, seed, questions at once, the customer model, the question sets by name, server build,
-    Runner version, index definition).
-  - *No spider chart of one run.* With four spokes it is a kite whose area depends on the order of the spokes,
-    and it cannot show intervals, which are the main fact. A comparison of two or three runs draws one, small,
-    under the bars and by category; it shows the shape at a glance and decides nothing.
+  - *Little prose is open.* Open on the page are the title line, the numbers and the bars, and under the block
+    at most two short lines: the asterisk's ("* Estimated: MMLU-Pro and Tool use were not measured.") and, where
+    it holds, "Not verified: ...". How many replies never reached an answer is on each row ("21 of 30 hit the
+    reply limit"), so the text report's line about it is not repeated. Nothing open explains what the reader is
+    looking at where a label can.
+  - *Closed until you open them:* "Shape by category", "Read before using a score", the reply-limit curves,
+    "All figures" (every number with its decimal, the shares that reached an answer and that ran out, times and
+    speeds), "Setup" (model file and its sha256, who made the quantization where that is known, machine, sampler
+    and where it is from, seed, questions at once, the customer model, the question sets by name, server build,
+    Runner version, index definition) and "How to read this".
+  - *Notes are short list items, one fact each.* "Read before using a score" has a label for the index and one
+    for each benchmark, and under it that benchmark's notes; a note that holds for several benchmarks is said
+    once, under "Several benchmarks". A line of the index that only repeats a benchmark's own note (many
+    replies cut off, thinking text in answers, shown and not counted) is left to the benchmark. The reason a
+    definition gives for a diagnostic, or against published scores, is cut after its first part where it runs
+    long and ends in "…"; the JSON and the text report have it whole. The standing sentence about LiveCodeBench's
+    grades is one short sentence on the page.
+  - *"How to read this"* is the one place for method: what the index is a mean of, what the line and the dashed
+    tick on a bar are, what an interval covers, that scores are not comparable with published numbers, and that
+    nothing is uploaded. No more than a handful of short items.
+  - *"Shape by category"* is a spider chart for a reader who wants the shape: one spoke for each category, drawn
+    only when three or more categories have a value, closed by default and under the bars. It shows no
+    intervals and decides nothing. A comparison of two or three runs has the same section with one outline a
+    run.
+  - *Who made the file.* Where the run knows the Hugging Face repository that the model file was fetched from
+    (a listed model, or a model JSON file with a `url`), the title line ends in "· quant by <owner>", and Setup
+    has the repository and revision. It is `setup.model.source` in the JSON: `repository`, `revision` and
+    `provider`. A local GGUF file has no source and the page says nothing: a file's name is no evidence of who
+    made it. The source is no part of what makes two runs the same setup, which the file's sha256 is.
+  - *Units.* A row of tau2 retail counts conversations and says so; the extension counts tasks.
   - The look is `runtime/capability_index/report.css`, which the page writers of the index report, its
     comparison, the setup effects, the speed grid and the reply budget all inline. It holds the design system's
     colours, shapes and type stacks (Bricolage Grotesque and Inter Tight where they are installed or served,
@@ -975,9 +996,12 @@ you named them** and not ranked, because bars sorted by score read as a ranking 
 not carry. Each run has its own colour, in the index rows and in every benchmark's rows (up to three runs;
 more are drawn in one colour). Under the index rows a small table says what each run cost: the output tokens
 and the time, summed over its benchmarks as its report records them; a benchmark whose report holds no figure
-is named and left out of the sum. Two or three runs that each count three or more categories also get a small
-spider chart by category under the bars. Several runs of one model file are titled "2 runs of <model>" and
-called Run 1 and Run 2, in the order given.
+is named and left out of the sum. Several runs of one model file are titled "2 runs of <model>" and
+called Run 1 and Run 2, in the order given. Each run's row says "quant by <owner>" where its report knows the
+file's repository, and one line says "Files are from different quant providers." where two known ones differ.
+Closed until opened: "Shape by category" (two or three runs that each count three or more categories), "The
+extension", "Read before comparing" (which runs are verified, what the runs differ in, and the caveats beside
+the compared scores, one item each) and "How to read this".
 
 - **It reads the runs, not the reports.** Each folder's report is built again in memory from its saved runs, as
   `report` would build it with this version's index, and nothing is written into the folders. So two folders

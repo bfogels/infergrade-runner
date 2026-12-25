@@ -160,7 +160,7 @@ class ArithmeticTests(Made):
         text = effects.text_report(found)
         self.assertIn("RESULT   Against the reference: loses 3.3 points (0.9 to 6.1) %s." % POOLED_ON, text)
         self.assertIn("all, pooled", text)
-        self.assertIn("This is not the capability index's weighting by category.", text)
+        self.assertIn("Not the capability index's weighting.", text)
         self.assertIn("28 of 420 answers differ (6.7%). To tell a loss of 1, 2 or 5 points from none at that rate takes about 5,233 / 1,309 / 210 questions", text)
 
     def test_a_result_on_one_benchmark_names_it_and_draws_no_pooled_row(self):
@@ -174,13 +174,13 @@ class ArithmeticTests(Made):
                       "and never counts it", variant["result"]["words"])
         self.assertNotIn("over 120 questions", variant["result"]["words"])
         page, text = effects.setup_effects_html.page(found), effects.text_report(found)
-        self.assertIn('<p class="result">Loses 16.7 points on BFCL single-turn (120 questions, a diagnostic that the index never counts)</p>', page)
+        self.assertIn('<p class="result">Loses 16.7 points on BFCL single-turn (120 questions, not counted in the index)</p>', page)
         self.assertEqual((page.count("All, pooled"), text.count("all, pooled"), text.count("every question counts once"), page.count("every question counts once")), (0, 0, 0, 0))
         self.assertEqual(page.count('<div class="ci-group"><span>BFCL single-turn</span>'), 1)
         self.assertIn("RESULT   Against the reference: loses 16.7 points (", text)
         self.assertIn("on BFCL single-turn (120 questions).", text)
-        self.assertIn("BFCL single-turn a diagnostic in the capability index: shown there, never counted", text)
-        self.assertIn("How many questions would settle it: 20 of 120 answers differ", page)  # the pool's own figures stay, behind a click
+        self.assertIn("BFCL single-turn a diagnostic in the index, never counted", text)
+        self.assertIn("<li>20 of 120 answers differ (16.7%). To tell a loss of 1 / 2 / 5 points from none takes ", page)  # the pool's own figures stay, behind a click
 
     def test_no_changed_answer_still_leaves_an_interval(self):
         self.setup("q8", wrong=Q8)
@@ -311,11 +311,11 @@ class RefusalTests(Made):
         self.assertEqual({name: row["state"] for name, row in rows.items()}, {"MMLU-Pro": "withheld", "BFCL single-turn": "withheld", "IFBench": "compared"})
         # Withheld because the three ways of counting them do not agree, and the result says what each of them says.
         self.assertEqual(rows["BFCL single-turn"]["result"]["words"], "no result: the variant: 30 of 120 replies were cut off; the answer changes with how they are counted: "
-                         "as graded, loses 5.0 points; with every cut-off reply counted as lost, loses 30.0 points; with every one counted as won, no loss shown")
+                         "as graded, loses 5.0 points; counted as lost, loses 30.0 points; counted as won, no loss shown")
         self.assertEqual([round(rows["BFCL single-turn"]["cut_off_check"][way]["difference_points"], 1) for way in effects.WAYS], [-5.0, -30.0, 20.0])
         self.assertEqual((rows["BFCL single-turn"]["beside_the_result"], rows["IFBench"]["caveats"]), ([], []), "a benchmark without a result has nothing beside it")
         self.assertEqual((variant["pooled"]["questions"], variant["pooled"]["benchmarks"]), (100, ["IFBench"]))
-        self.assertTrue(any(note.startswith("Not in the pooled figure: MMLU-Pro, BFCL single-turn.") for note in variant["notes"]))
+        self.assertTrue(any(note.startswith("Not pooled: MMLU-Pro, BFCL single-turn.") for note in variant["notes"]))
         self.assertIn("BFCL single-turn no result: the variant: 30 of 120 replies were cut off; the answer changes", " ".join(effects.text_report(self.report(self.work / "cut")).split()))
         everywhere = self.report(self.setup("all-cut", "m-q3_k_m", "c" * 64, Q4, cut=set(range(100))))["variants"][0]
         self.assertEqual((everywhere["pooled"], everywhere["result"]["kind"]), (None, "withheld"))
@@ -338,7 +338,7 @@ class RefusalTests(Made):
         self.assertEqual((variant["pooled"]["benchmarks"], variant["pooled"]["questions"], variant["result"]["kind"]), (["MMLU-Pro", "BFCL single-turn", "IFBench"], 420, "loss"))
         text = " ".join(effects.text_report(result).split())
         self.assertIn("MMLU-Pro beside the result, the variant: 25 of 200 replies were cut off", text)
-        self.assertIn("withholds a result only if counting the cut-off replies as lost or as won changes it", text)
+        self.assertIn("Above 5% the draft index rules ask for a second run with twice the reply limit.", text)
         self.assertIn("MMLU-Pro, beside the result, the variant: 25 of 200 replies were cut off", effects.setup_effects_html.page(result))
 
     def test_unfinished_runs_are_not_compared_and_a_run_without_a_regrade_is_with_a_caveat(self):
@@ -419,11 +419,11 @@ class LadderTests(Made):
         steady, weaker = self.setup("q6", "m-q6_k", "b" * 64, Q8), self.setup("q5", "m-q5_k_m", "c" * 64, {**Q8, MMLU: range(86)})
         alone = self.report(steady)
         self.assertEqual(alone["variants"][0]["result"]["kind"], "no_loss_shown")
-        self.assertTrue(alone["notes"][0].startswith("No variant here shows a loss on these questions. The draft index rules count \"no loss\" only beside a control"))
+        self.assertTrue(alone["notes"][0].startswith("No variant here shows a loss. The draft index rules count \"no loss\" only beside a control"))
         both = self.report(steady, weaker)
         self.assertEqual([one["result"]["kind"] for one in both["variants"]], ["no_loss_shown", "loss"])
         self.assertFalse(any("control" in note for note in both["notes"]))  # the weaker file is the control
-        self.assertIn("with 2 variants each would get a 97.5% interval", both["notes"][0])
+        self.assertIn("Split over 2 variants, as the draft index rules ask, each would be 97.5%", both["notes"][0])
         split = both["variants"][1]["pooled"]["with_error_rate_split"]
         self.assertEqual((split["alpha"], split["variants"], split["kind"]), (0.025, 2, "loss"))
         self.assertNotIn("_changes", both["variants"][1]["pooled"])
@@ -481,7 +481,7 @@ class LadderTests(Made):
         self.assertIn('<p class="result">Loses 3.3 points %s</p>' % POOLED_ON, page)
         # One chart: a group for each benchmark and for the pool, and in it a row for each variant that has it.
         self.assertEqual([page.count('<div class="ci-group"><span>%s</span>' % name) for name in ("MMLU-Pro", "BFCL single-turn", "IFBench", "All, pooled")], [1, 1, 1, 1])
-        self.assertIn("a diagnostic in the capability index: shown there, never counted", page.split('<div class="ci-group"><span>BFCL single-turn</span>')[1].split("</div>")[0])
+        self.assertIn("a diagnostic in the index, never counted", page.split('<div class="ci-group"><span>BFCL single-turn</span>')[1].split("</div>")[0])
         self.assertNotIn("a diagnostic in the capability index", page.split('<div class="ci-group"><span>MMLU-Pro</span>')[1].split("</div>")[0])
         # Each variant's table and notes are closed until asked for, and no number is said as "about more than".
         self.assertIn('<details class="card"><summary><h2>m-q4_k_m: every figure</h2>', page)
@@ -571,6 +571,40 @@ class RunTests(unittest.TestCase):
         self.assertIn("[9 of 9] model-q2_k, ifbench-100-v1", said)
         code, _ = self.call()
         self.assertEqual((code, len(self.asked)), (0, 9))
+
+    def test_who_made_each_file_is_said_beside_it_when_the_caller_says_so_and_never_guessed(self):
+        """A local GGUF names no repository. `--source NAME=owner/repo` says where a file is from; without it nothing is claimed either way."""
+        code, said = self.call()
+        self.assertEqual(code, 0, said)
+        plain = (self.root / "run/effects-report.html").read_text()
+        self.assertNotIn("quant", plain.split("</style>")[1].lower())  # files of unknown origin: no "quant by", and no line about providers
+        self.assertNotIn("quant", said.lower())
+        self.assertNotIn("source", json.loads((self.root / "run/effects-report.json").read_text())["reference"])
+        asked = len(self.asked)
+        code, said = self.call("--source", "model-q8_0=maker/Model-GGUF", "--source", "model-q4_k_m=maker/Model-GGUF", "--source", "model-q2_k=someone/Model-Q2-GGUF")
+        self.assertEqual((code, len(self.asked)), (0, asked), said)  # the same folder, and nothing is asked again: a source is no part of the setup
+        saved = json.loads((self.root / "run/effects-report.json").read_text())
+        self.assertEqual([(one["label"], one["source"]) for one in (saved["reference"], *saved["variants"])], [
+            ("model-q8_0", {"repository": "maker/Model-GGUF", "provider": "maker"}), ("model-q4_k_m", {"repository": "maker/Model-GGUF", "provider": "maker"}),
+            ("model-q2_k", {"repository": "someone/Model-Q2-GGUF", "provider": "someone"})])
+        page = (self.root / "run/effects-report.html").read_text()
+        open_part = __import__("re").sub(r'<details class="card">.*?</details>', "", page.split("</style>")[1], flags=__import__("re").S)
+        # Beside the reference, beside each variant's result and beside each of its rows in the chart: open, and one line that the files differ in who made them.
+        self.assertEqual((open_part.count("quant by maker") >= 3, open_part.count("quant by someone") >= 2, open_part.count("Files are from different quant providers.")), (True, True, 1))
+        self.assertIn(' · quant by maker</span></h2>', open_part)
+        self.assertIn("Reference   model-q8_0  (sha256 ", said)
+        self.assertIn(", quant by maker)\nFiles are from different quant providers.\n", said)
+        self.assertIn(", quant by someone)\n", said)
+        # One provider for every file: each is named, and there is no line about a difference.
+        code, said = self.call("--source", "model-q2_k=maker/Model-GGUF")
+        again = (self.root / "run/effects-report.html").read_text()
+        self.assertEqual((code, "different quant providers" in again + said, "quant by someone" in again), (0, False, False), said)
+        # A later call without the flag keeps what the folder knows.
+        self.assertEqual(self.call()[0], 0)
+        self.assertIn("quant by maker", (self.root / "run/effects-report.html").read_text())
+        for wrong in ("model-q8_0", "nobody=maker/Model-GGUF", "model-q8_0=maker", "model-q8_0=https://huggingface.co/maker/Model-GGUF"):
+            code, said = self.call("--source", wrong)
+            self.assertEqual((code, "--source takes NAME=owner/repo" in said), (2, True), wrong)
 
     def test_a_regrade_that_could_not_run_is_a_caveat_and_one_that_contradicts_the_report_is_not_compared(self):
         self.regrade_fails = {("model-q4_k_m", MMLU): lane.REGRADE_NOT_RUN}

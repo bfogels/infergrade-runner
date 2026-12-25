@@ -823,16 +823,16 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertNotIn("tool_use", summary["index"]["categories"])
             text = (folder / "index-report.txt").read_text()
             self.assertIn("Tool use                       -   not measured (tau2 retail). Diagnostic only, not counted: BFCL single-turn 75.0%", text)
-            self.assertIn("a diagnostic, shown and never counted in the index: it does not tell models apart", text)
+            self.assertIn("a diagnostic, shown and never counted: it does not tell models apart", text)
             # Tool use's counted benchmark is not in this run, so the index is an estimate: an asterisk, and what was not measured.
             self.assertEqual((summary["index"]["estimated"], summary["index"]["not_measured"][-1]), (True, "Tool use (not in this run)"))
             self.assertIn("INDEX     50.0*  (95% interval", text)
-            self.assertIn("* Estimated: the mean of what was measured stands in for the whole. Not measured: ", text)
+            self.assertIn("* Estimated from what was measured. Not measured: ", text)
             page = (folder / "index-report.html").read_text()
             self.assertIn('<p class="ci-value" title="50.0*, 95% interval ', page)  # the decimal is the headline's tooltip, and in "All figures"
             self.assertIn('">50*</p>', page)
-            self.assertIn("* Estimated: not everything that the index counts was measured. Missing: ", page)
-            self.assertIn("<strong>The index.</strong> * Estimated: the mean of what was measured stands in for the whole. Not measured: ", page)
+            self.assertIn('<p class="note said">* Estimated: ', page)
+            self.assertIn("<h3>The index</h3><ul class=\"notes\"><li>* Estimated from what was measured. Not measured: ", page)
             # Two benchmarks make no spider chart; three do, with a spoke for each and the diagnostic marked.
             self.assertNotIn("Across the benchmarks", page)
             self.write(folder / "three", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
@@ -850,9 +850,11 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             alone = index.write_report(folder / "alone", self.setup(components=("bfcl_single",)), {})
             self.assertEqual((alone["index"]["value"], alone["index"]["components_missing"]), (None, []))
             self.assertIn("INDEX     none: no component is counted (BFCL single-turn: a diagnostic)", (folder / "alone" / "index-report.txt").read_text())
-            self.assertIn("None: no component is counted. BFCL single-turn: a diagnostic.", (folder / "alone" / "index-report.html").read_text())
+            self.assertIn("No component is counted. BFCL single-turn: a diagnostic.", (folder / "alone" / "index-report.html").read_text())
             self.assertNotIn("has a score yet", (folder / "alone" / "index-report.html").read_text())
-            self.assertIn("not measured. Diagnostic, not counted: BFCL single-turn 75.0%", (folder / "index-report.html").read_text())
+            # A category whose only benchmark is shown and not counted: its line says so, and the benchmark's own row beneath has the number.
+            self.assertIn('<div class="ci-group"><span>Tool use</span><span class="meta">no counted score</span></div>', (folder / "index-report.html").read_text())
+            self.assertIn('<b>BFCL single-turn</b><span class="meta">40 questions · diagnostic, not counted</span>', (folder / "index-report.html").read_text())
             self.assertNotIn("never calling a tool", text)
             # At the floor, the report says what the floor is: two of the ten categories want no call.
             self.write(folder / "low", "bfcl_single", lane_report(panel, "correct", 9, [700] * 40, 8192))
@@ -877,7 +879,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             with mock.patch.dict(index.COMPONENTS["bfcl_single"], {"diagnostic": False}):
                 index.write_report(folder / "none", setup, {})
             self.assertIn("not measured (no counted score: BFCL single-turn). Diagnostic only, not counted: BFCL multi-turn 25.0%", (folder / "none" / "index-report.txt").read_text())
-            self.assertIn("no counted score: BFCL single-turn. Diagnostic, not counted: BFCL multi-turn 25.0%", (folder / "none" / "index-report.html").read_text())
+            self.assertIn('<span class="meta">no counted score</span>', (folder / "none" / "index-report.html").read_text())
+            self.assertRegex((folder / "none" / "index-report.html").read_text(), r'<b>BFCL multi-turn</b><span class="meta">\d+ questions · diagnostic, not counted</span>')
 
     def test_a_diagnostic_is_shown_and_can_never_be_counted(self):
         self.assertIn(lane.load_panel(index.ON_REQUEST["bfcl"])["benchmark"], lane.DIAGNOSTIC)
@@ -905,14 +908,14 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertIn("  The index        Shown beside the index and never counted: BFCL multi-turn 75.0%\n", text)
             self.assertIn("  The index        A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
             self.assertIn("diagnostic, not counted", text)
-            self.assertIn("a diagnostic, shown and never counted in the index", text)
-            self.assertIn("Diagnostic, not counted: BFCL multi-turn 75.0%", (folder / "index-report.html").read_text())
+            self.assertIn("a diagnostic, shown and never counted", text)
+            self.assertRegex((folder / "index-report.html").read_text(), r'<b>BFCL multi-turn</b><span class="meta">\d+ questions · diagnostic, not counted</span>')
             # Even a component that forgot to say so is held back by the lane's own list, and the report says who holds it back.
             forgot = {key: value for key, value in index.COMPONENTS["bfcl"].items() if key not in ("diagnostic", "why_diagnostic")}
             with mock.patch.dict(index.COMPONENTS, {"bfcl": forgot}):
                 held = index.component_result("bfcl", index.ON_REQUEST["bfcl"], folder / "runs" / "bfcl", {})
                 self.assertEqual((held["counted"], held["diagnostic"], held["score"]), (False, True, 0.75))
-                self.assertEqual(held["remarks"][0], "a diagnostic, shown and never counted in the index: the public benchmark lane holds it back: %s"
+                self.assertEqual(held["remarks"][0], "a diagnostic, shown and never counted: the public benchmark lane holds it back: %s"
                                  % lane.DIAGNOSTIC["bfcl_multi_turn"])
                 self.assertEqual(index.write_report(folder, setup, {})["index"]["components_counted"], ["ifbench"])
         out = io.StringIO()
@@ -938,8 +941,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             text = (folder / "index-report.txt").read_text()
             for words in ("3 of 30 replies hold thinking text inside the answer (10.0%), which the harness then grades as answer. The score can be off by that many questions",
                           "NOT COUNTED: the offline regrade gave other grades than the run",
-                          "not clearly above guessing, which scores 12.9%", "could not read an answer in 4 replies",
-                          "8 of 46 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 38 that ended on their own, 23 passed", "no reply shows any thinking"):
+                          "not clearly above guessing, which scores 12.9%", "4 replies had no readable answer",
+                          "8 of 46 replies cut off at 16,384 tokens, so the limit may decide this score; 23 of the 38 that ended passed", "no reply shows any thinking"):
                 self.assertIn(words, text)
             self.assertNotIn("NOT COUNTED: 3", text)
 
@@ -961,8 +964,10 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                     self.assertEqual((one["not_verified"][0]["words"], one["remarks"][0]), (said, said + ", which the harness then grades as answer. The score can be off by that many questions"))
                     self.assertIn("Not verified: IFBench: " + said, text)
                 # Above a tenth of the answers the index itself says so, as it does for replies cut off.
-                self.assertEqual((summary["index"]["thinking_much"], "THINKING TEXT: IFBench: " in text, "<strong>The index.</strong> THINKING TEXT: IFBench: " in (
-                    folder / str(leaked) / "index-report.html").read_text()), (["IFBench: " + said] if beside else [], beside, beside), leaked)
+                page = __import__("html").unescape((folder / str(leaked) / "index-report.html").read_text())
+                self.assertEqual((summary["index"]["thinking_much"], "THINKING TEXT: IFBench: " in text), (["IFBench: " + said] if beside else [], beside), leaked)
+                # The page says it once, among IFBench's own notes with its count, and not a second time as a line of the index.
+                self.assertEqual(("THINKING TEXT" in page, "thinking text inside the answer (%s)" % share in page), (False, bool(leaked)), leaked)
             # On the 30 questions of the quick tier a single such answer is counted too.
             self.write(folder / "quick", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=1))
             one = index.component_result("ifbench", "ifbench-30-v1", folder / "quick" / "runs" / "ifbench", {})
@@ -1019,9 +1024,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((one["conversations"]["ended"], one["conversations"]["passed_without_a_tool_call"], one["conversations"]["replies_dropped"]),
                              ({"stop": 11, "turn_limit": 1}, 1, 5))
             self.assertEqual(one["remarks"], [
-                "2 of 12 conversations had a reply cut off at 8,192 tokens, so the reply limit may decide this score",
-                "the customer was played by spark-x2.6-4b-q4_k_m on the processor. A score depends on the customer, so compare it only with runs that had the same one, "
-                "and not with published numbers, whose customer is a larger model",
+                "2 of 12 conversations had a reply cut off at 8,192 tokens, so the limit may decide this score",
+                "customer played by spark-x2.6-4b-q4_k_m on the processor. Compare only with runs that had the same customer, not with published numbers",
                 "1 conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood",
                 "1 conversations passed without any tool call, which the agent did not earn: the task wanted nothing changed",
                 "1 of the customer's replies were cut off at its own limit",
@@ -1036,8 +1040,9 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             page = (folder / "index-report.html").read_text()
             self.assertIn("<tr><th>Seed</th><td>1</td></tr>", page)  # in the closed Setup, not in the first line
             self.assertIn("<tr><th>Customer model</th><td>spark-x2.6-4b-q4_k_m plays the customer in the tool-use conversations</td></tr>", page)
-            self.assertRegex(page, r"<strong>tau2 retail\.</strong> [^<]*The customer was played by spark-x2\.6-4b-q4_k_m on the processor\.")
-            self.assertNotIn("<h3>tau2 retail</h3>", page)  # no reply-limit curve
+            self.assertIn("<li>Customer played by spark-x2.6-4b-q4_k_m on the processor. Compare only with runs that had the same customer, not with published numbers.</li>",
+                          page.split("<h3>tau2 retail</h3>")[1].split("</ul>")[0])
+            self.assertNotIn("<h3>tau2 retail</h3>", page.split("Would a smaller reply limit have changed the score?")[-1].split("</details>")[0] if "Would a smaller" in page else "")  # no reply-limit curve
             # On the standard tier's 36 conversations three pass when nothing is done, and a score near that says so.
             self.write(folder / "few", "tau2_retail", lane_report("tau2-retail-36-v1", "correct", 4, [900] * 36, 8192))
             few = index.component_result("tau2_retail", "tau2-retail-36-v1", folder / "few" / "runs" / "tau2_retail", {})
@@ -1264,7 +1269,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             # Without any of these, none of it is said.
             self.write(folder / "plain", "tau2_retail", tau2_report([talk(str(number)) for number in range(12)]))
             plain = index.component_result("tau2_retail", "tau2-retail-12-v1", folder / "plain" / "runs" / "tau2_retail", {})
-            self.assertEqual([line[:40] for line in plain["remarks"]], ["the customer was played by spark-x2.6-4b", "no reply shows any thinking, although it"])
+            self.assertEqual([line[:40] for line in plain["remarks"]], ["customer played by spark-x2.6-4b-q4_k_m ", "no reply shows any thinking, although it"])
             # How near the context came: after a request of 30,000 tokens a reply of 8,192 would not have fitted into 32,768.
             long = [talk(str(number)) for number in range(12)]
             [event for event in long[3]["events"] if event["event"] == "model" and event.get("role") != "user"][-1]["output"]["usage"]["input_tokens"] = 30000
@@ -1284,7 +1289,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             limits = text.split("Would a smaller reply limit have changed the score?")[1]
             self.assertIn("  IFBench          1024: 15", limits)
             self.assertNotIn("MMLU-Pro", limits.split("\n\n")[0])  # three right of ten answered is not what a limit kept of a score
-            self.assertNotIn("<h3>MMLU-Pro</h3>", (folder / "index-report.html").read_text())
+            self.assertNotIn("<h3>MMLU-Pro</h3>", (folder / "index-report.html").read_text().split("Would a smaller reply limit have changed the score?")[1].split("</details>")[0])
             # With no finished component the heading is not there either.
             self.write(folder / "none", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 3, [300] * 10, 8192, state="incomplete"))
             index.write_report(folder / "none", self.setup(components=("mmlu_pro",)), {})
@@ -1357,7 +1362,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             for raw in ("<b onmouseover", "<b ", '"quoted"', "<does not>"):
                 self.assertNotIn(raw, page.replace('<body class="ig-report">', ""))
             self.assertGreaterEqual(page.count("&lt;b onmouseover=&quot;x&quot;&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot;"), 3)
-            self.assertIn("10 of 30 replies were cut off", page)
+            self.assertIn("10 of 30 replies cut off", page)
             self.assertIn("Within 8,192 tokens", page)
             self.assertIn("not measured", page)
             self.assertEqual(page.count("<svg"), page.count("</svg>"))
@@ -1396,7 +1401,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertNotIn("34.6%", page)
             text = (folder / "index-report.txt").read_text()
             self.assertIn("  MRCR             1024: 8.3  2048: 8.3", text)  # the text rounds what it shows; the saved sums stay as they are
-            self.assertIn("The index's interval is put together from the intervals\nof the rows above and from nothing else.", text)
+            self.assertIn("The index's interval comes from the rows' intervals alone.", text)
             # A benchmark without a score is a gap: its neighbours are not joined across it, and nothing is filled.
             self.write(folder / "gap", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
             self.write(folder / "gap", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 7, [300] * 28, 8192))
@@ -1592,9 +1597,9 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertIn("Differences on the same questions (first minus second), with 95% intervals:", two)
             self.assertNotIn("widened", two)
             code, three = self.compared(*runs, "--json", root / "three.json", "--html", root / "three.html")
-            said = "3 pairs are tested, so each interval of a difference is widened, to 98.33%, for all 3 to hold together at 95%"
+            said = "3 pairs are tested, so each difference's interval is widened to 98.33%, for all 3 to hold together at 95%"
             self.assertIn(said, three)
-            self.assertIn(said[0].upper() + said[1:], (root / "three.html").read_text())
+            self.assertIn("In points. %s." % (said[0].upper() + said[1:]), __import__("html").unescape((root / "three.html").read_text()))
             alone, among = json.loads((root / "two.json").read_text()), json.loads((root / "three.json").read_text())
             self.assertEqual((alone["pairs_tested"], alone["level_of_each_interval"], among["pairs_tested"], among["all_hold_together_at"]), (1, 0.95, 3, 0.95))
             self.assertAlmostEqual(among["level_of_each_interval"], 1 - 0.05 / 3)
@@ -1830,7 +1835,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             code, said, found, page = compared(plain, made("standard", ("ifbench",), tier="standard", panels={"ifbench": "ifbench-100-v1"}))
             self.assertEqual((code, found["tier"], found["tiers"], found["pairs"][0]["shared_questions"], found["pairs"][0]["questions"]), (0, None, ["quick", "standard"], {"ifbench": 16}, 16))
             self.assertIn("Capability index, tiers quick and standard.", said)
-            self.assertIn("quick and standard tier · the same mode for every run; what else differs is said with the index", page)
+            self.assertIn("quick and standard tier · the same mode for every run · in the order given, not ranked", page)
             self.assertIn("this pair rests on 16 shared questions", said)
             # Panels that share no question leave the component out, and here nothing else is left to compare.
             with mock.patch.object(index, "asked_by_both", lambda component, one, other: []):
@@ -2036,7 +2041,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((found["holds"], found["complete"]), ("4 of the tier's 6 counted components. Not in this run: SciCode, tau2 retail", True))
             self.assertIn(" · 4 of the tier's 6 counted components. Not in this run: SciCode, tau2 retail\n", text)
             self.assertIn("  The index        Shown beside the index and never counted: BFCL single-turn 75.0%\n", text)
-            for words in ("It holds 4 of the tier's 6 counted components. Not in this run: SciCode, tau2 retail.", "<strong>The index.</strong> Shown beside the index and never counted: BFCL single-turn 75.0%"):
+            # With the number, one short line of what the index lacks. What is shown beside it is among the notes, said once.
+            for words in ("* Estimated: ", "<li>Shown beside the index and never counted: BFCL single-turn 75.0%.</li>"):
                 self.assertTrue(words in __import__("html").unescape(page), words)
             for words in ("of the tier's 7", "5 of the tier's", "all components of this run"):
                 self.assertNotIn(words, text + page)
@@ -2044,7 +2050,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             found, text, page = reported("broke", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), False)
             self.assertEqual((found["complete"], found["diagnostics_unfinished"]), (True, ["BFCL single-turn (harness_failed)"]))
             self.assertIn("  The index        A diagnostic did not finish: BFCL single-turn (harness_failed)\n", text)
-            self.assertIn("<strong>The index.</strong> A diagnostic did not finish: BFCL single-turn (harness_failed)", page)
+            self.assertIn("<li>A diagnostic did not finish: BFCL single-turn (harness_failed)", page)
             # Without the diagnostic in the run at all, that is said too, apart from what the index holds.
             found, text, page = reported("counted-only", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), None)
             self.assertIn("  The index        A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
@@ -2070,14 +2076,14 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
             # Whether an estimated number may travel is not decided here: the field stays, and stays true.
             self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
-            words = "This report is experimental. The run uploads nothing: only a worker that took the run as a job from a Hub sends the report there."
+            words = "Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there."
             self.assertEqual((folder / "index-report.txt").read_text().rstrip().splitlines()[-1], words)
-            self.assertIn('<p class="note">%s</p></div></body></html>' % words, (folder / "index-report.html").read_text())
+            self.assertIn('<li>%s</li></ul></details>\n</div></body></html>' % words, (folder / "index-report.html").read_text())  # the last line of "How to read this"
             self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)
             code, _ = self.compared(folder, folder, "--json", folder / "pairs.json", "--html", folder / "pairs.html")
             pairs = json.loads((folder / "pairs.json").read_text())
             self.assertEqual((code, pairs["experimental"], pairs["publishable"]), (0, True, False))
-            self.assertIn("This comparison is experimental and stays on this machine: nothing uploads it.", (folder / "pairs.html").read_text())
+            self.assertIn("<li>Experimental. This comparison stays on this machine: nothing uploads it.</li>", (folder / "pairs.html").read_text())
 
     def test_a_folder_reported_under_the_older_format_name_is_still_reported_and_compared(self):
         # The format's name changes when a number's meaning or the report's shape does: candidate_2 since the index's interval is put
@@ -2110,7 +2116,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             summary = index.write_report(Path(temporary), self.setup(), {})
             self.assertIsNone(summary["index"]["value"])
             self.assertIn("INDEX     none: no component is counted (IFBench: not run; MMLU-Pro: not run; BBEH mini: not run)", (Path(temporary) / "index-report.txt").read_text())
-            self.assertIn("None: no component is counted. IFBench: not run; MMLU-Pro: not run; BBEH mini: not run.", (Path(temporary) / "index-report.html").read_text())
+            self.assertIn("No component is counted. IFBench: not run; MMLU-Pro: not run; BBEH mini: not run.", (Path(temporary) / "index-report.html").read_text())
 
     def test_without_an_index_the_report_says_why_each_component_is_not_counted(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -2125,7 +2131,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertIsNone(summary["index"]["value"])
             why = "IFBench: the offline regrade gave other grades; MMLU-Pro: the offline regrade gave other grades; BBEH mini: no score: wall_time_limit; BFCL single-turn: a diagnostic"
             self.assertIn("INDEX     none: no component is counted (%s)" % why, (folder / "index-report.txt").read_text())
-            self.assertIn("None: no component is counted. %s." % why, (folder / "index-report.html").read_text())
+            self.assertIn("No component is counted. %s." % why, (folder / "index-report.html").read_text())
             for words in ("has a score yet", "diagnostics only"):
                 self.assertNotIn(words, (folder / "index-report.txt").read_text() + (folder / "index-report.html").read_text())
             # The same words say what an index with a value lacks.
@@ -2195,6 +2201,76 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             code = index.main(["run", "--model", str(self.file), "--sampler", sampler, "--sampler-source", self.SOURCE, "--tier", "quick",
                                "--components", "ifbench,mmlu_pro,bbeh_mini", "--output", str(self.root / "run"), "--files", str(self.root / "files"), *extra])
         return code, out.getvalue() + err.getvalue()
+
+    def test_where_a_model_file_came_from_is_kept_when_its_address_says_so_and_is_no_part_of_the_setup(self):
+        """Who made the quantization: the owner of the Hugging Face repository that the file was fetched from. Known only from such an address."""
+        revision = "51c4cb98f8a6177c32de8b520625a9e566fa5cdd"
+        url = "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF/resolve/%s/Spark-X2.6-4B-Q4_K_M.gguf" % revision
+        source = {"repository": "Xylolabs/Spark-X2.6-4B-GGUF", "revision": revision, "provider": "Xylolabs"}
+        self.assertEqual((index.model_source(url), index.model_source(index.MODELS["spark-x2.6-4b"]["url"])["provider"]), (source, "Xylolabs"))
+        self.assertEqual(index.model_source("https://huggingface.co/org/repo/resolve/main/sub/folder/file.gguf"), {"repository": "org/repo", "revision": "main", "provider": "org"})
+        # Nothing is guessed: a page of the repository, another host, a local path, a file's name, and no address at all have no source.
+        for other in ("https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF/blob/%s/README.md" % revision, "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF",
+                      "https://example.com/Xylolabs/Spark/resolve/main/file.gguf", "http://huggingface.co/a/b/resolve/main/file.gguf", "/models/bartowski/Model-Q4_K_M.gguf",
+                      "bartowski_Model-Q4_K_M.gguf", "", None, 7):
+            self.assertIsNone(index.model_source(other), other)
+        # A local GGUF file: the run's record and its report hold no source, and the page says nothing of a provider.
+        self.assertEqual(self.call()[0], 0)
+        saved = json.loads((self.root / "run/index-run.json").read_text())
+        self.assertNotIn("source", saved["setup"]["model"])
+        page, text = (self.root / "run/index-report.html").read_text(), (self.root / "run/index-report.txt").read_text()
+        self.assertNotIn("quant by", (page + text).lower())
+        # A model file that names where its GGUF is fetched from: the setup keeps the source, and the page says who made it, in its first line.
+        described = self.root / "described.json"
+        described.write_text(json.dumps({"label": "model", "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95}, "source": self.SOURCE}, "url": url, "sha256": "2" * 64, "bytes": 4}))
+
+        def run_of(model, output):
+            out = io.StringIO()
+            with redirect_stdout(out), __import__("contextlib").redirect_stderr(out):
+                code = index.main(["run", "--model", str(model), "--tier", "quick", "--components", "ifbench,mmlu_pro,bbeh_mini", "--output", str(self.root / output),
+                                   "--files", str(self.root / "files"), *(["--sampler", "temperature=0.6,top_p=0.95", "--sampler-source", self.SOURCE, "--label", "model"]
+                                                                          if model == self.file else [])])
+            return code, out.getvalue()
+
+        self.assertEqual(run_of(described, "named")[0], 0)
+        record = json.loads((self.root / "named/index-run.json").read_text())
+        self.assertEqual(record["setup"]["model"]["source"], source)
+        summary = json.loads((self.root / "named/index-report.json").read_text())
+        self.assertEqual((summary["setup"]["model"]["source"], summary["version"]), (source, index.VERSION))  # an added optional field: the format keeps its name
+        page, text = (self.root / "named/index-report.html").read_text(), (self.root / "named/index-report.txt").read_text()
+        self.assertRegex(page.split('<p class="lede">')[1].split("</p>")[0], r" tier · quant by Xylolabs$")
+        self.assertLess(page.index("quant by Xylolabs"), page.index('<details class="card">'))  # open, not in a closed section
+        self.assertIn('<tr><th>Quant by</th><td>Xylolabs <span class="meta">Xylolabs/Spark-X2.6-4B-GGUF at 51c4cb98f8a6</span></td></tr>', page)
+        self.assertIn("· quant by Xylolabs (Xylolabs/Spark-X2.6-4B-GGUF)\n", text)
+        # The source is no part of what makes a folder the same setup: the file's sha256 is. A folder from before the field continues, and gets it.
+        del record["setup"]["model"]["source"]
+        (self.root / "named/index-run.json").write_text(json.dumps(record))
+        asked = len(self.asked)
+        code, said = run_of(described, "named")
+        self.assertEqual((code, len(self.asked), "another setup" in said), (0, asked, False), said)
+        self.assertEqual(json.loads((self.root / "named/index-run.json").read_text())["setup"]["model"]["source"], source)
+        # And the same file asked for as a local path, which names no source, continues the folder that has one.
+        code, said = run_of(self.file, "named")
+        self.assertEqual((code, "another setup" in said), (0, False), said)
+        # Runs of batches are pooled by label, sampler and mode, as before: a source on one side changes nothing.
+        from infergrade import capability_index_batches as batches_of
+        one = {"model": {"label": "m", "sampler": {"settings": {"t": 1}}}, "protocol": "reference_v1", "reply_limits": {}}
+        self.assertTrue(batches_of.same_run_setup(one, {**one, "model": {**one["model"], "source": source}}))
+        # A comparison says whose file each run is, and one line where they differ. An old report without the field is drawn as before.
+        html = index.capability_index_html
+        with_source = json.loads(json.dumps(summary))
+        other = json.loads(json.dumps(summary))
+        other["setup"]["model"].update(label="other", source={"repository": "bartowski/Model-GGUF", "revision": "main", "provider": "bartowski"})
+        unknown = json.loads(json.dumps(summary))
+        unknown["setup"]["model"].pop("source")
+        unknown["setup"]["model"]["label"] = "unknown"
+        both = html.comparison_page("quick", [with_source, other], [], ["ifbench"])
+        self.assertEqual((both.count("· quant by Xylolabs"), both.count("· quant by bartowski"), both.count("Files are from different quant providers.")), (1, 1, 1))
+        self.assertLess(both.index("Files are from different quant providers."), both.index('<details class="card">'))
+        same = html.comparison_page("quick", [with_source, unknown], [], ["ifbench"])
+        self.assertEqual((same.count("quant by"), same.count("different quant providers")), (1, 0))  # one file of unknown origin: no claim either way, and no filler
+        self.assertNotIn("quant", html.comparison_page("quick", [unknown, unknown], [], ["ifbench"]).split("</style>")[1])
+        self.assertEqual((html.provider_of({"source": {"provider": "x"}}), html.provider_of({}), html.provider_of(None), html.provider_of({"source": None})), ("x", "", "", ""))
 
     def test_a_run_writes_its_reports_and_a_second_call_asks_nothing_again(self):
         code, said = self.call()
@@ -2268,7 +2344,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"]), (True, True))
             self.assertIn("Coding (Docker is not running here)", summary["index"]["not_measured"])
             # This tier of two asks nothing for reasoning or tool use, and no MRCR: what a tier leaves out is named as that.
-            self.assertIn("* Estimated: the mean of what was measured stands in for the whole. Not measured: Reasoning and knowledge (not part of the quick tier), "
+            self.assertIn("* Estimated from what was measured. Not measured: Reasoning and knowledge (not part of the quick tier), "
                           "MRCR (not part of the quick tier), Coding (Docker is not running here), Tool use (not part of the quick tier)", said)
             self.assertIn("Coding (Docker is not running here)", (self.root / "run/index-report.html").read_text())
             # A later call that names only IFBench leaves nothing out itself. The reason from before still stands.
@@ -2911,10 +2987,10 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertIn("InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.5)", text)
         self.assertIn("INDEX     50.0*  (95%% interval %.1f to %.1f)   122 questions · all counted components of this tier\n" % tuple(found["interval"]), text)
         # With the number, one short line of what it lacks. The reasons are further down, in full.
-        self.assertIn("          * Estimated: not everything that the index counts was measured. Missing: MRCR\n", text)
+        self.assertIn("          * Estimated: MRCR was not measured\n", text)
         self.assertEqual((found["questions"], [one["caveat"] for one in found["says_first"]], found["says_below"]), (122, ["estimated"], []))
         self.assertEqual(text.splitlines()[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.5): measured on this model file, on this machine")
-        self.assertIn("  The index        * Estimated: the mean of what was measured stands in for the whole. Not measured: MRCR (not part of the quick tier)\n", text)
+        self.assertIn("  The index        * Estimated from what was measured. Not measured: MRCR (not part of the quick tier)\n", text)
         self.assertIn("          Mean of 4 of the draft index's 4 categories, each the mean of its components:\n", text)
         self.assertIn("            Reasoning and knowledge     60.0   from GPQA Diamond\n", text)
         self.assertIn("            Context and instructions    50.0   from IFBench   (not in this run: MRCR)\n", text)
@@ -2939,26 +3015,38 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
             self.assertNotIn(word, lede.split(" · ", 1)[1])
         # Closed until asked for, with no script: what to read before using a score, the reply-limit curves, every figure, and the setup.
         self.assertEqual(__import__("re").findall(r'<details class="card"><summary><h2>([^<]+)</h2>', page),
-                         ["Read before using a score", "Would a smaller reply limit have changed the score?", "All figures", "Setup"])
+                         ["Shape by category", "Read before using a score", "Would a smaller reply limit have changed the score?", "All figures", "Setup", "How to read this"])
         self.assertNotIn("<details open", page)
-        for inside in ("<strong>The index.</strong>", "<h3>GPQA Diamond</h3>", "<th>Median tokens</th>", "<tr><th>Seed</th>"):
+        for inside in ("<h3>The index</h3>", "<h3>GPQA Diamond</h3>", "<th>Median tokens</th>", "<tr><th>Seed</th>", '<div class="ci-radar">'):
             self.assertGreater(page.index(inside), page.index('<details class="card">'))
         self.assertLess(page.index('class="ci-value"'), page.index('<details class="card">'))
         self.assertIn(index.capability_index_html.STYLE, page)
-        self.assertIn("* Estimated: not everything that the index counts was measured. Missing: MRCR.</p>", page)
-        self.assertIn("<strong>The index.</strong> * Estimated: the mean of what was measured stands in for the whole. Not measured: MRCR (not part of the quick tier)</div>", page)
-        self.assertIn("It holds all counted components of this tier.", page)
+        self.assertIn('<p class="note said">* Estimated: MRCR was not measured.</p>', page)  # the asterisk's one line
+        self.assertIn("<li>* Estimated from what was measured. Not measured: MRCR (not part of the quick tier).</li>", page)
+        # Nothing else is open under the number: no paragraph on how the index is a mean, on what an interval covers or on what the run uploads.
+        card = page.split('<section class="card">')[1].split("</section>")[0]
+        self.assertEqual(card.count('<p class="note'), 1)
+        for gone in ("The index is the mean", "An interval", "Scores belong", "uploads nothing", "The line across", "Never answered"):
+            self.assertNotIn(gone, page.split("</style>")[1].split('<details class="card">')[0])
+        # How the page is made and read is one closed list at the end, each item short.
+        how = page.split("<summary><h2>How to read this</h2></summary>")[1].split("</details>")[0]
+        items = __import__("re").findall(r"<li>(.*?)</li>", how)
+        self.assertTrue(4 <= len(items) <= 8 and max(len(item.split()) for item in items) <= 25, items)
+        self.assertIn("The index is the mean of its measured categories.", how)
+        # Every note in a closed section is a list item of its own, and none runs past about 25 words.
+        for item in __import__("re").findall(r"<li>(.*?)</li>", page):
+            self.assertLessEqual(len(item.split()), 30, item)
         self.assertNotIn("partial", page)
         # One block: the number, and beside it the four categories in the index's order, each with its benchmark, its questions in words and its interval.
         # Each floor says in the definition's words what scores it.
         block = page.split('<div class="block">')[1].split('<div class="ci-row ci-axis-row">')[0]
         self.assertEqual(__import__("re").findall(r'<div class="ci-name"><b>([^<]+)</b><span class="meta">([^<]+)</span></div>.*?<div class="ci-figure"><b>([^<]+)</b><span class="meta">([^<]+)</span>', block),
                          [("Reasoning and knowledge", "GPQA Diamond · 50 questions", "60.0%", "46.2% to 72.4%"), ("Context and instructions", "IFBench · 30 questions", "50.0%", "33.2% to 66.8%"),
-                          ("Coding", "LiveCodeBench v6 · 30 questions", "40.0%", "24.6% to 57.7%"), ("Tool use", "tau2 retail · 12 questions", "50.0%", "25.4% to 74.6%")])
+                          ("Coding", "LiveCodeBench v6 · 30 questions", "40.0%", "24.6% to 57.7%"), ("Tool use", "tau2 retail · 12 conversations", "50.0%", "25.4% to 74.6%")])
         self.assertLess(block.index('class="ci-value"'), block.index('<div class="rows">'))
         for gone in ("gpqa-diamond-50-v1 ·", '<div class="ci-radar">', "Component scores", "ci-tiles"):  # no tiles, no spider chart and no second list of the same four numbers
             self.assertNotIn(gone, page.split("</style>")[1].split('<details class="card">')[0])
-        self.assertIn("A dashed tick marks the floor where it is not zero, which is what scores: GPQA Diamond, guessing.", page)
+        self.assertIn("<li>The dashed tick is the floor, the score without the skill. GPQA Diamond: guessing.</li>", page)
         # The file for programs says the same, under the format's new name.
         saved = json.loads((folder / "index-report.json").read_text())
         self.assertEqual((saved["version"], saved["index"]["index"], saved["index"]["estimated"], saved["index"]["not_measured"], saved["index"]["tier_leaves_out"]),
@@ -2970,7 +3058,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(fewer["index"]["not_measured"], ["MRCR (not part of the quick tier)", "Tool use (no room for the customer model: too little memory)"])
         self.assertEqual(fewer["index"]["holds"], "3 of the tier's 4 counted components. Not in this run: tau2 retail")
         # Scores are said to differ from published ones in the words of the benchmarks that this run asked, and of no other.
-        self.assertIn("They are not comparable with published numbers:\n  GPQA Diamond is asked once for each question, where a published score can be the average of several askings;\n"
+        self.assertIn("Not comparable with published numbers:\n  GPQA Diamond is asked once for each question, where a published score can be the average of several askings;\n"
                       "  IFBench's authors run at temperature 0;\n  model cards do not say which LiveCodeBench problems they asked, and seven problems are left out here;\n"
                       "  published tau2 numbers have a strong API model as the customer and grade several tries of each task.\n", text)
         self.assertNotIn("Inspect's MMLU-Pro", text)
@@ -2994,7 +3082,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual({name: (one["counted"], round(100 * one["score"], 1)) for name, one in shown.items()},
                          {"mmlu_pro": (False, 75.0), "bbeh_mini": (False, 20.0), "scicode": (False, round(100 * shown["scicode"]["score"], 1))})
         self.assertEqual(found["beside"], ["Shown beside the index and never counted: MMLU-Pro 75.0%%, BBEH mini 20.0%%, SciCode %.1f%%" % (100 * shown["scicode"]["score"])])
-        self.assertIn("MMLU-Pro         a diagnostic, shown and never counted in the index: it no longer tells the larger open models apart", text)
+        self.assertIn("MMLU-Pro         a diagnostic, shown and never counted: it no longer tells the larger open models apart", text)
         self.assertIn("            Reasoning and knowledge     60.1   from GPQA Diamond\n", text)  # 119 of 198, and no share of what is shown beside it
         self.assertIn("(right answers, or for MRCR the sum of its scores):", text)
         self.assertRegex(text, r"MMLU-Pro +100% +75\.0% .* mmlu-pro-compare-200-v1 ")
@@ -3039,9 +3127,9 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(one["remarks"], [
             "A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the "
             "result. Nobody independent has checked this arrangement. Do not use these grades as a trusted public score",
-            "the model's programs were tested in Linux's own sandbox. Compare this score only with runs whose programs were tested in the same kind of sandbox",
-            "the harness found no program in 2 replies, which fail",
-            "3 programs were stopped by the time limit of their tests, which depends on this machine's speed and on what else it was doing",
+            "programs tested in Linux's own sandbox. Compare only with runs that used the same kind of sandbox",
+            "2 replies held no program and fail",
+            "3 programs hit the time limit of the tests, which depends on this machine's speed",
             "1 failed programs left no result: the process crashed, was killed or could not be started"])
         self.assertEqual(summary["index"]["categories"], {"coding": {"value": 40.0, "components": ["livecodebench"]}})
         self.assertIn("  LiveCodeBench v6 1024: 12", (folder / "index-report.txt").read_text())  # a reply-limit line like any single reply's
@@ -3051,7 +3139,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
             item.update(output_tokens=16384, hit_token_cap=True)
         (folder / "runs/livecodebench/report.json").write_text(json.dumps(cut))
         again = index.component_result("livecodebench", panel, folder / "runs" / "livecodebench", {})
-        self.assertIn("10 of 30 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 20 that ended on their own, 12 passed", again["remarks"])
+        self.assertIn("10 of 30 replies cut off at 16,384 tokens, so the limit may decide this score; 12 of the 20 that ended passed", again["remarks"])
         # A saved run whose programs ran on the open machine, or that does not say where, is not counted: the index never asks for that.
         for where in ("runs_on_this_machine", None):
             (folder / "runs/livecodebench/report.json").write_text(json.dumps(report_of("livecodebench", panel, 0.4, where=where)))
@@ -3204,7 +3292,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         for label, one in spent.items():
             self.assertIn("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (label, format(sum(part["output_tokens"] for part in one["components"]), ","),
                                                                         index.capability_index_html._time(sum(part["wall_seconds"] for part in one["components"]))), page)
-        self.assertIn("<th>Run</th><th>Output tokens</th><th>Time</th>", page)
+        self.assertIn("<th>Run</th><th>Output tokens</th><th>Time of its benchmarks</th>", page)
         self.assertNotIn("Not recorded in a run's report", page)
         # A benchmark whose report holds no token count is named, and nothing stands in for it.
         partly = {"components": [{"name": "A", "state": "complete", "output_tokens": 10, "wall_seconds": 60.0}, {"name": "B", "state": "complete", "output_tokens": None, "wall_seconds": 30.0},
@@ -3277,7 +3365,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
                                                       "full": round(100 * (198 / 50 + 300 / 30 + 168 / 30 + 114 / 12) / 3600, 2)})
         self.assertEqual(summary["projection_lacks"], {"standard": ["MRCR"], "full": ["MRCR", "MMLU-Pro", "BBEH mini", "SciCode"]})
         self.assertIn("Not in those figures, because this run did not ask them: standard MRCR; full MRCR, MMLU-Pro, BBEH mini, SciCode\n", (folder / "index-report.txt").read_text())
-        self.assertIn("Not in those figures, because this run did not ask them: standard MRCR; full MRCR, MMLU-Pro, BBEH mini, SciCode.", (folder / "index-report.html").read_text())
+        self.assertIn("<li>Not in those hours, because this run did not ask them: standard MRCR; full MRCR, MMLU-Pro, BBEH mini, SciCode.</li>", (folder / "index-report.html").read_text())
         self.assertEqual(self.made("full", "full")[1]["projection_lacks"], {})
 
     def test_automation_bench_in_tau2_retails_place_is_a_change_to_the_definition_alone(self):
@@ -3332,22 +3420,25 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
                          (plain["index"]["value"], plain["index"]["interval"], [(one["score"], one["interval"], one["counted"]) for one in plain["components"]]))
         self.assertEqual((plain["index"]["cut_off_much"], summary["index"]["cut_off_much"]), ([], ["20 of 30 IFBench replies were cut off at 16,384 tokens"]))
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
-        said = ("REPLY LIMIT: 20 of 30 IFBench replies were cut off at 16,384 tokens. Such a score may say how often the model stops in time and not what its benchmark "
-                "measures, and it is part of this index. A larger --reply-limit is another measurement.")
+        said = "REPLY LIMIT: 20 of 30 IFBench replies were cut off at 16,384 tokens. Such a score may measure stopping in time, not the benchmark's skill. It is part of this index."
         lines = text.splitlines()
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         # With the index, above everything else: that it is an estimate, and that replies never reached an answer. Two lines and no more.
-        self.assertEqual([line.strip()[:14] for line in lines[first:first + 4]], ["INDEX     50.0", "* Estimated: n", "Never answered", "Mean of 4 of t"])
-        self.assertEqual(lines[first + 2].strip(), "Never answered, and so graded as wrong: IFBench 20 of 30 replies")
+        self.assertEqual([line.strip()[:14] for line in lines[first:first + 4]], ["INDEX     50.0", "* Estimated: M", "Never answered", "Mean of 4 of t"])
+        self.assertEqual(lines[first + 2].strip(), "Never answered, graded wrong: IFBench 20 of 30 replies")
         self.assertEqual(([one["caveat"] for one in summary["index"]["says_first"]], summary["index"]["never_answered"], plain["index"]["never_answered"]),
                          (["estimated", "never_answered"], [{"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 20}], []))
         self.assertIn("  The index        " + said, lines)  # the standing sentence about a reply limit, in full, where the rest is
-        self.assertIn("Never answered, and so graded as wrong: IFBench 20 of 30 replies.</p>", page)
-        self.assertLess(page.index("Never answered, and so graded as wrong"), page.index('<details class="card">'))  # with the number, before anything that is closed
-        self.assertIn('<span class="mark">20 of 30 hit the reply limit</span>', page)  # and where the score stands, on its row
-        self.assertIn("<strong>The index.</strong> REPLY LIMIT: 20 of 30 IFBench replies were cut off at 16,384 tokens. Such a score may say how often the model stops in time", page)
+        # On the page the count stands where the score stands, on its row, before anything that is closed. It is not said again as a line under
+        # the number, nor as a line of the index among the notes: IFBench's own note has the count, and what the replies that ended scored.
+        self.assertIn('<span class="mark">20 of 30 hit the reply limit</span>', page)
+        self.assertLess(page.index("20 of 30 hit the reply limit"), page.index('<details class="card">'))
+        for gone in ("Never answered", "REPLY LIMIT"):
+            self.assertNotIn(gone, page)
+        self.assertIn("<h3>IFBench</h3>", page)
+        self.assertEqual(page.count("20 of 30 replies cut off at 16,384 tokens, so the limit may decide this score; 10 of the 10 that ended passed"), 1)
         # The row's own remark is still among what to read before using a score, with what the replies that ended scored.
-        self.assertIn("  IFBench          20 of 30 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 10 that ended on their own, 10 passed", text)
+        self.assertIn("  IFBench          20 of 30 replies cut off at 16,384 tokens, so the limit may decide this score; 10 of the 10 that ended passed", text)
         self.assertNotIn("REPLY LIMIT", (self.root / "plain/index-report.txt").read_text())
         self.assertNotIn("Reply limit.", (self.root / "plain/index-report.html").read_text())
         # A quarter is the line: 12 of 50 are below it, 13 above. Between a tenth and a quarter, the remark alone says it.
@@ -3355,7 +3446,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
             report = lane_report(index.TIERS["quick"]["gpqa_diamond"], "correct", 30, [500] * (50 - number) + [16384] * number, 16384)
             found = self.made("gpqa-%d" % number, "quick", reports={"gpqa_diamond": report})[1]
             self.assertEqual(found["index"]["cut_off_much"], ["13 of 50 GPQA Diamond replies were cut off at 16,384 tokens"] if there else [], number)
-            self.assertIn("%d of 50 replies were cut off at 16,384 tokens" % number, " ".join(found["components"][0]["remarks"]))
+            self.assertIn("%d of 50 replies cut off at 16,384 tokens" % number, " ".join(found["components"][0]["remarks"]))
         # Conversations are said as conversations, several components in one line, and what is only shown is not said there at all.
         talks = lane_report(index.TIERS["full"]["tau2_retail"], "correct", 57, [500] * 74 + [8192] * 40, 8192)
         shown = lane_report(index.TIERS["full"]["mmlu_pro"], "correct", 150, [500] * 100 + [8192] * 100, 8192)
@@ -3385,7 +3476,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual((said.count("ok, verified"), "Not verified" in said + page), (5, False))
         self.assertIn('<p class="ci-label">Capability index</p><p class="ci-value" title="50.0, 95% interval ', page)
         self.assertNotIn("Index, verified", page)  # "verified" is a sentence among what to read, not a word on the number
-        self.assertIn("<strong>The index.</strong> " + index.capability_index_html.VERIFIED, page)
+        self.assertIn("<li>%s</li>" % index.capability_index_html.VERIFIED, page.split("<h3>The index</h3>")[1].split("</ul>")[0])
         self.assertEqual(batch.how_it_ended(0, folder), "complete, verified")
         # A component that was not measured is neither: no score, nothing to verify.
         partly, _ = self.made("partly", "standard", reports={"mrcr": report_of("mrcr", "mrcr-8needle-32k-48-v1", state="incomplete", outcome="wall_time_limit")})
@@ -3444,7 +3535,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
             self.assertIn('<p class="ci-label">Capability index</p><p class="ci-value" title="50.0, 95% interval ', page, name)
             self.assertIn("          Not verified: GPQA Diamond\n", said, name)  # with the number, the name alone
             self.assertIn('<p class="note said">Not verified: GPQA Diamond.</p>', page, name)
-            self.assertIn('<div class="flag"><strong>The index.</strong> Not verified: GPQA Diamond: %s</div>' % __import__("html").escape(words), page, name)
+            self.assertIn("<li>Not verified: GPQA Diamond: %s.</li>" % __import__("html").escape(words), page.split("<h3>The index</h3>")[1].split("</ul>")[0], name)
             for mark in ("‡", "NOT VERIFIED", "unverified", "50.0*"):
                 self.assertNotIn(mark, said + page, (name, mark))
             # `run` would end such a run as done: the index is complete.
@@ -3513,7 +3604,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
                     "tau2 retail               -   50.0%    25.4 to 74.6        12     17%  tau2-retail-12-v1"):
             self.assertIn(row, text)
         self.assertIn("No share that reached an answer for tau2 retail: a conversation is many replies and has no single answer.", text)
-        self.assertIn("A reply cut off in its thinking has no answer at all.", text)
+        self.assertIn("ran out: replies that the reply limit cut off, or for conversations those with such a reply.", text)
         # On a row, the replies that hit the reply limit are a count beside the score, wherever there are any: set strongly where they are
         # more than a tenth, quietly where they are fewer, and not at all where there are none. Every share is in the table.
         for words in ('<span class="mark">16 of 50 hit the reply limit</span>', '<span class="mark">2 of 12 hit the reply limit</span>', '<span class="mark">4 of 30 hit the reply limit</span>',
@@ -3702,7 +3793,9 @@ class CaveatTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(one["grade_integrity"], index.lcb.integrity({"model_code": "runs_in_a_sandbox"})["grade_integrity"])
         words = " ".join(one["grade_integrity"]["open_points"]).rstrip(".")
         self.assertEqual(one["caveats"], [{"caveat": "grades_not_protected", "items": 90, "of": 90, "words": words}])
-        self.assertEqual((said.count(words), __import__("html").unescape((folder / "index-report.html").read_text()).count(words)), (1, 1))
+        # The text report and the JSON say it whole. The page says it in one short sentence, among the notes on that benchmark.
+        self.assertEqual((said.count(words), __import__("html").unescape((folder / "index-report.html").read_text()).count(index.capability_index_html.NOT_PROTECTED)), (1, 1))
+        self.assertLessEqual(len(index.capability_index_html.NOT_PROTECTED.split()), 20)
         self.assertNotIn("grade_integrity", self.row(folder, "ifbench")[0])
         # A run from before the lane said so gets the graver sentence: its programs shared one sandbox.
         path = folder / "runs/livecodebench/report.json"
@@ -3738,7 +3831,8 @@ class CaveatTests(WithCandidateFive, MadeUpRuns):
                          ([("ifbench", "items_without_a_grade", 2), ("livecodebench", "grades_not_protected", 90), ("livecodebench", "grades_not_protected", 90)]))
         # What holds for the benchmark in every run is said once, and not once for each model.
         for text in (said, __import__("html").unescape((self.root / "pairs.html").read_text())):
-            self.assertEqual(text.count("LiveCodeBench v6: A program can pass its own problem without solving it"), 1)
+            self.assertEqual(text.count("LiveCodeBench v6: A program can pass its own problem without solving it") + text.count("LiveCodeBench v6: " + index.capability_index_html.NOT_PROTECTED), 1)
+        self.assertIn("<li>LiveCodeBench v6: %s.</li>" % index.capability_index_html.NOT_PROTECTED.replace("'", "&#x27;"), (self.root / "pairs.html").read_text())  # on the page, in a short sentence
         self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", said)
         self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", (self.root / "pairs.html").read_text())
         # Without any, nothing is said.
@@ -3893,7 +3987,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual((summary["index"]["value"], summary["index"]["diagnostics"], summary["index"]["categories"]["tool_use"], summary["index"]["complete"]),
                          (50.0, ["automation_bench"], {"value": 50.0, "components": ["tau2_retail"]}, True))
         self.assertEqual(summary["index"]["beside"], ["Shown beside the index and never counted: AutomationBench 25.0%"])
-        self.assertEqual(row["remarks"][:2], ["a diagnostic, shown and never counted in the index: " + index.COMPONENTS["automation_bench"]["why_diagnostic"],
+        self.assertEqual(row["remarks"][:2], ["a diagnostic, shown and never counted: " + index.COMPONENTS["automation_bench"]["why_diagnostic"],
                                               "the benchmark's partial_credit is 62.5%. It is shown here, and pass_rate is the number of this row"])
         self.assertRegex(said, r"AutomationBench +- +25\.0% .* automation-bench-12-v1 ")
         self.assertNotIn("AutomationBench  1024:", said)  # nothing is said per reply of a task
@@ -3904,7 +3998,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
             item.update(output_tokens=8192, hit_token_cap=True)
         (self.root / "run/runs/automation_bench/report.json").write_text(json.dumps(report))
         again = index.component_result("automation_bench", "automation-bench-12-v1", self.root / "run/runs/automation_bench", {})
-        self.assertIn("4 of 12 tasks had a reply cut off at 8,192 tokens, so the reply limit may decide this score", again["remarks"])
+        self.assertIn("4 of 12 tasks had a reply cut off at 8,192 tokens, so the limit may decide this score", again["remarks"])
         self.assertEqual(index.write_report(self.root / "run", summary["setup"], {})["index"]["cut_off_much"], [])  # it is not counted, so the index does not warn of it
         for ending in (automation.SERVER_FAILED, automation.NO_OUTCOME[-1]):
             broken = report_of("automation_bench", "automation-bench-12-v1", 0.25, state="incomplete", outcome=ending)
@@ -4309,7 +4403,8 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(found["not_measured"], ["Tool use (tau2 retail, asked and shown: it counts from 36 conversations on)"])
         self.assertEqual((summary["extension"]["components"], summary["extension"]["unfinished"]), ([], []))  # not asked: its place in the report is there and empty
         self.assertEqual(found["beside"], ["Shown and not counted in this run: tau2 retail 50.0% of 12 conversations (it counts from 36 on)"])
-        self.assertEqual(tools["remarks"][0][:66], "shown and not counted in this run: this run asks 12 conversations ")
+        self.assertEqual(tools["remarks"][0], "shown, not counted: this run asks 12 conversations and it counts from 36 on")
+        self.assertTrue(tools["why_from_there"])  # why it counts from 36 on is the definition's own sentence, kept beside the remark and not inside it
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
         lines = text.splitlines()
         # First what was measured, then the number with its interval and its questions, then at most two caveats.
@@ -4317,11 +4412,11 @@ class DefinitionTests(MadeUpRuns):
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         self.assertRegex(lines[first], r"^INDEX     \d+\.\d\*  \(95% interval \d+\.\d to \d+\.\d\)   160 questions · all counted components of this tier$")
         self.assertEqual([line.strip() for line in lines[first + 1:first + 3]], [
-            "* Estimated: not everything that the index counts was measured. Missing: Tool use", lines[first + 2].strip()])
+            "* Estimated: Tool use was not measured", lines[first + 2].strip()])
         self.assertNotIn("EXTENSION", text)
         self.assertEqual((found["questions"], [one["caveat"] for one in found["says_first"]], lines[first + 2].strip()[:10]), (160, ["estimated"], "Mean of 3 "))
         self.assertIn("            Tool use                       -   not measured (tau2 retail). Shown, not counted in this run: tau2 retail 50.0%\n", text)
-        self.assertIn("  The index        * Estimated: the mean of what was measured stands in for the whole. Not measured: Tool use (tau2 retail, asked and shown", text)
+        self.assertIn("  The index        * Estimated from what was measured. Not measured: Tool use (tau2 retail, asked and shown", text)
         # A standard and a full run count all five benchmarks: their index is no estimate.
         for tier in ("standard", "full"):
             whole = self.made(tier, tier)[1]["index"]
@@ -4330,7 +4425,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertIn("· 160 questions</p>", page)
         # The made-up replies had one fixed limit, where the definition escalates: each such score says that it is another measurement.
         self.assertEqual([caveat["caveat"] for caveat in rows["gpqa_diamond"]["caveats"]], ["reply_limit_not_escalated"])
-        self.assertIn("GPQA Diamond     asked with one fixed reply limit of 8,192 tokens, where the index's definition asks again, with up to 65,536, a reply that ran out", text)
+        self.assertIn("GPQA Diamond     one fixed reply limit of 8,192 tokens, where the definition escalates to 65,536: another measurement than the definition's", text)
         self.assertEqual([caveat["caveat"] for caveat in tools.get("caveats") or []], [])
         # Three such runs with three caveats would still say two with the number: the third is named, and said in full below.
         for name in ("gpqa_diamond", "mmlu_pro"):
@@ -4364,8 +4459,8 @@ class DefinitionTests(MadeUpRuns):
         self.assertIn("  GPQA Diamond       8,192: 48.0% (24 of 50 ran out)   16,384: 56.0% (19 of 24 ran out)   32,768: 62.0% (12 of 19 ran out)"
                       "   · re-asks continued, 505,000 of 1,230,000 tokens written twice\n", text)
         self.assertRegex(text, r"GPQA Diamond +76% +62\.0% .* ok, verified · re-asks continued\n")  # which of the two the score is, in the row, in a few words
-        self.assertIn("12 of 50 replies were cut off at 32,768 tokens, the last of the limits they were asked with, so the reply limit may decide this score", text)
-        self.assertIn("          Never answered, and so graded as wrong: GPQA Diamond 12 of 50 replies\n", text)
+        self.assertIn("12 of 50 replies cut off at 32,768 tokens, the last limit, so the limit may decide this score", text)
+        self.assertIn("          Never answered, graded wrong: GPQA Diamond 12 of 50 replies\n", text)
         # Several at once on the first limit: a reply to a re-ask is another draw, and the row says that in its place, not among the caveats.
         report["escalation"].update(re_asks="asked_again", re_asks_expected="asked_again", re_asks_why="four questions were asked at once on the first rung")
         left_by_the_lane(folder / "runs" / "gpqa_diamond", report)
