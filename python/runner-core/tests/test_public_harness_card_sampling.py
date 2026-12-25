@@ -33,6 +33,25 @@ class LogTests(unittest.TestCase):
         # The card ran the first samplers, and the processor drew the token.
         self.assertEqual(card.read((CHAIN % "logits -> +top-k -> ?typical -> min-p -> dist").encode())["partly"], 1)
 
+    def test_a_sampler_that_the_card_cannot_run_is_marked_and_is_the_same_sampler(self):
+        # llama.cpp b13368, src/llama-sampler.cpp: "+name" runs on the card, "-name" needs an operation that the card lacks. The samplers after
+        # that one are not tried there and have no mark. No real log with a "-" is at hand: these chains are written after the source.
+        request = {"protocol": "reference_v1", "sampler": SAMPLER}
+        settings = [{name: float(value) for name, value in lane.sampler(request).items()}]
+
+        def problem(chain):
+            return lane.evidence_problem(request, {"lengths": [], "samplers": settings, "sampler_chains": [chain]}, [])
+        last, first = ON_CARD.replace("+dist", "-dist"), ON_CARD.replace("+top-p", "-top-p").replace("+dist", "dist")
+        for chain, place, ran in ((last, "partly", card.BOTH), (first, "on_processor", card.PROCESSOR)):
+            self.assertEqual((card.plain(chain), problem(chain)), (ON_PROCESSOR, None))
+            counts = {name: count for name, count in card.read((CHAIN % chain).encode()).items() if name != "places_set"}
+            self.assertEqual(counts, {**{"on_card": 0, "partly": 0, "on_processor": 0}, place: 1})
+            made_of = card.section([{card.FIELD: {"option_given": True, **counts}}])
+            self.assertEqual((made_of["ran_on"], made_of["because"]), (ran, card.NOT_USED))
+        # Only the mark goes: a hyphen inside a name stays, and a chain that lacks an active sampler is still another one.
+        self.assertEqual(card.plain("logits -> -top-p -> -temp-ext -> dist"), "logits -> top-p -> temp-ext -> dist")
+        self.assertEqual(problem(last.replace("+top-p", "?top-p")), "server_used_another_sampler")
+
     def test_the_check_before_a_score_takes_a_chain_on_the_card_as_the_same_chain_and_no_other(self):
         request = {"protocol": "reference_v1", "sampler": SAMPLER}
         settings = [{name: float(value) for name, value in lane.sampler(request).items()}]

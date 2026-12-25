@@ -28,7 +28,8 @@ UNKNOWN_OPTION, DID_NOT_START, ENDED, NOT_USED = ("asked_and_the_server_does_not
 NO_REPLY = "asked_and_no_reply_was_logged"
 # How an attempt ends when the server may have broken down or refused its questions. Continued, the run goes on without the option.
 _BROKE_OFF = ("server_exited", "harness_failed", "too_many_items_without_a_grade")
-# The words of llama-server b13368: one chain for every request. "?" marks a sampler that does nothing, "+" one that runs on the card.
+# The words of llama-server b13368: one chain for every request. "?" marks a sampler that does nothing, "+" one that runs on the card and
+# "-" one that the card lacks an operation for. That one and every sampler after it, which has no mark, run on the processor.
 _CHAIN = re.compile(rb"sampler chain: ([^\r\n]*)")
 _SET = re.compile(rb"setting backend sampler for seq_id (\d+)")
 _REFUSED = re.compile(rb"(?:invalid|unknown|unrecognized) (?:argument|option)[^\r\n]*--backend-sampling")
@@ -56,8 +57,8 @@ def without(request: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def plain(chain: str) -> str:
-    """A logged chain without the marks of the samplers that ran on the card: the same samplers in the same order."""
-    return " -> ".join(name[1:] if name.startswith("+") else name for name in chain.split(" -> "))
+    """A logged chain without the marks of where each sampler ran: the same samplers in the same order. Only a mark in front goes: names hold hyphens too."""
+    return " -> ".join(name[1:] if name.startswith(("+", "-")) else name for name in chain.split(" -> "))
 
 
 def read(log: bytes) -> Dict[str, int]:
