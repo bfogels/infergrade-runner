@@ -196,6 +196,158 @@ before its answer, applied to a reply that could not be graded.
   counts a question without a grade as not right, and says so.
 - A run with a score cannot be continued. One reply that a second try might have graded stays as it is.
 
+### Escalating reply limits
+
+A thinking model writes thousands of tokens before it answers, and a reply that reaches its limit first has no answer. A
+fixed limit cuts different models off at different rates, so their scores are partly a measure of the limit. One 4B model
+on the same 50 GPQA Diamond questions scored 48.0% with 8,192 tokens a reply (24 replies ran out), 56.0% with 16,384 (19)
+and 62.0% with 32,768 (12).
+
+A request can name a ceiling. The rule is then the same for every model:
+
+1. Every item is asked with `limits.output_tokens_per_item`, the first limit.
+2. Only the items whose reply ran out are asked again, with the limit multiplied by the factor.
+3. That repeats up to the ceiling, which is always the last limit.
+4. A reply that has still not ended at the ceiling stays as it is. It is not answered, the harness grades what is
+   there, and the report says how many there are.
+
+```json
+"limits": {"output_tokens_per_item": 8192, "total_output_tokens": 6000000, "wall_seconds": 86400, "request_timeout_seconds": 3600},
+"escalation": {"ceiling_tokens": 32768, "factor": 2}
+```
+
+| Field | Meaning |
+|---|---|
+| `escalation.ceiling_tokens` | The last limit: more than the first, at most 65,536 |
+| `escalation.factor` | A whole number from 2 to 8, or 2 if left out. With 8,192 and a ceiling of 40,000 the limits are 8,192, 16,384, 32,768 and 40,000 |
+| `server.context_tokens` | The context for the **first** limit. Each later limit gets as much more context as it is larger, rounded up to a multiple of 256, which is what llama-server confirms |
+| `limits.total_output_tokens`, `limits.wall_seconds` | For the whole run: every limit together, model loading included |
+| `concurrency` | For the first limit only. Every re-ask is asked alone |
+
+**Without `escalation` nothing changes**: the run, its report and its fields are as before.
+
+**Each limit is a rung, and each rung is an ordinary run of this lane** in a folder of its own, `rungs/<limit>/`, over the
+items it asks: the same unmodified harness, the same checks of server, sampler and log, and its own regrade. Nothing is
+patched and no request is rewritten on its way. The run's own folder holds `report.json`, `run.json` and `rescore.json`
+as always, about **each item's final reply**. The score is the harness's grade of those.
+
+**Server starts.** A larger limit needs a larger context, and llama-server takes its context when it starts, so each
+rung that asks something starts the server once: at most one start for each limit, three for 8,192 to 32,768. A rung
+with nothing to ask starts nothing, so a run in which no reply ran out is one start, as without escalation. Starts are
+seconds to a minute each, beside rungs of minutes to hours. One server with the ceiling's context for every re-ask would
+save a start or two, and would need the ceiling's memory also when no item gets that far. Not done.
+
+**What a re-ask is, and what a run may claim.** The report says which of two things happened (`escalation.re_asks`):
+
+| `re_asks` | Means | When |
+|---|---|---|
+| `continued` | Every re-asked reply is the reply that ran out, gone on with. The run's final replies are the ones a single run with the ceiling as its limit, asked one at a time, would have given | Runner started the llama-server, every rung asked one item at a time, **and** every re-asked reply was read again and begins with the reply before it |
+| `asked_again` | A re-ask is another draw for that item. An item got up to one draw for each limit, and its first reply that ended counts | Several items at once on the first rung, a server that Runner did not start, or any re-asked reply that does not begin with the one before it or could not be read |
+| `none` | No reply ran out, so nothing was asked again | |
+
+- Why one at a time continues: llama-server builds a sampler for each request from the request's own seed and settings
+  (`launch_slot_with_task` in `tools/server/server-context.cpp` at b13368), and the reply limit is only compared with
+  the number of tokens written so far (`has_budget`). It is not part of what is drawn. Runner starts the server without a
+  prompt cache, so the same question is computed the same way each time. Measured on real runs: every reply that had
+  ended under a smaller limit was the same reply, byte for byte, under a larger one (57 of 57, GPQA Diamond, one at a
+  time, with a fixed seed and a temperature above 0). Greedy runs (`paired_v1`) draw nothing and continue for the same reason.
+- Why several at once does not: each slot has its own sampler, but the tokens of all slots are computed in one shared
+  batch, and what a card computes for one reply then depends on what is beside it. That last step is not read from the
+  source. The lane has seen its effect ([reply budget](reply_budget.md)): of 6 MMLU-Pro replies that had ended when two
+  were asked at once, 4 were the same reply when asked alone with a larger limit. The seed still makes it likely that a
+  re-ask goes on with the same reply. It is not promised, so it is not claimed.
+- **Re-asking only what ran out is sound with several at once, as a rule, and is not the same measurement as a fixed
+  limit.** Every item is treated by the same rule, so two models are still compared fairly. But an item's final reply
+  is then the first of several draws that ended, which favours short replies a little, and no single run with one limit
+  gives the same replies. So every re-ask is asked alone, also when the first rung was not: the tail is then at least
+  the reply that the model gives when it is asked alone, and two runs' tails can be compared. Ask the first rung one at
+  a time as well when the run has to be exact.
+- **The claim is never taken from the setup alone.** Each re-asked reply is read from the rung's own log and compared
+  with the cut-off reply before it: the same thinking and text, as far as the earlier one got, without its last 16
+  characters. `escalation.re_asks_checked` has both counts and each item has `continued`. If the setup should continue and
+  a reply does not, the report's caveat `re_asks_did_not_continue` says so and the run counts as `asked_again`.
+
+**Which benchmarks.**
+
+| Benchmark | Escalates |
+|---|---|
+| GPQA Diamond, MMLU-Pro, BBEH mini, IFBench, MRCR, BFCL single-turn | Yes: one reply for each item |
+| LiveCodeBench | Yes. The reply is the program. Each rung tests the programs that it holds, in the sandbox or on the machine as the request says, and an item's grade is that of its final reply. A reply that ran out is tested too, on its rung, and that grade is not used |
+| tau2 retail, AutomationBench, BFCL multi-turn, SciCode | No. One item is many replies. The unmodified harness applies the limit to each of them and goes on with the conversation, so a single reply that ran out cannot be asked again with more room, and asking the whole item again would change what a cut-off reply did to the rest of it. The run keeps the fixed first limit |
+| SuperGPQA, LongBench v2 documents | No. A diagnostic, and a panel whose load is measured and checked. Both keep the fixed first limit |
+
+A request with `escalation` on a benchmark that keeps its fixed limit is run as without it. Its report has
+`"escalation": {"escalates": false, "limits": [8192], "why": "..."}`, and its identity names what was asked for.
+Refused: `managed_vllm`, whose runs cannot be continued, and a request that names `prompt_cache`.
+
+**What the report adds.** The run's identity names the first limit, the factor, the ceiling and the limits
+(`identity.escalation`). Each item has `reply_limit`, the limit at which its reply ended, or the ceiling with
+`hit_token_cap` true if it never did; `asked_at`, every limit it was asked with; and `continued`. The section `escalation` has:
+
+| Field | Meaning |
+|---|---|
+| `limits` | The limit of each rung |
+| `re_asks`, `re_asks_expected`, `re_asks_why`, `re_asks_checked` | See above |
+| `rungs` | For each limit: `state` (`complete`, `incomplete`, `not_asked_yet`, or `not_needed` if nothing ran out before it), the context and how many at once, how many items it `asked`, how many `ended` there and `ran_out`, its `output_tokens`, `generation_seconds`, `wall_seconds` and `server_starts`, and `scores_up_to_here`: what the run would have scored had it stopped after this rung |
+| `not_ended_at_the_ceiling` | Items whose reply ran out at the ceiling too. Also `summary.hit_token_cap`, and the caveat `replies_not_ended_at_the_ceiling` |
+| `output_tokens`, `generation_seconds`, `wall_seconds`, `server_starts` | Over every rung: what the run cost |
+| `output_tokens_asked_again` | Of those tokens, the ones of replies that ran out and were asked again |
+
+`summary` and `observed` are about final replies. So `summary.output_tokens` is what the final replies hold, and
+`escalation.output_tokens` is what was generated to get them.
+
+**What it costs.** A reply that ran out is written again from its first token: the unmodified harness can only ask its
+question again. With a factor of 2, a reply that ends on a later rung costs less than three times its own length in
+all, and one that never ends costs every limit added up, 57,344 tokens for 8,192 to 32,768. On the ladder above, 8,192 to 32,768 on 50
+questions asks 50, then 24, then 19, starts the server three times, and writes 24 × 8,192 + 19 × 16,384 = 507,904 tokens
+that are then written again, beside the 12 × 32,768 = 393,216 of the replies that never ended. **One at a time, a single
+run with the ceiling as its limit gives the same final replies and the same score without those 507,904 tokens.** What
+escalating buys is this: the first rung can ask several at once in a small context, where a run with the ceiling as
+its limit needs the ceiling's context in every slot; and one run shows the score at every limit (`scores_up_to_here`),
+which a single run only shows as far as its token counts allow.
+
+**Stopping and going on.** `--resume` continues inside the rung that was stopped, or with the next rung, and asks no
+saved reply again. A run that reached `limits.wall_seconds` or `limits.total_output_tokens` ends `incomplete`, with
+`escalation.stopped_by`, and with the replies of its complete rungs. It can be continued with a larger budget: those
+two limits are the only settings that a `--resume` may change. A budget that is used up starts no server.
+The ceiling is the stop for one reply, and the two budgets are the stop for a run.
+
+**Regrading.** `rescore` first works the report out again from the rungs' folders and refuses one that says anything
+else. Then it regrades every rung as it regrades any run. `rescore.json` compares the grades of final replies only: another
+grade for a reply that was then asked again changes no score.
+
+**Not yet.** `compare`, `check-curve`, `index-components` and [setup effects](setup_effects.md) refuse an
+escalated run, and a single rung of one: their checks know one limit and one server for a run.
+
+**No real model has been asked this way.** The tests use a stand-in server whose replies depend on the limit as a
+model's do. With it, the real, pinned harnesses ran whole escalated runs (`test_public_harness_escalate.py`, opt-in):
+GPQA Diamond's 50 through Inspect, stopped inside the second rung, continued and regraded; MMLU-Pro's 28 with two at
+once and a stand-in that draws another reply each time; IFBench's 30 through EvalScope, with the authors' scorer on
+the final replies. BBEH mini, MRCR, BFCL single-turn and LiveCodeBench have not run a rung with their real harness,
+and LiveCodeBench not with a sandbox. What a real llama-server does with a re-ask on NVIDIA cards at a temperature
+above 0 is known from the ladder above, where every limit was a run of its own, and not yet from a run made this way.
+
+### Scoring versions
+
+Results of several runs of one setup are [pooled](capability_index_batches.md) only if they were asked, produced and
+graded the same way. `identity.runner.lane_sha256`, the digest of the lane's code, says which code exactly made a run. It
+changes with every fix, so pools keyed on it would never grow. Beside it every run's identity now has
+`identity.runner.scoring_version`: a whole number for the run's benchmark, kept by hand in
+`python/runner-core/src/infergrade/public_harness_scoring.py`, with one line for each benchmark that says what its
+current version covers.
+
+**Raise a benchmark's version with any change that could alter one of its questions, one of its grades, or how a reply
+to it is produced.** Another harness version, dataset or scorer pin. Another prompt, option or environment setting
+handed to the harness. A change to what is sent with a request. A change to which replies count as answered, cut off
+or without a grade, or to how a score is added up. A change that only reads, checks, reports or refuses more leaves it
+alone. **When unsure, raise it.** Change the line's words with the number. A new benchmark starts at 1, and a test
+fails while a benchmark that the lane knows has none.
+
+What a version does not cover, because the identity names it by itself: the model, sampler and seed, the reply limit and
+`escalation`, the context, the server's build and the panel's questions. Pools key on the version and on those.
+`compare` and setup effects still require the same `lane_sha256` on both sides, as before. Every benchmark is at
+version 1, which means the lane as it is at the commit that added the versions.
+
 ## What is checked
 
 - **Same questions.** A panel is a list of item ids chosen by a written rule
