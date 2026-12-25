@@ -15,7 +15,7 @@ from __future__ import annotations
 from html import escape
 from typing import Any, List, Mapping, Optional, Sequence
 
-from capability_index_html import MISSING, SERIES, TAIL, closed, day, head, machine_of, sentence
+from capability_index_html import MISSING, SERIES, TAIL, closed, day, head, how_to_read, labelled, machine_of, notes, provider_of, sentence
 
 GIB, MIB = 1024 ** 3, 1024 ** 2
 MEMORY_ONLY = 0.5  # of a context: with prompts shorter than this share of it, a cell says what fits and not how fast that context is
@@ -82,10 +82,10 @@ def _cell(cell: Mapping[str, Any]) -> str:
     answered = escape("%d of %d requests answered" % (found["answered"], found["scheduled"]))
     dagger = " †" if cell.get("remarks") else ""
     if memory_only(cell):
-        return ('<td title="%s"><div class="big">Fits%s</div><div class="small">%s</div><div class="small">with %s-token prompts: %s tokens/s over the whole load</div></td>' % (
+        return ('<td title="%s"><div class="big">Fits%s</div><div class="small">%s</div><div class="small">with %s-token prompts: %s tokens/s, whole load</div></td>' % (
             answered, dagger, escape(_memory(cell)), _thousands(prompt_tokens(cell) or 0), _number(found.get("tokens_per_second_total"), 0)))
     first = (found.get("first_token_ms") or {}).get("p50")
-    return ('<td title="%s"><div class="big">%s%s</div><div class="small">tokens/s over the whole load</div><div class="small">each request writes at %s</div>'
+    return ('<td title="%s"><div class="big">%s%s</div><div class="small">tokens/s, whole load</div><div class="small">each request %s</div>'
             '<div class="small">first token %s</div></td>' % (answered, _number(found.get("tokens_per_second_total")), dagger, _number(found.get("tokens_per_second_one")),
                                                               _seconds(first / 1000 if first else None)))
 
@@ -133,13 +133,12 @@ def page(summary: Mapping[str, Any]) -> str:
     setup, cells = summary["setup"], summary["cells"]
     machine = machine_of(setup["machine"])
     label = setup["model"]["label"]
-    out: List[str] = [head("Speed grid: %s" % label, "InferGrade speed grid · experimental", "%s on %s" % (label, machine), "%s · replies of up to %d tokens%s · %s" % (
+    maker = provider_of(setup["model"])
+    out: List[str] = [head("Speed grid: %s" % label, "InferGrade speed grid · experimental", "%s on %s" % (label, machine), "%s · replies of up to %d tokens%s · %s%s" % (
         "The model on the processor" if setup["gpu_layers"] == 0 else sentence(HOW.get(setup["accelerator"], setup["accelerator"])), setup["reply_tokens"],
-        " · quick grid" if setup["quick"] else "", day(summary["written"])))]
+        " · quick grid" if setup["quick"] else "", day(summary["written"]), " · quant by %s" % maker if maker else ""))]
     if summary["not_evidence"]:
-        out.append('<section class="card"><h2>Not speed evidence for this machine</h2>')
-        out += ['<div class="flag">%s</div>' % escape(sentence(line)) for line in summary["not_evidence"]]
-        out.append('<p class="note">The path worked from start to report. The times below say little about what this machine can do.</p></section>')
+        out.append('<section class="card"><h2>Not speed evidence for this machine</h2>%s</section>' % notes(summary["not_evidence"]))
     contexts, parallel = setup["contexts"], setup["parallel"]
     by_name = {cell["cell"]: cell for cell in cells}
     rows = {context: [by_name["%dx%d" % (context, count)] for count in parallel] for context in contexts}
@@ -156,10 +155,9 @@ def page(summary: Mapping[str, Any]) -> str:
                        '<td><div class="big">%s</div></td></tr>' % (
                            _tokens(context), "%s tokens<div class=\"small\">%.0f%% of the context</div>" % (_tokens(length), 100 * length / context) if length else MISSING,
                            _number(reading.get("tokens_per_second"), 0), _number(found.get("tokens_per_second_one")), _seconds(first / 1000 if first else None)))
-        out.append('</tbody></table></div><p class="note">%s at once. Reading is prompt processing: the tokens of a prompt the server had not seen, over the time to its first token. '
-                   "Writing is generation: reply tokens per second from the first token to the last.%s</p></section>" % (
-                       "One request" if min(parallel) == 1 else "%d requests" % min(parallel),
-                       " A speed stands for the prompt length beside it, not for the whole context where the prompt fills little of it." if any(memory_only(cell) for _, cell in alone) else ""))
+        out.append('</tbody></table></div><p class="note">%sReading is prompt processing, writing is generation.%s</p></section>' % (
+            "" if min(parallel) == 1 else "%d requests at once. " % min(parallel),
+            " A speed belongs to the prompt length beside it, not to the whole context." if any(memory_only(cell) for _, cell in alone) else ""))
     # The grid itself: context down, requests at once across.
     out.append('<section class="card"><h2>What fits, and how fast together</h2><div class="scroll"><table class="grid"><thead><tr><th>Context for each request</th>%s</tr></thead><tbody>' % "".join(
         "<th>%d at once</th>" % count for count in parallel))
@@ -167,12 +165,10 @@ def page(summary: Mapping[str, Any]) -> str:
         partly = [filled(cell) for cell in rows[context] if memory_only(cell)]
         out.append("<tr><td>%s tokens%s</td>%s</tr>" % (_tokens(context), '<div class="small">memory result: the prompts filled %.0f%% of it</div>' % (100 * max(partly)) if partly else "",
                                                        "".join(_cell(cell) for cell in rows[context])))
-    out.append('</tbody></table></div><p class="note">Every cell is one fresh server holding that context for each of that many requests, under the same pinned load. '
-               "Tokens per second over the whole load counts every reply token over the time the load took, reading included, so with one request it is lower than the speed "
-               "that request writes at.%s%s</p></section>" % (
-                   " A memory result says that the context fits and what it took; its prompts were far shorter than the context, so its speed is that of those prompts. "
-                   "No load here fills a context longer than 32,768 tokens." if any(memory_only(cell) for cell in cells) else "",
-                   " † see the notes below." if any(cell.get("remarks") for cell in cells if cell["state"] == "measured") else ""))
+    out.append('</tbody></table></div><p class="note">%s%s</p></section>' % (
+        "A memory result fits, but its prompts were far shorter than the context." if any(memory_only(cell) for cell in cells)
+        else "The whole load includes reading, so it is slower than one request writes.",
+        " † see the notes on cells." if any(cell.get("remarks") for cell in cells if cell["state"] == "measured") else ""))
     # The shape: more at once gives more in total and less for each.
     speeds = [cell["figures"].get(key) or 0 for cell in cells if cell["state"] == "measured" for key in ("tokens_per_second_total", "tokens_per_second_one")]
     drawn = [(context, _lines(rows[context], max(speeds) or 1.0)) for context in contexts] if speeds else []
@@ -180,12 +176,11 @@ def page(summary: Mapping[str, Any]) -> str:
         out.append('<section class="card"><h2>Tokens per second by requests at once</h2><div class="legend">%s</div><div class="multiples">' % "".join(
             '<span><i class="ci-swatch" style="background:%s"></i>%s</span>' % pair for pair in ((SERIES[0], "all requests, over the whole load"), (SERIES[1], "one request while it writes"))))
         out += ["<div><h3>%s</h3>%s</div>" % (_context(context, rows[context]), chart) for context, chart in drawn if chart]
-        out.append('</div><p class="note">Across: requests at once. Up: reply tokens per second, from zero, on the same scale in every panel.</p></section>')
-    # Notes on single cells.
+        out.append('</div><p class="note">Across: requests at once. Up: reply tokens per second, one scale for every panel.</p></section>')
+    # Notes on single cells: why one has no number, and what to know about the others. Each once, under the cells it is about.
     if summary["notes"]:
-        out.append('<section class="card"><h2>Cells without a number, and what to know about the others</h2>')
-        out += ['<div class="flag"><strong>%s.</strong> %s</div>' % (escape(sentence(note["cells"]).replace(" x ", " × ")), escape(sentence(note["note"]))) for note in summary["notes"]]
-        out.append("</section>")
+        out.append(closed("Notes on cells", labelled([(sentence(note["cells"]).replace(" x ", " × "), [note["note"]]) for note in summary["notes"]]),
+                          "%d note%s" % (len(summary["notes"]), "" if len(summary["notes"]) == 1 else "s")))
     # Reading.
     read = [cell for cell in cells if (cell.get("figures") or {}).get("reading")]
     if read:
@@ -196,15 +191,14 @@ def page(summary: Mapping[str, Any]) -> str:
             table.append("<tr><td>%s × %d</td><td>%d</td><td>%s tokens</td><td>%.0f%%</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
                 _tokens(cell["context"]), cell["parallel"], reading["requests"], _tokens(reading["prompt_tokens"]), 100 * reading["prompt_tokens"] / cell["context"],
                 _seconds(reading["seconds"]), _number(reading["tokens_per_second"], 0), _seconds(reading["full_context_seconds"])))
-        table.append('</tbody></table></div><p class="note">Medians over the requests of a cell that the server could not have read before. What was measured is the time to read prompts of '
-                     "the length shown, which is the share of the context beside it. The last column divides the whole context by that rate: a projection, and where the prompts "
-                     "filled a small share of the context, one that reaches far beyond what was measured.</p>")
+        table.append("</tbody></table></div>" + notes(["Medians over requests that the server had not read before",
+                                                        "Measured: the time to read prompts of the length shown. The last column is a projection from that rate"]))
         out.append(closed("How long reading takes", "".join(table), "prompt processing, cell by cell"))
     # The estimate against what happened.
     table = []
     if summary["estimate"]["status"] != "estimated":
-        table.append('<p class="note said">No estimate for this file: %s. Nothing was ruled out beforehand, and whether a cell fits is only what loading it showed.</p>' % escape(
-            "; ".join(reason.get("detail") or str(reason.get("code", "")).replace("_", " ") for reason in summary["estimate"]["refusal_reasons"] or [])))
+        table.append(notes(["No estimate for this file, so whether a cell fits is only what loading it showed",
+                            *[reason.get("detail") or str(reason.get("code", "")).replace("_", " ") for reason in summary["estimate"]["refusal_reasons"] or []]]))
     table.append('<div class="scroll"><table><thead><tr><th>Context × at once</th><th>Estimate</th><th>Loaded</th><th>Context cache, server</th><th>Context cache, estimated</th>'
                  '<th>All buffers, server</th><th>On the cards, peak</th><th class="words">Check</th></tr></thead><tbody>')
     for cell in cells:
@@ -215,9 +209,8 @@ def page(summary: Mapping[str, Any]) -> str:
             "%s MiB" % _number(said["kv_cache_bytes"] / MIB, 0) if said.get("kv_cache_bytes") else MISSING,
             "%s MiB" % _number(server["buffers_total_mib"], 0) if server.get("buffers_total_mib") is not None else MISSING,
             "%.1f GiB" % (memory["ours_peak_mib"] / 1024) if memory.get("ours_peak_mib") is not None else MISSING, escape(sentence(cell.get("estimate_check") or MISSING))))
-    table.append('</tbody></table></div><p class="note">Memory to fit into: %.1f GiB, %s. The estimate is worked out beforehand from the model file\'s header: a range, not a bound. '
-                 "The server's figures are its own log lines. Memory on the cards is read by nvidia-smi, where there is one.</p>" % (
-                     setup["memory_budget_bytes"] / GIB, escape(setup["memory_budget_is"])))
+    table.append("</tbody></table></div>" + notes(["Memory to fit into: %.1f GiB, %s" % (setup["memory_budget_bytes"] / GIB, setup["memory_budget_is"]),
+                                                    "The estimate is worked out from the model file's header beforehand: a range, not a bound"]))
     out.append(closed("The memory estimate against what happened", "".join(table), "what was expected to fit, and what did"))
     # Every figure again. Why a cell has no number is in the notes above, once, and not in a column here.
     table = ['<div class="scroll"><table><thead><tr><th>Context × at once</th><th>Prompt length</th><th>Answered</th><th>First token, median</th>'
@@ -236,11 +229,16 @@ def page(summary: Mapping[str, Any]) -> str:
     loads = list(dict.fromkeys(cell["workload"] for cell in cells if cell.get("workload")))
     about = [("Model file", escape(label)), ("Its sha256", '<span class="mono">%s</span>' % escape(setup["model"]["sha256"])),
              ("Its size", "%.1f GiB" % (setup["model"]["bytes"] / GIB)),
+             *([("Quant by", "%s <span class=\"meta\">%s</span>" % (escape(maker), escape(setup["model"]["source"].get("repository") or "")))] if maker else []),
              ("Trained for", "%s tokens of context" % (_tokens(setup["model"]["trained_context"]) if setup["model"]["trained_context"] else "an unknown number of")),
              ("Machine", escape(machine + (" · graphics card %s" % setup["cards"] if setup["cards"] else ""))), ("Server build", escape(setup["runtime"])),
              ("Load", escape("unmodified AIPerf, plain greedy sampling, thinking off%s" % (": " + ", ".join(loads) if loads else ""))),
              ("Runner version", '<span class="mono">%s</span>' % escape(setup["commit"] or "unknown"))]
     out.append(closed("Setup", '<table class="setup"><tbody>%s</tbody></table>' % "".join("<tr><th>%s</th><td>%s</td></tr>" % pair for pair in about), "model file, server, load, versions"))
-    out.append('<p class="note">These numbers belong to this machine, this server build, this model file and this load: unmodified AIPerf sending pinned prompts, '
-               "plain greedy sampling, thinking off. They say nothing about how capable the model is. One run of each cell names no winner between two close setups.</p>" + TAIL)
+    out.append(how_to_read([
+        "Every cell is one fresh server holding that context for each of that many requests, under the same pinned load",
+        "Tokens/s over the whole load: every reply token over the time the load took, reading included",
+        *(["A memory result: the context fits, and its speed is that of prompts far shorter than it. No load here fills more than 32,768 tokens"] if any(memory_only(cell) for cell in cells) else []),
+        "The numbers belong to this machine, server build, model file and load: unmodified AIPerf, greedy sampling, thinking off",
+        "They say nothing about how capable the model is. One run of each cell names no winner between two close setups"]) + TAIL)
     return "\n".join(out)

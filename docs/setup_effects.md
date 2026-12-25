@@ -43,9 +43,19 @@ single-turn requests and 100 IFBench questions (`--panels` names others). Then t
 written to `effects-report.txt`, `.json` and `.html` in the output folder. The page is one chart: the reference
 is the line in the middle, each benchmark is a group, and each variant is a row in it, so a ladder of
 quantizations reads downwards in one place. Over it stands each variant's result with its benchmark and number
-of questions. Each variant's table, its notes and how many questions would settle a loss of 1, 2 or 5 points
-are closed until you open them. After `run` the page also says what each file weighs (`file_bytes` in the
-JSON), since size is what a smaller quantization buys; `report` from run folders alone does not know it.
+of questions. Each variant's table, its notes as short list items and how many questions would settle a loss
+of 1, 2 or 5 points are closed until you open them; a note that holds for every variant is said once, under
+"Every variant", and how the page is read is one closed list at the end. After `run` the page also says what
+each file weighs (`file_bytes` in the JSON), since size is what a smaller quantization buys; `report` from run
+folders alone does not know it.
+
+**Who made each file.** A local GGUF file names no repository, and its name is no evidence. Say it with
+`--source NAME=owner/repo` for each setup whose Hugging Face repository you know (NAME is the setup's name in
+the report, such as `model-q4_k_m`); the folder remembers it. The page then says "quant by <owner>" beside
+the reference and beside each variant, and one line, "Files are from different quant providers.", where two
+known ones differ: a ladder from several quantizers also measures their choices, not only the bit width. A
+file whose source nobody named gets no claim either way. In the JSON it is `source` on the reference and on a
+variant: `repository` and `provider`. It is no part of what makes a folder the same setup.
 
 - **Stop and continue.** Ctrl-C stops it, and the same command continues. A finished panel is not
   asked again. You can add a variant later with the same command. A folder takes no other reply

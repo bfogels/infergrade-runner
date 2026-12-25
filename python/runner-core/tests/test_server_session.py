@@ -1492,7 +1492,7 @@ class LadderTests(Session):
         said = self.call("summary")[1]
         block = [line[4:] for line in said[said.index("[1/1] quick · index · done"):said.index("======== end")].splitlines()[1:]]
         # The line under the index that says it is verified, and the table with the two shares for each benchmark, both as the report has them.
-        verified = "  The index        Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text."
+        verified = "  The index        Verified: an offline regrade gave the same grades for every counted score, and no answer holds thinking text."
         self.assertIn(verified, report)
         self.assertIn(verified, block)
         table = next(n for n, line in enumerate(report) if line.startswith("component "))

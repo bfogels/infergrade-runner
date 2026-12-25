@@ -15,7 +15,7 @@ import math
 import re
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
-from capability_index_html import MISSING, TAIL, closed, day, head, minus
+from capability_index_html import MISSING, TAIL, closed, day, head, how_to_read, labelled, minus, notes
 
 MEASURED = '<line x1="0" y1="6" x2="26" y2="6" stroke="var(--series)" stroke-width="2"/><circle cx="13" cy="6" r="4.5" fill="var(--series)" stroke="var(--surface)" stroke-width="2"/>'
 DERIVED = '<line x1="0" y1="6" x2="26" y2="6" stroke="var(--series)" stroke-width="2" stroke-dasharray="5 4"/><circle cx="13" cy="6" r="4" fill="var(--surface)" stroke="var(--series)" stroke-width="2"/>'
@@ -112,9 +112,7 @@ def _charts(one: Mapping[str, Any]) -> str:
     if compared:
         legend.append('<span><svg viewBox="0 0 26 12" role="presentation">%s</svg>What the next larger run says about this limit</span>' % RING)
     return ('<div class="legend marks">%s</div><h3>Score by reply limit</h3>%s<h3>Replies that ran out, by reply limit</h3>%s'
-            '<p class="note">Across: the reply limit in tokens, each step double the one before. Up: a share from 0 to 100%%. The line through a measured score is its 95%% interval; '
-            'derived points have theirs in the table.%s</p>' % (
-                "".join(legend), score, out, " The dashed line across is what %s scores: %s." % (escape(one["floor_is"]), _percent(one["floor"])) if one["floor"] else ""))
+            '<p class="note">Across: the reply limit, doubling at each step. The line through a measured score is its 95%% interval.</p>' % ("".join(legend), score, out))
 
 
 def _table(one: Mapping[str, Any]) -> str:
@@ -150,12 +148,17 @@ def _pairs(one: Mapping[str, Any]) -> List[str]:
                 _tokens(found["from"]), _tokens(found["to"]), minus("%+.1f" % found["difference_points"]),
                 minus("%+.1f to %+.1f" % tuple(found["interval_points"])) if found["interval_points"] else "none", found["gained"], found["lost"],
                 before["questions"], before["ended_at_the_larger"], ended["questions"], ended["same_reply"], _percent(check["derived_share"]), _percent(check["measured_share"])))
-        out.append('</tbody></table></div><p class="note">Differences are the larger limit minus the smaller, in points. "Higher" and "lower" count questions whose grade or score changed.</p>')
+        out.append("</tbody></table></div>")
+    # Each step under its own label, one fact an item. The label says which two limits, so no item says it again.
+    steps = []
     for found in one["pairs"]:
+        label = "%s → %s tokens" % (_tokens(found["from"]), _tokens(found["to"]))
         if found["state"] != "compared":
-            out.append('<div class="flag">%s to %s tokens: not compared question by question: %s.</div>' % (_tokens(found["from"]), _tokens(found["to"]), escape(found["reason"] or "")))
+            steps.append((label, ["Not compared question by question: %s" % (found["reason"] or "")]))
             continue
-        out.append('<p class="note said">%s</p>' % escape(minus(" ".join(found["words"]))))
+        start = "From %s to %s tokens: " % (_tokens(found["from"]), _tokens(found["to"]))
+        steps.append((label, [minus(part) for line in found["words"] for part in re.split(r"(?<=[a-z0-9)])\. (?=[A-Z])", line[len(start):] if line.startswith(start) else line)]))
+    out.append(labelled(steps))
     return out
 
 
@@ -164,25 +167,22 @@ def page(result: Mapping[str, Any]) -> str:
     label = model.get("label") or "a model"
     at_once = "one question at a time" if result["at_once"] in ([], [1]) else "%s questions at once" % " and ".join(map(str, result["at_once"]))
     out: List[str] = [head("Reply budget: %s" % label, "InferGrade reply budget · experimental", "Reply budget of %s" % label,
-                           "How much of a score depends on how many tokens a reply may take · %s · %s · %s" % (
+                           "Score against reply limit · %s · %s · %s" % (
                                re.sub(r" \(\w+_v\d+\)", "", result["asked_as"]), at_once, day(result["written"])))]
     for one in result["benchmarks"]:
         out.append('<section class="card"><h2>%s <span class="note">%d questions · the index asks it with %s tokens and %s it</span></h2><p class="result">%s</p>' % (
             escape(one["name"]), one["questions"], _tokens(one["index_reply_limit"]) + (" first and up to %s" % _tokens(one["index_reply_ceiling"]) if one.get("index_reply_ceiling") else ""),
             "counts" if one["counted_in_the_index"] else "shows", escape(one.get("headline") or one["conclusion"])))
         out.append(_charts(one))
-        out += ['<div class="flag">%s</div>' % escape(note) for note in one["notes"]]
         out.append("</section>")
         steps = _pairs(one)
-        if one.get("headline") or steps:
-            out.append(closed("%s: step by step" % one["name"], ('<p class="note said" style="margin:0 0 12px">%s</p>' % escape(minus(one["conclusion"])) if one.get("headline") else "")
-                              + "".join(steps), "each limit against the next, on the same questions"))
+        if any(steps):
+            out.append(closed("%s: step by step" % one["name"], "".join(steps), "each limit against the next, on the same questions"))
         if any(rung["state"] == "measured" for rung in one["rungs"]):
-            out.append(closed("%s: all figures" % one["name"], _table(one) + '<p class="note">* %s Tokens are of the whole reply, thinking included. %s</p>' % (
-                escape(statistics["reached"]), escape(statistics["thinking"])), "every limit, measured and derived"))
-        out.append(closed("%s: how far a derived point can be trusted" % one["name"], '<div class="flag">%s</div>' % escape(one["about_derived"])))
-    if result["notes"]:
-        out.append('<section class="card"><h2>Read first</h2>%s</section>' % "".join('<div class="flag">%s</div>' % escape(note) for note in result["notes"]))
+            out.append(closed("%s: all figures" % one["name"], _table(one), "every limit, measured and derived"))
+        # What to know before a derived point or a difference is used: the benchmark's own notes, then what its rungs showed about derived points.
+        about = [*one["notes"], *[part.strip() for part in re.split(r"(?<=[a-z0-9)])\. (?=[A-Z])", one["about_derived"]) if part.strip()]]
+        out.append(closed("%s: read before using a derived point" % one["name"], notes(about), "%d notes" % len(about)))
     setup = result.get("setup") or {}
     about = [("Model file", escape(label)), ("Its sha256", '<span class="mono">%s</span>' % escape(model.get("sha256") or "not recorded")),
              ("How it was asked", escape(result["asked_as"])), ("Seed", escape(", ".join(map(str, result["seeds"])) or MISSING)),
@@ -190,6 +190,7 @@ def page(result: Mapping[str, Any]) -> str:
     about += [("Server build", escape(setup["runtime"]))] if setup.get("runtime") else []
     about += [("Runner version", '<span class="mono">%s</span>' % escape(setup["commit"]))] if setup.get("commit") else []
     out.append(closed("Setup", '<table class="setup"><tbody>%s</tbody></table>' % "".join("<tr><th>%s</th><td>%s</td></tr>" % pair for pair in about), "model file, seed, versions"))
-    out.append('<p class="note">%s %s %s It does not cover what a whole run shares, such as a busy machine.</p>%s' % (
-        escape(statistics["scope"]), escape(statistics["derived"]), escape(statistics["interval"]), TAIL))
+    out.append(how_to_read([*result["notes"], statistics["scope"], statistics["derived"], statistics["reached"], statistics["interval"],
+                            "Tokens are of the whole reply, thinking included. %s" % statistics["thinking"]]))
+    out.append(TAIL)
     return "\n".join(out)

@@ -240,7 +240,7 @@ class ReadingTests(unittest.TestCase):
         mixed[0]["inline_thinking"] = True
         found = grid.figures(lane_report(short, mixed), 2048)
         self.assertEqual((found["first_answer_ms"]["p50"], found["first_token_ms"]["p50"]), (None, 400.0))
-        self.assertIn("the time to the first token is shown, not to the first visible answer text: replies mix thinking", grid.remarks(found, 1, [])[0])
+        self.assertIn("first-token time shown, not first visible answer: replies mix thinking", grid.remarks(found, 1, [])[0])
 
     def test_the_servers_log_gives_its_buffers_and_its_last_word(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -539,19 +539,41 @@ class RunTests(unittest.TestCase):
         for word in ("<script", "http://", "https://", "<link", "@import"):
             self.assertNotIn(word, page)
         for word in ("stand-in on 2 × NVIDIA GeForce RTX 4090", "What fits, and how fast together", "One request at a time", "Did not fit", "Not tried", "15,000", "0.40 s", "2,048 MiB",
-                     "As estimated", "tokens/s over the whole load", "They say nothing about how capable the model is", 'class="ig-report"'):
+                     "As estimated", "tokens/s, whole load", "They say nothing about how capable the model is", 'class="ig-report"'):
             self.assertIn(word, page)
+        # Open on the page: the title line, the numbers, and under each card at most two short sentences. How the page is made is one closed list at its end.
+        open_part = __import__("re").sub(r'<details class="card">.*?</details>', "", page.split("</style>")[1], flags=__import__("re").S)
+        for prose in __import__("re").findall(r'<p class="note[^"]*">(.*?)</p>', open_part):
+            self.assertLessEqual((len(__import__("re").findall(r"[.?!](?: |$)", prose)), len(prose.split())), (2, 40), prose)
+        self.assertIn('<details class="card"><summary><h2>How to read this</h2></summary><ul class="notes">', page)
+        self.assertIn('<details class="card"><summary><h2>Notes on cells</h2>', page)
+        self.assertNotIn("These numbers belong to this machine", open_part)
         self.assertEqual(page.count("<svg"), 2)  # one panel for each context that has a measured cell
         # Why a cell has no number is said once, in the notes: no cell of a table holds a reason, which made rows hundreds of pixels tall.
         self.assertEqual(page.count("the server gave up while loading"), 1)
         self.assertIn('<td class="none"><div>Did not fit</div></td>', page)
         self.assertNotRegex(page, r"<td[^>]*>(Did not fit|Not tried): ")
         # What a reader looks for first is open; the tables of every figure are closed until asked for, without a script.
-        for title in ("How long reading takes", "The memory estimate against what happened", "All figures", "Setup"):
+        for title in ("Notes on cells", "How long reading takes", "The memory estimate against what happened", "All figures", "Setup", "How to read this"):
             self.assertIn("<details class=\"card\"><summary><h2>%s</h2>" % title, page)
         self.assertNotIn("<details open", page)
         for word in ("context_capacity", "cards 0", "contract-chat-30-8k-v1</td>"):  # words of the code, not of a reader
             self.assertNotIn(word, page)
+
+    def test_a_listed_model_says_who_made_its_file_and_a_local_file_says_nothing(self):
+        self.call()
+        self.assertNotIn("source", self.summary()["setup"]["model"])
+        self.assertNotIn("quant by", (self.root / "run" / "speed-grid-report.html").read_text() + (self.root / "run" / "speed-grid-report.txt").read_text())
+        # The same grid for a model whose address names its Hugging Face repository: no part of what makes the folder the same grid, so the folder continues.
+        url = "https://huggingface.co/maker/Model-GGUF/resolve/0123abcd/Model-Q4_K_M.gguf"
+        with mock.patch.object(grid, "load_model", lambda name, label=None: {"label": "stand-in", "url": url, "cards": "0"}):
+            code, said = self.call()
+        self.assertEqual((code, "another setup" in said), (0, False), said)
+        self.assertEqual(self.summary()["setup"]["model"]["source"], {"repository": "maker/Model-GGUF", "revision": "0123abcd", "provider": "maker"})
+        page = (self.root / "run" / "speed-grid-report.html").read_text()
+        self.assertRegex(page.split('<p class="lede">')[1].split("</p>")[0], r" · quant by maker$")
+        self.assertIn('<tr><th>Quant by</th><td>maker <span class="meta">maker/Model-GGUF</span></td></tr>', page)
+        self.assertIn(" · quant by maker\n", (self.root / "run" / "speed-grid-report.txt").read_text())
 
     def test_a_context_that_the_prompts_did_not_fill_is_a_memory_result_and_not_a_speed_at_that_context(self):
         """The longest pinned load fills a window of 32,768 tokens. A longer context is asked with it, so its row says what fits, and its speed is named by its prompts."""
@@ -568,14 +590,14 @@ class RunTests(unittest.TestCase):
         self.assertIn('<div class="big">Fits', row)
         self.assertIn("GiB on the cards at the peak", row)
         self.assertIn("with 6k-token prompts: ", row)
-        self.assertNotIn("each request writes at", row)  # no speed stands in that row as the speed of that context
+        self.assertNotIn("each request ", row)  # no speed stands in that row as the speed of that context
         filled = page.split("<tr><td>8,192 tokens</td>")[2].split("</tr>")[0]  # its row of the grid, after its row of "One request at a time"
-        self.assertIn("each request writes at", filled)
+        self.assertIn('<div class="small">each request 50.0</div>', filled)
         self.assertNotIn("Fits", filled)
         self.assertIn("<h3>32,768-token window, prompts of about 6,000 tokens</h3>", page)
         self.assertIn("<td>Fits, memory result</td>", page)
         self.assertNotIn("fill most of the window", page)  # what was measured is said: the prompts' length and their share of the context
-        self.assertIn("What was measured is the time to read prompts of the length shown", page)
+        self.assertIn("Measured: the time to read prompts of the length shown.", page)
         text = (self.root / "run" / "speed-grid-report.txt").read_text()
         self.assertRegex(text, r"32,768 +1 +yes .*‡\n")
         self.assertNotRegex(text, r" 8,192 +1 +yes .*‡\n")

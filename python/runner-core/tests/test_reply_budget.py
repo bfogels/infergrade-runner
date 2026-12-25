@@ -242,9 +242,8 @@ class SignTestTests(Made):
         self.assertTrue(found["interval_points"][0] > 0 and found["exact_check"]["confirms"] and found["exact_check"]["p_value"] <= 0.025)
         self.assertEqual(found["sign_test"], {"p_value": 0.125, "needed": 0.05})
         self.assertIsNone(budget.told_apart(found))
-        self.assertIn("An exact sign test on the 4 questions whose grade changed (4 up, 0 down) gives p = 0.125, and 0.05 is needed, so by the stricter test it is not told apart "
-                      "from no change.", found["words"][0])
-        self.assertIn("would call that a rise", found["words"][0])
+        self.assertTrue(found["words"][0].endswith("on the same 50 questions. Not told apart from no change: 4 up and 0 down is p = 0.125 by the sign test. "
+                                                   "The interval and the exact check (p = 0.024) alone would call it a rise."), found["words"][0])
         self.assertIn("on the same 50 questions; not told apart from no change)", one["conclusion"])
         self.assertTrue(one["headline"].startswith("No clear effect of more room: "), one["headline"])
         self.assertNotIn("helped", one["headline"] + one["conclusion"])
@@ -400,7 +399,7 @@ class PageTests(Made):
         saved = json.loads((self.work / "out/budget-report.json").read_text())
         self.assertEqual((saved["version"], [rung["limit"] for rung in saved["benchmarks"][0]["rungs"]]), (budget.VERSION, [8192, 16384, 32768]))
         self.assertEqual((self.work / "out/budget-report.txt").read_text(), budget.text_report(saved))
-        for needed in ("Reply budget of m-q4_k_m", "GPQA Diamond", "At 8,192 tokens 26 of 50 replies ran out and the score was 46.0%.", "Score by reply limit",
+        for needed in ("Reply budget of m-q4_k_m", "GPQA Diamond", "Score by reply limit",
                        '<p class="result">More room helped: 46% at 8K, 62% at 16K, 74% at 32K; 5 of 50 still ran out.</p>', ">guessing</text>", "[data-theme=dark]", "Replies that ran out, by reply limit",
                        "Measured: a run with that reply limit", "Derived from the run at 8,192 tokens, not asked", "What the next larger run says about this limit",
                        "Measured at 32,768 tokens: 74.0%, 95% interval", "Derived from the run at 8,192 tokens, not asked: a limit of 4,096 would have scored 24.0%",
@@ -411,7 +410,7 @@ class PageTests(Made):
             self.assertNotIn(unwanted, page)
         self.assertEqual(page.count("<svg"), page.count("</svg>"))
         # The charts are open. The account of each step, the table of every figure and the setup are closed until asked for.
-        for title in ("GPQA Diamond: step by step", "GPQA Diamond: all figures", "GPQA Diamond: how far a derived point can be trusted", "Setup"):
+        for title in ("GPQA Diamond: step by step", "GPQA Diamond: all figures", "GPQA Diamond: read before using a derived point", "Setup", "How to read this"):
             self.assertIn('<details class="card"><summary><h2>%s</h2>' % title, page)
         self.assertNotIn("<details open", page)
         self.assertLess(page.index("<h3>Score by reply limit</h3>"), page.index('<details class="card">'))

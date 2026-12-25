@@ -310,7 +310,7 @@ def remarks(found: Mapping[str, Any], parallel: int, errors: Sequence[str]) -> L
     if found["peak_in_flight"] < parallel:
         said.append("only %d of the %d requests %s ever open at once, so this load was never reached" % (found["peak_in_flight"], parallel, "was" if found["peak_in_flight"] == 1 else "were"))
     if found["first_answer_withheld"]:
-        said.append("the time to the first token is shown, not to the first visible answer text: %s" % found["first_answer_withheld"])
+        said.append("first-token time shown, not first visible answer: %s" % found["first_answer_withheld"])
     if found["shortened_prompts"]:
         said.append("the server counted far fewer prompt tokens than were sent in %d requests, as if it had shortened them; their times are too good" % found["shortened_prompts"])
     if found["unexpected_reuse"]:
@@ -481,8 +481,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
     setup = summary["setup"]
     seen = setup["machine"]
     lines = ["InferGrade speed grid, experimental (%s)" % summary["version"], "",
-             "Model     %s  (sha256 %s...)  %s, trained for %s tokens of context" % (
-                 setup["model"]["label"], setup["model"]["sha256"][:16], gib(setup["model"]["bytes"]), format(setup["model"]["trained_context"], ",") if setup["model"]["trained_context"] else "an unknown number of"),
+             "Model     %s  (sha256 %s...)  %s, trained for %s tokens of context%s" % (
+                 setup["model"]["label"], setup["model"]["sha256"][:16], gib(setup["model"]["bytes"]), format(setup["model"]["trained_context"], ",") if setup["model"]["trained_context"] else "an unknown number of",
+                 " · quant by %s" % setup["model"]["source"]["provider"] if (setup["model"].get("source") or {}).get("provider") else ""),
              "Machine   %s · %s · cards %s · %s" % (", ".join(gpu["name"] for gpu in seen["gpus"]) or seen.get("chip") or seen["system"],
                                                     "the model on the processor" if setup["gpu_layers"] == 0 else setup["accelerator"], setup["cards"] or "-", setup["runtime"]),
              "Load      unmodified AIPerf through endpoint-performance, on a fresh server for every cell · replies of up to %d tokens · plain greedy sampling, thinking off%s" % (
@@ -535,7 +536,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
             format(cell["context"], ","), cell["parallel"], format(round(cell["server_said"]["buffers_total_mib"]), ","),
             "of which %s MiB of context cache" % format(round(cell["server_said"]["kv_cache_mib"]), ",") if cell["server_said"].get("kv_cache_mib") is not None
             else "and no context cache yet") for cell in said]
-    lines += ["", "How to read it. `at once` is the number of requests in parallel, each with `context` tokens of its own, so the server holds",
+    lines += ["", "`at once` is the number of requests in parallel, each with `context` tokens of its own, so the server holds",
               "context x at once; how much of a context the prompts filled is said under Reading. `first token` is the median time from sending a",
               "request to its first token. `tok/s one` is what one request gets",
               "while it writes; `tok/s all` is every reply token over the time the whole load took, reading included.",
@@ -632,7 +633,8 @@ def run(args: argparse.Namespace) -> int:
         "accelerator": kind, "gpu_layers": layers, "cards": cards, "contexts": resolved(contexts, trained), "parallel": parallel, "quick": bool(args.quick),
         "reply_tokens": args.reply_tokens, "cell_minutes": args.cell_minutes or CELL_MINUTES[bool(args.quick)], "request_seconds": args.request_seconds,
         "runtime": found["runtime"], "server_sha256": found["server_sha256"], "shared_machine": shared,
-        "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "bytes": os.path.getsize(found["model"]), "trained_context": trained},
+        "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "bytes": os.path.getsize(found["model"]), "trained_context": trained,
+                  **({"source": index.model_source(model.get("url"))} if index.model_source(model.get("url")) else {})},  # where the file is from, when its address says so
         "memory_budget_bytes": budget, "memory_budget_is": budget_is, "machine": seen, "commit": index.commit()}
     saved, cells = output / RECORD, {}
     if saved.is_file():

@@ -12,14 +12,15 @@ from __future__ import annotations
 
 from html import escape
 import math
+import re
 from typing import Any, List, Mapping, Sequence
 
-from capability_index_html import MISSING, TAIL, closed, day, head, minus, sentence
+from capability_index_html import MISSING, TAIL, closed, day, head, how_to_read, minus, notes, other_providers, provider_of, sentence
 
 GIB = 1024 ** 3
 # How the questions were asked, in words. The report keeps the mode's own name.
 MODES = {"paired_v1": "thinking off, greedy decoding", "reference_v1": "thinking on, the makers' sampler", "default_v1": "no thinking switch sent, the makers' sampler"}
-DIAGNOSTIC = "a diagnostic in the capability index: shown there, never counted"
+DIAGNOSTIC = "a diagnostic in the index, never counted"
 
 
 def _several(variant: Mapping[str, Any]) -> bool:
@@ -72,7 +73,7 @@ def _count(value: Any) -> str:
 
 
 def _needed(found: Mapping[str, Any]) -> str:
-    return " / ".join("more than 20,000" if count is None else "about %s" % format(count, ",") for count in found.values())
+    return " / ".join("more than 20,000" if count is None else format(count, ",") for count in found.values())
 
 
 def _size(one: Mapping[str, Any]) -> str:
@@ -88,13 +89,28 @@ def _headline(variant: Mapping[str, Any]) -> str:
     names = pool["benchmarks"]
     on = names[0] if len(names) == 1 else "%s and %s, pooled" % (", ".join(names[:-1]), names[-1])
     shown_only = bool(names) and all(roles.get(name) == "diagnostic" for name in names)
-    return "%s on %s (%s questions%s)" % (short, on, _count(pool["questions"]), ", a diagnostic that the index never counts" if shown_only else "")
+    return "%s on %s (%s questions%s)" % (short, on, _count(pool["questions"]), ", not counted in the index" if shown_only else "")
 
 
-def _figures(variant: Mapping[str, Any], result: Mapping[str, Any]) -> str:
-    """Every figure of one variant, and what its notes say: the closed part under the chart."""
+def _notes(variant: Mapping[str, Any]) -> List[str]:
+    """What a variant's notes say beyond its own result, one fact an item."""
+    # A benchmark without a result says why in its own line, with the counts. The variant's notes that only repeat those counts are left out.
+    withheld = [row["name"] for row in variant["benchmarks"] if row["state"] == "withheld" or row["depends_on_reply_limit"]]
+    noted: List[str] = []
+    for row in variant["benchmarks"]:  # why there is no result, and what each way of counting cut-off replies would say: two facts, two items
+        if row["name"] in withheld:
+            noted += ["%s: %s" % (row["name"], part) for part in row["result"]["words"].split("; the answer changes with how they are counted: ", 1)[:1]]
+            noted += ["%s, by how cut-off replies are counted: %s" % (row["name"], part) for part in row["result"]["words"].split("; the answer changes with how they are counted: ", 1)[1:]]
+    noted += [note for note in variant["notes"] if not any(note.startswith("%s: " % name) and " were cut off" in note for name in withheld)]
+    noted += ["Not compared, %s: %s" % (one["panel"], one["reason"]) for one in variant["not_compared"]]
+    noted += ["%s, %s" % (row["name"], line) for row in variant["benchmarks"] for line in row.get("beside_the_result") or []]  # caveats: the result stands
+    return noted
+
+
+def _figures(variant: Mapping[str, Any], result: Mapping[str, Any], said_once: Sequence[str] = ()) -> str:
+    """Every figure of one variant, and what its notes say: the closed part under the chart. Notes are a list, one fact an item.
+    `said_once` are the notes that hold for every variant of the page, which are said in one place and not under each."""
     out, rows, pool = [], _rows(variant), variant["pooled"]
-    out.append('<p class="note said" style="margin:0 0 12px">Against the reference: %s.</p>' % escape(variant["result"]["words"]))
     if rows:
         out.append('<div class="scroll"><table><thead><tr><th>Benchmark</th><th>Questions</th><th>Reference</th><th>Variant</th><th>Difference</th><th>95% interval</th>'
                    '<th>Both right</th><th>Both wrong</th><th>Only reference</th><th>Only variant</th><th>Cut off in either</th><th class="words">Result</th></tr></thead><tbody>')
@@ -105,13 +121,14 @@ def _figures(variant: Mapping[str, Any], result: Mapping[str, Any]) -> str:
                 minus("%+.1f to %+.1f" % tuple(row["interval_points"])) if row["interval_points"] else MISSING, _count(counts.get("both_right")), _count(counts.get("both_wrong")),
                 _count(counts.get("only_reference_right")), _count(counts.get("only_variant_right")), _count(row["cut_off_in_either"]), escape(sentence(row["result"]["short"]))))
         out.append("</tbody></table></div>")
-        if _several(variant):
-            out.append('<p class="note">%s</p>' % escape(result["statistics"]["pooled"]))
+    # The chart's label already says which benchmark the index only shows, so the sentence about it is not said again here.
+    noted = ["Against the reference: %s" % minus(re.sub(r"\. The capability index shows .* never counts it$", "", variant["result"]["words"]))]
     if pool:
         more = pool["more_questions"]
-        out.append('<p class="note">How many questions would settle it: %d of %s answers differ (%.1f%%). To tell a loss of 1, 2 or 5 points from none at that rate takes %s questions '
-                   "drawn at random from a large pool, and %s for a fixed set of questions. Both are estimates, for four chances in five.</p>" % (
-                       more["answers_that_differ"], _count(pool["questions"]), 100 * more["share"], _needed(more["drawn_at_random"]), _needed(more["fixed_set"])))
+        noted.append("%d of %s answers differ (%.1f%%). To tell a loss of 1 / 2 / 5 points from none takes %s questions drawn at random, or %s of a fixed set" % (
+            more["answers_that_differ"], _count(pool["questions"]), 100 * more["share"], _needed(more["drawn_at_random"]), _needed(more["fixed_set"])))
+    noted += [note for note in _notes(variant) if note not in said_once]
+    out.append(notes(noted))
     for one in variant["token_level"]:
         floor = one["reference_against_itself"]
         out.append('<div class="ci-tiles"><div class="ci-tile"><p class="ci-label">Same next token first as the reference</p><p class="ci-tile-value">%.1f%%</p>'
@@ -120,11 +137,13 @@ def _figures(variant: Mapping[str, Any], result: Mapping[str, Any]) -> str:
                        one["same_top_token_pct"], _count(one["tokens"]), one["same_top_token_pct_uncertainty"],
                        " · the reference against itself: %.1f%%" % floor["same_top_token_pct"] if floor else " · the reference was not measured against itself",
                        one["kld_mean"], one["kld_mean_uncertainty"], escape(result["statistics"]["token_level"]), " Invented values, not a measurement." if one["synthetic"] else ""))
-    noted = ["Not compared, %s: %s" % (one["panel"], one["reason"]) for one in variant["not_compared"]] + list(variant["notes"])
-    noted += ["%s: %s" % (row["name"], row["result"]["words"]) for row in variant["benchmarks"] if row["state"] == "withheld" or row["depends_on_reply_limit"]]
-    noted += ["%s, %s" % (row["name"], line) for row in variant["benchmarks"] for line in row.get("beside_the_result") or []]  # caveats: the result stands
-    out += ['<div class="flag">%s</div>' % escape(sentence(line)) for line in noted]
     return "".join(out)
+
+
+def _beside(one: Mapping[str, Any]) -> str:
+    """What stands beside a file's name: what it weighs and who made it, where the report knows."""
+    maker = provider_of(one)
+    return " · ".join(part for part in (_size(one), "quant by %s" % maker if maker else "") if part)
 
 
 def page(result: Mapping[str, Any]) -> str:
@@ -137,12 +156,12 @@ def page(result: Mapping[str, Any]) -> str:
                                " · reference with a %s K and a %s V cache" % (cache["k"], cache["v"]) if cache else "", day(result["written"])))]
     # What each variant's result is, and what it rests on. Then every difference in one chart.
     out.append('<section class="card"><h2>Against the reference <span class="note">%s%s</span></h2><div class="rows wide">' % (
-        escape(reference["label"]), " · %s" % _size(reference) if _size(reference) else ""))
+        escape(reference["label"]), " · %s" % escape(_beside(reference)) if _beside(reference) else ""))
     for variant in variants:
         what = ("the same file with a %s K and a %s V cache" % (variant["kv_cache"]["k"], variant["kv_cache"]["v"]) if variant["differs_in"] == "kv_cache"
-                else "another file%s" % (", %s" % _size(variant) if _size(variant) else ""))
+                else "another file%s" % (" · %s" % _beside(variant) if _beside(variant) else ""))
         out.append('<div class="ci-group"><span>%s <span class="meta">%s</span></span></div><p class="result">%s</p>' % (escape(variant["label"]), escape(what), escape(_headline(variant))))
-    out.append("</div></section>")
+    out.append("</div>%s</section>" % ('<p class="note said">%s</p>' % other_providers([reference, *variants]) if other_providers([reference, *variants]) else ""))
     # One chart: a group for each benchmark, a row for each variant.
     groups: List[str] = list(dict.fromkeys(row["name"] for variant in variants for row in _rows(variant)))
     if groups:
@@ -156,18 +175,22 @@ def page(result: Mapping[str, Any]) -> str:
             for variant, row in found:
                 out.append('<div class="ci-row"><div class="ci-name"><b>%s</b>%s</div><div class="ci-plot">%s</div><div class="ci-figure"><b>%s</b><span class="meta">%s</span>'
                            '<span class="mark">%s</span></div></div>' % (
-                               escape(variant["label"]), '<span class="meta">%s</span>' % _size(variant) if _size(variant) else "",
+                               escape(variant["label"]), '<span class="meta">%s</span>' % escape(_beside(variant)) if _beside(variant) else "",
                                _mark({**row, "name": "%s, %s" % (variant["label"], name)}, reach, margin_points), minus("%+.1f" % row["difference_points"]),
                                minus("%+.1f to %+.1f" % tuple(row["interval_points"])) if row["interval_points"] else "no interval", escape(sentence(row["result"]["short"]))))
-        out.append(_axis(reach) + '</div><p class="note">In points, the variant minus the reference: the solid line in the middle is the reference, and left of it the variant is worse. '
-                   "The line through each dot is the 95%% interval. The dashed tick is the tolerated loss of %g points.</p></section>" % margin_points)
+        out.append(_axis(reach) + '</div><p class="note">Points, variant minus reference: left is worse. Dashed tick: the tolerated loss of %g points.</p></section>' % margin_points)
+    every = [_notes(variant) for variant in variants]
+    said_once = [note for note in every[0] if all(note in other for other in every)] if len(variants) > 1 else []
+    if said_once:
+        out.append(closed("Every variant", notes(said_once), "%d note%s that hold for all of them" % (len(said_once), "" if len(said_once) == 1 else "s")))
     for variant in variants:
-        out.append(closed("%s: every figure" % variant["label"], _figures(variant, result), "counts, notes, how many questions would settle it"))
-    if result["notes"] or result["token_level_not_used"]:
-        out.append('<section class="card"><h2>Read first</h2>')
-        out += ['<div class="flag">%s</div>' % escape(note) for note in result["notes"]]
-        out += ['<div class="flag">Token-level record not used: %s (%s)</div>' % (escape(one["file"]), escape(one["reason"])) for one in result["token_level_not_used"]]
-        out.append("</section>")
-    out.append('<p class="note">%s An interval treats the questions as a random draw from questions like them. It covers the choice of questions, not what a whole run '
-               'shares. Reference file sha256 <span class="mono">%s</span>.</p>%s' % (escape(result["statistics"]["scope"]), escape(reference["sha256"] or "not recorded"), TAIL))
+        out.append(closed("%s: every figure" % variant["label"], _figures(variant, result, said_once), "counts and notes"))
+    unused = ["Token-level record not used: %s (%s)" % (one["file"], one["reason"]) for one in result["token_level_not_used"]]
+    out.append(how_to_read([
+        *result["notes"], *unused,
+        *([result["statistics"]["pooled"]] if any(_several(variant) for variant in variants) else []),
+        "The line through each dot is its 95% interval. The solid line in the middle is the reference",
+        result["statistics"]["scope"],
+        "An interval covers the choice of questions, not what a whole run shares"]))
+    out.append('<p class="note">Reference file sha256 <span class="mono">%s</span></p>%s' % (escape(reference["sha256"] or "not recorded"), TAIL))
     return "\n".join(out)

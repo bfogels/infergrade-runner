@@ -27,8 +27,8 @@ _, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
 ESTIMATED = "An estimated index: not everything that the index counts was measured, and the mean of what was measured stands in for the whole."
 # A score is measured when the harness graded it. Verified is more, and is said where it holds. A number that is not verified is shown
 # as any other, with one line of what lacks it and why: it carries no mark, because nothing about the number is less than it says.
-VERIFIED = "Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text."
-ALL_VERIFIED = "Every run here is verified: an offline regrade of the saved answers gave the same grades for each score that is compared, and no answer holds thinking text."
+VERIFIED = "Verified: an offline regrade gave the same grades for every counted score, and no answer holds thinking text."
+ALL_VERIFIED = "Every run here is verified: an offline regrade gave the same grades for each compared score, and no answer holds thinking text."
 
 STYLE_FILE = "runtime/capability_index/report.css"  # below Runner's root, and in capability_index_files.needed()
 # A copy of Runner without the file still writes a report that can be read: the page then has the system's own look.
@@ -45,7 +45,6 @@ def _style() -> str:
 STYLE = _style()
 STYLE_SHA256 = hashlib.sha256(STYLE.encode("utf-8")).hexdigest()  # of the file's bytes: it is read and inlined as it is
 MUCH_RAN_OUT = 0.10  # a score is marked where it stands when more than this share of its replies ran out of tokens
-MOST_OPEN = 4  # more notes than this under a comparison's index are one closed section
 MISSING = "—"  # no value. A minus is "−", so the two are never the same mark
 TAIL = "</div></body></html>"
 # The scale under the bars is text of the page, so it keeps its size when a narrow screen shrinks the bars.
@@ -181,7 +180,7 @@ def _row(name: str, meta: str, drawn: str, figure: str, under: str, mark: Tuple[
 
 
 def _component_row(one: Mapping[str, Any], name: Optional[str] = None, meta: Optional[str] = None) -> str:
-    asked = _questions(one["questions"])
+    asked = _questions(one["questions"], _unit(one))
     role = "" if one["counted"] or one["score"] is None else " · diagnostic, not counted" if one.get("diagnostic") else " · not counted"
     return _row(name or one["name"], asked + role if meta is None else meta, _bar(one), _percent(one["score"]) if one["score"] is not None else "No score",
                 "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else _state(one) if one["score"] is None else "", _ran_out(one))
@@ -216,20 +215,23 @@ def _curve(one: Mapping[str, Any]) -> str:
     return "".join(parts) + "</svg>"
 
 
-STAYS_HERE = ("This report is experimental. The run uploads nothing: only a worker that took the run as a job from a Hub sends "
-              "the report there.")  # the same words as the text report
-COMPARISON_STAYS_HERE = "This comparison is experimental and stays on this machine: nothing uploads it."
+STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there."  # the same words as the text report
+COMPARISON_STAYS_HERE = "Experimental. This comparison stays on this machine: nothing uploads it."
 # Blue, orange, and the text colour for a third: the Hub's three, which stay apart pair by pair, also for colour-blind readers.
 SERIES = ("var(--series)", "var(--series-2)", "var(--series-3)")
-RADAR_NOTE = ("Each spoke is one category of the index, from 0 at the centre to 100 at the rim. A gap means that a run has no counted score there. "
-              "Intervals are not drawn here, and a gap between two outlines is no finding: the differences above say what is established.")
+# What a row counts, where it is not questions. A display map by benchmark: the report's own count is `questions` for every row.
+UNITS = {"tau2_retail": "conversation", "terminal_bench": "task", "terminal_bench_4": "task"}
+
+
+def _unit(one: Mapping[str, Any]) -> str:
+    return UNITS.get(one.get("component"), "question")
 
 
 def _radar(axes: Sequence[Tuple[str, str]], series: Sequence[Tuple[str, Mapping[str, Optional[float]]]]) -> str:
-    """Every category as a spoke, every run as an outline: the picture of a comparison, small and under the bars, never of one run alone.
+    """Every category as a spoke, every run as an outline: small, in a closed section under the bars, for a reader who wants the shape.
     `axes` are (category, its name); `series` are (label, {category: its value as a share, or none}). At most three outlines: more would not stay apart."""
     count = len(axes)
-    if count < 3 or not 2 <= len(series) <= len(SERIES) or any(sum(values.get(name) is not None for name, _ in axes) < 3 for _, values in series):
+    if count < 3 or not 1 <= len(series) <= len(SERIES) or any(sum(values.get(name) is not None for name, _ in axes) < 3 for _, values in series):
         return ""  # an outline needs three corners: with fewer categories measured it is a stroke that says nothing
     width, height, cx, cy, radius = 400.0, 330.0, 200.0, 166.0, 92.0
 
@@ -242,8 +244,8 @@ def _radar(axes: Sequence[Tuple[str, str]], series: Sequence[Tuple[str, Mapping[
     def points(shares: Sequence[Tuple[int, float]]) -> str:
         return " ".join("%.1f,%.1f" % at(index, share) for index, share in shares)
 
-    parts = ['<svg viewBox="0 0 %d %d" role="img" aria-label="%d runs on the %d categories of the index, each from 0 to 100. The same figures are in the rows above.">' % (
-        width, height, len(series), count)]
+    parts = ['<svg viewBox="0 0 %d %d" role="img" aria-label="%s on the %d categories of the index, each from 0 to 100. The same figures are in the rows above.">' % (
+        width, height, escape(series[0][0]) if len(series) == 1 else "%d runs" % len(series), count)]
     for ring in (0.25, 0.5, 0.75, 1.0):
         parts.append('<polygon points="%s" fill="none" stroke="%s"/>' % (points([(index, ring) for index in range(count)]), "var(--line2)" if ring == 1.0 else "var(--line)"))
         if ring in (0.5, 1.0):  # the scale is written on the rings half-way between two spokes, where no score is marked
@@ -262,7 +264,8 @@ def _radar(axes: Sequence[Tuple[str, str]], series: Sequence[Tuple[str, Mapping[
     for colour, (label, values) in zip(SERIES, series):
         have = [(index, values[name]) for index, (name, _) in enumerate(axes) if values.get(name) is not None]
         if len(have) == count:
-            parts.append('<polygon points="%s" fill="%s" fill-opacity="0.07" stroke="%s" stroke-width="2" stroke-linejoin="round"/>' % (points(have), colour, colour))
+            parts.append('<polygon points="%s" fill="%s" fill-opacity="%s" stroke="%s" stroke-width="2" stroke-linejoin="round"/>' % (
+                points(have), colour, "0.14" if len(series) == 1 else "0.07", colour))
         else:  # an outline with gaps: only neighbours that both have a value are joined, round the circle
             there = dict(have)
             for index, share in have:
@@ -286,13 +289,14 @@ def _headline(index: Mapping[str, Any], components: Sequence[Mapping[str, Any]])
     """The index where it stands first: a whole number, because its interval is many points wide. The decimal is its tooltip, and in "All figures"."""
     label = "Capability index%s" % ("" if index.get("estimated") or index.get("complete") or index["value"] is None else ", partial")
     if index["value"] is None:
-        return ('<div class="ci-hero"><p class="ci-label">%s</p><p class="ci-value">%s</p><p class="note">None: no component is counted. %s.</p></div>' % (
+        return ('<div class="ci-hero"><p class="ci-label">%s</p><p class="ci-value">%s</p><p class="note">No component is counted. %s.</p></div>' % (
             label, MISSING, escape("; ".join("%s: %s" % (one["name"], one.get("why_not_counted") or "not counted") for one in components))))
     star = "*" if index.get("estimated") else ""
     return ('<div class="ci-hero"><p class="ci-label">%s</p><p class="ci-value" title="%.1f%s, 95%% interval %.1f to %.1f">%d%s</p>'
-            '<p class="ci-of">likely %d to %d%s</p></div>' % (
+            '<p class="ci-of">likely %d to %d%s</p>%s</div>' % (
                 label, index["value"], star, index["interval"][0], index["interval"][1], _whole(index["value"]), star, _whole(index["interval"][0]), _whole(index["interval"][1]),
-                " · %s" % _questions(index["questions"]) if index.get("questions") else ""))
+                " · %s" % _questions(index["questions"]) if index.get("questions") else "",
+                '<p class="meta">%s</p>' % escape(index["holds"].rstrip(".")) if index.get("holds") and index.get("complete") and not index.get("estimated") else ""))
 
 
 def _categories(index: Mapping[str, Any], components: Sequence[Mapping[str, Any]]) -> str:
@@ -302,12 +306,12 @@ def _categories(index: Mapping[str, Any], components: Sequence[Mapping[str, Any]
     for name, label in CATEGORIES.items():
         found, here = index["categories"].get(name), [one for one in components if one["category"] == name]
         if found and len(here) == 1 and here[0]["counted"]:
-            out.append(_component_row(here[0], label, "%s · %s" % (here[0]["name"], _questions(here[0]["questions"]))))
+            out.append(_component_row(here[0], label, "%s · %s" % (here[0]["name"], _questions(here[0]["questions"], _unit(here[0])))))
             continue
         beside = ["%s %s" % (one["name"], _percent(one["score"])) for one in here if one.get("diagnostic") and one["score"] is not None]
         asked = [one["name"] for one in here if not one.get("diagnostic")]
-        without = ("no counted score: %s" % ", ".join(asked) if asked else "not measured" + "".join(": " + why for why in NO_COUNTED.get(name, []))) + (
-            ". Diagnostic, not counted: " + ", ".join(beside) if beside else "")
+        # A benchmark that is shown has its own row beneath, with its number: the line over it says only that the category has no counted score.
+        without = "no counted score" if asked or beside else "not measured" + "".join(": " + why for why in NO_COUNTED.get(name, []))
         out.append('<div class="ci-group"><span>%s</span><span%s>%s</span></div>' % (
             escape(label), "" if found else ' class="meta"', "%.1f" % found["value"] if found else escape(without)))
         out += [_component_row(one) for one in here]
@@ -321,6 +325,8 @@ def _setup(summary: Mapping[str, Any]) -> str:
     model, sampler = setup["model"], setup["model"].get("sampler") or {}
     rows = [("Model file", "%s%s" % (escape(model["label"]), " (%s)" % escape(model["file"]) if model.get("file") else "")),
             ("Its sha256", '<span class="mono">%s</span>' % escape(model["sha256"])),
+            *([("Quant by", "%s <span class=\"meta\">%s at %s</span>" % (escape(model["source"]["provider"]), escape(model["source"].get("repository") or ""),
+                                                                      escape(str(model["source"].get("revision") or "")[:12])))] if provider_of(model) else []),
             ("Machine", escape(machine_of(setup["machine"]) + (" · %s" % setup["machine"]["os"] if setup["machine"].get("os") else ""))),
             ("Tier", escape(str(setup["tier"]))),
             ("How it was asked", "Thinking on, the makers' sampler%s" % (escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
@@ -338,50 +344,108 @@ def _setup(summary: Mapping[str, Any]) -> str:
     return '<table class="setup"><tbody>%s</tbody></table>' % "".join("<tr><th>%s</th><td>%s</td></tr>" % pair for pair in rows)
 
 
+def notes(items: Sequence[str], capital: bool = True) -> str:
+    """Notes as a list: one fact an item, each a sentence of its own. `capital` False for items that begin with a name as somebody wrote it."""
+    return '<ul class="notes">%s</ul>' % "".join("<li>%s</li>" % escape(_stop(sentence(item) if capital else item)) for item in items) if items else ""
+
+
+def _stop(text: str) -> str:
+    return text if text.endswith((".", "…", "?", "!", ":")) else text + "."
+
+
+def labelled(groups: Sequence[Tuple[str, Sequence[str]]]) -> str:
+    """Notes under labels: what each is about is said once, over its items, and not again in every sentence."""
+    return "".join("<h3>%s</h3>%s" % (escape(name), notes(items)) for name, items in groups if items)
+
+
+def how_to_read(items: Sequence[str]) -> str:
+    """The one closed section that holds how a page is made and read. Nothing of it is needed to read the numbers."""
+    return closed("How to read this", notes(items))
+
+
+def provider_of(model: Optional[Mapping[str, Any]]) -> str:
+    """Who made a model file, where its report says where the file came from. Nothing where it does not: no guess from a file's name."""
+    return ((model or {}).get("source") or {}).get("provider") or ""
+
+
+def other_providers(models: Sequence[Optional[Mapping[str, Any]]]) -> str:
+    """One line where files that are set side by side come from different makers. Said only of files whose maker is known."""
+    return "Files are from different quant providers." if len({provider_of(model) for model in models if provider_of(model)}) > 1 else ""
+
+
+LONG = 30  # words: a note longer than this is cut at the end of its first sentence, with a mark that it goes on in the report's JSON
+NOT_PROTECTED = "Grades are not protected: a program can read its tests' expected outputs. Not a trusted public score"
+
+
+def clip(line: str) -> str:
+    """A note of a page: the standing sentence about grades that nothing protects in a short one, and the reason a definition gives for a
+    diagnostic or against published scores cut after its first part where it runs long, with … for what the JSON and the text report hold in full."""
+    line = re.sub(r"A program can pass its own problem without solving it:.*$", NOT_PROTECTED, line, flags=re.S)
+    if not line.startswith(("a diagnostic, shown and never counted: ", "not comparable with published scores: ")) or len(line.split()) <= LONG:
+        return line  # only what a definition says of a benchmark is cut: a caveat of this run is said whole
+    first = re.split(r"(?<=[a-z0-9)%])[.;] (?=[A-Za-z])", line, maxsplit=1)
+    return line if len(first) == 1 else first[0] + " …"
+
+
+def _own_words(one: Mapping[str, Any]) -> List[str]:
+    """A benchmark's remarks as the page says them: each a short item."""
+    return [clip(line) for line in one.get("remarks", [])]
+
+
+def _read_before(summary: Mapping[str, Any]) -> List[Tuple[str, List[str]]]:
+    """What to read before using a score, as labelled lists: the index's own lines, what holds for several benchmarks said once, then each benchmark.
+    The index's lines that repeat a benchmark's own remark (many replies cut off, thinking text in answers, shown and not counted) are left to
+    the benchmark, where the count already stands."""
+    index, components = summary["index"], summary["components"]
+    rows = [*components, *((summary.get("extension") or {}).get("components") or [])]
+    about = [line for line in index.get("read_before") or [] if not line.startswith(("REPLY LIMIT:", "THINKING TEXT:", "Shown and not counted in this run"))]
+    told = [(one["name"], _own_words(one) + ([_state(one)] if one["score"] is None and one in components else [])) for one in rows]
+    shared = [line for line in dict.fromkeys(line for _, lines in told for line in lines) if sum(line in lines for _, lines in told) > 1]
+    several = ["%s: %s" % (", ".join(name for name, lines in told if line in lines), line) for line in shared]
+    return [("The index", about), ("Several benchmarks", several)] + [(name, [line for line in lines if line not in shared]) for name, lines in told]
+
+
 def page(summary: Mapping[str, Any]) -> str:
     index, setup, components = summary["index"], summary["setup"], summary["components"]
-    label = setup["model"]["label"]
+    label, maker = setup["model"]["label"], provider_of(setup["model"])
     out: List[str] = [head("Capability index: %s" % label, "InferGrade capability index · experimental candidate", label,
-                           "Measured on this model file, on this machine: %s · %s · %s tier" % (machine_of(setup["machine"]), day(summary["written"]), setup["tier"]))]
+                           "Measured on this model file, on this machine: %s · %s · %s tier%s" % (
+                               machine_of(setup["machine"]), day(summary["written"]), setup["tier"], " · quant by %s" % maker if maker else ""))]
     # One block: the headline number, and beside it the categories it is the mean of, each with its interval and its number of questions.
     out.append('<section class="card"><div class="block">%s%s</div>' % (_headline(index, components), _categories(index, components)))
-    # With the number: at most two caveats, the ones a reader needs before the number is used. Everything else that is true of the
-    # index is under "Read before using a score", in full, as in the text report.
+    # With the number: at most two short lines, the ones a reader needs before the number is used. How many replies hit the reply limit
+    # stands on each row, so it is not said again here. Everything else is under "Read before using a score".
     if index["value"] is not None:
-        out += ['<p class="note said">%s.</p>' % escape(one["words"].rstrip(".")) for one in index.get("says_first") or []]
-    floors = ["%s, %s" % (one["name"], one.get("floor_is") or definition.GUESSING) for one in components if one.get("floor")]
-    out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components.%s The line across the end of each bar is the 95%% interval.%s</p></section>' % (
-                   ("" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
-                       ", ".join(one["name"] for one in components if not one["counted"] and not one.get("diagnostic"))))
-                   + (" It holds %s." % escape(index["holds"].rstrip(".")) if index.get("holds") and index.get("complete") and index["value"] is not None else ""),
-                   escape(" A dashed tick marks the floor where it is not zero, which is what scores: %s." % "; ".join(floors) if floors else "")))
+        said = [one["words"].rstrip(".") for one in index.get("says_first") or [] if one.get("caveat") != "never_answered"]
+        without = [one["name"] for one in components if not one["counted"] and not one.get("diagnostic")]
+        if not index.get("complete") and not index.get("estimated") and without:
+            said.append("No counted score: %s" % ", ".join(without))
+        out += ['<p class="note said">%s.</p>' % escape(line) for line in said[:2]]
+    out.append("</section>")
     # The extension: apart from the index, each benchmark with its own number of tasks passed.
     beyond = summary.get("extension") or {}
     if beyond.get("components") or beyond.get("left_out"):
-        out.append('<section class="card"><h2>%s</h2><p class="note" style="margin:0 0 12px">%s Its own numbers, never part of the index and not averaged with each other.</p><div class="rows">' % (
+        out.append('<section class="card"><h2>%s</h2><p class="note" style="margin:0 0 12px">%s Not part of the index.</p><div class="rows">' % (
             escape(beyond.get("name") or "The extension"), escape(beyond.get("question") or "")))
         for one in beyond.get("components") or []:
             out.append(_row(one["name"], _questions(one["tasks"], "task"), _bar(one), "%d of %d tasks" % (one["passed"], one["tasks"]) if one["score"] is not None else "No result",
                             "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else _state(one)))
         out.append("%s</div>%s</section>" % (AXIS_ROW if beyond.get("components") else "", "".join(
             '<p class="note">%s was not asked: %s.</p>' % (escape(name), escape(why)) for name, why in (beyond.get("left_out") or {}).items())))
-    # What a reader must know first: the index's own lines, then one line for each benchmark.
-    about = [sentence(line) for line in index.get("read_before") or []]
-    told: List[Tuple[str, List[str]]] = []
-    for one in [*components, *(beyond.get("components") or [])]:
-        lines = [sentence(line) for line in one.get("remarks", [])] + ([_state(one)] if one["score"] is None and one in components else [])
-        if lines:
-            told.append((one["name"], lines))
-    if about or told:
-        out.append(closed("Read before using a score", "".join('<div class="flag"><strong>The index.</strong> %s</div>' % escape(line) for line in about) + "".join(
-            '<div class="flag"><strong>%s.</strong> %s</div>' % (escape(name), escape(lines[0] if len(lines) == 1 else ". ".join(line.rstrip(".") for line in lines) + ".")) for name, lines in told),
-            _questions(len(about) + len(told), "note")))
+    # The same categories as an outline, for a reader who wants the shape. Closed, and never above the bars: it shows no interval.
+    drawn = _radar(list(CATEGORIES.items()), [(label, {name: found["value"] / 100 for name, found in index["categories"].items()})]) if index["value"] is not None else ""
+    if drawn:
+        out.append(closed("Shape by category", drawn, "the same numbers as an outline, without intervals"))
+    # What a reader must know first: the index's own lines, then each benchmark's, one fact an item.
+    told = [(name, lines) for name, lines in _read_before(summary) if lines]
+    if told:
+        out.append(closed("Read before using a score", labelled(told), _questions(sum(len(lines) for _, lines in told), "note")))
     # Reply limits.
     curved = [one for one in components if one.get("passed_within") and one["score"] is not None]
     if curved:
-        out.append(closed("Would a smaller reply limit have changed the score?", '<div class="multiples">%s</div><p class="note">Each point is the score if only replies that ended '
-                          "within that many tokens had counted. A line that is still rising at its last point means the limit used may be too small; a line that went flat early "
-                          "means a smaller one would do.</p>" % "".join("<div><h3>%s</h3>%s</div>" % (escape(one["name"]), _curve(one)) for one in curved)))
+        out.append(closed("Would a smaller reply limit have changed the score?", '<div class="multiples">%s</div><p class="note">The score if only replies that ended '
+                          "within that many tokens had counted. Still rising at the last point: the limit may be too small.</p>" % "".join(
+                              "<div><h3>%s</h3>%s</div>" % (escape(one["name"]), _curve(one)) for one in curved)))
     # Every figure again, as a table, with the decimals that the headline leaves out.
     table = ['<div class="scroll"><table><thead><tr><th>Component</th><th>Score</th><th>95% interval</th><th>Questions</th>'
              '<th>Reached an answer</th><th>Ran out of tokens</th><th>Median tokens</th><th>Time</th><th>Tokens/s</th><th class="words">State</th></tr></thead><tbody>']
@@ -397,24 +461,27 @@ def page(summary: Mapping[str, Any]) -> str:
             one.get("median_tokens") or MISSING, _time(one.get("wall_seconds")),
             one.get("tokens_per_second") or MISSING, escape(_state(one))))
     table.append("</tbody></table></div>")
-    if any(one.get("reply_budget") for one in components):
-        without = ["%s: %s" % (one["name"], one["reply_budget"]["no_reached_an_answer_because"]) for one in components
-                   if one.get("reply_budget") and one["reply_budget"].get("no_reached_an_answer_because")]
-        table.append('<p class="note">Reached an answer: the reply ended on its own with text outside its thinking, or for programs the harness found one. Ran out of tokens: '
-                     "the reply limit cut the reply off, or for conversations a reply of it. A reply cut off in its thinking has no answer at all.%s</p>" % escape(
-                         " No figure for %s." % "; ".join(without) if without else ""))
+    under = ["No figure for %s" % "%s: %s" % (one["name"], one["reply_budget"]["no_reached_an_answer_because"]) for one in components
+             if one.get("reply_budget") and one["reply_budget"].get("no_reached_an_answer_because")]
     if summary.get("projected_hours"):
         lacks = {name: names for name, names in (summary.get("projection_lacks") or {}).items() if name in summary["projected_hours"]}
-        table.append('<p class="note">At the speed and reply lengths seen here, the components of this run would need about: %s.%s</p>' % (escape(
-            ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items())), escape(
-            " Not in those figures, because this run did not ask them: %s." % "; ".join("%s %s" % (name, ", ".join(names)) for name, names in lacks.items())) if lacks else ""))
-    if setup.get("shared_machine"):  # the same words as the text report
-        table.append('<p class="note said">This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence.</p>')
-    out.append(closed("All figures", "".join(table), "every number, with its decimal"))
+        under.append("At this speed a whole tier takes about: %s" % ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items()))
+        under += ["Not in those hours, because this run did not ask them: %s" % "; ".join("%s %s" % (name, ", ".join(names)) for name, names in lacks.items())] if lacks else []
+    if setup.get("shared_machine"):
+        under.append("This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence")
+    out.append(closed("All figures", "".join(table) + notes(under), "every number, with its decimal"))
     out.append(closed("Setup", _setup(summary), "model file, sampler, seed, versions"))
-    out.append('<p class="note">An interval treats each question as one draw, so it covers the choice of questions and the luck of this one run together. '
-               "Scores belong to this model file, this sampler, these reply limits and this machine's setup, and are not comparable with published numbers.</p>"
-               '<p class="note">%s</p>%s' % (STAYS_HERE, TAIL))
+    floors = ["%s: %s" % (one["name"], one.get("floor_is") or definition.GUESSING) for one in components if one.get("floor")]
+    out.append(how_to_read([
+        "The index is the mean of its measured categories. A category is the mean of its counted benchmarks",
+        "Bars run from 0 to 100%. The line across a bar's end is its 95% interval",
+        *(["The dashed tick is the floor, the score without the skill. %s" % "; ".join(floors)] if floors else []),
+        "An interval covers the choice of questions and the luck of this one run",
+        *(["Reached an answer: the reply ended on its own with text outside its thinking. Ran out: the reply limit cut it off"] if any(one.get("reply_budget") for one in components) else []),
+        "Scores belong to this model file, sampler, reply limits and machine. They are not comparable with published numbers",
+        *(["A note that ends in … goes on in index-report.json and in the text report"] if any(line.endswith(" …") for _, lines in told for line in lines) else []),
+        STAYS_HERE]))
+    out.append(TAIL)
     return "\n".join(out)
 
 
@@ -444,7 +511,8 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so.
     `verified_note` is the one sentence about which runs are verified; runs that are not are drawn and compared as any others.
     `said` are the sentences about what the runs differ in beyond their model, and what the comparison did about each.
-    `told` are the caveats beside the scores that are compared: what counts as not right without a grade that says so, and what grades are not protected against."""
+    `told` are the caveats beside the scores that are compared: what counts as not right without a grade that says so, and what grades are not protected against.
+    Open on the page are the verdicts, the bars and at most two short lines a card. What the runs differ in, the caveats and how to read the page are closed sections."""
     labels, names = [one["setup"]["model"]["label"] for one in summaries], _names(summaries)
     one_model = len(set(labels)) == 1 and len(labels) > 1
     colours = list(SERIES) if len(summaries) <= len(SERIES) else ["var(--series)"] * len(summaries)  # more than three colours would not stay apart
@@ -453,59 +521,52 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     sides = list(itertools.combinations(range(len(summaries)), 2)) if len(pairs) == len(summaries) * (len(summaries) - 1) // 2 else []
     between = [(names[sides[place][0]], names[sides[place][1]]) if sides else (pair["first"], pair["second"]) for place, pair in enumerate(pairs)]
     title = "Capability index: %d runs of %s" % (len(summaries), labels[0]) if one_model else "Capability index: %d models" % len(summaries)
-    out: List[str] = [head(title, "InferGrade capability index · experimental candidate · comparison", title, "%s tier · %s" % (
-        tier, "the same mode for every run; what else differs is said with the index" if said else "the same questions, limits and mode for every run"))]
+    out: List[str] = [head(title, "InferGrade capability index · experimental candidate · comparison", title, "%s tier · %s · in the order given, not ranked" % (
+        tier, "the same mode for every run" if said else "the same questions, limits and mode for every run"))]
     out.append('<section class="card"><h2>Index</h2>')
+    estimated = any(one["index"].get("estimated") for one in summaries)
     if not used:
-        out.append('<p class="note said">%s</p>%s' % (escape(no_shared), "".join('<p class="note flag">%s.</p>' % escape(line) for line in said)))
+        out.append('<p class="note said">%s</p>' % escape(no_shared))
     else:
         for pair, (first, second) in zip(pairs, between):  # what is established, before any bar is looked at
             verdict = "%s is higher" % (first if pair["higher"] == "first" else second) if pair.get("higher") in ("first", "second") else "No clear difference"
-            out.append('<p class="result">%s: %s</p><p class="note" style="margin:0 0 12px">%s − %s on the same questions, in index points, with its interval.</p>' % (
+            out.append('<p class="result">%s: %s <span class="note">%s − %s, index points</span></p>' % (
                 escape(verdict), minus("%+.1f (%+.1f to %+.1f)" % (pair["index_difference"], pair["interval"][0], pair["interval"][1])), escape(first), escape(second)))
         out.append('<div class="rows">')
         for one, name, colour in zip(summaries, names, colours):
-            index = one["index"]
+            index, maker = one["index"], provider_of(one["setup"]["model"])
             value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
-            out.append(_row(name, "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial",
+            out.append(_row(name, ("over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial")
+                            + (" · quant by %s" % maker if maker else ""),
                             _bar({"name": name, "score": value, "interval": interval}, colour), MISSING if value is None else "%.1f%s" % (index["value"], "*" if index.get("estimated") else ""),
                             "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score", title=one["setup"]["model"]["label"], swatch=colour))
         out.append(AXIS_ROW + "</div>")
         spent = [_spent(one) for one in summaries]
         lacking = ["%s: %s" % (name, "; ".join(part for part in ("no token count for %s" % ", ".join(found[2]) if found[2] else "", "no time for %s" % ", ".join(found[3]) if found[3] else "") if part))
                    for name, found in zip(names, spent) if found[2] or found[3]]
-        out.append('<div class="scroll"><table><thead><tr><th>Run</th><th>Output tokens</th><th>Time</th></tr></thead><tbody>%s</tbody></table></div>'
-                   '<p class="note">What each run cost: the tokens the model wrote and the time its benchmarks took, summed over the benchmarks it asked, as each run\'s report records '
-                   "them. Fetching files and installing tools are not in the time.%s</p>" % ("".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (
-                       escape(name), MISSING if found[0] is None else format(found[0], ","), _time(found[1])) for name, found in zip(names, spent)), escape(
-                       " Not recorded in a run's report, and so not in its sum (the benchmark's own report.json in the run folder would hold it: summary.output_tokens, "
-                       "and wall_seconds of its attempts): %s." % ". ".join(lacking) if lacking else "")))
-        out.append('<p class="note">The line across the end of each bar is the 95%% interval.%s%s%s</p>%s' % (
-            " Two overlapping intervals decide nothing: the differences, paired by question, do." if pairs else "",
-            " * " + ESTIMATED if any(one["index"].get("estimated") for one in summaries) else "",
-            escape(" The runs are in the order they were given in, not ranked. Each is of %s." % labels[0]) if one_model else " The runs are in the order they were given in, not ranked.",
-            ('<p class="note">%s.</p>' % escape(verified_note.rstrip(".")) if verified_note else "")
-            + ("".join('<p class="note flag">%s.</p>' % escape(line) for line in (*said, *told)) if len(said) + len(told) <= MOST_OPEN else "")))
+        out.append('<div class="scroll"><table><thead><tr><th>Run</th><th>Output tokens</th><th>Time of its benchmarks</th></tr></thead><tbody>%s</tbody></table></div>%s' % (
+            "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (escape(name), MISSING if found[0] is None else format(found[0], ","), _time(found[1])) for name, found in zip(names, spent)),
+            '<p class="note">Not recorded, and not in a sum: %s. A benchmark\'s own report.json in the run folder holds it.</p>' % escape(". ".join(lacking)) if lacking else ""))
+        lines = [other_providers([one["setup"]["model"] for one in summaries]), "* Estimated: not everything the index counts was measured." if estimated else ""]
+        out += ['<p class="note said">%s</p>' % escape(line) for line in lines if line]
     out.append("</section>")
-    if used and len(said) + len(told) > MOST_OPEN:  # many lines of the same kind: one closed section, so that the bars are not a screen further down
-        out.append(closed("Read before comparing", "".join('<p class="note flag">%s.</p>' % escape(line) for line in (*said, *told)), _questions(len(said) + len(told), "note")))
     out.append('<section class="card"><h2>By benchmark</h2><div class="rows">')
     for component, name, floor in parts:
         asked = {next(item for item in one["components"] if item["component"] == component).get("questions") or 0 for one in summaries}
-        out.append('<div class="ci-group"><span>%s</span><span class="meta">%s</span></div>' % (escape(name), _questions(max(asked)) if len(asked - {0}) == 1 else ""))
+        out.append('<div class="ci-group"><span>%s</span><span class="meta">%s</span></div>' % (escape(name), _questions(max(asked), _unit({"component": component})) if len(asked - {0}) == 1 else ""))
         for one, run, colour in zip(summaries, names, colours):
             part = next(item for item in one["components"] if item["component"] == component)
             drawn = _bar({"name": run, "score": part["score"], "interval": part.get("interval"), "floor": part.get("floor") or floor}, colour)
             out.append(_row(run, "", drawn, _percent(part["score"]) if part["score"] is not None else "No score",
                             _state(part) if part["score"] is None or not part["counted"] else "%s to %s" % (_percent(part["interval"][0]), _percent(part["interval"][1])),
                             _ran_out(part), title=one["setup"]["model"]["label"], swatch=colour))
-    out.append(AXIS_ROW + "</div>")
+    out.append(AXIS_ROW + "</div></section>")
     drawn = _radar(list(CATEGORIES.items()), [(name, {category: found["value"] / 100 for category, found in (one["index"].get("categories") or {}).items()})
                                               for one, name in zip(summaries, names)]) if used else ""
-    if drawn:
-        out.append('<h3>The same, by category</h3><div class="legend" style="justify-content:center">%s</div>%s<p class="note">%s</p>' % ("".join(
-            '<span><i class="ci-swatch" style="background:%s"></i>%s</span>' % (colour, escape(name)) for colour, name in zip(colours, names)), drawn, RADAR_NOTE))
-    out.append("</section>")
+    if drawn:  # closed, and under the bars: an outline shows no interval, and a gap between two outlines is no finding
+        out.append(closed("Shape by category", '<div class="legend" style="justify-content:center">%s</div>%s' % ("".join(
+            '<span><i class="ci-swatch" style="background:%s"></i>%s</span>' % (colour, escape(name)) for colour, name in zip(colours, names)), drawn),
+            "the same numbers as outlines, without intervals"))
     if pairs:
         out.append('<section class="card"><h2>Differences on the same questions</h2><div class="scroll"><table><thead><tr><th>First minus second</th><th>Index</th>'
                    '<th>Interval</th><th class="words">Verdict</th>%s</tr></thead><tbody>' % "".join("<th>%s</th>" % escape(name) for component, name, _ in parts if component in used))
@@ -515,16 +576,21 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
                 for component, _, _ in parts if component in used)
             out.append('<tr><td>%s − %s</td><td>%s</td><td>%s</td><td class="words">%s</td>%s</tr>' % (
                 escape(first), escape(second), minus("%+.1f" % pair["index_difference"]), minus("%+.1f to %+.1f" % tuple(pair["interval"])), escape(pair["sentence"]), cells))
-        out.append('</tbody></table></div><p class="note">In points. A pair counts as different only when the interval of its difference excludes zero. %s'
-                   "Only components that every run has a counted score for are used: %s.</p>" % (
-                       escape(widened[0].upper() + widened[1:] + ". ") if widened else "The intervals are at 95%. ",
-                       escape(", ".join(name for component, name, _ in parts if component in used))))
+        out.append('</tbody></table></div><p class="note">In points. %s</p>' % (escape(widened[0].upper() + widened[1:] + ".") if widened else "The intervals are at 95%."))
         out += ['<p class="note flag">%s − %s: %s.</p>' % (escape(first), escape(second), escape(pair["caution"])) for pair, (first, second) in zip(pairs, between) if pair.get("caution")]
         out.append("</section>")
     if extension:  # apart from the index: each run's tasks passed, and each pair on the tasks that both asked
-        out.append('<section class="card"><h2>The extension</h2><p class="note" style="margin:0 0 8px">Its own numbers, never part of an index or of its difference.</p>%s</section>' % "".join(
-            '<p class="note flag">%s.</p>' % escape(minus(line).replace(" -> ", ": ")) for line in extension))
-    out.append('<p class="note">Each interval treats a question as one draw for each run, so it covers the choice of questions and the luck of these runs together. '
-               "Scores belong to each model file, its sampler and the reply limits used, and are not comparable with published numbers.</p>"
-               '<p class="note">%s</p>%s' % (COMPARISON_STAYS_HERE, TAIL))
+        out.append(closed("The extension", notes([minus(line).replace(" -> ", ": ") for line in extension], capital=False), "its own numbers, not part of an index or of its difference"))
+    before = [*([verified_note.rstrip(".")] if verified_note and used else []), *said, *[clip(line) for line in told]]
+    if before:  # what the runs differ in beyond their model, and the caveats beside the scores that are compared
+        out.append(closed("Read before comparing", notes(before, capital=False), _questions(len(before), "note")))
+    out.append(how_to_read([
+        *(["Only benchmarks that every run has a counted score for are compared: %s" % ", ".join(name for component, name, _ in parts if component in used)] if used else []),
+        "A pair differs only when the interval of its difference, paired by question, excludes zero. Two overlapping bars decide nothing",
+        "The line across a bar's end is its 95% interval. The dashed tick is the floor, the score without the skill",
+        *(["* " + ESTIMATED.rstrip(".")] if estimated else []),
+        "An interval covers the choice of questions and the luck of these runs",
+        "Scores belong to each model file, its sampler and its reply limits. They are not comparable with published numbers",
+        COMPARISON_STAYS_HERE]))
+    out.append(TAIL)
     return "\n".join(out)

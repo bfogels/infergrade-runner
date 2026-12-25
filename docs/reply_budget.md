@@ -101,13 +101,15 @@ limit: same text, same length, same thinking. A changed grade among those is not
 A difference is "not told apart from no change" when its interval includes zero, when the exact check does not
 confirm what the interval says, or, for right-or-wrong grades, when the exact sign test on the questions whose
 grade changed does not either (`sign_test` in the JSON: two-sided, at the same 5%). The sentence says no more
-than the strictest of the three supports. The sign test is the strictest with few changes: 4 questions up and
+than the strictest of the three supports, in a few words: "Not told apart from no change: 4 up and 0 down is
+p = 0.125 by the sign test. The interval and the exact check (p = 0.024) alone would call it a rise." The sign test is the strictest with few changes: 4 questions up and
 none down is p = 0.125 there, where the interval excludes zero and the exact check gives p = 0.024 against the
 0.025 it needs. Five up and none down is still p = 0.0625; six are needed. The pair's `change` keeps what the
 interval and the exact check say, so nothing that a program reads has moved.
 
-The page shows the charts first and keeps the account of each step, the table of every limit and the note on
-derived points closed until you open them. The dashed line across the score chart is labelled with what scores
+The page shows the one-sentence result and the charts, and keeps the rest closed until you open it: each
+step under its own label as short list items, the table of every limit, what to read before using a derived
+point, the setup and "How to read this". The dashed line across the score chart is labelled with what scores
 it ("guessing"). The questions whose grade changed are listed by their ids in the text report and the JSON,
 and not on the page.
 

@@ -112,8 +112,11 @@ tried`, or why the run stopped. `--retry-failed` asks such cells again.
   prompt is read (prompt processing) and how fast the reply is written (generation), with the prompt's
   length beside them. Then the grid. "Tokens/s over the whole load" counts every reply token over the time
   the load took, reading included, so with one request it is lower than the speed that request writes at.
-  The small charts share one vertical scale. Why a cell has no number is said once, in the notes; the
-  tables of every figure, of reading times and of the memory estimate are closed until you open them.
+  The small charts share one vertical scale. Under each card there are at most two short sentences. Why a
+  cell has no number is said once, in "Notes on cells"; that section, the tables of every figure, of reading
+  times and of the memory estimate, the setup and "How to read this" are closed until you open them. For a
+  listed model the title line says "quant by <owner>", the owner of the Hugging Face repository its file is
+  fetched from (`setup.model.source` in the JSON); a local file has no source and nothing is said.
 
 Exit status: 0 when every cell is measured, did not fit or was not tried; 2 when a cell ended
 without a number for another reason, or the machine stayed busy; 3 when stopped.
