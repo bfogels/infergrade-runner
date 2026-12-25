@@ -4465,6 +4465,84 @@ class DefinitionTests(MadeUpRuns):
         self.assertIn("  ours vs fewer-turns, Terminal-Bench 4.1: not compared, one of them has no result", said)
 
 
+class ExtensionRunTests(CandidateFiveRunTests):
+    """`run` with the extension asked beside a tier, for the current definition: the agent-task lane replaced by a stand-in, on a made-up Linux machine with Docker."""
+
+    DEFINITION = definition.CURRENT
+
+    def setUp(self):
+        super().setUp()
+        self.agent_requests, self.agent_ends, self.fetched = [], {}, []
+
+        def agent_run(request, folder, cache, resume=False, say=None):
+            benchmark = request.get("benchmark", "terminal-bench-2.1")
+            component = {"terminal-bench-2.1": "terminal_bench", "terminal-bench-4.1": "terminal_bench_4"}[benchmark]
+            self.agent_requests.append(request)
+            folder.mkdir(parents=True, exist_ok=True)
+            stopped = self.agent_ends.get(component)
+            report = report_of(component, "%s:%s" % (benchmark, request["tasks"]), 0.5, state="incomplete" if stopped else "complete")
+            report["stopped_by"] = stopped
+            (folder / "run.json").write_text(json.dumps({"complete": not stopped}))
+            left_by_the_lane(folder, report, regrade=None)
+            return report
+
+        for target, name, value in ((index.agent_tasks, "run", agent_run), (index.platform, "system", lambda: "Linux"), (index.platform, "machine", lambda: "x86_64"),
+                                    (index.packet, "on_gpus", lambda cards, call: call())):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_run_asks_the_extension_after_the_index_and_reports_it_apart(self):
+        code, said = self.run_tier("standard", "--extension", "terminal-bench-2.1:sample_12", "--extension", "terminal-bench-4.1:sample_6")
+        self.assertEqual((code, self.asked[-1], [(request.get("benchmark"), request["tasks"]) for request in self.agent_requests]),
+                         (0, "tau2_retail" if "mrcr" not in self.asked else "mrcr", [(None, "sample_12"), ("terminal-bench-4.1", "sample_6")]), said)
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        self.assertEqual((summary["index"]["complete"], summary["index"]["estimated"], summary["index"]["categories"]["coding"]["components"],
+                          [(one["component"], one["passed"], one["tasks"]) for one in summary["extension"]["components"]], summary["extension"]["unfinished"]),
+                         (True, False, ["livecodebench"], [("terminal_bench", 6, 12), ("terminal_bench_4", 3, 6)], []))
+        self.assertIn("EXTENSION What can it do on long agent tasks in a terminal?", said)
+        self.assertIn("   Terminal-Bench 4.1: score 50.0%", said)
+        # Without the option nothing of it is asked, and the report's place for it is empty.
+        del self.agent_requests[:]
+        code, said = self.run_tier("standard", output="plain")
+        self.assertEqual((code, self.agent_requests, json.loads((self.root / "plain/index-report.json").read_text())["extension"]["components"], "EXTENSION" in said), (0, [], [], False))
+
+    def test_an_extension_that_ends_without_a_result_leaves_the_index_and_the_runs_ending_as_they_are(self):
+        self.agent_ends = {"terminal_bench_4": "wall_time_limit"}
+        code, said = self.run_tier("standard", "--extension", "terminal-bench-4.1:sample_6")
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        plain = (self.run_tier("standard", output="plain")[0], json.loads((self.root / "plain/index-report.json").read_text()))
+        self.assertEqual((code, plain[0]), (0, 0), said)  # the index is complete: the run is done
+        for key in ("value", "interval", "complete", "estimated", "not_measured", "verified", "components_counted", "components_missing"):
+            self.assertEqual(summary["index"][key], plain[1]["index"][key], key)
+        self.assertEqual(summary["extension"]["unfinished"], ["Terminal-Bench 4.1 (wall_time_limit)"])
+        self.assertIn("complete; of the extension, without a result: Terminal-Bench 4.1 (wall_time_limit)", said)
+        self.assertIn("   Terminal-Bench 4.1: no score (wall_time_limit)", said)
+
+    def test_the_extension_alone_is_a_run_of_its_own_and_is_refused_without_docker(self):
+        code, said = self.run_tier("quick", "--extension", "terminal-bench-2.1:sample_12", "--components", "terminal_bench")
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        self.assertEqual((code, self.asked, summary["index"]["value"], summary["components"], summary["extension"]["components"][0]["passed"]), (0, [], None, [], 6), said)
+        self.docker = False
+        code, said = self.run_tier("quick", "--extension", "terminal-bench-2.1:sample_12", output="no-docker")
+        self.assertEqual((code, said.splitlines()[-1], (self.root / "no-docker").exists()), (2, "capability index: Terminal-Bench 2.1 needs Docker, which is not running here", False))
+        code, said = self.run_tier("quick", "--extension", "terminal-bench-2.1:sample_12", "--components", "gpqa_diamond", output="left-out")
+        self.assertEqual((code, "--extension was given, but --components leaves out" in said or "--terminal-bench was given, but --components leaves out terminal_bench" in said), (2, True), said)
+
+    def test_preparing_terminal_bench_4_1_fetches_its_task_files_against_the_pinned_digests(self):
+        calls = []
+        with mock.patch.object(lane, "prepare", lambda cache, python, name=None, panels=(): Path("/home-of-%s" % name)), \
+                mock.patch.object(index.agent_tasks, "fetch_tasks", lambda home, source, tasks=(): calls.append((str(home), source.get("release"), len(tasks)))), \
+                mock.patch.object(index.agent_tasks, "docker", lambda *words, **more: ""), mock.patch.object(index.agent_tasks, "guard_image", lambda: "guard"):
+            problems = PREPARE({"terminal_bench": "terminal-bench-2.1:sample_12", "terminal_bench_4": "terminal-bench-4.1:sample_6"}, lambda line: None, cache=self.root)
+        self.assertEqual((problems, calls), ({}, [("/home-of-harbor", None, 0), ("/home-of-harbor", "v4.1.0", 52)]))
+
+
+for name in dir(CandidateFiveRunTests):  # only this class's own tests
+    if name.startswith("test_") and name not in vars(ExtensionRunTests):
+        setattr(ExtensionRunTests, name, None)
+
+
 class TodaysIndexTests(MadeUpRuns):
     """Whatever the current definition is: every tier can be planned, asked and added up. Nothing here names a benchmark."""
 
