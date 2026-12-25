@@ -121,6 +121,10 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # for agent tasks too. `earlier_regrade_differed_on` can stand on any benchmark's row, is null where the number is not known, and such a row is
 # not verified (`regrade_once_differed`). Another reason is `model_not_recorded`. `sampling.counts_as` says with which runs a
 # row's sampling is matched, and is part of what makes two runs the same setup: `as_the_processor`, `card_sampler_not_plain`, or null for none.
+# Added with capability-index-v1.0-candidate.13, as new fields: a row's `reply_limits_count_as`, the last reply limit in tokens, by which runs are
+# matched, beside the real `reply_limits_asked`. In a comparison's file each run has its own `index` and `scores`, a benchmark is left out only
+# for the pairs that do not match on it, `components_used` are those that every pair is compared on, `pairs_tested` counts the pairs that are
+# compared, `pairs_not_compared` names the others, and `index_column` says whether the table's indexes are each run's own.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -163,9 +167,9 @@ FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong b
 STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there."
 SHARED_ONLY = ("Where two runs asked other panels of a benchmark, the index and the scores in the table are each run's own, over all the questions it asked, "
                "and the differences are over the questions that both asked. So such a difference is not the difference of the two numbers in the table")
-NOT_MATCHED = ("No benchmark was asked and graded under the same conditions in these runs, so nothing is compared and no run is named as higher. "
-               "Each run's own index, not set against the others: %s")
-NO_SHARED = "These runs share no counted component, so their indexes cannot be set side by side. No index is shown for any of them, and there is nothing to compare by question."
+NOT_MATCHED = "No benchmark was asked and graded under the same conditions in any two of these runs, so no difference is given and no run is named as higher"
+NO_SHARED = "These runs share no counted component, so no difference is given and no run is named as higher"
+OWN_INDEX = "The index column is each run's own index, over all that it counts, in the order given. It describes each run and ranks none"
 FEW_SHARED = 100  # below this many shared questions a pair's verdict rests on a handful of answers, and the comparison says so
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look
 CUT_OFF_WORDS = "Such a score may measure stopping in time, not the benchmark's skill. It is part of this index."
@@ -1383,7 +1387,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             notes[row["note"]] = notes.get(row["note"], 0) + 1
     result.update(
         state=report["state"], answered=len(rows), reply_limit=limit, reply_ceiling=ceiling,
-        reply_limits_asked=list(rising.get("limits") or [limit]) if rising else [limit], thinking=(report.get("thinking") or {}).get("verdict"),
+        reply_limits_asked=list(rising.get("limits") or [limit]) if rising else [limit],
+        reply_limits_count_as=ceiling or limit, thinking=(report.get("thinking") or {}).get("verdict"),
         cut_off=sum(row["cut_off"] for row in rows), cut_off_and_passed=round(sum(row["points"] for row in rows if row["cut_off"]), 1),
         ended=sum(not row["cut_off"] for row in rows), ended_points=round(sum(row["points"] for row in rows if not row["cut_off"]), 1),
         output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
@@ -1490,10 +1495,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                     held["conversations"], result["questions"])).rstrip(".")})
         if spec.get("model_code"):
             result["caveats"].append(protection_caveat(result))
-        if spec.get("reply_ceiling") and not rising and limit != asked_once_with(component, tier):
+        if spec.get("reply_ceiling") and not rising and limit != last_limit(component, tier):
             # The definition asks this benchmark with escalating limits, and this run had one fixed limit: --reply-limit named it, the
             # folder is from an earlier definition, or this copy of the lane does not escalate yet. The score is counted, and is another measurement.
-            # Not said where the definition itself has this run's tier ask once with that limit: there the row's limits say what it was asked with.
+            # Not said for the tier's last limit: a run asked once with it is matched with one that reached it by earlier limits.
             result["caveats"].append({"caveat": "reply_limit_not_escalated", "items": result["questions"], "of": result["questions"], "words": (
                 "one fixed reply limit of %s tokens, where the definition escalates to %s: another measurement than the definition's" % (
                     format(limit, ","), format(spec["reply_ceiling"], ",")))})
@@ -2308,10 +2313,9 @@ def lists_its_limits(tier: str) -> bool:
     return bool((((DEFINITION.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("limits"))
 
 
-def asked_once_with(component: str, tier: Optional[str]) -> Optional[int]:
-    """The limit that the definition may have this tier ask this benchmark with once, with nothing asked again: the tier's last. None where it does not, or where no tier is known."""
-    steps = definition.ladder(DEFINITION, component, tier) if tier and definition.one_limit(DEFINITION, tier) else []
-    return steps[-1] if len(steps) > 1 else None
+def last_limit(component: str, tier: Optional[str]) -> Optional[int]:
+    """The last limit that the definition has this tier ask this benchmark with. None where no tier is known."""
+    return definition.ladder(DEFINITION, component, tier)[-1] if tier else None
 
 
 def asks_once_first(component: str, tier: str, kind: str, slots: int) -> bool:
@@ -2510,9 +2514,9 @@ def time_line(args: argparse.Namespace, panels: Mapping[str, str], model: Mappin
     if runs and memory_decides(args, kind) and set(panels) == set(TIERS[args.tier]) and not args.reply_limit and min(one["file_gb"] for one in runs) / 2 <= size <= 2 * max(one["file_gb"] for one in runs) \
             and (packet.on_gpus(model["cards"], escalate.free_gpu_mib) or 0) >= about["at_least_free_mib"]:
         each = [value / one["file_gb"] for one in runs for value in one["minutes"]]  # minutes for each GB of the file
-        return "Time: about %d to %d minutes, from %d whole runs of files of %s GB on %s." % (
+        return "Time: about %d to %d minutes, from %d whole runs of files of %s GB on %s. It depends mostly on how long the model's replies are: with short ones it can be under half the lower figure." % (
             5 * round(size * min(each) / 1.5 / 5), 5 * round(size * max(each) * 1.5 / 5), len(each), " and ".join("%.1f" % one for one in sorted({one["file_gb"] for one in runs})), about["measured_on"])
-    return "No time estimate for this run. The whole %s tier takes about %d minutes for %s (%s)." % (args.tier, sum(minutes.values()), about["for"], about["is"])
+    return "No time estimate for this run. The whole %s tier takes about %d minutes for %s (%s). It depends mostly on how long a model's replies are, and less on its file." % (args.tier, sum(minutes.values()), about["for"], about["is"])
 
 
 def plan(args: argparse.Namespace) -> int:
@@ -3079,29 +3083,66 @@ def note_words(note: Mapping[str, Any]) -> str:
             runs, name, *values, note["shared_questions"], unit_of(note["component"]))
     if note["what"] == "at_once":
         return "%s asked other numbers of questions at once (%s; %s). That leaves nothing out" % (runs, *map(batches.at_once_words, values))
+    if note["what"] == "reply_limits_asked":
+        return "%s reached the same last reply limit in other ways (%s; %s tokens). A reply that ran out at an earlier limit was asked again, and that leaves nothing out" % (
+            runs, *(batches.by_benchmark({name: batches.limits_words(steps) for name, steps in held.items()}) for held in values))
     if note["what"] == "sampling_place":
         return "%s sampled in other places (%s; %s). With these samplers both count as the processor, and that leaves nothing out" % (runs, *map(batches.by_benchmark, values))
     if note["what"] == "sampling":
         what = ("their replies sampled in ways that are not known to be alike (%s; %s)" if None in note["counts_as"] else
-                "their replies sampled in other ways (%s; %s), which can change a score") % tuple(note["places"])
+                "their replies sampled in other ways (%s; %s), which can change a score") % tuple(note["shown"])
     elif note["what"] == "scoring_version":
         what = "other scoring versions (%s and %s)" % tuple("unknown" if value is None else str(value)[:16] for value in values)
     elif note["what"] == "sandbox":
         what = "the model's programs tested in other sandboxes (%s and %s), which is another Python and another clock for the tests' time limit" % tuple(
             SANDBOXES.get(kind, kind or "one that is not recorded") for kind in values)
     elif note["what"] == "reply_limit":
-        what = "other reply limits (%s and %s tokens), which is another measurement" % tuple("none" if value is None else format(value, ",") for value in values)
-    elif note["what"] == "reply_ceiling" and note.get("limits"):
-        what = "the same first and last reply limit and other limits between them (%s and %s tokens), which is another measurement" % tuple(
-            ", ".join(format(step, ",") for step in steps) for steps in note["limits"])
-    elif note["what"] == "reply_ceiling":
-        what = "the same first reply limit and asked again what ran out up to other limits (%s and %s), which is another measurement" % tuple(
-            "not at all" if value is None else "%s tokens" % format(value, ",") for value in values)
+        what = "other %sreply limits (%s and %s tokens), which is another measurement" % (
+            "last " if any(len(steps) > 1 for steps in note["limits"]) else "", *("none" if value is None else format(value, ",") for value in values))
     elif note["what"] == "terminal_bench_turns":
         what = "another most number of turns (%s and %s), which is another measurement" % tuple("the default" if value is None else value for value in values)
     else:
         what = "other customer models (%s and %s, which differ in %s), which is another benchmark" % (*values, ", ".join(note.get("differs_in") or ["nothing that is recorded"]))
     return "%s %s left out of the differences: %s had %s" % (name, "are" if ", " in name else "is", runs, what)
+
+
+def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], made: Mapping[str, Mapping[int, Mapping[str, str]]]) -> List[str]:
+    """What the runs of a comparison differ in, one line for each cause. With two runs that is each note's own sentence. With more, a
+    sentence for each pair would say one thing many times, so a cause is said once, with the runs that each value holds for.
+
+    `names` are the runs, and `made` has for `at_once`, `reply_limits_asked` and `sampling_place` what each run did, by benchmark."""
+    def who(held: Mapping[int, str]) -> str:
+        """"32,768: a, b; 65,536: c", in the order of the runs."""
+        return "; ".join("%s: %s" % (value, ", ".join(names[at] for at in sorted(held) if held[at] == value)) for value in dict.fromkeys(held[at] for at in sorted(held)))
+
+    lines: List[str] = []
+    for what, done in dict.fromkeys((note["what"], note["done"]) for note in notes):
+        same = [note for note in notes if (note["what"], note["done"]) == (what, done)]
+        if len({note["at"] for note in same}) == 1 or what in ("customer", "terminal_bench_turns"):
+            lines += dict.fromkeys(note["words"] for note in same)
+            continue
+        if done == "noted":
+            told = ", ".join(names[at] for at, found in sorted(made[what].items()) if any(" then " in steps for steps in found.values())) if what == "reply_limits_asked" else \
+                who({at: batches.by_benchmark(found) for at, found in made[what].items() if found})
+            lines.append({"at_once": "The runs asked other numbers of questions at once (%s). That leaves nothing out",
+                          "reply_limits_asked": "Runs with the same last reply limit are compared however they reached it. These began with a smaller one and asked again what ran out: %s",
+                          "sampling_place": "The runs sampled in other places (%s). With these samplers both count as the processor, and that leaves nothing out"}[what] % told)
+            continue
+        values: Dict[str, Dict[int, str]] = {}  # for each benchmark, what each run that a note names had
+        for note in same:
+            values.setdefault(note["name"], {}).update(zip(note["at"], note["shown"]))
+        alike: Dict[str, List[str]] = {}
+        for name, held in values.items():
+            alike.setdefault(who(held), []).append(name)
+        for told, benchmarks in alike.items():
+            if done == "compared_on_shared_questions":
+                lines.append("%s: the runs asked other panels (%s). Each difference between two of them rests on the questions that both asked" % (", ".join(benchmarks), told))
+            else:
+                lines.append("%s: not compared between runs %s (%s)" % (", ".join(benchmarks), {
+                    "reply_limit": "with other last reply limits, which is another measurement", "scoring_version": "with other scoring versions",
+                    "sandbox": "that tested the model's programs in other sandboxes", "panel": "whose panels share no question",
+                    "sampling": "whose replies were sampled in other ways, or in ways that are not known to be alike"}[what], told))
+    return lines
 
 
 def read_run(folder: Path) -> Dict[str, Any]:
@@ -3143,6 +3184,8 @@ def compare(args: argparse.Namespace) -> int:
     # done about it: a component is left out of the differences, or compared on the questions that both asked, or compared as it is.
     notes: List[Dict[str, Any]] = []
     between: Dict[Tuple[int, int], Dict[str, List[str]]] = {}  # for a pair of runs, the questions both asked of each component whose panels differ
+    labels = [summary["setup"]["model"]["label"] for summary in summaries]
+    labels = labels if len(set(labels)) == len(labels) else [folder.name for folder in folders]  # two runs of one model: their folders tell them apart
     for (a, (here, one, mine)), (b, (there, other, theirs)) in itertools.combinations(
             enumerate((folder, summary["setup"], summary["components"]) for folder, summary in zip(folders, summaries)), 2):
         both = (one["model"]["label"], other["model"]["label"])
@@ -3151,22 +3194,18 @@ def compare(args: argparse.Namespace) -> int:
         if one.get("protocol") != other.get("protocol"):
             raise IndexError_("%s and %s differ in their mode (%s and %s), so their scores cannot be set side by side." % (*both, one.get("protocol"), other.get("protocol")))
         numbers: Tuple[Dict[str, List[int]], Dict[str, List[int]]] = ({}, {})  # how many each run asked at once, by benchmark
+        ways: Tuple[Dict[str, List[int]], Dict[str, List[int]]] = ({}, {})  # the reply limits that each run asked with, where the two reached the same last one in other ways
         sampled: Tuple[Dict[str, str], Dict[str, str]] = ({}, {})  # and where each sampled, for benchmarks that count as sampled alike in two places
         for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not COMPONENTS[name].get("extension")]:
-            spec, about = COMPONENTS[name], {"component": name, "name": COMPONENTS[name]["name"], "runs": list(both)}
+            spec, about = COMPONENTS[name], {"component": name, "name": COMPONENTS[name]["name"], "runs": list(both), "at": (a, b)}
             # What each run was asked with: its row says it once it has asked, and until then its setup says what it would ask with.
             planned = [batches.planned_limits(side, name) for side in (one, other)]
             asked = [next((row.get("reply_limits_asked") for row in rows if row["component"] == name and row.get("reply_limits_asked")), None) or steps
                      for rows, steps in zip((mine, theirs), planned)]
-            used = asked if asked[0] != asked[1] else planned
-            if one["reply_limits"].get(name) != other["reply_limits"].get(name):
-                notes.append({**about, "what": "reply_limit", "values": [one["reply_limits"].get(name), other["reply_limits"].get(name)], "done": "left_out"})
-            elif used[0][0] != used[1][0]:  # one of the two asked once with its tier's last limit, the other with the first and again
-                notes.append({**about, "what": "reply_limit", "values": [used[0][0], used[1][0]], "done": "left_out"})
-            elif used[0] != used[1]:
-                # The same first limit, and only one of the two asked again what ran out, or up to another last limit, or with other limits between: another measurement.
-                tops = [steps[-1] if len(steps) > 1 else None for steps in used]
-                notes.append({**about, "what": "reply_ceiling", "values": tops, "first": used[0][0], "done": "left_out", **({"limits": used} if tops[0] == tops[1] else {})})
+            # Matched by the last limit, which every reply could run to. A run that reached it by earlier limits asked again what ran out there, and that is said.
+            lasts = [batches.limits_count_as(next((row for row in rows if row["component"] == name), None), steps) for rows, steps in zip((mine, theirs), planned)]
+            if lasts[0] != lasts[1]:
+                notes.append({**about, "what": "reply_limit", "values": lasts, "limits": asked, "done": "left_out", "shown": ["none" if value is None else format(value, ",") for value in lasts]})
             if spec.get("agent") and one.get("terminal_bench_turns") != other.get("terminal_bench_turns"):
                 notes.append({**about, "what": "terminal_bench_turns", "values": [one.get("terminal_bench_turns"), other.get("terminal_bench_turns")], "done": "left_out"})
             if spec.get("needs_customer") and one.get("customer") != other.get("customer"):  # another customer is another benchmark
@@ -3176,38 +3215,54 @@ def compare(args: argparse.Namespace) -> int:
             if one["panels"][name] != other["panels"][name]:
                 same = asked_by_both(name, one["panels"][name], other["panels"][name])
                 between.setdefault((a, b), {})[name] = same
-                notes.append({**about, "what": "panel", "values": [one["panels"][name], other["panels"][name]], "shared_questions": len(same),
+                notes.append({**about, "what": "panel", "values": [one["panels"][name], other["panels"][name]], "shared_questions": len(same), "shown": [one["panels"][name], other["panels"][name]],
                               "done": "compared_on_shared_questions" if same else "left_out"})
             # Where the replies were sampled, how they were graded and where programs were tested, of two rows that have a score. As in a pool,
             # what is not known to be the same is not the same.
             pair = [next((row for row in rows if row["component"] == name and row["score"] is not None), None) for rows in (mine, theirs)]
             if None in pair:
                 continue
+            if lasts[0] == lasts[1] and asked[0] != asked[1]:
+                for held, steps in zip(ways, asked):
+                    held[COMPONENTS[name]["name"]] = steps
             places = [(row.get("sampling") or {}).get("ran_on") for row in pair]
             if not batches.sampled_alike(*pair):
                 notes.append({**about, "what": "sampling", "values": places, "done": "left_out", "counts_as": [(row.get("sampling") or {}).get("counts_as") for row in pair],
-                              "places": list(map(batches.place_words, pair))})
+                              "shown": list(map(batches.place_words, pair))})
             elif places[0] != places[1]:
                 for held, place in zip(sampled, places):
                     held[COMPONENTS[name]["name"]] = place
             graded = [row.get("lane_sha256") if row.get("scoring_version") is None else row["scoring_version"] for row in pair]
             if graded[0] != graded[1]:
-                notes.append({**about, "what": "scoring_version", "values": graded, "done": "left_out"})
+                notes.append({**about, "what": "scoring_version", "values": graded, "done": "left_out", "shown": ["unknown" if value is None else str(value)[:16] for value in graded]})
             kinds = [row.get("sandbox") for row in pair]
             if spec.get("model_code") and (None in kinds or kinds[0] != kinds[1]):  # another sandbox is another Python and another clock
-                notes.append({**about, "what": "sandbox", "values": kinds, "programs_out_of_time": [(row.get("programs") or {}).get("programs_out_of_time") for row in pair], "done": "left_out"})
+                notes.append({**about, "what": "sandbox", "values": kinds, "programs_out_of_time": [(row.get("programs") or {}).get("programs_out_of_time") for row in pair], "done": "left_out",
+                              "shown": [SANDBOXES.get(kind, kind or "one that is not recorded") for kind in kinds]})
             for held, row in zip(numbers, pair):
                 held[COMPONENTS[name]["name"]] = batches.at_once_of(row)
         if numbers[0] != numbers[1]:  # no part of what has to be the same, and always said
             apart = [name for name in numbers[0] if numbers[0][name] != numbers[1][name]]
-            notes.append({"component": None, "name": None, "runs": list(both), "what": "at_once", "values": [{name: held[name] for name in apart} for held in numbers], "done": "noted"})
+            notes.append({"component": None, "name": None, "runs": list(both), "at": (a, b), "what": "at_once", "values": [{name: held[name] for name in apart} for held in numbers], "done": "noted"})
+        if ways[0]:
+            notes.append({"component": None, "name": None, "runs": list(both), "at": (a, b), "what": "reply_limits_asked", "values": list(ways), "done": "noted"})
         if sampled[0]:
-            notes.append({"component": None, "name": None, "runs": list(both), "what": "sampling_place", "values": list(sampled), "done": "noted"})
+            notes.append({"component": None, "name": None, "runs": list(both), "at": (a, b), "what": "sampling_place", "values": list(sampled), "done": "noted"})
     for note in notes:  # one line for all benchmarks of which the same is to be said
-        alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version") else [note["name"]]
+        alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version", "reply_limit") else [note["name"]]
         note["words"] = note_words({**note, "name": ", ".join(alike) if note["name"] else None})
+    scored = [{row["name"]: row for row in summary["components"] if row["score"] is not None and not COMPONENTS[row["component"]].get("extension")} for summary in summaries]
+    apart = {(note["at"], note["component"]) for note in notes if note["done"] == "left_out"}  # the pairs of runs that do not match on a benchmark
+    # Which questions a pair shares is said only where the pair is compared on them.
+    on_shared = {note["component"] for note in notes if note["done"] == "compared_on_shared_questions" and (note["at"], note["component"]) not in apart}
+    lines = notes_in_lines([note for note in notes if note["done"] != "compared_on_shared_questions" or (note["at"], note["component"]) not in apart], labels, {
+        "at_once": {at: {"": "%d" % min(numbers) if len(set(numbers)) == 1 else "%d to %d" % (min(numbers), max(numbers))}
+                    for at, numbers in enumerate([number for row in rows.values() for number in batches.at_once_of(row)] for rows in scored) if numbers},
+        "reply_limits_asked": {at: {name: batches.limits_words(row["reply_limits_asked"]) for name, row in rows.items() if row.get("reply_limits_asked")} for at, rows in enumerate(scored)},
+        "sampling_place": {at: {name: str((row.get("sampling") or {}).get("ran_on")) for name, row in rows.items()} for at, rows in enumerate(scored)}})
     for note in notes:
-        note.pop("places", None)  # only for the sentence
+        note.pop("at")  # these two only for the lines
+        note.pop("shown", None)
     left_out = [name for name in COMPONENTS if any(note["component"] == name and note["done"] == "left_out" for note in notes)]
     components = [name for name in COMPONENTS if any(name in summary["setup"]["panels"] for summary in summaries) and not COMPONENTS[name].get("extension")]
 
@@ -3221,35 +3276,38 @@ def compare(args: argparse.Namespace) -> int:
 
     for summary in summaries:
         summary["components"] = [part(summary, name) for name in components]
-    usable = [name for name in components if name not in left_out and all(part(summary, name)["counted"] for summary in summaries)]
     rows = [{name: part(summary, name) for name in components} for summary in summaries]
-    # An index over other components is another quantity. Where the runs differ in what they count, each run's index is
-    # taken again over what all of them count, so that the column compares like with like.
-    unlike = usable and any(set(summary["index"]["components_counted"]) != set(usable) for summary in summaries)
+    # Each pair is compared on what both of its runs count and match on. `usable` is what every pair is compared on.
+    matched = {(a, b): [name for name in components if rows[a][name]["counted"] and rows[b][name]["counted"] and ((a, b), name) not in apart]
+               for a, b in itertools.combinations(range(len(folders)), 2)}
+    usable = [name for name in components if all(name in found for found in matched.values())]
+    compared = [name for name in components if any(name in found for found in matched.values())]
+    alone = [(a, b) for (a, b), found in matched.items() if not found]
+    # Where the runs only differ in what they count, each run's index is taken again over what all of them count, so that the column compares like
+    # with like. Where a benchmark does not match for some pair, or the pairs are compared on other benchmarks, no such set holds for all: then
+    # the column is each run's own index, which describes that run.
+    own = bool(left_out) or any(found != usable for found in matched.values()) or not usable
+    unlike = not own and any(set(summary["index"]["components_counted"]) != set(usable) for summary in summaries)
     if unlike:
         for summary in summaries:
             summary["index"] = {**index_of([one for one in summary["components"] if one["component"] in usable]), "shared_only": True}
-    labels = [summary["setup"]["model"]["label"] for summary in summaries]
-    labels = labels if len(set(labels)) == len(labels) else [folder.name for folder in folders]  # two runs of one model: their folders tell them apart
-    own = "; ".join("%s %.1f%s (%.1f to %.1f)" % (name, summary["index"]["value"], "*" if summary["index"].get("estimated") else "", *summary["index"]["interval"])
-                    for name, summary in zip(labels, summaries) if summary["index"]["value"] is not None)
-    # Runs of the same benchmarks under other conditions keep their numbers in a sentence of their own, in the order in which they were named.
-    nothing = NOT_MATCHED % own if own and any(note["what"] in ("sampling", "scoring_version", "sandbox") and note["done"] == "left_out" for note in notes) else NO_SHARED
-    if not usable:  # indexes over sets that share nothing are different quantities: none is shown, so none can be ranked
-        for summary in summaries:
-            summary["index"] = {**summary["index"], "value": None, "interval": None}
+    # What stands with the indexes, and which pairs have no difference at all.
+    about_index = [] if not own else [*([NOT_MATCHED if left_out else NO_SHARED] if not compared else []), OWN_INDEX]
+    if alone and compared:
+        about_index.append("No benchmark matches between %s, so they have no difference below" % "; ".join("%s and %s" % (labels[a], labels[b]) for a, b in alone))
     for summary in summaries:  # an index that lacks a category or a counted component is an estimate, whichever way it was formed
         summary["index"]["estimated"] = summary["index"]["value"] is not None and bool(
             summary["index"].get("estimated") or summary["index"]["categories_measured"] < len(CATEGORIES)
             or set(expected()) - set(summary["index"]["components_counted"]))
     tiers = sorted({str(summary["setup"]["tier"]) for summary in summaries}, key=lambda tier: list(TIERS).index(tier) if tier in TIERS else len(TIERS))
     print("Capability index, tier%s %s. Scores in percent with 95%% intervals over the choice of questions.\n" % ("" if len(tiers) == 1 else "s", " and ".join(tiers)))
-    print("%-30s %s%s" % ("model", "%-22s " % "index" if usable else "", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
+    print("%-30s %s%s" % ("model", "%-22s " % "index", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
     daggers = False
-    # A run is verified here when every score that the comparison uses of it is: the ones that all runs count.
-    unsure = [[{"name": one["name"], **why} for one in (part(summary, name) for name in usable) for why in one.get("not_verified") or
-               ([] if one.get("verified") else [{"reason": "unknown", "words": "its report does not say that it is verified"}])] for summary in summaries]
-    for summary in sorted(summaries, key=lambda one: -(one["index"]["value"] or -1)):
+    # A run is verified here when every score that the comparison uses of it is: the ones that some pair of it is compared on.
+    uses = [[name for name in components if any(name in found for pair, found in matched.items() if at in pair)] for at in range(len(folders))]
+    unsure = [[{"component": one["component"], "name": one["name"], **why} for one in (part(summary, name) for name in used) for why in one.get("not_verified") or
+               ([] if one.get("verified") else [{"reason": "unknown", "words": "its report does not say that it is verified"}])] for summary, used in zip(summaries, uses)]
+    for summary in summaries if own else sorted(summaries, key=lambda one: -(one["index"]["value"] or -1)):  # indexes that are not compared are not ranked
         index = summary["index"]
         cells = []
         for name in components:
@@ -3259,18 +3317,16 @@ def compare(args: argparse.Namespace) -> int:
                                     if one["score"] is not None else "no score" if name in summary["setup"]["panels"] else "not asked"))
         shown = "%5.1f%s (%4.1f to %4.1f)%s" % (index["value"], "*" if index.get("estimated") else "", index["interval"][0], index["interval"][1],
                                                 "" if index.get("complete") else " PARTIAL") if index["value"] is not None else "none"
-        print("%-30s %s%s" % (summary["setup"]["model"]["label"][:30], "%-22s " % shown if usable else "", "  ".join(cells)))
+        print("%-30s %s%s" % (summary["setup"]["model"]["label"][:30], "%-22s " % shown, "  ".join(cells)))
     if daggers:
         print("\n† shown, and not counted in that model's index.")
     # Runs that are not verified are compared as any others, and it is said once, here.
-    verified_note = None if not usable else capability_index_html.ALL_VERIFIED if not any(unsure) else "Not verified, and compared all the same: %s" % ". ".join(
+    verified_note = None if not compared else capability_index_html.ALL_VERIFIED if not any(unsure) else "Not verified, and compared all the same: %s" % ". ".join(
         "%s: %s" % (summary["setup"]["model"]["label"], not_verified_words(found)) for summary, found in zip(summaries, unsure) if found)
     if verified_note:
         print("\n%s" % verified_note)
-    if not usable:
-        print("\n%s" % nothing)
-    elif unlike and left_out:
-        print("\nNot every component is compared, see below. The index column is each run's index over the ones that are compared for all of them: %s" % ", ".join(usable))
+    if about_index:
+        print("\n" + "\n".join("%s." % line for line in about_index))
     elif unlike:
         print("\nThese runs do not count the same components. The index column is each run's index over the ones that all of them count: %s" % ", ".join(usable))
     elif len(usable) < len(components):
@@ -3279,14 +3335,18 @@ def compare(args: argparse.Namespace) -> int:
         print("\n* %s" % capability_index_html.ESTIMATED)
     # What the runs differ in beyond their model, each with what was done about it. Where two runs asked other panels, the table above
     # is no pair of numbers that a difference below lies between, and that is said before any difference is.
-    said = list(dict.fromkeys(note["words"] for note in notes))
-    said += ["%s: %s" % (name, words) for name, words in zip(labels, (asked_under_words(summary["asked_under"]) for summary in summaries)) if words]
-    if any(note["done"] == "compared_on_shared_questions" and note["component"] in usable for note in notes):
+    said = lines
+    under: Dict[str, List[str]] = {}
+    for name, summary in zip(labels, summaries):
+        under.setdefault(asked_under_words(summary["asked_under"]) or "", []).append(name)
+    said += ["%s: %s" % (", ".join(names), words if len(names) == 1 else words.replace("This run was", "These runs were").replace("This run does not record which definition it was", "These runs do not record which definition they were")
+                         .replace("It is read", "They are read").replace("and is read", "and are read").replace("It is no run", "They are no runs")) for words, names in under.items() if words]
+    if on_shared & set(compared):
         said.append(SHARED_ONLY)
     if said:
         print("\n" + "\n".join("%s." % line for line in said))
     # What a run's scores count as not right without a grade that says so is counted so in the differences too.
-    beside = [[{"component": name, "name": COMPONENTS[name]["name"], **caveat} for name in usable for caveat in part(summary, name).get("caveats") or []] for summary in summaries]
+    beside = [[{"component": name, "name": COMPONENTS[name]["name"], **caveat} for name in used for caveat in part(summary, name).get("caveats") or []] for summary, used in zip(summaries, uses)]
     # A standing limit of a benchmark is the same for every run, so it is said once and not once for each model.
     told = list(dict.fromkeys(("%s: %s" % (caveat["name"], caveat["words"])) if caveat["caveat"] == NOT_PROTECTED else
                               "%s, %s: %s" % (summary["setup"]["model"]["label"], caveat["name"], caveat["words"]) for summary, found in zip(summaries, beside) for caveat in found))
@@ -3294,41 +3354,44 @@ def compare(args: argparse.Namespace) -> int:
         print("\n" + "\n".join("%s." % line for line in told))
     # Each pair is a test of its own, and among many tests some come out "higher" by luck alone: with six equally good
     # models about one comparison in three showed at least one. So each interval is widened for the number of pairs.
-    pairs = len(folders) * (len(folders) - 1) // 2 if usable else 0
+    # Only pairs that are compared are tests. Which those are follows from how the runs were made, never from their scores.
+    pairs = len(matched) - len(alone)
     alpha = FAMILY_ALPHA / max(1, pairs)
     widened = None if pairs < 2 else "%d pairs are tested, so each difference's interval is widened to %s%%, for all %d to hold together at 95%%" % (
         pairs, ("%.2f" % (100 * (1 - alpha))).rstrip("0").rstrip("."), pairs)
     if pairs:
         print("\nDifferences on the same questions (first minus second)%s:" % (", with 95% intervals" if pairs == 1 else ". " + widened))
     result = []
-    for a in range(len(folders) if usable else 0):
-        for b in range(a + 1, len(folders)):
-            fewer = {name: same for name, same in between.get((a, b), {}).items() if name in usable}
-            found = difference(folders[a], folders[b], usable, alpha, fewer)
-            pair = {"first": summaries[a]["setup"]["model"]["label"], "second": summaries[b]["setup"]["model"]["label"], **found, "pairs_tested": pairs}
-            # Of which components this pair's difference is over fewer questions than either run asked, and how many those are.
-            pair["shared_questions"] = {name: found["components"][name]["groups"] for name in fewer}
-            for name in usable:  # where each side's programs were tested, and how many the tests' time limit stopped there
-                if COMPONENTS[name].get("model_code"):
-                    found["components"][name]["sandbox"] = {side: rows[at][name].get("sandbox") for side, at in (("first", a), ("second", b))}
-                    found["components"][name]["programs_out_of_time"] = {side: (rows[at][name].get("programs") or {}).get("programs_out_of_time") for side, at in (("first", a), ("second", b))}
-            pair["sentence"] = "%s is higher" % pair[found["higher"]] if found["higher"] else "no clear difference"
-            if found["questions"] < FEW_SHARED:
-                pair["caution"] = "this pair rests on %d shared questions. With so few, a handful of answers decides it" % found["questions"]
-            # For a program: whether both sides are verified, and what is not. The difference is the same either way.
-            pair["verified"] = {"first": not unsure[a], "second": not unsure[b], "both": not unsure[a] and not unsure[b]}
-            pair["not_verified"] = {"first": ["%s: %s" % (why["name"], why["words"]) for why in unsure[a]], "second": ["%s: %s" % (why["name"], why["words"]) for why in unsure[b]]}
-            pair["caveats"] = {"first": beside[a], "second": beside[b]}
-            pair["report_sha256"] = {"first": saved_report_digest(folders[a]), "second": saved_report_digest(folders[b])}
-            result.append(pair)
-            print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)%s  ->  %s%s" % (
-                pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1],
-                " on the questions both asked" if fewer else "", pair["sentence"], "   (%s)" % pair["caution"] if pair.get("caution") else ""))
-            for name, part in found["components"].items():
-                unit = unit_of(name) + "s"
-                print("      %-16s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s%s" % (
-                    COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["better_for_first"], part["better_for_second"],
-                    part["groups"], unit, " that both asked" if name in fewer else ""))
+    sides = [pair for pair in matched if matched[pair]]
+    for a, b in sides:
+        used = matched[a, b]
+        fewer = {name: same for name, same in between.get((a, b), {}).items() if name in used}
+        found = difference(folders[a], folders[b], used, alpha, fewer)
+        pair = {"first": summaries[a]["setup"]["model"]["label"], "second": summaries[b]["setup"]["model"]["label"], **found, "pairs_tested": pairs}
+        # Of which components this pair's difference is over fewer questions than either run asked, and how many those are.
+        pair["shared_questions"] = {name: found["components"][name]["groups"] for name in fewer}
+        for name in used:  # where each side's programs were tested, and how many the tests' time limit stopped there
+            if COMPONENTS[name].get("model_code"):
+                found["components"][name]["sandbox"] = {side: rows[at][name].get("sandbox") for side, at in (("first", a), ("second", b))}
+                found["components"][name]["programs_out_of_time"] = {side: (rows[at][name].get("programs") or {}).get("programs_out_of_time") for side, at in (("first", a), ("second", b))}
+        pair["sentence"] = "%s is higher" % pair[found["higher"]] if found["higher"] else "no clear difference"
+        if found["questions"] < FEW_SHARED:
+            pair["caution"] = "this pair rests on %d shared questions. With so few, a handful of answers decides it" % found["questions"]
+        # For a program: whether both sides are verified, and what is not. The difference is the same either way.
+        doubts = {side: ["%s: %s" % (why["name"], why["words"]) for why in unsure[at] if why["component"] in used] for side, at in (("first", a), ("second", b))}
+        pair["verified"] = {"first": not doubts["first"], "second": not doubts["second"], "both": not doubts["first"] and not doubts["second"]}
+        pair["not_verified"] = doubts
+        pair["caveats"] = {side: [caveat for caveat in beside[at] if caveat["component"] in used] for side, at in (("first", a), ("second", b))}
+        pair["report_sha256"] = {"first": saved_report_digest(folders[a]), "second": saved_report_digest(folders[b])}
+        result.append(pair)
+        print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)%s  ->  %s%s" % (
+            pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1],
+            " on the questions both asked" if fewer else "", pair["sentence"], "   (%s)" % pair["caution"] if pair.get("caution") else ""))
+        for name, part in found["components"].items():
+            unit = unit_of(name) + "s"
+            print("      %-16s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s%s" % (
+                COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["better_for_first"], part["better_for_second"],
+                part["groups"], unit, " that both asked" if name in fewer else ""))
     beyond = extension_differences(folders, summaries, FAMILY_ALPHA / max(1, len(folders) * (len(folders) - 1) // 2))
     if beyond["lines"]:
         print("\nThe extension, apart from the index and never part of its difference:")
@@ -3338,15 +3401,19 @@ def compare(args: argparse.Namespace) -> int:
         # Which report each run is, by the digest of its index-report.json as it lies in the folder: the one that a worker sends with a report, made
         # in the same way. None where the folder has none. The scores compared here are read from the run itself, whatever that file says.
         described = [{"run": folder.name, "label": summary["setup"]["model"]["label"], "model_sha256": summary["setup"]["model"]["sha256"], "report_sha256": saved_report_digest(folder),
-                      "asked_under": summary["asked_under"]} for folder, summary in zip(folders, summaries)]
+                      "asked_under": summary["asked_under"],
+                      "index": {key: summary["index"].get(key) for key in ("value", "interval", "estimated", "components_counted")},  # as in the table, see `index_column`
+                      "scores": {name: {key: row.get(key) for key in ("score", "interval", "questions", "counted", "reply_limits_asked", "reply_limits_count_as")}
+                                 for name, row in rows[at].items() if row["score"] is not None}} for at, (folder, summary) in enumerate(zip(folders, summaries))]
         write_json_atomic(args.json, {"version": VERSION, "experimental": True, "publishable": False, "runs": described, "tier": tiers[0] if len(tiers) == 1 else None, "tiers": tiers,
-                                      "components_used": usable, "components_left_out": left_out, "notes": notes, "pairs_tested": pairs,
+                                      "components_used": usable, "components_left_out": left_out, "index_column": "each_runs_own" if own else "over_components_used",
+                                      "notes": notes, "pairs_tested": pairs, "pairs_not_compared": [{"first": labels[a], "second": labels[b]} for a, b in alone],
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,
-                                      "all_verified": not any(unsure) if usable else None, "pairs": result, "extension": {"results": beyond["results"], "pairs": beyond["pairs"]}})
+                                      "all_verified": not any(unsure) if compared else None, "pairs": result, "extension": {"results": beyond["results"], "pairs": beyond["pairs"]}})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, usable, widened, nothing, verified_note, said, told, beyond["lines"]), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, compared, widened, ". ".join(about_index), verified_note, said, told, beyond["lines"], sides), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
-    return 0 if usable else 2
+    return 0
 
 
 def extension_differences(folders: Sequence[Path], summaries: Sequence[Mapping[str, Any]], alpha: float) -> Dict[str, Any]:

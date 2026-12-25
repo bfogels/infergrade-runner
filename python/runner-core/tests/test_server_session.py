@@ -884,7 +884,7 @@ class SummaryTests(Session):
         # A comparison that wrote no differences says in its own words why.
         (versus / "compare.json").unlink()
         (versus / "compare.txt").write_text("model  index\n\n%s\n" % index.NO_SHARED)
-        self.assertIn("    These runs share no counted component, so their indexes cannot be set side by side.", self.call("summary")[1])
+        self.assertIn("    %s" % index.NO_SHARED, self.call("summary")[1])
 
     def test_setup_effects_show_one_result_line_for_each_variant(self):
         steps = self.recorded(EVERY_KIND, ladder="done", **{"get-q8": "done"})

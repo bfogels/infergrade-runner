@@ -40,7 +40,7 @@ from .public_harness_documents import MAX_CONCURRENCY
 
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
-CURRENT = "capability-index-v1.0-candidate.12"
+CURRENT = "capability-index-v1.0-candidate.13"
 # The values of a tier's `sampling_on_card`: for every model, or only for one with a plain sampler. A wish, never a condition of the run.
 WHERE_IT_WORKS, WHERE_PLAIN = "where_it_works", "where_the_sampler_is_plain"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
