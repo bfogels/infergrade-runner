@@ -56,7 +56,7 @@ has been measured, on rented machines, with one fixed reply limit each:
 | The same 50 questions for a 35B model | two RTX 3090 | about 26 minutes |
 | MMLU-Pro's 200 questions, of which today's quick tier asks 50, for a small model | a rented card, not recorded which | under half an hour |
 
-Today's quick tier also asks IFBench and LiveCodeBench, and comes to about an hour for the 4B model on an RTX 4090,
+Today's quick tier also asks IFBench and LiveCodeBench, and comes to about 70 minutes for the 4B model on an RTX 4090,
 worked out and not measured. The standard tier asks two to three times as many questions of each, counts tau2 retail, and shows OpenAI
 MRCR besides. Reply limits now escalate for most benchmarks: a reply that ran out is asked again with twice the
 limit, so a run's time depends on how long the model thinks, and the times above are no forecast of it. With several

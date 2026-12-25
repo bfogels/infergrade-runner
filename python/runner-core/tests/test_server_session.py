@@ -153,7 +153,7 @@ class QueueTests(unittest.TestCase):
                 ("index", {"model": "spark-x2.6-4b", "cards": "0 --share-machine"}, "cards has to be card numbers"),
                 ("index", {"model": "spark-x2.6-4b", "components": ["ifbench", "-x"]}, "components has to be a list in which each entry"),
                 ("index", {"model": "spark-x2.6-4b", "reply_limits": {"ifbench": "32768 --hours 99"}}, "reply_limits has to be names with values"),
-                ("index", {"model": "spark-x2.6-4b", "slots": True}, "slots has to be a whole number from 1 to 8"),
+                ("index", {"model": "spark-x2.6-4b", "slots": True}, "slots has to be a whole number from 1 to 16"),
                 ("index", {"model": "spark-x2.6-4b", "hours": 1000}, "hours has to be a number from 0.1 to 48"),
                 ("index", {"model": "spark-x2.6-4b", "terminal_bench": "all --terminal-bench-free-disk 0"}, "terminal_bench has to be"),
                 ("index-batch", {"models": "spark-x2.6-4b"}, "models has to be a list"),
@@ -200,7 +200,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(said.splitlines()), 3, said)
         self.assertIn("step a: unknown kind", said)
         self.assertIn("step b: unknown argument \"output\"", said)
-        self.assertIn("step b: slots has to be a whole number from 1 to 8", said)
+        self.assertIn("step b: slots has to be a whole number from 1 to 16", said)
         # Problems between steps come when each step is sound on its own.
         said = refusal([step("b", "index", model="spark-x2.6-4b"), step("c", "compare", runs=["b", "b2"]), step("b", "index", model="lfm3-1.7b"),
                         step("s", "speed-grid", model="lfm3-1.7b", needs=["nowhere"])])

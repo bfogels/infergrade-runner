@@ -266,14 +266,15 @@ with its interval and the number of questions it rests on, and a difference betw
 the interval is not a finding.
 
 **How long a tier takes.** No whole run of `candidate.8` exists. For a 4B model on one RTX 4090 that holds 16 at
-once, the quick tier comes to **about 63 minutes, worked out and not measured**: GPQA Diamond 20, MMLU-Pro 12, IFBench
-16, LiveCodeBench 15. The definition says from what (`reply_limits.minutes`). `plan` prints the most that each
+once, the quick tier comes to **about 70 minutes, worked out and not measured**: GPQA Diamond 20, MMLU-Pro 12, IFBench
+16, LiveCodeBench 22. The definition says from what (`reply_limits.minutes`). `plan` prints the most that each
 tier can write and what the earlier runs of the model wrote ([Reply limits](#reply-limits)). What is known:
 
 - **The first real run of `candidate.6`** spent about three hours on the quick tier's 50 GPQA Diamond questions
   alone, with one 4B model on one RTX 4090, and was stopped there. That run is why `candidate.7` exists.
 - **The first quick run of `candidate.7`,** the same model and card, 4 at once with one limit of 32,768: GPQA Diamond 34
-  minutes, MMLU-Pro 19, IFBench 27, and about two hours expected for all.
+  minutes, MMLU-Pro 19, IFBench 27. LiveCodeBench, asked one at a time, had 21 of 30 replies run out at 8,192 tokens and
+  took about 4 minutes for each re-ask: about an hour and a half, and over three hours expected for all.
 - **MMLU-Pro:** its 200 questions took under half an hour for a small model, with a fixed limit of 8,192 tokens.
 - **GPQA Diamond:** one 4B model at Q4_K_M on one RTX 4090 took 31, 53 and 90 seconds a question on the first 50,
   with fixed limits of 8,192, 16,384 and 32,768 tokens. With escalating limits the time depends on how long the

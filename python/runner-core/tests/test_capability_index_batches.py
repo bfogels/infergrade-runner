@@ -412,6 +412,9 @@ class BatchRunTests(made.CandidateFiveRunTests):
         # Three contexts of the last limit are fewer than the usual four, so the first limit is asked first, with as many as its smaller context allows.
         code, said, _, asked = self.on_cards("little", free=8000.0)
         self.assertEqual((code, asked[0], self.requests[0]["escalation"]["limits"]), (0, (8, 8192), [8192, 32768]), said)
+        # With less still, LiveCodeBench too begins with the first limit, and several at once, so its re-asks are several at once as well.
+        code, said, _, asked = self.on_cards("less", free=6500.0)
+        self.assertEqual((code, [one[1] for one in asked], all(one[0] > 1 for one in asked)), (0, [8192] * 4, True), said)
 
     def test_where_the_estimate_was_too_high_one_fewer_is_tried_and_where_nothing_is_known_the_usual_number(self):
         code, said, _, asked = self.on_cards("tight", room=14)

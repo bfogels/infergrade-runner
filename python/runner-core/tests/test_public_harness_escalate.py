@@ -224,6 +224,13 @@ class RequestTests(unittest.TestCase):
         self.assertEqual([last["limits"][name] for name in escalate.BUDGETS], [lane.LIMITS[name][1] for name in escalate.BUDGETS])
         self.assertEqual(lane.validate_request(last)["limits"], last["limits"])
 
+    def test_livecodebench_in_a_sandbox_asks_its_re_asks_several_at_once_too(self):
+        asked = {**self.request, "panel": "livecodebench-v6-30-v1", "model_code": "runs_in_a_sandbox", "concurrency": 16, "escalation": {"ceiling_tokens": 1024, "limits": [256, 1024]}}
+        again = escalate.rung_request(lane.validate_request(asked), 1024, 1, 9)
+        self.assertEqual((again["concurrency"], again["limits"]["output_tokens_per_item"], again["model_code"]), (9, 1024, "runs_in_a_sandbox"))
+        panel = lane.load_panel("livecodebench-v6-30-v1")
+        self.assertIsNone(lane.lcb.request_problem(again, panel) or lane.documents.with_load(again, panel)[1])
+
     def test_what_a_re_ask_is_follows_from_who_started_the_server_and_how_many_were_asked_at_once(self):
         managed = lane.validate_request(self.request)
         self.assertEqual(escalate.expected(managed)[0], "continued")
