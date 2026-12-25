@@ -12,6 +12,9 @@ So a standard run is no longer a run of the quick tier's setup: `--batch next` d
 and `pool` keeps it apart. Batches of the quick tier pool with each other as before. See
 [Reply limits](capability_index_run.md#reply-limits).
 
+**Since `candidate.8` the quick tier does not ask tau2 retail,** so neither does `--batch`, unless it is named:
+`--batch 2 --components tau2_retail`.
+
 ## What candidate.6 built
 
 - **Tiers are numbers of batches.** `quick` is batch 1, `standard` the first two (GPQA Diamond, MMLU-Pro, OpenAI

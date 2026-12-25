@@ -548,8 +548,8 @@ machine needs, options and names of failures are described there. Take `model` a
 "concurrency": 4
 ```
 
-`concurrency` is the number of questions asked at once, 1 to 8. [Document panels](document_questions.md) measure and
-check that load. IFBench, MMLU-Pro, BBEH mini, GPQA Diamond and SuperGPQA also take it, on llama.cpp too, only to save time: it is
+`concurrency` is the number of questions asked at once, 1 to 16. [Document panels](document_questions.md) measure and
+check that load. IFBench, MMLU-Pro, BBEH mini, GPQA Diamond, SuperGPQA and LiveCodeBench in a sandbox also take it, on llama.cpp too, only to save time: it is
 handed to the harness's own option (`--eval-batch-size`, `--max-connections`), the server gets as many slots with the
 full context each, and nothing about the load is checked. Replies are then not reproducible from the seed. A request
 that names no `concurrency` is unchanged. Every other panel asks one question at a time.

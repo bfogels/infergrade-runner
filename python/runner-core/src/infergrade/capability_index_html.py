@@ -331,7 +331,7 @@ def _setup(summary: Mapping[str, Any]) -> str:
             ("Tier", escape(str(setup["tier"]))),
             ("How it was asked", "Thinking on, the makers' sampler%s" % (escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
                                                                       if sampler.get("settings") else "")),
-            ("Seed", escape(str(setup["seed"]))), ("Questions asked at once", escape(str(setup["slots"])))]
+            ("Seed", escape(str(setup["seed"]))), ("Questions asked at once", escape(("at most %s, by the cards' memory" if setup.get("at_once") else "%s") % setup["slots"]))]
     if sampler.get("source"):
         rows.insert(5, ("The sampler is from", '<span class="mono">%s</span>' % escape(sampler["source"])))
     if setup.get("customer"):

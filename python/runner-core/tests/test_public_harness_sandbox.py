@@ -97,6 +97,40 @@ class RelayTests(unittest.TestCase):
         self.assertEqual((row["response"], row["sent_sha256"], self.kept.stat().st_mode & 0o077), (ANSWER, lcb.sent_digest(QUESTION), 0))
         self.assertGreaterEqual(row["seconds"], 0)
 
+    def test_answers_to_questions_asked_at_once_are_each_kept_for_their_own_question(self):
+        questions = [[QUESTION[0], {"role": "user", "content": "### Question:\nq%d" % number}] for number in range(16)]
+        arrived = threading.Barrier(16, timeout=30)  # no answer goes out before all sixteen questions are there
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                said = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][-1]["content"]
+                arrived.wait()
+                body = json.dumps({**ANSWER, "id": said, "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "answer to " + said}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        class Together(http.server.ThreadingHTTPServer):
+            request_queue_size = 128
+
+        server = Together(("127.0.0.1", 0), Server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with sandbox.relay("http://127.0.0.1:%d/v1" % server.server_address[1], self.kept, 30) as base:
+            threads = [threading.Thread(target=post, args=(base, {"messages": asked})) for asked in questions]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(60)
+        kept = sandbox.kept_answers(self.kept)
+        self.assertEqual({said: answer["response"]["choices"][0]["message"]["content"] for said, answer in kept.items()},
+                         {lcb.sent_digest(asked): "answer to " + asked[-1]["content"] for asked in questions})
+
     def test_a_continued_run_hears_the_harness_at_the_same_address(self):
         """The harness goes on with saved replies only if its settings, the address among them, are the ones it started with."""
         with sandbox.relay(self.upstream, self.kept, 30) as first:
@@ -873,10 +907,11 @@ class MacosPassTests(unittest.TestCase):
             process.wait(120)
 
         def command(home, request, panel, base, dataset, work):
+            self.assertNotIn("concurrency", request)  # however many were asked at once, programs are tested one at a time
             (name,) = panel["item_ids"]  # each start of the harness is given one problem
             return [sys.executable, "-I", "-c", harness if isinstance(harness, str) else harness[name], str(work), base, str(dataset)]
         with mock.patch.object(lane, "harness_command", side_effect=command), mock.patch.object(lane, "leashed", wraps=lane.leashed) as started, mock.patch("builtins.print"):
-            reason = sandbox.grade(self.home, self.private, panel or self.panel, "m", {}, self.private / "harness", watch)
+            reason = sandbox.grade(self.home, self.private, panel or self.panel, "m", {"concurrency": 16}, self.private / "harness", watch)
         return reason, started.call_args.args[0]
 
     WRITES = ("import os, sys\nfrom pathlib import Path\nwork = Path(sys.argv[1])\n"

@@ -36,6 +36,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from infergrade import public_harness as lane
@@ -45,6 +47,7 @@ from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_livecodebench as lcb
 from infergrade import public_harness_sandbox as sandbox
 from infergrade.atomic_json import write_json_atomic
+from infergrade.process_locks import file_lock
 
 FIELD = lane.ESCALATION
 # One reply for each item, so a reply that ran out can be asked again alone. LiveCodeBench's reply is the program, and each
@@ -66,6 +69,7 @@ NO_ROOM = "the server exited while loading the model"  # the lane's words when a
 # Of the cards' free memory, this share and this much are left alone: the server's own figures are of its large buffers only.
 MARGIN_SHARE, MARGIN_MIB = 0.03, 512
 AS_ASKED, BY_MEMORY, COULD_NOT_LOAD = "as_the_first_rung", "memory_estimate", "the_server_could_not_load_more"
+THE_MOST, NO_FIGURES = "the_most_allowed", "no_memory_figures"  # for a first asking whose number the memory decides
 _KV = re.compile(rb"llama_kv_cache: size = +([\d.]+) MiB \( *(\d+) cells")
 _BUFFER = re.compile(rb"(\w+) (?:model|compute) buffer size = +([\d.]+) MiB")
 
@@ -201,6 +205,32 @@ def slots_that_fit(wanted: int, context_tokens: int, seen: Optional[Mapping[str,
     used = max(1, min(wanted, int(room // each) if each > 0 else wanted))
     return used, {"asked": wanted, "used": used, "because": BY_MEMORY if used < wanted else AS_ASKED,
                   "memory": {"free_mib": round(free_mib), "model_and_buffers_mib": round(seen["other_mib"]), "each_mib": round(each)}}
+
+
+def first_slots(most: int, usual: int, context_tokens: int, seen: Optional[Mapping[str, float]], free_mib: Optional[float]) -> Tuple[int, Dict[str, Any]]:
+    """(how many items at once a first asking begins with, why): as `slots_that_fit`, up to `most`. Where nothing is known of the memory, the `usual` number."""
+    if not seen or free_mib is None:
+        return usual, {"asked": most, "used": usual, "because": NO_FIGURES}
+    used, why = slots_that_fit(most, context_tokens, seen, free_mib)
+    return used, {**why, "because": BY_MEMORY if used < most else THE_MOST}
+
+
+def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None]) -> Optional[Dict[str, float]]:
+    """`memory_seen` of this request's own server, started once for a single item and stopped again. Asks nothing.
+    None where the server does not load or logs no cache. A stop meanwhile is the lane's own "interrupted" error."""
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."), \
+            tempfile.TemporaryDirectory(prefix="ig-memory-") as folder:
+        log, port = Path(folder) / "server.log", lane._free_port()
+        say("loading the model once to see how much memory a question needs")
+        try:
+            with lane._Stop() as stop, lane.leashed(lane.server_command(request, port), lane._base_env({"HOME": folder}), log, Path(folder)) as process:
+                lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, time.monotonic() + 600, lambda: None)
+        except lane.HarnessError as error:
+            if str(error).startswith("interrupted"):
+                raise
+            return None
+        return memory_seen(log.read_bytes())
 
 
 def _first_log(output: Path, limits: List[int]) -> bytes:

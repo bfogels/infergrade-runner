@@ -138,7 +138,7 @@ report that the run wrote.
 
 ```json
 {"job_version": 1, "type": "capability-index", "setup": "small-q4",
- "index": "capability-index-v1.0-candidate.7", "tier": "quick", "protocol": "reference_v1",
+ "index": "capability-index-v1.0-candidate.8", "tier": "quick", "protocol": "reference_v1",
  "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
              "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"},
  "limits": {"component_wall_seconds": 43200}}
@@ -187,7 +187,7 @@ tests them in a closed container. Allowing the index for a setup allows both. A 
 runs only on request, so it never asks the extension, whose agent tasks run in containers of their own.
 
 **Which index.** The run asks the index that this copy of Runner defines as its current one, today
-`capability-index-v1.0-candidate.7`. A job that names another index is accepted as a job if Runner still has
+`capability-index-v1.0-candidate.8`. A job that names another index is accepted as a job if Runner still has
 that index's definition file, and then fails with the reason that the run asks no other index. A job for an
 index or a tier without a definition here is refused like any job outside the vocabulary. A job names a tier, not
 a batch: `run --batch` is for a run started by hand until a Hub keeps a ledger of batches
@@ -232,7 +232,7 @@ asks for work and names `capability-index`, its request also carries `capability
  "ready": ["big-q8", "other-q4", "small-q4"],
  "capability_index": {
    "report_format": "infergrade.capability_index_run.candidate_7",
-   "indexes": {"capability-index-v1.0-candidate.7": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
+   "indexes": {"capability-index-v1.0-candidate.8": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
    "setups": {"big-q8": {},
               "small-q4": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
                                        "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}}}}

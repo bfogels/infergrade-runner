@@ -155,6 +155,34 @@ class RequestTests(unittest.TestCase):
             self.assertEqual(escalate.slots_that_fit(4, 40960, known, free), (4, {"asked": 4, "used": 4, "because": escalate.AS_ASKED}))
         self.assertEqual(escalate.slots_that_fit(1, 40960, seen, 24564.0), (1, {"asked": 1, "used": 1, "because": escalate.AS_ASKED}))
 
+    def test_a_first_asking_begins_with_what_fits_up_to_the_most_or_with_the_usual_number(self):
+        seen = {"cache_mib_per_token": 0.03, "other_mib": 3000.0}
+        for free, fits, because in ((24564.0, 16, escalate.THE_MOST), (16900.0, 10, escalate.BY_MEMORY), (2000.0, 1, escalate.BY_MEMORY)):
+            used, why = escalate.first_slots(16, 4, 40960, seen, free)
+            self.assertEqual((used, why["asked"], why["used"], why["because"]), (fits, 16, fits, because))
+        for known, free in ((None, 24564.0), (seen, None)):
+            self.assertEqual(escalate.first_slots(16, 4, 40960, known, free), (4, {"asked": 16, "used": 4, "because": escalate.NO_FIGURES}))
+
+    def test_the_memory_is_read_from_a_server_that_is_started_for_one_question_and_stopped(self):
+        log = (Path(__file__).parent / "llama_server_b13368_kv_cache.txt").read_bytes()
+        started = []
+
+        @contextlib.contextmanager
+        def leashed(command, env, path, cwd):
+            started.append(command)
+            path.write_bytes(log)
+            yield None
+            started.append("stopped")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "leashed", leashed), mock.patch.object(lane, "_wait_ready") as ready:
+            asked = lane.validate_request(self.request)
+            self.assertEqual(escalate.memory_of(asked, Path(folder), lambda line: None), escalate.memory_seen(log))
+            self.assertEqual((started[0][started[0].index("-np") + 1], started[1]), ("1", "stopped"))
+            ready.side_effect = lane.HarnessError(escalate.NO_ROOM)
+            self.assertIsNone(escalate.memory_of(asked, Path(folder), lambda line: None))
+            ready.side_effect = lane.HarnessError("interrupted while the server was starting")
+            with self.assertRaisesRegex(lane.HarnessError, "interrupted"):
+                escalate.memory_of(asked, Path(folder), lambda line: None)
+
     def test_what_a_server_logged_about_its_memory_is_read_from_its_load_and_nothing_is_guessed(self):
         log = (Path(__file__).parent / "llama_server_b13368_kv_cache.txt").read_bytes()
         seen = escalate.memory_seen(log)
