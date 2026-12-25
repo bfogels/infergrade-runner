@@ -706,7 +706,9 @@ and pass that as `--model`:
 
 Give `"url"`, `"sha256"` and `"bytes"` in place of `"path"` to have the file fetched and checked. The sampler has
 to be quoted from the model card at a fixed revision: settings the card does not name are switched off, not left
-to the server.
+to the server. The report keeps both: `setup.model.sampler` is what the card says, `setup.model.sampler_sent` every
+setting that was sent. Where the makers say top-k is off, as for Spark X2.6, it stays off, although `llama-server` is
+then slower with many questions at once.
 
 ## The report
 
