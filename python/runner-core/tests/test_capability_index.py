@@ -1304,33 +1304,6 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             index.write_report(folder / "none", self.setup(components=("mmlu_pro",)), {})
             self.assertNotIn("Would a smaller reply limit", (folder / "none" / "index-report.txt").read_text())
 
-    def test_the_rehearsals_terminal_bench_check_passes_in_both_states_it_names(self):
-        import shutil
-        import subprocess
-        workflow = (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text()
-        check = workflow.split("jq -e '(.components | length) == 1 and .components[0].component == \"terminal_bench\"")[1].split("' \\")[0]
-        self.assertIn('(.components[0].problem == null and .components[0].answered == 1) or .components[0].outcome == "output_token_limit"', check)
-        self.assertNotIn('.problem == "output_token_limit"', workflow)
-        # What the index run reports when the model used up the run's tokens before the task was recorded: the stop is
-        # the outcome, there is no problem, and nothing was answered.
-        with tempfile.TemporaryDirectory() as temporary:
-            folder, panel = Path(temporary), index.TERMINAL_BENCH + "log-summary-date-ranges"
-            stopped = {"state": "incomplete", "stopped_by": "output_token_limit", "wall_seconds": 600.0, "trials": [],
-                       "identity": {"request": {"tasks": "log-summary-date-ranges", "limits": {"output_tokens_per_reply": 1024}}},
-                       "summary": {"scheduled": 1, "output_tokens": 9000, "out_of_time": 0, "turns": 3}}
-            self.write(folder, "terminal_bench", stopped, regrade=None)
-            summary = index.write_report(folder, {**self.setup(components=()), "panels": {"terminal_bench": panel}},
-                                         {"terminal_bench": {"outcome": "output_token_limit", "regrade": None, "problem": None}})
-            one = summary["components"][0]
-            self.assertEqual((one["problem"], one["outcome"], one["answered"], one["questions"]), (None, "output_token_limit", 0, 1))
-            if shutil.which("jq"):  # the workflow's own words, on this report and on one of a task that ran its three turns
-                whole = "(.components | length) == 1 and .components[0].component == \"terminal_bench\"" + check
-                self.assertEqual(subprocess.run(["jq", "-e", whole, str(folder / "index-report.json")], capture_output=True).returncode, 0)
-                stopped.update(stopped_by=None, trials=[{"task": "log-summary-date-ranges", "trial": 0, "status": "graded", "passed": False, "output_tokens": 700}])
-                (folder / "runs/terminal_bench/report.json").write_text(json.dumps(stopped))
-                index.write_report(folder, {**self.setup(components=()), "panels": {"terminal_bench": panel}}, {"terminal_bench": {"outcome": "finished", "regrade": None, "problem": None}})
-                self.assertEqual(subprocess.run(["jq", "-e", whole, str(folder / "index-report.json")], capture_output=True).returncode, 0)
-
     def test_the_other_tiers_are_projected_from_the_time_per_question_seen(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
@@ -4861,6 +4834,49 @@ class TodaysIndexTests(MadeUpRuns):
             other = self.made(tier + "-other", tier, shares={name: 0.25 for name in counted})[0]
             code, said = self.said("compare", folder, other, "--json", self.root / "pairs.json")
             self.assertEqual((code, json.loads((self.root / "pairs.json").read_text())["components_used"]), (0, [name for name in index.COMPONENTS if name in counted]), said)
+
+    def test_the_rehearsals_terminal_bench_check_passes_in_both_states_it_names_and_in_no_other(self):
+        import re
+        import shutil
+        import subprocess
+        step = (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text().split("- name: One task, three turns\n")[1].split("- name:")[0]
+        checks = re.findall(r"jq -e '([^']*)'", step)  # the workflow's own words
+        self.assertEqual(len(checks), 1, step)
+        if not shutil.which("jq"):
+            self.skipTest("jq is not installed here")
+        panel = index.TERMINAL_BENCH + "log-summary-date-ranges"
+        setup = {**self.made("any", "quick", components=("ifbench",))[1]["setup"], "panels": {"terminal_bench": panel}, "reply_limits": {"terminal_bench": 1024}}
+        trial = {"task": "log-summary-date-ranges", "trial": 0, "status": "graded", "passed": False, "output_tokens": 700}
+
+        def holds(stopped_by, trials, note):
+            folder = self.root / "rehearsed"
+            report = {"state": "incomplete", "stopped_by": stopped_by, "wall_seconds": 600.0, "trials": trials,
+                      "identity": {"request": {"tasks": "log-summary-date-ranges", "limits": {"output_tokens_per_reply": 1024}}},
+                      "summary": {"scheduled": 1, "output_tokens": 9000, "out_of_time": 0, "turns": 3}}
+            left_by_the_lane(folder / "runs/terminal_bench", report, regrade=None)
+            one = index.write_report(folder, setup, {"terminal_bench": {"regrade": None, "problem": None, **note}})["extension"]["components"][0]
+            return one, subprocess.run(["jq", "-e", checks[0], str(folder / "index-report.json")], capture_output=True).returncode == 0
+        # The task ran its three turns and was graded.
+        one, held = holds(None, [trial], {"outcome": "finished"})
+        self.assertEqual((one["problem"], one["answered"], held), (None, 1, True))
+        # The model used up the run's tokens before the task was recorded: the stop is the outcome, there is no problem, and nothing was answered.
+        one, held = holds("output_token_limit", [], {"outcome": "output_token_limit"})
+        self.assertEqual((one["problem"], one["outcome"], one["answered"], one["questions"], held), (None, "output_token_limit", 0, 1, True))
+        # Any other report without an answer is refused, and so is one with a problem.
+        for stopped_by, trials, note in ((None, [], {"outcome": "finished"}), ("wall_time_limit", [], {"outcome": "wall_time_limit"}), (None, [trial], {"outcome": "finished", "problem": "it broke off"})):
+            one, held = holds(stopped_by, trials, note)
+            self.assertFalse(held, one)
+
+    def test_the_rehearsals_look_at_a_planned_batch_finds_in_the_plan_what_it_looks_for(self):
+        import re
+        step = (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text().split("- name: Plan\n")[1].split("- name:")[0]
+        command = re.search(r"capability_index\.py (plan [^|\n]*--batch 2) \| tee", step).group(1)
+        panels, never = re.search(r"for panel in ([^;]+); do", step).group(1).split(), re.findall(r'if grep -q "([^"$]+)"', step)
+        always = re.findall(r'^ *grep -q "([^"$]+)"', step, re.MULTILINE)
+        self.assertEqual((len(panels), len(never), len(always)), (4, 1, 1), step)
+        with mock.patch.object(index, "accelerator", lambda: "cpu"):
+            code, said = self.said(*command.split())
+        self.assertEqual((code, [words for words in (*panels, *always) if words not in said], [words for words in never if words in said]), (0, [], []), said)
 
     def test_the_rehearsal_names_what_it_asks_and_asks_no_conversations_or_programs_on_a_processor(self):
         import re
