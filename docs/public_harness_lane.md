@@ -554,6 +554,11 @@ handed to the harness's own option (`--eval-batch-size`, `--max-connections`), t
 full context each, and nothing about the load is checked. Replies are then not reproducible from the seed. A request
 that names no `concurrency` is unchanged. Every other panel asks one question at a time.
 
+`server.sampling_on_card: true`, for a managed `llama-server`, starts it with `--backend-sampling`: it then samples on
+the graphics card where it can, with the same settings, which saves time with many questions at once. The report's
+`sampling` says where it ran and why, from the server's log. A server that does not start with the option is started
+without it, and the run keeps its score. Requests with a grammar, as those that offer tools, are sampled on the processor.
+
 `model_code` is for [LiveCodeBench](livecodebench.md) panels only: `runs_in_a_sandbox` or `runs_on_this_machine`. They are refused without it, and every other panel is refused with it.
 
 **Refused before anything starts:** any protocol but `paired_v1`, SciCode, BFCL, tau2, LiveCodeBench and AutomationBench, fewer `max_sessions` than

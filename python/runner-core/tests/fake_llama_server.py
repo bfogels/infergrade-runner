@@ -204,6 +204,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05, "temperature": 1, **LAUNCHED}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
         chain = "logits -> temp-ext -> greedy" if sampler["temperature"] == 0 else \
             "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
+        if ON_CARD:  # as the real server marks each sampler that runs on the card
+            chain = " -> ".join(name if name[0] == "?" or name == "logits" else "+" + name for name in chain.split(" -> "))
         print(SAMPLER.format(clock=clock(), slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=sampler["temperature"], **{k: sampler[k] for k in (
             "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
             "top_k", "top_p", "min_p", "repeat_last_n")}), flush=True)
@@ -339,7 +341,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         read = len(prompt) // BEHAVIOR["characters_per_token"] if BEHAVIOR.get("characters_per_token") else 5
         if BEHAVIOR.get("reads") == "all":  # every message counts, not only the last. "reads_up_to" drops the rest without a word
             read = min(len(rendered(body)) // BEHAVIOR["characters_per_token"], BEHAVIOR.get("reads_up_to", CONTEXT))
-        if BEHAVIOR.get("dies_on_answer"):
+        if BEHAVIOR.get("dies_on_answer") or (ON_CARD and BEHAVIOR.get("card_sampling") == "dies"):
             os._exit(1)
         if read >= CONTEXT:  # the words of llama-server b13368
             return self.answer({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": read, "n_ctx": CONTEXT, "message":
@@ -422,6 +424,18 @@ def log_cache():
         print("0.00.366.075 I srv  server_run_i: model loaded", flush=True)
 
 
+# Sampling on the card, "card_sampling": left out for a build that can, "unknown" for one that does not know the option (its words are those of
+# llama.cpp's option parser), "crash" for one that ends while it loads with it, "ignored" for one that samples on the processor all the same,
+# "dies" for one that ends at the first question.
+ON_CARD = "--backend-sampling" in sys.argv
+if ON_CARD:
+    if BEHAVIOR.get("card_sampling") == "unknown":
+        sys.exit("error: invalid argument: --backend-sampling")
+    if BEHAVIOR.get("card_sampling") == "crash":
+        sys.exit("GGML_ASSERT(sampler) failed")
+    ON_CARD = BEHAVIOR.get("card_sampling") != "ignored"
+    for number in range(SLOTS if ON_CARD else 0):
+        print("0.01.851.482 I llama_context: setting backend sampler for seq_id %d (n = 10)" % number, flush=True)
 if "-ctk" in sys.argv or BEHAVIOR.get("logs_cache"):
     log_cache()
 time.sleep(BEHAVIOR.get("load_seconds", 0))

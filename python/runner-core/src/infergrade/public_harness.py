@@ -44,6 +44,7 @@ import zipfile
 from infergrade import __version__
 from infergrade import public_harness_automation as automation
 from infergrade import public_harness_bfcl as bfcl
+from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_documents as documents
 from infergrade import public_harness_evidence
 from infergrade import public_harness_gpqa as gpqa
@@ -242,7 +243,9 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
     mode = request["server"].get("mode")
     if mode == "managed":
         server = _exact(request["server"], "server", {
-            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {kv_cache.FIELD: dict} if cache_types else {})
+            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, **({kv_cache.FIELD: dict} if cache_types else {})})
+        if server.get(card_sampling.FIELD) is False:  # one way to say it, or two requests for the same run would have two identities
+            raise HarnessError("server.%s is true or left out" % card_sampling.FIELD)
         if kv_cache.FIELD in server and kv_cache.request_problem(server[kv_cache.FIELD]):
             raise HarnessError(kv_cache.request_problem(server[kv_cache.FIELD]))
         model = _exact(request["model"], "model", {"label": str, "path": str, "sha256": str})
@@ -940,8 +943,8 @@ def _free_port() -> int:
 
 
 def server_command(request: Mapping[str, Any], port: int, slots: int = 1) -> List[str]:
-    """`context_tokens` is per slot. llama-server takes the total. Named KV cache types come last."""
-    return _plain_command(request, port, slots) + kv_cache.arguments(request["server"])
+    """`context_tokens` is per slot. llama-server takes the total. Named KV cache types and sampling on the card come last."""
+    return _plain_command(request, port, slots) + kv_cache.arguments(request["server"]) + card_sampling.arguments(request["server"])
 
 
 def _plain_command(request: Mapping[str, Any], port: int, slots: int) -> List[str]:
@@ -1540,6 +1543,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     adapter = (documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else lcb if lcb.applies(panel)
                else gpqa if panel["benchmark"] == gpqa.BENCHMARK else _OWN.get(panel["benchmark"]))
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
+    cache += [card_sampling.__file__] if card_sampling.asked(request) else []
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else []), *([sandbox.__file__] if lcb.applies(panel) and lcb.confined(request) else [])]
     steps: Dict[str, Any] = {}
     if ESCALATION in request or rung:  # only there, so that every other run keeps its exact fields
@@ -1591,7 +1595,8 @@ def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], it
     wanted = {name: round(float(value), 3) for name, value in sampler(request).items()}  # the log shows three decimals
     if not evidence["samplers"] or any(used.get(name) != value for used in evidence["samplers"] for name, value in wanted.items()):
         return "server_used_another_sampler"
-    chains = evidence["sampler_chains"]
+    # A sampler that ran on the card is logged with a leading "+". It is the same sampler with the same settings.
+    chains = [card_sampling.plain(chain) for chain in evidence["sampler_chains"]]
     if wanted["temperature"] == 0:
         if not chains or not all(chain.endswith("-> greedy") for chain in chains):
             return "server_did_not_sample_greedily"
@@ -1718,6 +1723,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 if attempt is not attempts[-1] or type(offset) is not int or not 0 <= offset <= log_start or (attempt.get("asked") and not server_log.is_file()):
                     raise HarnessError("cannot recover the killed attempt's server log")
                 attempt["server_logged"] = _without_lengths(_server_evidence(server_log, offset))
+                if attempt.get(card_sampling.FIELD):
+                    attempt[card_sampling.FIELD].update(card_sampling.read(server_log.read_bytes()[offset:] if server_log.is_file() else b""))
             attempt["outcome"] = "killed"
     spent = sum(attempt["wall_seconds"] for attempt in attempts)
     if spent >= allowed["limits"]["wall_seconds"]:
@@ -1760,6 +1767,10 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                                "outcome": "running", "items_already_answered": done_before, "machine_before": before}
     if managed or container:
         attempt["server_log_start"] = log_start
+    on_card = managed and card_sampling.asked(request)  # a wish: the server goes on without it where it cannot
+    if on_card:
+        left_off = card_sampling.left_off(attempts)
+        attempt[card_sampling.FIELD] = {"option_given": not left_off, **({"left_off_because": left_off} if left_off else {})}
     record = {"identity": identity, "identity_sha256": _digest(identity), "state": "incomplete",
               "attempts": attempts + [attempt]}
     write_json_atomic(str(record_path), record)
@@ -1781,10 +1792,25 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
                     raise HarnessError("port %d, which this run must reuse, is taken; try again later" % port)
             if managed:
-                process = stack.enter_context(leashed(server_command(request, port, slots), _base_env({"HOME": str(private / "home")}),
-                                                      server_log, private))
-                say("loading the model")
-                _wait_ready(base[:-3] + "/health", process, stop, min(time.monotonic() + 600, deadline), tick)
+                def launched(how: Mapping[str, Any]) -> Any:
+                    """The server, ready to be asked. One that does not get there is stopped before this ends."""
+                    with contextlib.ExitStack() as opening:
+                        server = opening.enter_context(leashed(server_command(how, port, slots), _base_env({"HOME": str(private / "home")}), server_log, private))
+                        say("loading the model")
+                        _wait_ready(base[:-3] + "/health", server, stop, min(time.monotonic() + 600, deadline), tick)
+                        stack.enter_context(opening.pop_all())
+                        return server
+                if on_card and attempt[card_sampling.FIELD]["option_given"]:
+                    try:
+                        process = launched(request)
+                    except HarnessError:
+                        if stop.reason or time.monotonic() > deadline:
+                            raise
+                        attempt[card_sampling.FIELD] = {"option_given": False, "left_off_because": card_sampling.set_aside(server_log, log_start)}
+                        say("the server did not start with sampling on the card; starting it without")
+                        process = launched(card_sampling.without(request))
+                else:
+                    process = launched(card_sampling.without(request) if on_card else request)
             elif container:
                 process = stack.enter_context(vllm.container(request, cards, port, server_log, owner))
                 say("loading the model")
@@ -1896,6 +1922,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     finally:
         attempt.update(outcome=reason or "failed", wall_seconds=round(time.monotonic() - started, 3), server=seen,
                        server_logged=_without_lengths(_server_evidence(server_log, log_start)) if managed else None, machine_peak=peak, machine_after=machine_sample())
+        if on_card:
+            attempt[card_sampling.FIELD].update(card_sampling.read(server_log.read_bytes()[log_start:] if server_log.is_file() else b""))
         if container:
             attempt["server_logged"] = on_vllm.logged(vllm._text(server_log), count, last_count)
             attempt["server_removed"] = process.stopped if process else None
@@ -1959,6 +1987,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
         report[kv_cache.FIELD] = kv_cache.section(request["server"], seen)
+    if on_card:  # where the replies were sampled, and why there
+        report[card_sampling.SECTION] = card_sampling.section(report["attempts"])
     if caveats(summary):  # beside a score that stands. A report without any keeps its exact fields
         report["caveats"] = caveats(summary)
     if reason in (TOO_MANY_WITHOUT_A_GRADE, RECORDED_TWICE):
@@ -2146,7 +2176,8 @@ def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dic
         problem = kv_cache.recorded_problem(report) or kv_cache.saved_log_problem(report, private / "server.log")
         if problem:
             raise RescoreError(problem, REGRADE_CONTRADICTED)
-    problem = _record_problem(output, report, panel)
+    problem = _record_problem(output, report, panel) or card_sampling.recorded_problem(
+        report, (private / "server.log").read_bytes() if card_sampling.asked(identity) and (private / "server.log").is_file() else None)
     if not problem and identity["server"]["mode"] == "managed":
         problem = _saved_log_problem(output, identity, logged)
     if problem:
