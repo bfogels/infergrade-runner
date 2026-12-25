@@ -174,7 +174,8 @@ A batch run's report has the run's own format name.)
   platform's archive) and for tau2 retail the customer.
 - **Not part of the setup, on purpose:** the machine, the seed, how many questions were asked at once, the
   cards, ports, time budgets, the model's label and the Runner's commit. None changes what a model is asked or
-  what its replies are drawn from. `pool` names the ones that differ and pools all the same.
+  what its replies are drawn from. `pool` names the ones that differ and pools all the same. What the sampling
+  counts as is part of the setup since `candidate.11`: the card counts as the processor only for a plain sampler.
 - **Not tested:** that the same server build on another kind of machine (CUDA, Metal, a processor) gives the
   same distribution of answers. The way to test it is a repeat of one batch there.
 

@@ -22,6 +22,7 @@ import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from infergrade import public_harness as lane
+from infergrade import public_harness_card_sampling as card_sampling
 from infergrade.paths import runner_root
 
 # The name of a pooled report's format. candidate_1, after prototype_1: runs are pooled by each benchmark's scoring version where the
@@ -35,7 +36,9 @@ FAR = 3.0  # a run this many standard errors from the other runs of its setup is
 NOT_MADE = ("its panel for batch %d is not made yet: it needs figures from the benchmark's own data, which only a machine with "
             "this benchmark's harness prepared can take (scripts/capability_index_panels.py)")
 # What two runs may differ in and still be pooled: none of it changes what a model is asked or how its replies are drawn.
-POOLED_ALL_THE_SAME = ("machine", "seed", "at once", "Runner", "lane code")
+POOLED_ALL_THE_SAME = ("machine", "seed", "at once", "where sampling ran", "Runner", "lane code")
+# What a row's sampling counts as when two runs are matched (`sampling.counts_as`). None, for partly on the card or unknown, matches nothing.
+AS_THE_PROCESSOR, CARD_NOT_PLAIN = "as_the_processor", "card_sampler_not_plain"
 # How a definition can order a benchmark's questions for its batches.
 OWN_ORDER, FIRST_THEN_HASH, WITHIN_STRATA = "the_panels_own", "first_then_by_hash", "within_strata"
 # What every pooled report says in one line: the band narrows with batches, and not to nothing.
@@ -173,6 +176,37 @@ def parsed(word: Optional[str]) -> Optional[Any]:
     return int(word)
 
 
+def counts_as(ran_on: Optional[str], sent: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """How a run's sampling counts when it is matched with another's, from where it ran and the sampler settings that were sent.
+
+    With a plain sampler the card was seen to follow the processor: 9 of 10 replies the same one at a time, 1.4 index points apart.
+    LFM3 1.7B, with a top-k and a penalty, scored about 7 points more on the card, so such a run is a kind of its own.
+    """
+    if ran_on == card_sampling.PROCESSOR:
+        return AS_THE_PROCESSOR
+    if ran_on != card_sampling.CARD or not sent:
+        return None
+    return AS_THE_PROCESSOR if card_sampling.plain_sampler(sent) else CARD_NOT_PLAIN
+
+
+def sampled_alike(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two rows of a benchmark are known to have sampled alike, by what their sampling counts as."""
+    first, second = ((row.get("sampling") or {}).get("counts_as") for row in (one, other))
+    return first == second and first is not None
+
+
+def place_words(row: Mapping[str, Any]) -> str:
+    found = row.get("sampling") or {}
+    return card_sampling._PLACES.get(found.get("ran_on"), "in a place that is not recorded") + (
+        " with a sampler that is not plain" if found.get("counts_as") == CARD_NOT_PLAIN else "")
+
+
+def at_once_of(row: Mapping[str, Any]) -> List[int]:
+    """How many questions at once a row's benchmark was asked with: one number, or one for each reply limit that was asked, in order."""
+    rungs = [rung["at_once"] for rung in (row.get("escalation") or {}).get("rungs") or [] if rung.get("at_once") and rung.get("asked")]
+    return rungs or [row.get("slots") or 1]
+
+
 def planned_limits(setup: Mapping[str, Any], name: str) -> List[Any]:
     """The reply limits that a run's setup says one benchmark is asked with, in order: one, or the first and each larger one
     that a reply that ran out is asked again with. A setup from before the limits were listed names the last and the factor.
@@ -190,11 +224,13 @@ def planned_limits(setup: Mapping[str, Any], name: str) -> List[Any]:
 
 def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     """Whether two run folders hold the same setup, as far as their own records say before anything is asked: the model by its
-    label, the sampler, the mode and the reply limits of each benchmark that both name, the first and those that a reply is asked
-    again with. `pool` checks more, from what the lane recorded of each run."""
+    label, the sampler, the mode, what the sampling that they ask for counts as, and the reply limits of each benchmark that both name, the
+    first and those that a reply is asked again with. `pool` checks more, from what the lane recorded of each run."""
     limits = [name for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {})]
-    return (one["model"]["label"], (one["model"].get("sampler") or {}).get("settings"), one.get("protocol")) == (
-        other["model"]["label"], (other["model"].get("sampler") or {}).get("settings"), other.get("protocol")) and all(
+    def held(setup: Mapping[str, Any]) -> Tuple[Any, ...]:
+        place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
+        return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")))
+    return held(one) == held(other) and all(
         planned_limits(one, name) == planned_limits(other, name) for name in limits)
 
 
@@ -256,12 +292,12 @@ def build_of(runtime: Any) -> Any:
     return found.group(0) if found else runtime
 
 
-def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mapping[str, Any]) -> Dict[str, Any]:
+def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mapping[str, Any], sampling: Optional[str] = None) -> Dict[str, Any]:
     """What one benchmark's run was asked with, as far as it decides how a reply comes out: two runs are pooled only if all of it is the same.
 
-    From the lane's own record of the run and the folder's record of its setup. Left out on purpose: the panel, which is what
-    differs between batches; the seed, the machine, how many questions were asked at once and whether the server sampled on the card, which change single replies and
-    not what they are drawn from; ports, time budgets and the model's label.
+    From the lane's own record of the run, the folder's record of its setup, and `sampling`, what its sampling counts as.
+    Left out on purpose: the panel, which is what differs between batches; the seed, the machine and how many questions were asked at
+    once, which change single replies and are named beside the pool; ports, time budgets and the model's label.
 
     How a benchmark is scored is its scoring version: a number kept by hand for each benchmark, which changes only when a change
     to the lane can move a score. The digest of the lane's code changes with every edit, so it decides only for a run from
@@ -275,6 +311,7 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
             "mode": identity.get("protocol") or setup.get("protocol"),
             "sampler": ((identity.get("sampler") or model.get("sampler") or {}).get("settings")),
             "request settings": generation or None,
+            "sampling counts": sampling,
             "reply limit": (identity.get("limits") or {}).get("output_tokens_per_item"),
             # A run with escalating limits asked again, with a larger limit, what ran out: which limits those were is part of the setup.
             "larger reply limits": list(rungs["limits"][1:]) if rungs.get("escalates") and rungs.get("limits") else None,
@@ -328,14 +365,20 @@ def distance(mine: Sequence[float], others: Sequence[float]) -> Optional[float]:
 def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     """Several run folders of one setup as one report: each question counts once, whichever run asked it.
 
-    `index` is the index run's module, which reads each folder as `report` would. The first folder named says what the
-    setup is. A benchmark's run in a later folder that was asked with another setup is left out, with the parts that
+    `index` is the index run's module, which reads each folder as `report` would. Folders of two model files or two modes are
+    refused, whatever they asked: an index is one model's. Beyond that the first folder named says what the setup is. A benchmark's run in a later folder that was asked with another setup is left out, with the parts that
     differ, and so is one without a counted score. Nothing is written into the folders.
     """
     summaries = [(folder, index.read_run(folder)) for folder in folders]
     names = [folder.name for folder in folders]
     if len(set(names)) != len(names):
         names = [str(folder) for folder in folders]
+    for what, held in (("model file", [summary["setup"]["model"].get("sha256") for _, summary in summaries]), ("mode", [summary["setup"].get("protocol") for _, summary in summaries])):
+        for name, value in zip(names, held):
+            if not value:
+                raise index.IndexError_("%s does not record its %s, so it cannot be pooled" % (name, what))
+            if value != held[0]:
+                raise index.IndexError_("%s and %s are runs of another %s (%s and %s). A pooled index is one model's in one mode" % (names[0], name, what, _short(held[0]), _short(value)))
     batches = plan(index.TIERS, index.DEFINITION.get("batches"))
     components: List[Dict[str, Any]] = []
     separated: List[Dict[str, Any]] = []
@@ -352,8 +395,16 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
                 why = row.get("problem") or row.get("why_not_counted") or "it has no score there"
                 separated.append({"run": name, "component": component, "name": spec["name"], "why": "it has no counted score there: %s" % why})
                 continue
+            if row.get("disputed"):  # also where it was only shown for its few questions: more of them do not settle a grade
+                separated.append({"run": name, "component": component, "name": spec["name"], "why": "its grades are in doubt, so it is not counted: %s" % next(
+                    why["words"] for why in row["not_verified"] if why["reason"] in ("regrade_differs", "regrade_contradicted"))})
+                continue
             report = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8"))
-            key = setup_of(report.get("identity") or {}, summary["setup"], spec)
+            if members and None in ((one.get("sampling") or {}).get("counts_as") for one in (row, members[0]["row"])):
+                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["sampling counts"],
+                                  "why": "it is not known to have sampled as %s did (%s; %s)" % (members[0]["run"], place_words(members[0]["row"]), place_words(row))})
+                continue
+            key = setup_of(report.get("identity") or {}, summary["setup"], spec, (row.get("sampling") or {}).get("counts_as"))
             if members and key != members[0]["setup"]:
                 separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": differs_in(members[0]["setup"], key),
                                   "why": "another setup than %s: %s" % (members[0]["run"], "; ".join(differs_in(members[0]["setup"], key)))})
@@ -383,11 +434,15 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             others = [value for run, values in per_group.items() if run != member["run"] for value in values]
             far = distance(per_group[member["run"]], others)
             each.append({"run": member["run"], "panel": member["panel"], "batches": member["batches"], "round": member["round"], "questions": member["row"]["questions"],
+                         "at_once": at_once_of(member["row"]), "sampling_ran_on": (member["row"].get("sampling") or {}).get("ran_on"),
                          "score": member["row"]["score"], "interval": member["row"].get("interval"), "lane_sha256": member["lane_sha256"],
                          "standard_errors_from_the_others": None if far is None else round(far, 2), "far_from_the_others": far is not None and abs(far) >= FAR})
         whole = batches.get(component)
         held = sorted({number for member in members for number in member["batches"] or ()})
         first = members[0]["row"]
+        sampling = first.get("sampling")
+        if len({one["sampling_ran_on"] for one in each}) > 1:  # runs that count as sampled alike, in two places: each run's own is in `runs`
+            sampling = {"ran_on": card_sampling.BOTH, "counts_as": sampling["counts_as"], "because": None}
         # A benchmark that counts only from a number of questions on, as tau2 retail does, is shown in each short run and counted in
         # a pool that holds that many: three quick batches are, question for question, the standard tier's panel.
         few = [member["row"].get("too_few_to_count") for member in members]
@@ -402,10 +457,11 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             **({"too_few_to_count": {"questions": len(once), "counted_from": spec["counted_from"]}} if any(few) and not counted else {}),
             # Over every reply of the pooled runs, so a question that two runs asked is here twice.
             "reply_budget": {"replies": asked_replies, "reached_an_answer": answered, "reached_an_answer_share": answered / asked_replies if answered is not None and asked_replies else None},
-            "score": mean, "interval": [max(0.0, interval[0]), min(1.0, interval[1])], "interval_from": how, "questions": len(once), "replies": replies,
+            "sampling": sampling, "score": mean, "interval": [max(0.0, interval[0]), min(1.0, interval[1])], "interval_from": how, "questions": len(once), "replies": replies,
             "asked_more_than_once": repeated, "runs": each, "setup": members[0]["setup"], "setup_sha256": digest(members[0]["setup"]),
             "batches": held or None, "of_batches": len(whole["batches"]) if whole else None, "of_questions": whole["questions"] if whole else None,
             "verified": all(member["row"].get("verified") for member in members),
+            **({index.ONCE_DIFFERED: True} if any("earlier_regrade_differed_on" in member["row"] or member["row"].get("regrade") == "differs" for member in members) else {}),
             "not_verified": [{"run": member["run"], **why} for member in members for why in member["row"].get("not_verified") or []]})
     found = index.index_of(components)
     asked_names = {one["component"] for one in components}
@@ -413,21 +469,37 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
         one["component"] == name and one["counted"] for one in components)]
     found["estimated"] = bool(found["not_measured"]) and found["value"] is not None
     used = [(name, summary["setup"]) for name, (_, summary) in zip(names, summaries) if any(each["run"] == name for one in components for each in one["runs"])]
+    # How many at once each run really asked: one number for all its benchmarks here, or each benchmark's. The cards' memory can decide it.
+    at_once = {name: {one["name"]: each["at_once"] for one in components for each in one["runs"] if each["run"] == name} for name, _ in used}
+    other_number = any(len({tuple(each["at_once"]) for each in one["runs"]}) > 1 for one in components) or len({tuple(sorted(set(map(tuple, found.values())))) for found in at_once.values()}) > 1
+    places = {name: {one["name"]: str(each["sampling_ran_on"]) for one in components for each in one["runs"] if each["run"] == name} for name, _ in used}
+    other_place = any(len({each["sampling_ran_on"] for each in one["runs"]}) > 1 for one in components)
     varies = {"machine": [", ".join(gpu["name"] for gpu in setup["machine"].get("gpus") or []) or setup["machine"].get("chip") or setup["machine"].get("system") for _, setup in used],
-              "seed": [setup.get("seed") for _, setup in used], "at once": [setup.get("slots") for _, setup in used],
-              "where sampling ran": [", ".join(sorted({row["sampling"]["ran_on"] for row in summary["components"] if row.get("sampling")})) or "unknown"
-                                     for name, (_, summary) in zip(names, summaries) if name in {one for one, _ in used}],
+              "seed": [setup.get("seed") for _, setup in used], "at once": [int(words) if words.isdigit() else words for words in (at_once_words(at_once[name]) for name, _ in used)] if other_number else [],
+              "where sampling ran": [by_benchmark(places[name]) for name, _ in used] if other_place else [],
               "Runner": [setup.get("commit") for _, setup in used],
               # For an audit: runs with one scoring version are pooled whatever the digest of the lane's code that asked them.
               "lane code": [sorted({each["lane_sha256"] for one in components for each in one["runs"] if each["run"] == name and each["lane_sha256"]}) for name, _ in used]}
     first_setup = summaries[0][1]["setup"]
     return {"version": POOL_VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
+            "asked_under": {name: {**summary["asked_under"], "words": index.asked_under_words(summary["asked_under"])} for name, (_, summary) in zip(names, summaries)},
             "pooled_runs": [name for name, _ in used], "index": found, "components": components, "separated": separated,
             "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
             "pooled_all_the_same": {name: values for name, values in varies.items() if len({json.dumps(value, sort_keys=True) for value in values}) > 1},
             "far_from_the_others": [{"component": one["component"], "name": one["name"], "run": each["run"], "standard_errors": each["standard_errors_from_the_others"]}
                                     for one in components for each in one["runs"] if each["far_from_the_others"]]}
+
+
+def at_once_words(found: Mapping[str, Sequence[int]]) -> str:
+    """"16", or "GPQA Diamond 14, IFBench 16 then 4" where a run's benchmarks differ or a later reply limit asked fewer."""
+    words = {name: " then ".join(map(str, numbers if len(set(numbers)) > 1 else numbers[:1])) for name, numbers in found.items()}
+    return by_benchmark(words)
+
+
+def by_benchmark(words: Mapping[str, str]) -> str:
+    """One word where it holds for every benchmark, or each benchmark's."""
+    return next(iter(words.values())) if len(set(words.values())) == 1 else ", ".join("%s %s" % pair for pair in words.items())
 
 
 def pooled_text(found: Mapping[str, Any]) -> str:
@@ -470,7 +542,13 @@ def pooled_text(found: Mapping[str, Any]) -> str:
         lines += ["  %s, %s: %s" % (one["run"], one["name"], one["why"]) for one in found["separated"]]
     if found["pooled_all_the_same"]:
         lines += ["", "These runs differ in %s, and are pooled all the same: none of it changes what a model is asked or what its replies are drawn from." % ", ".join(
-            "%s (%s)" % (name, "; ".join(dict.fromkeys(_short(value) for value in values))) for name, values in found["pooled_all_the_same"].items())]
+            "%s (%s)" % (name, "; ".join(dict.fromkeys(str(value) if name in ("at once", "where sampling ran") else _short(value) for value in values))) for name, values in found["pooled_all_the_same"].items())]
+    sampled = card_sampling.in_words(found["components"])
+    if sampled:
+        lines += ["", "Sampling ran %s." % sampled]
+    asked_under = ["%s: %s." % (name, found["asked_under"][name]["words"]) for name in found["pooled_runs"] if found["asked_under"][name]["words"]]
+    if asked_under:
+        lines += ["", *asked_under]
     if len(found.get("rounds") or []) > 1:
         lines += ["", "Some of these runs asked batches again with another seed. A question that several runs asked counts once, with the mean of its grades."]
     lines += ["", "A pooled score treats the runs' questions as one sample of the benchmark and each reply as one draw of the model. Its interval is no narrower",

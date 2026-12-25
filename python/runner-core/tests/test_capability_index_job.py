@@ -496,7 +496,7 @@ class VocabularyTests(unittest.TestCase):
         self.assertEqual(index_job.sampler_problem(["temperature"]), "sampler must have exactly settings and source")
 
     def test_the_index_and_its_tier_must_be_ones_this_runner_has_a_definition_of(self):
-        self.assertEqual(CURRENT, "capability-index-v1.0-candidate.10")
+        self.assertEqual(CURRENT, "capability-index-v1.0-candidate.11")
         for name in ("capability-index-v1.0-candidate.3", "capability-index-v1.0-candidate.4", "capability-index-v1.0-candidate.5", "capability-index-v1.0-candidate.6", CURRENT):  # every definition this Runner still has
             self.assertEqual(index_job.known_tiers(name), ("quick", "standard", "full"))
             for tier in index_job.known_tiers(name):
@@ -587,6 +587,7 @@ def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished
         report = report_of(component, request["panel"], 0.5, limit=request["limits"]["output_tokens_per_item"], state="complete" if ending == "finished" else "incomplete",
                            outcome=ending, where=request.get("model_code"))
         (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
+        report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
         left_by_the_lane(folder, report, regrade=None)  # with the digest of its settings, which every report of the lane carries
         return report
     return run

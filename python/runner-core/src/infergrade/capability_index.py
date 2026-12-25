@@ -95,7 +95,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # (`too_few_to_count`, with `diagnostic` true and `counted` false in that run), so `tier_leaves_out` and `not_measured` can name a benchmark that
 # the run did ask. (b) A row's `reply_limit` is the first of several where the limit escalates: `reply_ceiling` is the last, `escalation` holds what
 # each limit gave, `cut_off` and `reply_budget.ran_out_of_tokens` then count the replies that ran out at the last limit asked, and `passed_within`
-# is about each question's last reply. (c) The index has `questions`, `says_first` (at most two caveats, the ones a reader needs with the number)
+# is about each question's last reply. (c) The index has `questions`, `says_first` (at most three caveats, the ones a reader needs with the number)
 # and `never_answered`; the report has `measured_on`. (d) `batch` is part of this format: a run that asked a batch no longer has a format name
 # of its own, and its setup can name a `round`. The setup also holds `reply_ceilings` and `escalation`.
 # Added to candidate_7 with the definition capability-index-v1.0-candidate.7, as new fields that change no earlier one: a row has
@@ -113,8 +113,14 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # Added in the same way: `setup.model.sampler_sent`, every sampler setting sent with a request, also those that the card does not name and
 # that are therefore off. `sampler` stays what the card says. The lane's own record of each benchmark has it too, and `pool` compares that.
 # Added with capability-index-v1.0-candidate.9: a row's `sampling`, where its replies were sampled (`ran_on`) and why (`because`), read from the
-# server's log, and the setup's `sampling_on_card`, whether the run asked for the card. Like `at_once`, no part of what makes two runs the same setup.
+# server's log, and the setup's `sampling_on_card`, whether the run asked for the card.
 # Since candidate.10 `because` can also be `the_models_sampler_has_top_k_or_a_penalty`, in both.
+# Added with capability-index-v1.0-candidate.11, as new fields: the report's `asked_under`, the definition that the run was asked under, beside the
+# index's own, which is the one it is read with; the setup's `definition`, where that is recorded; the index's `regrade_once_differed`; a row's
+# `items_sha256`, `scoring_version`, `lane_sha256` and `model_sha256`, `disputed` where its grades are in doubt, `sandbox` for SciCode too, and `sampling`
+# for agent tasks too. `earlier_regrade_differed_on` can stand on any benchmark's row, is null where the number is not known, and such a row is
+# not verified (`regrade_once_differed`). Another reason is `model_not_recorded`. `sampling.counts_as` says with which runs a
+# row's sampling is matched, and is part of what makes two runs the same setup: `as_the_processor`, `card_sampler_not_plain`, or null for none.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -150,13 +156,15 @@ LONG_PROMPT_MARGIN = 1.2  # a panel that records its lengths counts them with o2
 REQUEST_SECONDS = 3600  # the longest silence of one request
 LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768, 65536)
 NEVER_ANSWERED_MUCH = 0.10  # above this share of a counted benchmark's replies without an answer, the report says so with the index itself
-MOST_FIRST = 2  # how many caveats stand with the index number. The rest is under "Read before using a score"
+MOST_FIRST = 3  # how many caveats stand with the index number. The rest is under "Read before using a score"
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
 STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there."
 SHARED_ONLY = ("Where two runs asked other panels of a benchmark, the index and the scores in the table are each run's own, over all the questions it asked, "
                "and the differences are over the questions that both asked. So such a difference is not the difference of the two numbers in the table")
+NOT_MATCHED = ("No benchmark was asked and graded under the same conditions in these runs, so nothing is compared and no run is named as higher. "
+               "Each run's own index, not set against the others: %s")
 NO_SHARED = "These runs share no counted component, so their indexes cannot be set side by side. No index is shown for any of them, and there is nothing to compare by question."
 FEW_SHARED = 100  # below this many shared questions a pair's verdict rests on a handful of answers, and the comparison says so
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look
@@ -703,6 +711,48 @@ def asked_before(folder: Path) -> bool:
                                                    for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
 
 
+# What a component's folder holds only once a question was asked: a report, the harness's own files and what it wrote on its way.
+AFTER_ASKING = ("report.json", "private/harness.log", "private/harness", "private/%s" % sandbox.COLLECT, "private/%s" % sandbox.REPLIES)
+
+
+def unclear(folder: Path) -> Optional[str]:
+    """Why it cannot be told whether anything was asked in this folder, or None where that is known either way.
+
+    Known to be asked: an attempt says so, in the folder's own record or in that of one of its reply limits. Known not to be: every record
+    can be read, none says so, and nothing lies there that only asking leaves. A model that could not be loaded leaves that.
+    """
+    def holds_files(path: Path) -> bool:
+        return path.is_file() or path.is_dir() and any(one.is_file() for one in path.rglob("*"))
+
+    limits = sorted(path for path in (folder / escalate.RUNGS).glob("*") if path.is_dir())
+    asked, left = False, []
+    for place in (folder, *limits):
+        name, record = place.relative_to(folder.parent), place / "run.json"
+        if record.is_file():
+            try:
+                asked = asked or any(attempt.get("asked") for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
+            except (OSError, ValueError, AttributeError, TypeError):
+                return "%s cannot be read" % (name / "run.json")
+        elif place != folder and holds_files(place) or place == folder and any(map(holds_files, limits)):
+            left.append("%s holds files and no run.json" % name)
+        # Beside those, whatever this version does not know. Names that begin with a dot are locks and half-written records.
+        others = sorted(one.name for one in place.glob("[!.]*") if one.name not in ("run.json", "private", escalate.RUNGS, *AFTER_ASKING))
+        left += ["%s is there and no attempt says that a question was asked" % (name / one) for one in (*AFTER_ASKING, *others) if holds_files(place / one)]
+    return None if asked and (folder / "run.json").is_file() or not left else left[0]
+
+
+def remove_unasked(folder: Path) -> None:
+    """Remove a component's folder that was begun and never asked, so that it can begin again. The one place where a run removes one."""
+    if unclear(folder) or asked_before(folder):
+        raise IndexError_(kept_words(folder))
+    shutil.rmtree(folder)
+
+
+def kept_words(folder: Path) -> str:
+    return "it is not known whether questions were asked in %s: %s. Nothing in it was changed. Move the folder away to ask this benchmark from the start" % (
+        folder, unclear(folder) or "it holds replies")
+
+
 def settled_limits(folder: Path) -> Optional[List[int]]:
     """The reply limits that the run in this folder asks with, when it has asked any: one, or the first and those it asks again with."""
     if not asked_before(folder):
@@ -851,11 +901,13 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
             # A regrade runs saved programs again where a benchmark has any. Never outside a sandbox: the index asked for none to run there.
             doubt = contradiction(folder, report)
             regrade = None if doubt else regraded_before(folder, report)
-            if regrade and differs(regrade) and runs_programs(report) and not earlier_regrade(folder, report):
-                # Programs run again under their time limits, and one near a limit can come out either way. So a regrade of programs
-                # that differs is made once more, and the first one is kept beside it. Two that differ are not made a third time.
-                say("   the regrade gave other grades. Programs near a time limit can come out either way, so they are graded once more")
-                first, regrade = regrade, lane.rescore(folder, cache, model_code_on_this_machine=False)
+            if regrade and differs(regrade) and runs_programs(report) and (earlier_regrade(folder, report) or {SECOND_BEGUN: True}).get(SECOND_BEGUN):
+                # A regrade of programs that differs is made once more. The first one is kept beside it from before the second begins, so
+                # that a stop in between does not lose that it differed. Two that differ are not made a third time.
+                say("   the regrade gave other grades than the run. The programs are graded once more, and the first regrade stays on record")
+                first = regrade
+                write_json_atomic(str(folder / EARLIER_REGRADE), {**first, SECOND_BEGUN: True})
+                regrade = lane.rescore(folder, cache, model_code_on_this_machine=False)
                 write_json_atomic(str(folder / EARLIER_REGRADE), first)
             regrade = regrade or lane.rescore(folder, cache, model_code_on_this_machine=False)
             note["regrade"] = "differs" if differs(regrade) else "matches"
@@ -872,6 +924,8 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
 
 
 EARLIER_REGRADE = "rescore-earlier.json"  # the first regrade of a benchmark's programs, kept when it differed and a second one was made
+SECOND_BEGUN = "second_regrade_begun"  # in that file until the second one has ended with grades
+ONCE_DIFFERED = "regrade_once_differed"  # why a row is not verified, and the index's list of such benchmarks
 
 
 def differs(regrade: Mapping[str, Any]) -> bool:
@@ -904,6 +958,25 @@ def earlier_regrade(folder: Path, report: Mapping[str, Any]) -> Optional[Dict[st
         return None
     same = report.get("identity_sha256") and earlier.get("identity_sha256") == report["identity_sha256"] and earlier.get("report_sha256") == lane._digest(report)
     return earlier if same else None
+
+
+def differs_on(regrade: Mapping[str, Any]) -> Optional[int]:
+    """On how many questions a regrade gave other grades, or None where it does not say."""
+    return len({*differing(regrade, "harness_regrade"), *differing(regrade, "authors_scorer")}) or None
+
+
+def noted_difference(folder: Path, note: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """For the run's own record: of which report a regrade once gave other grades, and on how many questions. None where none did.
+
+    The lane keeps only its last regrade. So this is noted, and a later regrade that matches, by `run` or by hand, does not remove it.
+    """
+    if not (folder / "report.json").is_file():
+        return None
+    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    for regrade in (earlier_regrade(folder, report), regraded_before(folder, report)):
+        if regrade and differs(regrade):
+            return {"report_sha256": lane._digest(report), "on": differs_on(regrade)}
+    return note.get("regrade_differed") or ({"report_sha256": lane._digest(report), "on": None} if note.get("regrade") == "differs" else None)
 
 
 def differing(regrade: Mapping[str, Any], key: str) -> List[str]:
@@ -1136,6 +1209,11 @@ def mean_and_error(groups: Mapping[str, Tuple[float, float]]) -> Tuple[float, Op
     return mean, math.sqrt(spread) / size
 
 
+def questions_digest(names: Iterable[Any]) -> str:
+    """A digest of the questions that a row was asked, by their ids and in no order: the ids as text, sorted, as the lane digests a list."""
+    return lane._digest(sorted(str(name) for name in names))
+
+
 def scheduled(panel: Mapping[str, Any]) -> int:
     """Replies a panel asks for: its questions, or for SciCode its steps."""
     return sum(panel["steps"]) if "steps" in panel else len(panel["item_ids"])
@@ -1185,6 +1263,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
         generation_seconds=None, wall_seconds=round(wall, 1), slots=1,
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
         passed_within={}, thinking_in_answers=0, empty_answers=None, replies_with_thinking=None, harness_notes={}, regrade="graded once",
+        sampling={"asked": False, "ran_on": card_sampling.PROCESSOR, "because": card_sampling.NOT_ASKED, "counts_as": batches.AS_THE_PROCESSOR},  # that lane has no such option
         outcome=report.get("stopped_by") or result.get("outcome"),
         without_tests=sum(row["status"] != "graded" for row in rows), out_of_time=summary.get("out_of_time"), turns=summary.get("turns"))
     if report.get("stopped_by") or len({row["task"] for row in rows}) != result["questions"]:
@@ -1193,6 +1272,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     passed = sum(row.get("passed") is True for row in rows)
     mean, error = mean_and_error({row["task"]: (float(row.get("passed") is True), 1) for row in rows})
     result.update(state="complete", score=mean, error=error, passed=passed, groups=len(rows), interval=wilson(passed, len(rows)), counted=error is not None)
+    result["items_sha256"] = questions_digest(row["task"] for row in rows)
     result.update(measured=True, not_verified=unverified(result))
     result["verified"] = not result["not_verified"]
     if result["diagnostic"]:  # the extension's: a number of its own, and never one of the index
@@ -1201,7 +1281,9 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     return result
 
 
-def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None, tier: Optional[str] = None) -> Dict[str, Any]:
+def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None, tier: Optional[str] = None,
+                     setup: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """One row of a report. With the run's `setup`, a saved run of another model file or in another mode has no score here."""
     spec = COMPONENTS[component]
     # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic, whatever the definition says.
     held = None if spec.get("agent") else lane.DIAGNOSTIC.get(lane.load_panel(panel)["benchmark"])
@@ -1211,6 +1293,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                               # Measured: the harness graded it and there is a score. Verified is more, see `unverified`.
                               "measured": False, "verified": False, "not_verified": [],
                               "diagnostic": bool(spec.get("diagnostic")) or held is not None, "remarks": [], **note}
+    noted = result.pop("regrade_differed", None)  # the run's own record of a regrade that differed, see `noted_difference`
     if spec.get("extension"):
         result.update(extension=True, benchmark=agent_benchmark(component), tasks=result["questions"], why_diagnostic="it is part of the extension, which is reported beside the index")
     elif result["diagnostic"]:
@@ -1231,6 +1314,13 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     if asked and asked != panel:
         result["problem"] = "its saved run asked %s, and this run asks %s. Ask it again in a new folder" % (asked, panel)
         return result
+    if setup is not None:
+        recorded = (identity.get("request") or {}) if spec.get("agent") else identity
+        result["model_sha256"] = (recorded.get("model") or {}).get("sha256")
+        for what, theirs, ours in (("the model file", result["model_sha256"], setup["model"].get("sha256")), ("the mode", recorded.get("protocol"), setup.get("protocol"))):
+            if theirs and theirs != ours:
+                result["problem"] = "its saved run asked %s %s, and this run's setup names %s. It is not this run's score" % (what, str(theirs)[:16], str(ours)[:16])
+                return result
     if spec.get("agent"):
         return agent_result(result, report)
     # The lane writes the floor under a tau2 score into its report. The one used here is read from the panel, and the two have to agree.
@@ -1246,6 +1336,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     # by the same check. A regrade of another run, or of answers that changed since, says nothing about this score, and neither does
     # an earlier call's note that a regrade matched. A note that it failed or gave other grades stands until such a regrade is there.
     # The lane also leaves a note of a regrade that ended without grades, and of which kind that was, for exactly one report.
+    noted = noted or ({"report_sha256": lane._digest(report), "on": None} if result.get("regrade") == "differs" else {})
     second, failed = regraded_before(folder, report), lane.failed_regrade(folder, report)
     doubt = contradiction(folder, report) or (None if second else result.get("regrade_problem"))
     if doubt:
@@ -1259,21 +1350,22 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             result["regrade_differs_on"] = {"harness": len(other["harness_regrade"]), "of": second.get("items"),
                                             "authors_scorer": len(other["authors_scorer"]) if second.get("authors_scorer_identical") is not None else None,
                                             "items": sorted({*other["harness_regrade"], *other["authors_scorer"]})}
-        # Programs that the model wrote are run again for a regrade, under time limits, and one near a limit can come out either
-        # way. So for them a regrade that differs is made once more by `run`, and does not take the score out: what is said is on which
-        # programs the two differed, and how many of those the run's own time limit had stopped, which is all that the reports hold of why.
-        first = earlier_regrade(folder, report) if runs_programs(report) else None
-        if result["regrade"] == "differs" and runs_programs(report):
-            found = result.setdefault("regrade_differs_on", {})
-            ended = {str(item.get("item_id")): item.get("program_ended") for item in report["items"]}
-            found.update(programs=True, regrades=2 if first else 1,
-                         stopped_by_the_time_limit_in_the_run=sum(ended.get(name) == "out_of_time" for name in found["items"]) if spec.get("model_code") and found.get("items") else None)
-        elif first and differs(first):  # the second regrade gave the run's own grades
-            result["earlier_regrade_differed_on"] = len({*differing(first, "harness_regrade"), *differing(first, "authors_scorer")})
     elif failed and result.get("regrade") != "differs":
         result["regrade"] = "failed: %s" % failed["reason"]
     elif result.get("regrade") != "differs" and not str(result.get("regrade") or "").startswith("failed"):
         result["regrade"] = ANOTHER_RUN if (folder / "rescore.json").is_file() else None
+    earlier = earlier_regrade(folder, report)
+    if result["regrade"] == "differs" and runs_programs(report):
+        # Programs that the model wrote are run again for a regrade, under time limits. So for them a regrade that differs is made once
+        # more by `run`, and does not take the score out: what is said is on which programs the two differed, and how many of those the run's
+        # own time limit had stopped. The row always says that programs were run again, also where only a note is left of the regrade.
+        found = result.setdefault("regrade_differs_on", {})
+        ended = {str(item.get("item_id")): item.get("program_ended") for item in report["items"]}
+        found.update(programs=True, regrades=2 if earlier and not earlier.get(SECOND_BEGUN) else 1,
+                     stopped_by_the_time_limit_in_the_run=sum(ended.get(name) == "out_of_time" for name in found["items"]) if spec.get("model_code") and found.get("items") else None)
+    # Once a regrade of this very report gave other grades, a later one that matches does not take that away. The field is there only then.
+    if result["regrade"] != "differs" and (earlier and differs(earlier) or noted.get("report_sha256") == lane._digest(report)):
+        result["earlier_regrade_differed_on"] = differs_on(earlier) if earlier and differs(earlier) else noted["on"]
     summary, rows, silent = report["summary"], replies_of(report, spec), without_a_reply(report, spec)
     limit = report["identity"]["limits"]["output_tokens_per_item"]
     # With escalating limits that is the first one: a reply that ran out was asked again with a larger limit, up to the ceiling, and
@@ -1293,8 +1385,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         ended=sum(not row["cut_off"] for row in rows), ended_points=round(sum(row["points"] for row in rows if not row["cut_off"]), 1),
         output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
         generation_seconds=summary.get("generation_seconds"), wall_seconds=round(wall, 1),
-        slots=report["identity"].get("concurrency", 1),
-        sampling=report.get(card_sampling.SECTION) or {"asked": False, "ran_on": card_sampling.PROCESSOR,
+        slots=report["identity"].get("concurrency", 1), scoring_version=(identity.get("runner") or {}).get("scoring_version"), lane_sha256=(identity.get("runner") or {}).get("lane_sha256"),
+        # A run that asked for the card has the lane's section. Without it a run that asked cannot tell, and one that did not was on the processor.
+        sampling=report.get(card_sampling.SECTION) or {"asked": True, "ran_on": card_sampling.UNKNOWN, "because": card_sampling.NO_REPLY} if (
+            identity["server"].get(card_sampling.FIELD) if "server" in identity else (on_card or {}).get("asked") and not offers_tools(component, panel)) else {"asked": False, "ran_on": card_sampling.PROCESSOR,
                                                        "because": card_sampling.TOOLS if offers_tools(component, panel) else
                                                        card_sampling.SAMPLER if (on_card or {}).get("because") == card_sampling.SAMPLER else card_sampling.NOT_ASKED},
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
@@ -1306,6 +1400,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes,
         # BFCL: requests that the server answered with an error and that the harness then asked again.
         failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
+    # Beside where it ran: which other runs it is matched with. `pool`, `compare` and a Hub go by this.
+    result["sampling"] = {**result["sampling"], "counts_as": batches.counts_as(result["sampling"]["ran_on"], ((setup or {}).get("model") or {}).get("sampler_sent"))}
     if rising:  # what each limit gave, in the lane's own figures: the score had the run stopped there, and how many replies ran out
         told = report.get("escalation") or {}
         if told.get("wall_seconds") and told.get("output_tokens"):  # the time is all limits' together, so the speed is over every token generated in it
@@ -1340,6 +1436,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result["sandbox"] = ((identity.get("harness") or {}).get("sandbox") or {}).get("kind")
         result["grade_integrity"] = report.get("grade_integrity")
         result["programs"] = {key: summary.get(key) for key in ("no_code_found", "programs_out_of_time", "programs_without_result")}
+    elif spec.get("clustered") and (identity.get("harness") or {}).get("container"):  # SciCode's steps, which its harness tests in Docker and nowhere else
+        result["sandbox"] = sandbox.DOCKER
     scores = summary.get("scores")
     # Questions without a grade: how many, of which kind, and whether the lane counted them as not right beside a score. Not of a run
     # that was only stopped, where they are the questions it has not asked yet.
@@ -1399,13 +1497,16 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         if lost or (held and held.get("conversations")):
             bound = ((lost or {}).get("scores_if_all_were_right") or {}).get(spec["metric"]) or {}
             result["score_if_all_right"] = min(1.0, bound.get("rate", bound.get("mean", told)) + (held or {}).get("conversations", 0) / result["questions"])
+        result["items_sha256"] = questions_digest(item["item_id"] for item in report["items"])
         result.update(measured=True, not_verified=unverified(result))
         result["verified"] = not result["not_verified"]
         result["remarks"] = remarks(result)
         # Not counted: a regrade that gave other grades for the same answers or found that the report is not what its own saved files
         # say, because then the number itself is in doubt, and a diagnostic. Everything else is said beside a score that stays counted: a regrade that failed, is missing or is of another
         # run, thinking text in answers, and a regrade of programs that differs, which says nothing against the run's own grade.
-        if result["diagnostic"] or result.get("regrade") == CONTRADICTED or (result.get("regrade") == "differs" and not runs_programs(report)):
+        if result.get("regrade") == CONTRADICTED or (result.get("regrade") == "differs" and not runs_programs(report)):
+            result["disputed"] = True  # a word of its own, because a row can also be out for another reason that `pool` lifts: too few questions
+        if result["diagnostic"] or result.get("disputed"):
             result["counted"] = False
     return result
 
@@ -1423,16 +1524,24 @@ def differs_words(one: Mapping[str, Any]) -> str:
     found, unit = one.get("regrade_differs_on") or {}, unit_of(one["component"])
     if not found.get("of"):
         return "the offline regrade gave other grades than the run" + (
-            ". The model's programs are run again for a regrade, under time limits, so the run's own grade stays counted" if found.get("programs") else "")
+            ". The model's programs are run again for a regrade, and the run's own grade stays counted" if found.get("programs") else "")
     by = (["the harness's own regrade on %d" % found["harness"]] if found.get("harness") else []) + (["the authors' scorer on %d" % found["authors_scorer"]] if found.get("authors_scorer") else [])
     words = "the offline regrade gave other grades than the run: %s of %d %ss" % (" and ".join(by) or "on some", found["of"], unit)
     if not found.get("programs"):
         return words
     stopped = found.get("stopped_by_the_time_limit_in_the_run")
-    return "%s%s. The model's programs are run again for a regrade, under time limits, and one near a limit can come out either way: the run's own grade stays counted%s" % (
+    return "%s%s. The model's programs are run again for a regrade, and the run's own grade stays counted%s" % (
         words, ", in two regrades" if found.get("regrades") == 2 else "",
         ". The time limit of their tests had stopped %d of those programs in the run" % stopped if stopped else
         "" if found.get("regrades") == 2 else ". The next `run` grades them once more")
+
+
+def once_differed_words(one: Mapping[str, Any]) -> str:
+    """Of a row whose last regrade did not differ, and an earlier one did."""
+    count = one["earlier_regrade_differed_on"]
+    return "an earlier offline regrade gave other grades than the run%s%s. Why is not known" % (
+        " on %d %s%s" % (count, unit_of(one["component"]), "" if count == 1 else "s") if count else "",
+        ", and a later one gave the run's own" if one.get("regrade") == "matches" else "")
 
 
 def contradicted_words(one: Mapping[str, Any]) -> str:
@@ -1443,7 +1552,7 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
     """Why a measured score is not verified: each reason as a word for a program and a sentence for a reader. Empty: it is verified.
 
     Measured means that the harness graded the replies and the lane reported a score. Verified is more: an offline regrade
-    of exactly this report's saved answers gave the same grades (`component_result` reads it), and no answer is known to
+    of exactly this report's saved answers gave the same grades (`component_result` reads it) and none before it gave others, and no answer is known to
     hold thinking text, which the harness grades as part of the answer. A benchmark without an offline regrade is measured
     and never verified. Whether a score is counted in the index is another question, answered in `component_result`.
     """
@@ -1460,6 +1569,10 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
         found.append(("regrade_failed", "the offline regrade %s" % regrade))
     elif regrade != "matches":
         found.append(("regrade_missing", "the offline regrade has not run"))
+    if "model_sha256" in one and not one["model_sha256"] and regrade != "graded once":
+        found.append(("model_not_recorded", "its saved run does not record which model file it asked"))
+    if "earlier_regrade_differed_on" in one:
+        found.append((ONCE_DIFFERED, once_differed_words(one)))
     if one.get("thinking_in_answers"):
         found.append(("thinking_in_answers", thinking_words(one)))
     return [{"reason": reason, "words": words} for reason, words in found]
@@ -1506,9 +1619,8 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("NOT COUNTED: %s" % contradicted_words(one))
     elif one.get("regrade") != "matches":
         said.append("%s, so the score rests on the run's own grading alone" % next(why["words"] for why in unverified(one) if why["reason"].startswith("regrade")))
-    if one.get("earlier_regrade_differed_on"):
-        said.append("a first offline regrade gave other grades on %d %ss and a second one the run's own: programs near a time limit can come out either way" % (
-            one["earlier_regrade_differed_on"], unit_of(one["component"])))
+    if "earlier_regrade_differed_on" in one:
+        said.append(once_differed_words(one))
     if one.get("error") is None:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
@@ -1610,7 +1722,9 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
                              "diagnostics": [one["component"] for one in results if one["diagnostic"]],
                              "categories_measured": len(categories), "categories": {}, "not_in_this_run": NOT_IN_THIS_RUN,
                              # An index is verified only when every score counted in it is. Without a number there is nothing to verify.
-                             "verified": None, "not_verified": []}
+                             "verified": None, "not_verified": [],
+                             # Every row of which a regrade ever gave other grades, counted or not.
+                             ONCE_DIFFERED: [one["component"] for one in results if "earlier_regrade_differed_on" in one or one.get("regrade") == "differs" or one.get(ONCE_DIFFERED)]}
     if not categories:
         return index
     value, low, high = together([(100 / len(categories) / len(category["ones"]), one["score"], one["interval"])
@@ -1766,7 +1880,7 @@ def other_versions(summary: Mapping[str, Any]) -> List[str]:
 
 def about_the_index(summary: Mapping[str, Any]) -> List[str]:
     """Everything that is true of the index beyond its first lines, in full sentences: for the block "Read before using a score"."""
-    index, lines = summary["index"], []
+    index, lines = summary["index"], [words for words in [asked_under_words(summary.get("asked_under"))] if words]
     if index["value"] is None:
         return lines
     if index.get("estimated"):
@@ -1816,7 +1930,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines.append("Batch     %d: %s. %s" % (summary["batch"]["number"], "; ".join("%s %ss %d to %d of %d" % (
             COMPONENTS[name]["name"], unit_of(name), one["first_question"], one["last_question"], one["of_questions"]) for name, one in summary["batch"]["components"].items()),
             summary["batch"]["words"]))
-    lines += ["          " + line for line in other_versions(summary)] + [""]
+    lines += ["          " + line for line in other_versions(summary)]
+    lines += ["Asked     %s" % words for words in [asked_under_words(summary.get("asked_under"))] if words] + [""]
     if index["value"] is None:
         lines.append("INDEX     none: no component is counted (%s)" % "; ".join("%s: %s" % (one["name"], one["why_not_counted"]) for one in summary["components"])
                      if summary["components"] else "INDEX     none: this run asked none of the index's benchmarks")
@@ -1824,7 +1939,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f)   %s · %s" % (
             index["value"], "*" if index.get("estimated") else " ", index["interval"][0], index["interval"][1],
             "%d question%s" % (index.get("questions") or 0, "" if index.get("questions") == 1 else "s"), index["holds"]))
-        # With the number: at most two caveats, the ones a reader needs before the number is used. The rest is said in full under "Read before using a score".
+        # With the number: at most three caveats, the ones a reader needs before the number is used. The rest is said in full under "Read before using a score".
         lines += ["          " + one["words"] for one in index.get("says_first") or []]
         lines.append("          Mean of %d of the draft index's %d categories, each the mean of its components:" % (index["categories_measured"], len(CATEGORIES)))
         for name, label in CATEGORIES.items():
@@ -1925,12 +2040,12 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"])
+    every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"], setup)
              for component in COMPONENTS if component in setup["panels"]]
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
     # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
-    summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
+    summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "asked_under": asked_under(output, setup),
                "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"]), "projection_lacks": projection_lacks(results)}
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
     # Only counted components are parts of the index. Diagnostics are named apart, so that no count of the index holds one.
@@ -1998,7 +2113,7 @@ def first_things(summary: Dict[str, Any]) -> None:
     """What a reader is told with the number, and what waits under "Read before using a score".
 
     The first line of a report says what was measured: this model file, on this machine. With the index stand its interval, the number of
-    questions it rests on, and at most two caveats, in this order of weight: the number is an estimate, replies never reached an answer,
+    questions it rests on, and at most three caveats, in this order of weight: the number is an estimate, replies never reached an answer,
     the scores are not verified. Whatever else is true of the index is said further down, in full.
     """
     index, setup, results = summary["index"], summary["setup"], summary["components"]
@@ -2033,6 +2148,34 @@ def first_things(summary: Dict[str, Any]) -> None:
         found.append({"caveat": "not_verified", "words": "Not verified: %s" % ", ".join(dict.fromkeys(why["name"] for why in index["not_verified"]))})
     index["says_first"], index["says_below"] = found[:MOST_FIRST], [one["caveat"] for one in found[MOST_FIRST:]]
     index["read_before"] = about_the_index(summary)  # the same, and everything else about the index, in full: the text report and the page print it lower down
+
+
+def asked_under(output: Path, setup: Mapping[str, Any]) -> Dict[str, Optional[str]]:
+    """The definition that the run in this folder was asked under, which is not always the one that its report is read with.
+
+    A run records it in its setup (`known_from` is `the_run`). For an older folder the report that lies there names the definition it was
+    last read with: the run is of that one or an earlier one (`an_earlier_report`). Without either nothing says it (`nothing`).
+    """
+    held = setup.get("definition") or {}
+    if held.get("index"):
+        return {"index": held["index"], "definition_sha256": held.get("sha256"), "known_from": "the_run"}
+    try:
+        found = json.loads((output / "index-report.json").read_text(encoding="utf-8"))
+        if found.get("asked_under"):  # this version has rewritten the report since, and carried on what it knew
+            return dict(found["asked_under"])
+        return {"index": found["index"]["index"], "definition_sha256": found["index"].get("definition_sha256"), "known_from": "an_earlier_report"}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {"index": None, "definition_sha256": None, "known_from": "nothing"}
+
+
+def asked_under_words(found: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """One sentence where a run was not asked, or is not known to have been asked, under the definition that it is read with."""
+    if not found or found["known_from"] == "the_run" and (found["index"], found["definition_sha256"]) == (INDEX, DEFINITION["sha256"]):
+        return None
+    if found["index"] is None:
+        return "This run does not record which definition it was asked under. It is read here with %s" % INDEX
+    return "This run was asked under %s%s and is read here with %s. It is no run of that one" % (
+        found["index"], "" if found["known_from"] == "the_run" else " or an earlier definition", INDEX)
 
 
 def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
@@ -2247,8 +2390,9 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     declared = DEFINITION.get("batches")
     named = Path(args.output).resolve() if getattr(args, "output", None) else None
     folders = named.parent if named else Path("index-runs").resolve()
-    mine = {"model": {"label": model["label"], "sampler": model["sampler"]}, "protocol": PROTOCOL, "reply_limits": limits,
-            "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()}}
+    mine = {"model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
+            "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
+            "sampling_on_card": card_for_sampling(args.tier, accelerator(), model)}
     first_seed = getattr(args, "seed", 1)
     for again in range(1, MOST_ROUNDS + 1):
         args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named, declared=declared, round_=again), declared)
@@ -2628,7 +2772,7 @@ def run(args: argparse.Namespace) -> int:
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
-             "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours, "left_out": left,
+             "machine": machine(kind), "commit": commit(), "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "shared_machine": shared, "hours": args.hours, "left_out": left,
              **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
@@ -2666,6 +2810,10 @@ def run(args: argparse.Namespace) -> int:
         changed += ["panel of %s" % name for name, panel in panels.items() if before["panels"].get(name) not in (None, panel)]
         # Another customer is another benchmark. A call that asks nothing with a customer keeps the folder's record of it.
         changed += ["customer model"] if before.get("customer") and setup.get("customer") and before["customer"] != setup["customer"] else []
+        if before.get("definition"):  # a folder is a run of the definition it began under
+            setup["definition"] = before["definition"]
+        elif any((output / "runs" / name / "run.json").is_file() for name in before["panels"]):
+            del setup["definition"]
         if before.get("customer") and "customer" not in setup:
             setup["customer"] = before["customer"]
         if changed:
@@ -2703,6 +2851,12 @@ def run(args: argparse.Namespace) -> int:
             folder, at_once = output / "runs" / component, slots
             record = folder / "run.json"
             before_call = record.read_bytes() if record.is_file() else None
+            if unclear(folder):  # neither continued nor begun again: either could cost the replies that it may hold
+                say("   not asked: %s" % kept_words(folder))
+                notes[component] = {"outcome": None, "regrade": None, "problem": kept_words(folder), **({"commit": asked_by} if asked_by else {})}
+                write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
+                summary = write_report(output, setup, notes)
+                continue
             if settled_slots(folder):  # an earlier call found that the cards hold fewer at once
                 at_once = min(slots, settled_slots(folder))
             chosen_by = notes.get(component, {}).get("at_once_chosen") if settled_slots(folder) else None
@@ -2722,10 +2876,10 @@ def run(args: argparse.Namespace) -> int:
             if once and settled_limits(folder):  # a folder that has asked keeps the limits it began with
                 once = settled_limits(folder) == [ladder[-1]]
             elif once and record.is_file() and not asked_before(folder):  # begun and never asked, so it holds no reply: the first try is made again
-                shutil.rmtree(folder)
+                remove_unasked(folder)
             if decides and not stopped:
                 if record.is_file():  # begun and never asked: it holds no reply, and may name another number
-                    shutil.rmtree(folder)
+                    remove_unasked(folder)
                 if once:
                     at_once, chosen_by = fits(ladder[-1])
                     once = at_once >= usual  # fewer than usual: a smaller first limit lets more be asked at once
@@ -2736,20 +2890,24 @@ def run(args: argparse.Namespace) -> int:
                 request = request_for(component, panel, model, found, kind, at_once, args.seed, ladder[-1] if once else limits[component], args.hours, args.terminal_bench_turns,
                                       args.terminal_bench_free_disk, ceiling=None if once else ceilings.get(component),
                                       ladder=ladder if ladder and not once and lists_its_limits(args.tier) else None, on_card=on_card)
+                differed = noted_difference(folder, notes.get(component, {}))
                 notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(folder, request, cards, say, cache, shared)
+                differed = noted_difference(folder, notes[component]) or differed
+                if differed:
+                    notes[component]["regrade_differed"] = differed
                 if not str(notes[component].get("problem") or "").startswith(NO_ROOM) or asked_before(folder):
                     break
                 if decides and at_once > (usual if once else 1):  # the estimate was a little high
                     at_once -= 1
                     chosen_by = {**chosen_by, "used": at_once, "because": escalate.COULD_NOT_LOAD}
                     say("   the server could not load the model for %d questions at once; trying %d" % (at_once + 1, at_once))
-                    shutil.rmtree(folder)
+                    remove_unasked(folder)
                     continue
                 if once:  # the cards do not hold that many contexts of the last limit: the first limit needs less, and only what runs out is asked again
                     once = False
                     say("   the server could not load the model for %d questions at once with %s tokens each; asking with %s instead" % (
                         request.get("concurrency", 1), format(ladder[-1], ","), " and then ".join(format(step, ",") for step in ladder)))
-                    shutil.rmtree(folder)
+                    remove_unasked(folder)
                     if decides:
                         at_once, chosen_by = fits(limits[component])
                     continue
@@ -2758,7 +2916,7 @@ def run(args: argparse.Namespace) -> int:
                 # Most often the cards cannot hold the context of that many questions at once. Fewer need less.
                 at_once //= 2
                 say("   the server could not load the model for %d questions at once; trying %d" % (request["concurrency"], at_once))
-                shutil.rmtree(folder)  # it holds no reply, and a folder keeps the number it began with
+                remove_unasked(folder)  # it holds no reply, and a folder keeps the number it began with
             if stopped:
                 notes[component] = stopped
             elif chosen_by:
@@ -2909,10 +3067,19 @@ def note_words(note: Mapping[str, Any]) -> str:
     if note["what"] == "panel":
         return "%s asked other panels of %s (%s and %s): their difference rests on the %d %ss that both asked" % (
             runs, name, *values, note["shared_questions"], unit_of(note["component"]))
-    if note["what"] == "sandbox":
-        return ("%s tested the programs of %s in other sandboxes (%s and %s), which is another Python and another clock for the tests' time limit. "
-                "They are compared all the same" % (runs, name, *(SANDBOXES.get(kind, kind) for kind in values)))
-    if note["what"] == "reply_limit":
+    if note["what"] == "at_once":
+        return "%s asked other numbers of questions at once (%s; %s). That leaves nothing out" % (runs, *map(batches.at_once_words, values))
+    if note["what"] == "sampling_place":
+        return "%s sampled in other places (%s; %s). With these samplers both count as the processor, and that leaves nothing out" % (runs, *map(batches.by_benchmark, values))
+    if note["what"] == "sampling":
+        what = ("their replies sampled in ways that are not known to be alike (%s; %s)" if None in note["counts_as"] else
+                "their replies sampled in other ways (%s; %s), which can change a score") % tuple(note["places"])
+    elif note["what"] == "scoring_version":
+        what = "other scoring versions (%s and %s)" % tuple("unknown" if value is None else str(value)[:16] for value in values)
+    elif note["what"] == "sandbox":
+        what = "the model's programs tested in other sandboxes (%s and %s), which is another Python and another clock for the tests' time limit" % tuple(
+            SANDBOXES.get(kind, kind or "one that is not recorded") for kind in values)
+    elif note["what"] == "reply_limit":
         what = "other reply limits (%s and %s tokens), which is another measurement" % tuple("none" if value is None else format(value, ",") for value in values)
     elif note["what"] == "reply_ceiling" and note.get("limits"):
         what = "the same first and last reply limit and other limits between them (%s and %s tokens), which is another measurement" % tuple(
@@ -2924,7 +3091,7 @@ def note_words(note: Mapping[str, Any]) -> str:
         what = "another most number of turns (%s and %s), which is another measurement" % tuple("the default" if value is None else value for value in values)
     else:
         what = "other customer models (%s and %s, which differ in %s), which is another benchmark" % (*values, ", ".join(note.get("differs_in") or ["nothing that is recorded"]))
-    return "%s is left out of the differences: %s had %s" % (name, runs, what)
+    return "%s %s left out of the differences: %s had %s" % (name, "are" if ", " in name else "is", runs, what)
 
 
 def read_run(folder: Path) -> Dict[str, Any]:
@@ -2951,6 +3118,13 @@ def read_run(folder: Path) -> Dict[str, Any]:
     raise IndexError_("%s cannot be read by this version of the command: %s. Another version made it; ask that model again in a new folder" % (folder, why))
 
 
+def saved_report_digest(folder: Path) -> Optional[str]:
+    try:
+        return lane._digest(json.loads((folder / "index-report.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+
+
 def compare(args: argparse.Namespace) -> int:
     folders = [Path(name).resolve() for name in args.runs]
     summaries = [read_run(folder) for folder in folders]
@@ -2966,6 +3140,8 @@ def compare(args: argparse.Namespace) -> int:
             both = (here.name, there.name)
         if one.get("protocol") != other.get("protocol"):
             raise IndexError_("%s and %s differ in their mode (%s and %s), so their scores cannot be set side by side." % (*both, one.get("protocol"), other.get("protocol")))
+        numbers: Tuple[Dict[str, List[int]], Dict[str, List[int]]] = ({}, {})  # how many each run asked at once, by benchmark
+        sampled: Tuple[Dict[str, str], Dict[str, str]] = ({}, {})  # and where each sampled, for benchmarks that count as sampled alike in two places
         for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not COMPONENTS[name].get("extension")]:
             spec, about = COMPONENTS[name], {"component": name, "name": COMPONENTS[name]["name"], "runs": list(both)}
             # What each run was asked with: its row says it once it has asked, and until then its setup says what it would ask with.
@@ -2992,12 +3168,36 @@ def compare(args: argparse.Namespace) -> int:
                 between.setdefault((a, b), {})[name] = same
                 notes.append({**about, "what": "panel", "values": [one["panels"][name], other["panels"][name]], "shared_questions": len(same),
                               "done": "compared_on_shared_questions" if same else "left_out"})
-            kinds = [next((row.get("sandbox") for row in rows if row["component"] == name), None) for rows in (mine, theirs)]
-            if spec.get("model_code") and None not in kinds and kinds[0] != kinds[1]:  # another sandbox is another Python and another clock
-                stopped = [next(((row.get("programs") or {}).get("programs_out_of_time") for row in rows if row["component"] == name), None) for rows in (mine, theirs)]
-                notes.append({**about, "what": "sandbox", "values": kinds, "programs_out_of_time": stopped, "done": "compared"})
+            # Where the replies were sampled, how they were graded and where programs were tested, of two rows that have a score. As in a pool,
+            # what is not known to be the same is not the same.
+            pair = [next((row for row in rows if row["component"] == name and row["score"] is not None), None) for rows in (mine, theirs)]
+            if None in pair:
+                continue
+            places = [(row.get("sampling") or {}).get("ran_on") for row in pair]
+            if not batches.sampled_alike(*pair):
+                notes.append({**about, "what": "sampling", "values": places, "done": "left_out", "counts_as": [(row.get("sampling") or {}).get("counts_as") for row in pair],
+                              "places": list(map(batches.place_words, pair))})
+            elif places[0] != places[1]:
+                for held, place in zip(sampled, places):
+                    held[COMPONENTS[name]["name"]] = place
+            graded = [row.get("lane_sha256") if row.get("scoring_version") is None else row["scoring_version"] for row in pair]
+            if graded[0] != graded[1]:
+                notes.append({**about, "what": "scoring_version", "values": graded, "done": "left_out"})
+            kinds = [row.get("sandbox") for row in pair]
+            if spec.get("model_code") and (None in kinds or kinds[0] != kinds[1]):  # another sandbox is another Python and another clock
+                notes.append({**about, "what": "sandbox", "values": kinds, "programs_out_of_time": [(row.get("programs") or {}).get("programs_out_of_time") for row in pair], "done": "left_out"})
+            for held, row in zip(numbers, pair):
+                held[COMPONENTS[name]["name"]] = batches.at_once_of(row)
+        if numbers[0] != numbers[1]:  # no part of what has to be the same, and always said
+            apart = [name for name in numbers[0] if numbers[0][name] != numbers[1][name]]
+            notes.append({"component": None, "name": None, "runs": list(both), "what": "at_once", "values": [{name: held[name] for name in apart} for held in numbers], "done": "noted"})
+        if sampled[0]:
+            notes.append({"component": None, "name": None, "runs": list(both), "what": "sampling_place", "values": list(sampled), "done": "noted"})
+    for note in notes:  # one line for all benchmarks of which the same is to be said
+        alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version") else [note["name"]]
+        note["words"] = note_words({**note, "name": ", ".join(alike) if note["name"] else None})
     for note in notes:
-        note["words"] = note_words(note)
+        note.pop("places", None)  # only for the sentence
     left_out = [name for name in COMPONENTS if any(note["component"] == name and note["done"] == "left_out" for note in notes)]
     components = [name for name in COMPONENTS if any(name in summary["setup"]["panels"] for summary in summaries) and not COMPONENTS[name].get("extension")]
 
@@ -3019,6 +3219,12 @@ def compare(args: argparse.Namespace) -> int:
     if unlike:
         for summary in summaries:
             summary["index"] = {**index_of([one for one in summary["components"] if one["component"] in usable]), "shared_only": True}
+    labels = [summary["setup"]["model"]["label"] for summary in summaries]
+    labels = labels if len(set(labels)) == len(labels) else [folder.name for folder in folders]  # two runs of one model: their folders tell them apart
+    own = "; ".join("%s %.1f%s (%.1f to %.1f)" % (name, summary["index"]["value"], "*" if summary["index"].get("estimated") else "", *summary["index"]["interval"])
+                    for name, summary in zip(labels, summaries) if summary["index"]["value"] is not None)
+    # Runs of the same benchmarks under other conditions keep their numbers in a sentence of their own, in the order in which they were named.
+    nothing = NOT_MATCHED % own if own and any(note["what"] in ("sampling", "scoring_version", "sandbox") and note["done"] == "left_out" for note in notes) else NO_SHARED
     if not usable:  # indexes over sets that share nothing are different quantities: none is shown, so none can be ranked
         for summary in summaries:
             summary["index"] = {**summary["index"], "value": None, "interval": None}
@@ -3052,7 +3258,7 @@ def compare(args: argparse.Namespace) -> int:
     if verified_note:
         print("\n%s" % verified_note)
     if not usable:
-        print("\n%s" % NO_SHARED)
+        print("\n%s" % nothing)
     elif unlike and left_out:
         print("\nNot every component is compared, see below. The index column is each run's index over the ones that are compared for all of them: %s" % ", ".join(usable))
     elif unlike:
@@ -3063,7 +3269,8 @@ def compare(args: argparse.Namespace) -> int:
         print("\n* %s" % capability_index_html.ESTIMATED)
     # What the runs differ in beyond their model, each with what was done about it. Where two runs asked other panels, the table above
     # is no pair of numbers that a difference below lies between, and that is said before any difference is.
-    said = [note["words"] for note in notes]
+    said = list(dict.fromkeys(note["words"] for note in notes))
+    said += ["%s: %s" % (name, words) for name, words in zip(labels, (asked_under_words(summary["asked_under"]) for summary in summaries)) if words]
     if any(note["done"] == "compared_on_shared_questions" and note["component"] in usable for note in notes):
         said.append(SHARED_ONLY)
     if said:
@@ -3102,31 +3309,32 @@ def compare(args: argparse.Namespace) -> int:
             pair["verified"] = {"first": not unsure[a], "second": not unsure[b], "both": not unsure[a] and not unsure[b]}
             pair["not_verified"] = {"first": ["%s: %s" % (why["name"], why["words"]) for why in unsure[a]], "second": ["%s: %s" % (why["name"], why["words"]) for why in unsure[b]]}
             pair["caveats"] = {"first": beside[a], "second": beside[b]}
+            pair["report_sha256"] = {"first": saved_report_digest(folders[a]), "second": saved_report_digest(folders[b])}
             result.append(pair)
             print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)%s  ->  %s%s" % (
                 pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1],
                 " on the questions both asked" if fewer else "", pair["sentence"], "   (%s)" % pair["caution"] if pair.get("caution") else ""))
             for name, part in found["components"].items():
                 unit = unit_of(name) + "s"
-                apart = part.get("sandbox") and part["sandbox"]["first"] != part["sandbox"]["second"] and None not in part["sandbox"].values()
-                print("      %-16s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s%s%s" % (
+                print("      %-16s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s%s" % (
                     COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["better_for_first"], part["better_for_second"],
-                    part["groups"], unit, " that both asked" if name in fewer else "",
-                    "; programs tested in %s" % " and in ".join("%s (%s stopped by the time limit)" % (
-                        SANDBOXES.get(part["sandbox"][side], part["sandbox"][side]), "-" if part["programs_out_of_time"][side] is None else part["programs_out_of_time"][side])
-                        for side in ("first", "second")) if apart else ""))
+                    part["groups"], unit, " that both asked" if name in fewer else ""))
     beyond = extension_differences(folders, summaries, FAMILY_ALPHA / max(1, len(folders) * (len(folders) - 1) // 2))
     if beyond["lines"]:
         print("\nThe extension, apart from the index and never part of its difference:")
         print("\n".join("  " + line for line in beyond["lines"]))
     print("\nEach interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together.")
     if args.json:
-        write_json_atomic(args.json, {"version": VERSION, "experimental": True, "publishable": False, "tier": tiers[0] if len(tiers) == 1 else None, "tiers": tiers,
+        # Which report each run is, by the digest of its index-report.json as it lies in the folder: the one that a worker sends with a report, made
+        # in the same way. None where the folder has none. The scores compared here are read from the run itself, whatever that file says.
+        described = [{"run": folder.name, "label": summary["setup"]["model"]["label"], "model_sha256": summary["setup"]["model"]["sha256"], "report_sha256": saved_report_digest(folder),
+                      "asked_under": summary["asked_under"]} for folder, summary in zip(folders, summaries)]
+        write_json_atomic(args.json, {"version": VERSION, "experimental": True, "publishable": False, "runs": described, "tier": tiers[0] if len(tiers) == 1 else None, "tiers": tiers,
                                       "components_used": usable, "components_left_out": left_out, "notes": notes, "pairs_tested": pairs,
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,
                                       "all_verified": not any(unsure) if usable else None, "pairs": result, "extension": {"results": beyond["results"], "pairs": beyond["pairs"]}})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, usable, widened, NO_SHARED, verified_note, said, told, beyond["lines"]), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, usable, widened, nothing, verified_note, said, told, beyond["lines"]), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
     return 0 if usable else 2
 

@@ -153,9 +153,9 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.10`. Against `candidate.9`: a quick run on NVIDIA cards
-samples on the card only for a model whose sampler is plain ([Sampling on the card](#sampling-on-the-card)). What is
-asked and counted did not change. Since
+The current definition is `capability-index-v1.0-candidate.11`. Against `candidate.10` it asks and counts the same.
+What a benchmark's sampling counts as is now part of what makes two runs one setup
+([Sampling on the card](#sampling-on-the-card)). Since
 `candidate.8` a quick run asks as many questions at once as the cards hold ([At once](#what-every-run-uses)),
 LiveCodeBench included, and the quick tier no longer asks tau2 retail. What it counts:
 
@@ -238,7 +238,12 @@ that was begun under one of them is still reported, compared and pooled, by toda
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
 `candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that asked
-with the same. Start a run of `candidate.10` in a new folder: a folder keeps the setup it began with.
+with the same. Start a run of `candidate.11` in a new folder: a folder keeps the setup it began with.
+
+Such a report is no run of today's definition, and says so: `asked_under` names the definition the run was asked under,
+and one sentence stands in the text, on the page, in `compare` and in `pool`. A run records its definition since
+`candidate.11`. For an older folder the report that lies there tells the latest one it can be, and without that the
+report says that it is not recorded.
 
 ## Tiers
 
@@ -315,8 +320,8 @@ machine. Which sandbox is the [lane's choice](livecodebench.md#in-a-sandbox):
   `--components`, LiveCodeBench is refused in a sentence. `plan` makes the same check.
 
 The report names the sandbox that tested the programs. Another sandbox is another Python and another clock, so
-`compare` says so for two runs whose programs were tested in different kinds, and names beside their difference
-each side's sandbox and the programs that the tests' time limit stopped there. It compares them all the same.
+`compare` leaves the benchmark out for two runs whose programs were tested in different kinds, and names both. Each
+run's own score stays in the table.
 
 **SciCode needs Docker**, because the model's code is tested in a container without network. Only the full tier
 asks it, and it is not counted. Where Docker is not running, the command says so and leaves SciCode out, which the
@@ -348,7 +353,7 @@ thing: a reply can no longer be reproduced from its seed, because the server bat
 once, reads from the server's log what a context and the model take, and from `nvidia-smi` what is free. It leaves 3%
 and 512 MiB free. If the server then cannot load, it tries one fewer. Without those figures it asks the usual 4 or 2.
 Each row records the number and why (`at_once_chosen`). How many were asked at once is no part of a setup, so runs
-with other numbers are pooled and compared.
+with other numbers are pooled and compared, and both commands name the numbers where they differ.
 
 ### Sampling on the card
 
@@ -372,8 +377,21 @@ Which setting causes it is not tested. Spark X2.6 4B, whose sampler is plain, di
 | Tokens a second, on the card | 222 | 523 | 747 | 916 |
 
 - **The sampler settings are the same,** and the lane checks them in the server's log as before.
-- **It is no part of a setup,** like how many are asked at once: runs with either are pooled and compared. One at a
-  time with one seed, 9 of 10 replies of Spark X2.6 4B were the same both ways. With several at once replies do not repeat either way.
+- **What it counts as is part of a setup,** for `pool`, `compare` and `--batch next`. It goes by where each benchmark's
+  replies were really sampled, not by what was asked for. Each row says it (`sampling.counts_as`), beside the place
+  itself (`sampling.ran_on`):
+
+  | Sampled | `counts_as` | Matches |
+  |---|---|---|
+  | On the processor, or on the card with a plain sampler | `as_the_processor` | each other |
+  | On the card with a sampler that is not plain, which only `candidate.9` did | `card_sampler_not_plain` | only itself |
+  | Partly on the card, unknown, or on the card with no record of the settings sent | null | nothing |
+
+  - So two models are compared although one sampled on the card and the other, with a top-k, on the processor. One line
+    names the two places.
+  - Why a plain sampler may cross: one at a time with one seed, 9 of 10 replies of Spark X2.6 4B were the same both ways,
+    and its quick index moved 1.4 points. LFM3 1.7B's moved about 7.
+  - A run from before this was recorded sampled on the processor, unless it asked for the card.
 - **A run never fails over it.** A server that does not start with the option is started without it. An attempt that breaks
   off with it is continued without it. A server that ignores it samples on the processor.
 - **Each row says where it ran and why** (`sampling`), read from the server's log, and the report has one line.
@@ -818,7 +836,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
 - **The first line says what was measured: this model file, on this machine.** Another file of the model, another
   quantization, another server build or another machine's setup is another measurement. `measured_on` holds it in
   the JSON, and the page says it under the model's name.
-- **With the number stand its interval, the number of questions it rests on, and at most two caveats.** In this
+- **With the number stand its interval, the number of questions it rests on, and at most three caveats.** In this
   order of weight: the index is an estimate (with what is missing, by name), replies never reached an answer (a
   counted benchmark with more than a tenth of its replies without one, with the counts), the scores are not
   verified (by name). A third one is not dropped: everything that is true of the index is said in full under
@@ -840,7 +858,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   lacks. Nothing is hidden or left out for it.
   - **The index is verified when every score counted in it is.** Then a line under "Read before using a score"
     says "Verified: ...", and the page says "Index, verified". Otherwise the benchmarks that lack it are named with
-    the number where there is room among its two caveats, and the line further down reads, for example, `Not
+    the number, and the line further down reads, for example, `Not
     verified: tau2 retail: the offline regrade failed: ...; IFBench: 3 of 300 replies hold thinking text inside the
     answer (1.0%)`. The number carries no mark for it. The asterisk is another thing: there the number stands for less than the index
     is meant to hold. An index can be estimated and verified, or neither.
@@ -848,7 +866,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     the regrade failed (`regrade_failed`, with the lane's own words, for example that it ran out of time), the
     regrade has not run (`regrade_missing`), the regrade in the folder is of another run or of other answers
     (`regrade_of_another_run`), the benchmark has no offline regrade (`regrade_not_supported`), answers hold
-    thinking text (`thinking_in_answers`, with the count and the share), the regrade gave other grades
+    thinking text (`thinking_in_answers`, with the count and the share), the saved run does not record which model
+    file it asked (`model_not_recorded`), the regrade gave other grades
     (`regrade_differs`), or it found that the report is not what its own saved files say (`regrade_contradicted`).
   - **Only the last two take a score out of the index,** because then the number itself is in doubt. The row says
     `NOT COUNTED`, and the score is still shown. For other grades it says on how many questions they differed, for
@@ -860,19 +879,24 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     folder (`rescore-failed.json`), so `report` and `compare` know it too. The next `run` tries again. A
     contradiction stands until a regrade ends with grades.
   - **A regrade of programs is another matter.** For LiveCodeBench, and for SciCode's steps, a regrade runs the
-    model's programs again under their time limits, and a program near a limit can come out either way. So a
+    model's programs again under their time limits. A
     regrade of programs that differs does not take the score out: the run's own grade stays counted and is not
     verified. The next `run` in the folder grades once more, and only once: the first regrade is kept beside the
-    second as `rescore-earlier.json`. If the second gives the run's own grades, the score is verified and the row
-    says that a first regrade differed. If both differ, the row says on how many programs, which ones
+    second as `rescore-earlier.json`. If the second gives the run's own grades, the row's `regrade` is `matches`. If both differ, the row says on how many programs, which ones
     (`regrade_differs_on.items`), and how many of those the tests' time limit had stopped in the run, which is all
     that the saved reports hold of why.
+  - **A regrade that once differed stays on record,** for every benchmark. If a later one matches, by `run` or by
+    hand, the number stands and the score is still not verified (`regrade_once_differed`), and neither is an index
+    that counts it. The row says on how many questions they differed (`earlier_regrade_differed_on`), and the index
+    lists such benchmarks (`regrade_once_differed`). The report gives no cause, because nothing establishes one.
   - **A regrade belongs to a report, and `run`, `report` and `compare` check that in one way.** A regrade names
     the run's settings and the digest of the whole report, which holds every reply's digest and grade. A
     `rescore.json` that names other settings or another report says nothing about this score, whatever it says
     about its own: the row then reads "regrade of another run". A note from an earlier call that the regrade
     matched does not stand in for the file. `run` grades again in that case, and `report` and `compare`, which ask
     no harness, say that the score is not verified.
+  - **A saved run of another model file or mode is no score of this run.** Each benchmark's own record names the file
+    it asked (`model_sha256` in the row). Where that is not the setup's, the row has no score and says so.
   - **Which benchmarks have an offline regrade.** Every benchmark of `candidate.6` that runs through the public
     benchmark lane: GPQA Diamond, MMLU-Pro, IFBench (the harness and the authors' own scorer), OpenAI MRCR,
     LiveCodeBench v6 (the saved programs run again, in the sandbox and nowhere else), tau2 retail (the harness plays
@@ -1091,7 +1115,12 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   as new fields that change no earlier one: a row's `reply_limits_asked`, every limit it was asked with (one where
   nothing was asked again); `at_once` and `at_once_chosen` in each of a row's `escalation.rungs`; and the setup's
   `reply_ladders` and `escalation.one_limit_where_it_fits`. `reply_ceilings` is the last limit of the run's tier. A row can carry the caveat
-  `reply_limit_not_escalated`. Added with `candidate.9`: a row's `sampling` and the setup's `sampling_on_card`; `candidate.10` added a reason to both. And `batch` is part of this format: a run that asked a batch had a format name of
+  `reply_limit_not_escalated`. Added with `candidate.9`: a row's `sampling` and the setup's `sampling_on_card`; `candidate.10` added a reason to both.
+  Added with `candidate.11`: `asked_under`, the definition that the run was asked under, beside `index`, the one it is
+  read with, and the setup's `definition`; a row's `items_sha256` (the ids of its questions, sorted), `scoring_version`,
+  `lane_sha256`, `model_sha256`, `sampling.counts_as` and `disputed`; `sandbox` on SciCode's row and `sampling` on agent tasks; and the index's
+  `regrade_once_differed`. A comparison has `runs`, each with its folder, `asked_under` and `report_sha256`, the digest of
+  the `index-report.json` in the folder, and each pair has `report_sha256` for both sides. And `batch` is part of this format: a run that asked a batch had a format name of
   its own in the prototype (`batches_prototype_1`) and has none now. Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
   of what the definition's extension holds (each with `tasks`, `passed` and an interval), which are not among
@@ -1127,6 +1156,8 @@ Closed until opened: "Shape by category" (two or three runs that each count thre
 extension", "Read before comparing" (which runs are verified, what the runs differ in, and the caveats beside
 the compared scores, one item each) and "How to read this".
 
+- **`--json FILE`** writes the comparison for a program: `runs`, `notes`, and `pairs` with each difference and its
+  interval. It is written on this machine and sent nowhere.
 - **It reads the runs, not the reports.** Each folder's report is built again in memory from its saved runs, as
   `report` would build it with this version's index, and nothing is written into the folders. So two folders
   that were reported while the index counted something else are compared by today's index. A folder needs its
@@ -1156,11 +1187,14 @@ the compared scores, one item each) and "How to read this".
   - **Another panel of the same benchmark:** the difference is taken over the questions that both runs asked
     (`compared_on_shared_questions`, with `shared_questions`). Panels that share no question leave the component
     out.
-  - **Another kind of sandbox for LiveCodeBench's programs:** another Python and another clock for the tests' time
-    limit. The runs are compared (`done` is `compared`), and the line of that difference names each side's
-    sandbox and how many programs the time limit stopped there. Every pair carries both in the JSON, also when
-    the sandboxes are the same.
-  - **If nothing is left to compare,** the ending is that of runs that share no counted component, below.
+  - **Sampling that counts as another kind, another scoring version, another kind of sandbox for LiveCodeBench's programs:** left
+    out in the same way (`what` is `sampling`, `scoring_version` or `sandbox`), as `pool` keeps them apart. For a run
+    from before scoring versions the digest of the lane's code stands in.
+  - **Another number of questions at once** leaves nothing out. It is always said (`at_once`, `done` is `noted`), with
+    each run's number by benchmark in `values`. So is another place of sampling that counts as the same
+    (`sampling_place`).
+  - **If nothing is left to compare,** no run is named as higher and the exit code is 2. Where that is for sampling,
+    scoring or the sandbox, one sentence gives each run's own index.
 - **A quick and a standard run are compared on the questions that both asked.** The tiers' panels are parts of one
   another for every benchmark: GPQA Diamond (50 of 100 of 198), MMLU-Pro (50 of 100 of 200), IFBench (30 of 90 of
   300), LiveCodeBench (30 of 90 of 168), tau2 retail (12 of 36 of 114) and OpenAI MRCR (48 of 98). tau2 retail is
@@ -1205,6 +1239,11 @@ running, the command waits up to 30 minutes for it to end, and then ends itself.
 run of the public benchmark lane has the machine without a model server to show for it, as the normal listener
 does while it downloads or uploads: the command waits for the lane's lock, and ends as on a busy machine, with 2
 and the sentence that it stayed busy, never with a fault.
+
+**What an abrupt end leaves.** A benchmark's folder is removed and begun again only when its records show that nothing
+was asked: the model could not be loaded. The records of all its reply limits are read for that. Where the files do not
+say, the folder stays as it is, that benchmark has no score in this call, and one sentence says which file is the
+reason. The other benchmarks are asked. To ask that one from the start, move its folder under `runs/` away.
 
 **A folder continued on another machine, or on this one after something changed.** What an earlier call
 finished keeps its score, also where this machine could not ask it today: no sandbox, no Docker, no memory for
@@ -1285,13 +1324,17 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
   run-to-run variation, and the one check that a setup on another machine gives the same distribution of answers.
   `--batch 1 --seed 2 --output ...` asks a repeat by hand.
 - **`pool RUN...`** reports the runs of one setup together, each question counted once, and writes nothing into the
-  folders. Two runs are one setup when the model file, the mode, the sampler, the reply limits, the context, the
-  benchmark's tools, the server's build and the benchmark's scoring version are the same. The scoring version is a
+  folders. Two runs are one setup when the model file, the mode, the sampler, what its sampling counts as, the reply limits, the context, the
+  benchmark's tools with the kind of sandbox, the server's build and the benchmark's scoring version are the same. The scoring version is a
   number that the lane keeps by hand for each benchmark and changes only when a change can move a score. The digest
   of the lane's code is in every report for an audit and decides only for a run from before the lane recorded a
   scoring version. A run with another setup is left out with the part that differs.
+- **Folders of two model files or two modes are refused,** whatever benchmarks they asked and in whatever order they
+  are named: a pooled index is one model's.
 - **tau2 retail is counted in a pool of 36 conversations,** as in the standard tier: its first three batches are,
-  question for question, the standard tier's panel.
+  question for question, the standard tier's panel. That is the only reason for not counting that a pool lifts: a batch
+  whose regrade gave other grades, or whose report its own files contradict (`disputed` in its row), stays out of the
+  pool. A regrade that has not run or could not be done keeps nothing out.
 - **A pooled interval narrows with batches, and not to nothing.** One setup asked twice on the same questions
   changed 14 to 23% of its grades, and new questions do not remove that. Every pooled report says so in one line.
 - **A batch of a benchmark with categories is drawn within them.** A panel ordered by category gave batches of 70,
@@ -1304,7 +1347,7 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
 
 ## Not here yet
 
-- **A whole run of `candidate.10` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
+- **A whole run of `candidate.11` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
   counted benchmark beside GPQA Diamond in one index, and every batch after the first are not yet run.
 - **Re-asks with several at once, and one asking with the last limit, on real cards.** The tests ran them with a
   stand-in server; how many contexts a real card holds, and what a server does when it does not, is known from
