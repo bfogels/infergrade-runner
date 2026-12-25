@@ -3252,12 +3252,14 @@ def compare(args: argparse.Namespace) -> int:
         alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version", "reply_limit") else [note["name"]]
         note["words"] = note_words({**note, "name": ", ".join(alike) if note["name"] else None})
     scored = [{row["name"]: row for row in summary["components"] if row["score"] is not None and not COMPONENTS[row["component"]].get("extension")} for summary in summaries]
-    lines = notes_in_lines(notes, labels, {
+    apart = {(note["at"], note["component"]) for note in notes if note["done"] == "left_out"}  # the pairs of runs that do not match on a benchmark
+    # Which questions a pair shares is said only where the pair is compared on them.
+    on_shared = {note["component"] for note in notes if note["done"] == "compared_on_shared_questions" and (note["at"], note["component"]) not in apart}
+    lines = notes_in_lines([note for note in notes if note["done"] != "compared_on_shared_questions" or (note["at"], note["component"]) not in apart], labels, {
         "at_once": {at: {"": "%d" % min(numbers) if len(set(numbers)) == 1 else "%d to %d" % (min(numbers), max(numbers))}
                     for at, numbers in enumerate([number for row in rows.values() for number in batches.at_once_of(row)] for rows in scored) if numbers},
         "reply_limits_asked": {at: {name: batches.limits_words(row["reply_limits_asked"]) for name, row in rows.items() if row.get("reply_limits_asked")} for at, rows in enumerate(scored)},
         "sampling_place": {at: {name: str((row.get("sampling") or {}).get("ran_on")) for name, row in rows.items()} for at, rows in enumerate(scored)}})
-    apart = {(note["at"], note["component"]) for note in notes if note["done"] == "left_out"}  # the pairs of runs that do not match on a benchmark
     for note in notes:
         note.pop("at")  # these two only for the lines
         note.pop("shown", None)
@@ -3339,7 +3341,7 @@ def compare(args: argparse.Namespace) -> int:
         under.setdefault(asked_under_words(summary["asked_under"]) or "", []).append(name)
     said += ["%s: %s" % (", ".join(names), words if len(names) == 1 else words.replace("This run was", "These runs were").replace("This run does not record which definition it was", "These runs do not record which definition they were")
                          .replace("It is read", "They are read").replace("and is read", "and are read").replace("It is no run", "They are no runs")) for words, names in under.items() if words]
-    if any(note["done"] == "compared_on_shared_questions" and note["component"] in compared for note in notes):
+    if on_shared & set(compared):
         said.append(SHARED_ONLY)
     if said:
         print("\n" + "\n".join("%s." % line for line in said))
