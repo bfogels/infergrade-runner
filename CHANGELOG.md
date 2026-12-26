@@ -7,6 +7,9 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, benchmark lane: **on macOS, Runner ends what a LiveCodeBench program leaves running.** Until now it only named the
+  PIDs. The kernel is given the PID and its version in one call, so a PID that went to another process is never signalled. The problem still
+  has no grade. If Runner cannot be sure that everything ended, it tests no further problem, and LiveCodeBench has no score. See `docs/livecodebench.md`.
 - Experimental, capability index: **SIGTERM and Ctrl-C end a run, however the benchmark in progress ended.** A signal that also
   ended the harness, or that came while a benchmark was made ready, was lost before and the run went on. The same command continues.
 - Experimental, benchmark lane: **code that a model wrote runs only in a sandbox.** LiveCodeBench's

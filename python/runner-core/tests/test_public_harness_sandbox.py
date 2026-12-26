@@ -3,6 +3,8 @@
 test_public_harness_sandbox_real.py runs both passes with the real EvalScope, in the real sandbox, on programs that the test wrote.
 """
 import contextlib
+import ctypes
+import errno
 import hashlib
 import http.server
 import importlib.util
@@ -30,6 +32,7 @@ from infergrade import public_harness_sandbox as sandbox
 QUESTION = [{"role": "system", "content": "Write a program."}, {"role": "user", "content": "### Question:\nq0"}]
 ANSWER = {"id": "chatcmpl-1", "object": "chat.completion", "model": "m", "choices": [{"index": 0, "finish_reason": "stop", "message": {
     "role": "assistant", "content": "```python\nprint(1)\n```", "reasoning_content": "Let me think."}}], "usage": {"prompt_tokens": 9, "completion_tokens": 7, "total_tokens": 16}}
+REAL_IDENTITY, REAL_SIGNAL, REAL_CHECK = sandbox._identity, sandbox._signal_exactly, sandbox._signals_are_exact
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -895,14 +898,11 @@ class MacosPassTests(unittest.TestCase):
         (self.private / sandbox.REPLIES).write_text("".join(json.dumps({"sent_sha256": said, "seconds": 1, "response": {"id": name, "choices": [{"message": {"content": "reply to " + name}}]}}) + "\n"
                                                               for name, said in zip(panel["item_ids"], panel["sent_sha256"])))
 
-    def grade(self, harness, panel=None):
+    def grade(self, harness, panel=None, watch=lambda process: process.wait(120) and None):
         """One pass in which `harness` is run where the real harness would be: by the pass's own launcher, inside the sandbox.
 
         `harness` is one program for every problem, or a program for each problem by its name.
         """
-        def watch(process):
-            process.wait(120)
-
         def command(home, request, panel, base, dataset, work):
             self.assertNotIn("concurrency", request)  # however many were asked at once, programs are tested one at a time
             (name,) = panel["item_ids"]  # each start of the harness is given one problem
@@ -943,7 +943,7 @@ class MacosPassTests(unittest.TestCase):
     def test_each_problem_has_a_sandbox_of_its_own_and_one_cannot_reach_another(self):
         """A review's point: with one sandbox for the whole pass, a program could rewrite another problem's grade, and it did.
 
-        Three problems. The program of "a" leaves a process behind and looks for the others' folders. That of "b" behaves.
+        Three problems. The program of "a" leaves a process behind, which is ended, and looks for the others' folders. That of "b" behaves.
         That of "c" says what it finds of the others. Only "a" loses its grade.
         """
         panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a", "b", "c"], "sent_sha256": ["%064d" % number for number in range(3)]}
@@ -958,27 +958,23 @@ class MacosPassTests(unittest.TestCase):
         reason, _command = self.grade({"a": hides, "b": self.WRITES, "c": self.WRITES + looks}, panel)
         log = (self.private / sandbox.LOG).read_text()
         child = int(re.search(r"child (\d+)", log)[1])
-        try:
-            self.assertIsNone(reason, log[-600:])
-            taken = sorted(path.relative_to(self.private / "harness").as_posix() for path in (self.private / "harness").rglob("*") if path.is_file())
-            self.assertEqual(taken, ["001/predictions/m/live_code_bench_v6.jsonl", "001/reviews/m/live_code_bench_v6.jsonl",
-                                     "002/predictions/m/live_code_bench_v6.jsonl", "002/reviews/m/live_code_bench_v6.jsonl", "not_graded.json"])
-            self.assertEqual(lane._load(self.private / "harness/not_graded.json"), {"000": "program_left_a_process_running"})
-            self.assertIn("the program of problem a started outlived its test: PID %d" % child, log)
-            # Each sandbox held one answer, its own. The folders of the others could not be listed, read or written in, also while they existed.
-            first, last = [json.loads(line.split("FOUND ", 1)[1]) for line in log.splitlines() if line.startswith("FOUND ")]
-            sha = panel["sent_sha256"]
-            own = ["dataset", "replies.json", "rules.sb", "work"]
-            self.assertEqual(first, {"own answers": [sha[0]], "folders beside": "PermissionError", "each folder": [own, "PermissionError", "PermissionError"],
-                                     "write in the second": "PermissionError"})
-            # By the time of the last problem, the folders of the earlier ones are gone.
-            self.assertEqual(last, {"own answers": [sha[2]], "folders beside": "PermissionError", "each folder": ["FileNotFoundError", "FileNotFoundError", own],
-                                    "write in the second": "FileNotFoundError"})
-            (scratch,) = self.made
-            self.assertFalse(scratch.exists())
-        finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(child, signal.SIGKILL)  # this test's own process, by its PID
+        self.assertIsNone(reason, log[-600:])
+        taken = sorted(path.relative_to(self.private / "harness").as_posix() for path in (self.private / "harness").rglob("*") if path.is_file())
+        self.assertEqual(taken, ["001/predictions/m/live_code_bench_v6.jsonl", "001/reviews/m/live_code_bench_v6.jsonl",
+                                 "002/predictions/m/live_code_bench_v6.jsonl", "002/reviews/m/live_code_bench_v6.jsonl", "not_graded.json"])
+        self.assertEqual(lane._load(self.private / "harness/not_graded.json"), {"000": "program_left_a_process_running"})
+        self.assertIn("the program of problem a started outlived its test: PID %d" % child, log)
+        # Each sandbox held one answer, its own. The folders of the others could not be listed, read or written in, also while they existed.
+        first, last = [json.loads(line.split("FOUND ", 1)[1]) for line in log.splitlines() if line.startswith("FOUND ")]
+        sha = panel["sent_sha256"]
+        own = ["dataset", "replies.json", "rules.sb", "work"]
+        self.assertEqual(first, {"own answers": [sha[0]], "folders beside": "PermissionError", "each folder": [own, "PermissionError", "PermissionError"],
+                                 "write in the second": "PermissionError"})
+        # By the time of the last problem, the folders of the earlier ones are gone.
+        self.assertEqual(last, {"own answers": [sha[2]], "folders beside": "PermissionError", "each folder": ["FileNotFoundError", "FileNotFoundError", own],
+                                "write in the second": "FileNotFoundError"})
+        (scratch,) = self.made
+        self.assertEqual((scratch.exists(), sandbox.programs_left(scratch / "000/work")), (False, []))
 
     def test_a_pass_that_fills_its_folder_is_ended_and_has_no_grades(self):
         fills = self.WRITES + "import time\nwith open(work / 'big', 'wb') as big:\n    big.write(b'x' * 3_000_000)\ntime.sleep(60)\n"
@@ -1010,13 +1006,351 @@ class MacosPassTests(unittest.TestCase):
         with mock.patch.object(sandbox, "programs_left", side_effect=looked):
             reason, _command = self.grade(hides)
         child = int(re.search(r"child (\d+)", (self.private / sandbox.LOG).read_text())[1])
-        try:
-            self.assertEqual((reason, (self.private / "harness").exists()), ("program_left_a_process_running", False))
-            self.assertEqual(seen[-1], [child])
-            self.assertIn("PID %d" % child, (self.private / sandbox.LOG).read_text())
-        finally:
-            if seen and child in seen[-1]:
-                os.kill(child, signal.SIGKILL)  # this test's own process, by its PID
+        self.assertEqual((reason, (self.private / "harness").exists()), ("program_left_a_process_running", False))
+        self.assertEqual((seen[0], seen[-1]), ([child], []))  # it was there after the pass, and is gone before anything else happens
+        self.assertIn("PID %d" % child, (self.private / sandbox.LOG).read_text())
+
+    # Starts a process in a session of its own that holds none of the program's files, says its PID, and ends.
+    LEAVES = WRITES + ("closed = [(os.POSIX_SPAWN_OPEN, fd, '/dev/null', os.O_RDWR, 0) for fd in (0, 1, 2)]\n"
+                       "def leave(*words):\n    print('child', os.posix_spawn(words[0], words, {}, setsid=True, file_actions=closed), flush=True)\n")
+
+    def sentinel(self):
+        """A process that has nothing to do with the pass. It must be the same one afterwards."""
+        other = subprocess.Popen(["/bin/sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)  # this test's own process, by its handle
+        known = sandbox._identity(other.pid)
+        self.assertIsNotNone(known)
+        return other, known
+
+    def signals(self):
+        """Every process that Runner signals as a leftover during the test. The signals are really sent. No signal goes out by a bare PID or to a group."""
+        sent = []
+
+        def said(process):
+            sent.append((process, REAL_SIGNAL(process)))
+            return sent[-1][1]
+        for place, name, instead in ((sandbox, "_signal_exactly", said), (sandbox, "_signals_are_exact", lambda: True), (sandbox.os, "kill", self.fail), (sandbox.os, "killpg", self.fail)):
+            patcher = mock.patch.object(place, name, side_effect=instead)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return sent
+
+    def test_what_a_program_left_running_is_ended_and_an_unrelated_process_is_not_touched(self):
+        """The bounded control for a review: a detached child under the pass's rules, and a sentinel outside them."""
+        panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a", "b"], "sent_sha256": ["%064d" % number for number in range(2)]}
+        self.keep(panel)
+        self.assertTrue(sandbox._signals_are_exact())
+        other, known = self.sentinel()
+        sent = self.signals()
+        reason, _command = self.grade({"a": self.LEAVES + "leave('/bin/sleep', '300')\n", "b": self.WRITES}, panel)
+        log = (self.private / sandbox.LOG).read_text()
+        child = int(re.search(r"child (\d+)", log)[1])
+        self.assertIsNone(reason, log[-600:])
+        ((ended, answer),) = sent  # one signal in all, to the child
+        self.assertEqual((ended.pid, answer, sandbox._identity(child)), (child, 0, None))
+        (scratch,) = self.made
+        self.assertEqual(sandbox.programs_left(scratch / "000/work"), [])
+        self.assertEqual((other.poll(), sandbox._identity(other.pid)), (None, known))
+        # Its own problem has no grade although it was ended, and the other one has.
+        self.assertEqual(lane._load(self.private / "harness/not_graded.json"), {"000": "program_left_a_process_running"})
+        self.assertEqual([(self.private / "harness" / name).exists() for name in ("000", "001")], [False, True])
+
+    def test_a_process_left_running_that_started_another_is_ended_with_it(self):
+        starts = "import os, time\nos.posix_spawn('/bin/sleep', ['sleep', '300'], {}, setsid=True)\ntime.sleep(300)\n"
+        sent = self.signals()
+        reason, _command = self.grade(self.LEAVES + "leave(sys.executable, '-I', '-c', %r)\nimport time\ntime.sleep(1)\n" % starts)
+        child = int(re.search(r"child (\d+)", (self.private / sandbox.LOG).read_text())[1])
+        self.assertEqual(reason, "program_left_a_process_running")
+        self.assertIn(child, [process.pid for process, _answer in sent])
+        self.assertEqual((len({process.unique for process, _answer in sent}), [process for process, _answer in sent if sandbox._identity(process.pid) == process]), (2, []))
+        self.assertEqual(sandbox.programs_left(self.made[-1] / "000/work"), [])
+
+    def test_a_program_that_starts_a_new_process_for_each_that_ends_is_never_taken_for_gone(self):
+        """Each process lives for well under a millisecond, for three seconds in all. Runner ends the last one or says that it cannot, and never that nothing is left."""
+        chain = "import os, time\nend = time.monotonic() + %s\nwhile time.monotonic() < end:\n    if os.fork():\n        os._exit(0)\n"
+        folder = self.top / "chain"
+        (folder / "work").mkdir(parents=True)
+        (folder / "rules.sb").write_text(sandbox.profile(folder / "work", lane._free_port(), [Path(os.path.realpath(sys.executable)).parents[1], folder]))
+        subprocess.run([sandbox.SANDBOX_EXEC, "-f", str(folder / "rules.sb"), sys.executable, "-I", "-c", chain % 3], cwd=str(folder / "work"), stdin=subprocess.DEVNULL, start_new_session=True, timeout=60)
+        self.signals()
+        left = sandbox._anything_left(folder / "work")
+        self.assertTrue(left)
+        _seen, alive = sandbox._end_leftovers(folder / "work", left)
+        if not alive:
+            self.assertEqual(sandbox._anything_left(folder / "work"), [])
+        until = time.monotonic() + 20
+        while sandbox._anything_left(folder / "work") and time.monotonic() < until:
+            time.sleep(0.1)
+        self.assertEqual(sandbox._anything_left(folder / "work"), [])  # it ended by itself, so the test leaves nothing
+
+    def test_a_pass_that_is_interrupted_ends_what_its_program_left_running_first(self):
+        """Once by the lane's own stop, which comes back as a reason, and once by an exception."""
+        def stops(process):
+            process.wait(120)
+            return "interrupted"
+
+        def breaks(process):
+            process.wait(120)
+            raise KeyboardInterrupt
+        other, known = self.sentinel()
+        for watch in (stops, breaks):
+            with self.subTest(watch=watch.__name__):
+                (self.private / sandbox.LOG).unlink(missing_ok=True)
+                with self.assertRaises(KeyboardInterrupt) if watch is breaks else contextlib.nullcontext():
+                    self.assertEqual(self.grade(self.LEAVES + "leave('/bin/sleep', '300')\n", watch=watch)[0], "interrupted")
+                child = int(re.search(r"child (\d+)", (self.private / sandbox.LOG).read_text())[1])
+                self.assertIn("outlived its test: PID %d." % child, (self.private / sandbox.LOG).read_text())  # so it was there
+                self.assertEqual((sandbox.programs_left(self.made[-1] / "000/work"), self.made[-1].exists()), ([], False))
+                self.assertIsNone(sandbox._identity(child))
+        self.assertEqual((other.poll(), sandbox._identity(other.pid)), (None, known))
+
+    def test_a_signal_reaches_only_the_process_that_was_identified(self):
+        """The control for a replacement after the last look: the right PID with another version, at a live process. The kernel refuses it."""
+        with mock.patch.object(sandbox.os, "kill", side_effect=self.fail), mock.patch.object(sandbox.os, "killpg", side_effect=self.fail):
+            other, known = self.sentinel()
+            for version in (known.version + 1, known.version - 1, known.version ^ 1, 0):
+                replaced = known._replace(version=version)  # what Runner would hold if this process had taken the PID a moment ago
+                self.assertEqual(sandbox._signal_exactly(replaced), errno.ESRCH)
+                self.assertFalse(sandbox._end_exactly(replaced, lambda pid: True))  # every look before the signal said yes
+            time.sleep(0.2)
+            self.assertEqual((other.poll(), sandbox._identity(other.pid)), (None, known))
+
+            # The right one ends exactly its process, and once that has ended the same words reach nothing.
+            target, its = self.sentinel()
+            self.assertEqual((sandbox._signal_exactly(its), target.wait(10)), (0, -signal.SIGKILL))
+            self.assertEqual((sandbox._signal_exactly(its), sandbox._identity(its.pid)), (errno.ESRCH, None))
+            self.assertEqual((other.poll(), sandbox._identity(other.pid)), (None, known))
+
+            # A process that runs another program in its place since is the same process with a new version: refused, and found again by the next look.
+            changes = subprocess.Popen(["/bin/sh", "-c", "read go; exec /bin/sleep 300"], stdin=subprocess.PIPE)
+            before = sandbox._identity(changes.pid)
+            changes.stdin.close()
+            until = time.monotonic() + 10
+            while sandbox._identity(changes.pid).version == before.version and time.monotonic() < until:
+                time.sleep(0.02)
+            after = sandbox._identity(changes.pid)
+            self.assertEqual((after.unique, after.start, after.version != before.version), (before.unique, before.start, True))
+            self.assertEqual((sandbox._signal_exactly(before), changes.poll()), (errno.ESRCH, None))
+            self.assertEqual((sandbox._signal_exactly(after), changes.wait(10)), (0, -signal.SIGKILL))
+
+    def test_the_system_says_which_process_a_pid_is(self):
+        other, known = self.sentinel()
+        listed = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(other.pid)], capture_output=True, text=True, env={"LC_ALL": "C"}).stdout.strip()
+        self.assertEqual(time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(known.start[0])).split(), listed.split())
+        self.assertNotEqual(sandbox._identity(os.getpid()).unique, known.unique)
+        ends = subprocess.Popen(["/usr/bin/true"])
+        until = time.monotonic() + 10
+        while sandbox._identity(ends.pid) and time.monotonic() < until:
+            time.sleep(0.02)
+        self.assertIsNone(sandbox._identity(ends.pid))  # it has ended and nobody collected it yet: it runs nothing
+        ends.wait()
+        self.assertIsNone(sandbox._identity(ends.pid))
+
+
+def process(pid, version):
+    return sandbox._Process(pid, version, 1000 * pid + version, (1, version))
+
+
+class LeftoverTests(unittest.TestCase):
+    """When Runner may signal a process that a problem's program left running, and what happens when it cannot. No process here is real, so this runs anywhere."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.private = Path(temporary.name).resolve() / "private"
+        self.private.mkdir()
+        self.running, self.others, self.sent, self.dies = {}, set(), [], True  # PID -> version; PIDs that are not under the problem's rules
+        real = tempfile.mkdtemp
+        self.patch(_under_rules=lambda work: lambda pid: pid in self.running and pid not in self.others,
+                   programs_left=lambda work: sorted(pid for pid in self.running if pid not in self.others), _LOOKS=2,
+                   _outlived=lambda work: sandbox.programs_left(work), _identity=self.identity, _signal_exactly=self.signal, _signals_are_exact=lambda: True,
+                   _ROUND_SECONDS=0.1, _TEARDOWN_SECONDS=0.5)
+        for name in ("kill", "killpg"):  # nothing in this path may signal by a bare PID or a group
+            patcher = mock.patch.object(sandbox.os, name, side_effect=self.fail)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(sandbox.tempfile, "mkdtemp", side_effect=lambda **named: real(prefix=named["prefix"], dir=str(self.private)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def patch(self, **named):
+        for name, value in named.items():
+            patcher = mock.patch.object(sandbox, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def identity(self, pid):
+        return process(pid, self.running[pid]) if pid in self.running else None
+
+    def signal(self, target):
+        """As the kernel does it: only a process that has this PID with this version now."""
+        if self.running.get(target.pid) != target.version:
+            return errno.ESRCH
+        self.sent.append(target.pid)
+        if self.dies:
+            del self.running[target.pid]
+        return 0
+
+    def grade(self, watch=lambda process: None, leaves=None):
+        """A pass of three problems with no harness. `leaves` runs when a problem's test begins, with its number."""
+        panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a", "b", "c"], "sent_sha256": ["%064d" % number for number in range(3)]}
+        (self.private / sandbox.REPLIES).write_text("".join(json.dumps({"sent_sha256": said, "seconds": 1, "response": {"id": said, "choices": [{"message": {"content": "x"}}]}}) + "\n" for said in panel["sent_sha256"]))
+        self.tested = []
+
+        @contextlib.contextmanager
+        def leashed(*_given):
+            self.tested.append(len(self.tested))
+            (leaves or (lambda number: self.running.update({500: 1}) if not number else None))(self.tested[-1])
+            yield mock.Mock(returncode=0)
+        inside = {"before": [], "env": {}, "cwd": self.private, "home": self.private, "dataset": self.private, "work": self.private, "replies": "r", "launcher": "l", "port": 1}
+        with mock.patch.object(sandbox, "kind", return_value=sandbox.MACOS), mock.patch.object(sandbox, "_write_parts"), mock.patch.object(sandbox, "_confined", return_value=inside), \
+                mock.patch.object(sandbox, "_try"), mock.patch.object(lane, "harness_command", return_value=[]), mock.patch.object(lane, "leashed", side_effect=leashed), \
+                mock.patch.object(sandbox, "take", side_effect=lambda source, target, *_given: target.mkdir(parents=True)), mock.patch("builtins.print"):
+            return sandbox.grade(self.private, self.private, panel, "m", {}, self.private / "harness", watch)
+
+    def test_a_process_that_is_the_one_that_was_found_is_ended_and_its_problem_has_no_grade(self):
+        self.assertIsNone(self.grade())
+        self.assertEqual((self.sent, self.running, self.tested), ([500], {}, [0, 1, 2]))
+        self.assertEqual(lane._load(self.private / "harness/not_graded.json"), {"000": "program_left_a_process_running"})
+
+    def test_a_pid_that_goes_to_another_process_after_the_last_look_is_not_signalled(self):
+        self.running = {500: 1}
+
+        def owned(pid):  # the found process ends right after this look, and its PID goes to a new one
+            self.running[pid] = 2
+            return True
+        self.assertFalse(sandbox._end_exactly(process(500, 1), owned))
+        self.assertEqual((self.sent, self.running), ([], {500: 2}))
+        # The same in a whole teardown: the new process is outside the rules, so nothing is left and it was not touched.
+        self.running = {500: 1}
+
+        def replaced(pid):
+            found = self.identity(pid)
+            self.running[pid] = 2
+            return found
+        self.patch(_identity=replaced, _under_rules=lambda work: lambda pid: True, programs_left=lambda work: [])
+        self.assertEqual((sandbox._end_leftovers(self.private, [500]), self.sent, self.running), (([500], []), [], {500: 2}))
+
+    def test_a_process_that_is_not_under_the_problems_rules_is_not_signalled(self):
+        self.running, self.others = {500: 1}, {500}
+        self.assertFalse(sandbox._end_exactly(process(500, 1), sandbox._under_rules(self.private)))
+        self.assertEqual((sandbox._end_leftovers(self.private, [500]), self.sent), (([500], []), []))
+        for pid in (1, 0, -1, -500):  # what a signal would take for a group, for everything, or for launchd
+            self.running[pid] = 1
+            self.assertFalse(sandbox._end_exactly(process(pid, 1), lambda pid: True))
+        self.assertEqual(self.sent, [])
+
+    def test_a_process_that_a_leftover_started_meanwhile_is_ended_in_the_next_round(self):
+        def signals(target):
+            answer = self.signal(target)
+            if target.pid == 500:
+                self.running[501] = 3
+            return answer
+        self.patch(_signal_exactly=signals)
+        self.assertIsNone(self.grade())
+        self.assertEqual((self.sent, self.running), ([500, 501], {}))
+        self.assertIn("PID 500, 501.", (self.private / sandbox.LOG).read_text())
+
+    def stops(self, pid):
+        """The pass ends with a sentence that names the PID, tests nothing else and leaves no grades."""
+        with self.assertRaises(lane.HarnessError) as stopped:
+            self.grade()
+        said = str(stopped.exception)
+        self.assertRegex(said, r"LiveCodeBench stopped here and has no score, because the program of problem a left 1 process\(es\) running .* PID %d$" % pid)
+        self.assertEqual((self.tested, (self.private / "harness").exists()), ([0], False))
+        self.assertIn(said, (self.private / sandbox.LOG).read_text())
+
+    def test_a_process_that_the_system_does_not_identify_is_not_signalled_and_stops_the_pass(self):
+        self.patch(_identity=mock.Mock(side_effect=OSError("not said")))
+        self.stops(500)
+        self.assertEqual(self.sent, [])
+        # Also where it is gone at the next look: nobody can say that the one that was found is the one that ended.
+        self.running = {}
+        self.assertEqual(sandbox._end_leftovers(self.private, [500]), ([500], [500]))
+
+    def test_a_pass_that_has_to_stop_keeps_no_grade_of_the_problems_before(self):
+        self.dies = False
+        with self.assertRaisesRegex(lane.HarnessError, "the program of problem b left"):
+            self.grade(leaves=lambda number: self.running.update({500: 1}) if number == 1 else None)
+        self.assertEqual((self.tested, (self.private / "harness").exists()), ([0, 1], False))
+
+    def test_a_system_without_the_exact_signal_signals_nothing_and_stops_the_pass(self):
+        """Neither where the call is missing nor where it takes a wrong version for the right one is there a weaker way."""
+        sleeping = mock.Mock(pid=500, poll=mock.Mock(return_value=None), wait=mock.Mock(return_value=-signal.SIGKILL))
+        without = mock.Mock(spec=["proc_pidinfo"])
+        for signals, exact in ((REAL_SIGNAL, False), (lambda target: 0, False), (lambda target: errno.EPERM, False), (lambda target: errno.ESRCH if target.version != 1 else 0, True)):
+            with self.subTest(exact=exact), mock.patch.object(sandbox, "_libproc", return_value=without), mock.patch.object(sandbox.subprocess, "Popen", return_value=sleeping), \
+                    mock.patch.object(sandbox, "_signal_exactly", side_effect=signals), mock.patch.object(sandbox, "_identity", return_value=process(500, 1)):
+                self.assertEqual(REAL_CHECK(), exact)
+        self.patch(_signals_are_exact=lambda: False)
+        self.stops(500)
+        self.assertEqual((self.sent, self.running), ([], {500: 1}))
+
+    def test_a_process_that_does_not_end_stops_the_pass_within_the_bound(self):
+        self.dies = False
+        began = time.monotonic()
+        self.stops(500)
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertTrue(1 < len(self.sent) <= sandbox._ROUNDS, self.sent)
+        # And one that is replaced by another as fast as it is ended: the number of rounds is the bound.
+        self.dies, self.sent, self.running, following = True, [], {600: 1}, iter(range(601, 700))
+
+        def signals(target):
+            answer = self.signal(target)
+            self.running[next(following)] = 1
+            return answer
+        self.patch(_signal_exactly=signals)
+        seen, alive = sandbox._end_leftovers(self.private, [600])
+        self.assertEqual((len(self.sent), alive, len(seen)), (sandbox._ROUNDS, [600 + sandbox._ROUNDS], sandbox._ROUNDS + 1))
+
+    def test_a_search_that_fails_in_the_middle_counts_as_not_ended(self):
+        self.running = {500: 1}
+        self.patch(programs_left=mock.Mock(side_effect=lane.HarnessError("cannot tell")))
+        self.assertEqual(sandbox._end_leftovers(self.private, [500]), ([500], [500]))
+
+    def test_an_interrupted_problem_is_cleared_too(self):
+        self.assertEqual(self.grade(lambda process: "interrupted"), "interrupted")
+        self.assertEqual((self.sent, self.running, self.tested), ([500], {}, [0]))
+        for error in (KeyboardInterrupt, SystemExit, OSError):
+            with self.subTest(error=error.__name__):
+                self.sent, self.running = [], {}
+                with self.assertRaises(error):
+                    self.grade(mock.Mock(side_effect=error))
+                self.assertEqual((self.sent, self.running, self.tested), ([500], {}, [0]))
+        # Ctrl-C while Runner is ending the process: it is ended all the same, and the Ctrl-C still counts.
+        self.sent, self.running = [], {}
+        with mock.patch.object(sandbox, "_end_leftovers", side_effect=[KeyboardInterrupt, mock.DEFAULT], wraps=sandbox._end_leftovers), self.assertRaises(KeyboardInterrupt):
+            self.grade()
+        self.assertEqual((self.sent, self.running), ([500], {}))
+        # And where it cannot be ended, the Ctrl-C is not turned into something else, and the PID is on record.
+        self.dies, self.running = False, {}
+        with self.assertRaises(KeyboardInterrupt):
+            self.grade(mock.Mock(side_effect=KeyboardInterrupt))
+        self.assertIn("yours to check and end: PID 500", (self.private / sandbox.LOG).read_text())
+
+    def test_a_system_that_does_not_answer_gives_no_identity(self):
+        for size, number, expected in ((0, errno.ESRCH, None), (0, errno.EPERM, OSError), (136, 0, OSError), (192, 0, OSError)):  # the last one names no process
+            def ask(*_given, size=size, number=number):
+                ctypes.set_errno(number)
+                return size
+            with self.subTest(size=size, number=number), mock.patch.object(sandbox.ctypes, "CDLL", return_value=mock.Mock(proc_pidinfo=mock.Mock(side_effect=ask))):
+                with self.assertRaises(OSError) if expected else contextlib.nullcontext():
+                    self.assertIsNone(REAL_IDENTITY(500))
+        at = {name: getattr(sandbox._ProcessInfo, name).offset for name in ("pid", "start_tvsec", "start_tvusec", "unique", "version")}
+        self.assertEqual((ctypes.sizeof(sandbox._ProcessInfo), at), (192, {"pid": 12, "start_tvsec": 120, "start_tvusec": 128, "unique": 152, "version": 168}))
+
+    def test_sigterm_ends_a_regrade_by_way_of_its_cleanup(self):
+        before = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        with self.assertRaises(SystemExit) as ended, sandbox._sigterm_unwinds():
+            signal.raise_signal(signal.SIGTERM)
+        self.assertEqual((ended.exception.code, signal.getsignal(signal.SIGTERM)), (143, signal.SIG_DFL))
+        mine = mock.Mock()
+        signal.signal(signal.SIGTERM, mine)
+        with sandbox._sigterm_unwinds():
+            self.assertIs(signal.getsignal(signal.SIGTERM), mine)  # whoever takes the signal already keeps it
 
 
 class RepeatingServerTests(unittest.TestCase):

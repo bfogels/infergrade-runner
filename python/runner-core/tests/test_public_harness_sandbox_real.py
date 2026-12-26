@@ -12,6 +12,7 @@ No model runs, so no score here says anything about a model, and no program here
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -335,9 +336,11 @@ class RealSandboxTests(unittest.TestCase):
         """The process lets go of the files that it would inherit. One of them is the pipe by which the benchmark's runner sees that a
         program has ended: while a process holds it, the runner waits, up to 7 seconds for each test. A sleep that held it was over
         before its sandbox was, so nothing was left and the problem had its grade.
+
+        On macOS Runner ends the process, in the run and in the regrade. It sleeps longer than both take, so one that is gone was ended.
         """
         leaves = ("import os\nfor fd in range(3, 256):\n    try:\n        os.set_inheritable(fd, False)\n    except OSError:\n        pass\n"
-                  "os.posix_spawn('/bin/sleep', ['sleep', '45'], {}, setsid=True)\nprint(0)")  # it ends by itself
+                  "os.posix_spawn('/bin/sleep', ['sleep', '900'], {}, setsid=True)\nprint(0)")
         out = self.work / "out"
         report = lane.run(self.request([["four types of oysters", open_machine.fenced(leaves)], ["400 number", open_machine.fenced(TAKES_THE_EXPECTED_OUTPUT)]]), out, self.cache, poll_seconds=0.1)
         lost = 1 if self.kind == sandbox.MACOS else 0  # Linux's two sandboxes end such a process with them, so there the program is a wrong one like any other
@@ -346,8 +349,13 @@ class RealSandboxTests(unittest.TestCase):
         self.assertEqual((item["status"], item.get("sandbox_problem")), ("ungraded", "program_left_a_process_running") if lost else ("graded", None))
         self.assertEqual([caveat["items"] for caveat in report.get("caveats", [])], [1] * lost)
         # It does so again in the regrade, which still confirms every grade that the run gave.
+        self.assertEqual(self.left_behind(out), ([], [], [], False))
         again = lane.rescore(out, self.cache)
         self.assertEqual((again["harness_regrade_identical"], again.get("without_a_grade")), (True, {"items": 1, "graded_by_the_regrade": 0} if lost else None))
+        if lost:
+            found = [int(pid) for pid in re.findall(r"started outlived its test: PID (\d+)\.", (out / "private" / sandbox.LOG).read_text())]
+            self.assertEqual((len(found), [pid for pid in found if sandbox._identity(pid)]), (2, []))  # one in the run, one in the regrade, and neither runs any more
+        self.assertEqual(self.left_behind(out), ([], [], [], False))
 
     @unittest.skipUnless(os.environ.get("INFERGRADE_TEST_LIVECODEBENCH_ALL") == "1", "plays a stand-in answer to all 168 problems, which takes about half an hour")
     def test_every_kept_problem_can_pass_in_the_sandbox(self):
