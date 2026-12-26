@@ -177,7 +177,8 @@ A batch run's report has the run's own format name.)
   what its replies are drawn from. `pool` names the ones that differ and pools all the same. What the sampling
   counts as is part of the setup since `candidate.11`: the card counts as the processor only for a plain sampler. Since
   `candidate.13` the reply limit of a setup is the last one, however a run
-  [reached it](capability_index_run.md#matched-by-the-last-limit), and the context is the one there.
+  [reached it](capability_index_run.md#matched-by-the-last-limit), and the context is the one there. Whether tau2 retail's model
+  got its [earlier reasoning](capability_index_run.md#earlier-reasoning) back is part of the benchmark tools.
 - **Not tested:** that the same server build on another kind of machine (CUDA, Metal, a processor) gives the
   same distribution of answers. The way to test it is a repeat of one batch there.
 

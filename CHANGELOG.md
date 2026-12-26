@@ -16,6 +16,10 @@ incremental changes only — see the git history.
     container from that log.
   - `prepare` tries a download five times over about a minute where the server is busy (429, 500, 502, 503, 504) or the connection
     broke, and waits up to 60 seconds where it says `Retry-After`. A run says before it asks anything which benchmarks it goes without.
+- Experimental, capability index: **`capability-index-v1.0-candidate.14`: tau2 retail sends a model its own earlier reasoning
+  back where the model's chat template keeps it,** as the server says. Without it, one such model gave 187 of 303 garbled replies in
+  mid-conversation. Three failing requests, sent again five times each with it, gave no garbled or empty reply. Reports have `reasoning_history`. Two runs of one model
+  file, with and without, are not pooled. SciCode still sends none, because its context would not hold it.
 - Experimental, capability index: **`compare` always shows every run's index, and gives a difference for each pair that
   matches.** One model that was asked otherwise no longer empties the table. With three or more runs each cause is one line.
   - `capability-index-v1.0-candidate.13`: a run asked once with 32,768 tokens and one asked with 8,192 and then 32,768 are

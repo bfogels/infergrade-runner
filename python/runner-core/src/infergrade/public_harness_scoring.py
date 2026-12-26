@@ -13,7 +13,7 @@ line's words with the number, so that the file says what the current version cov
 version 1, and a test fails while it has none.
 
 What a version does not cover, because a run's identity names it separately: the model, the sampler and seed, the reply
-limit, escalating reply limits, the context, the server's build, and the panel's questions.
+limit, escalating reply limits, whether tau2's agent gets its earlier thinking back, the context, the server's build, and the panel's questions.
 """
 from __future__ import annotations
 

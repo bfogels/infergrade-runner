@@ -18,6 +18,7 @@ import re
 import time
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
+from . import capability_index_batches as batches
 from . import capability_index_definition as definition
 from . import public_harness_card_sampling as card_sampling
 from .paths import runner_root
@@ -349,6 +350,8 @@ def _setup(summary: Mapping[str, Any]) -> str:
     sampled = card_sampling.in_words(components)
     if sampled:
         rows.append(("Sampling ran", escape(sampled)))
+    if batches.reasoning_history_words(components):
+        rows.append(("Earlier reasoning", escape(batches.reasoning_history_words(components))))
     if setup.get("customer"):
         rows.append(("Customer model", escape("%s plays the customer in the tool-use conversations" % setup["customer"]["label"])))
     rows += [("Question sets", escape("; ".join("%s: %s" % (one["name"], one["panel"]) for one in components) or MISSING)),

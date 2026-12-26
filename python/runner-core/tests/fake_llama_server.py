@@ -279,7 +279,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/props":
             self.answer({"build_info": BEHAVIOR.get("build", "fake"), "total_slots": SLOTS, "chat_template": "{{ messages }}",
-                         "default_generation_settings": {"n_ctx": CONTEXT}} if BEHAVIOR.get("identifies", True) else {})
+                         "default_generation_settings": {"n_ctx": CONTEXT}, **({"chat_template_caps": BEHAVIOR["caps"]} if "caps" in BEHAVIOR else {})} if BEHAVIOR.get("identifies", True) else {})
         elif self.path == "/v1/models":
             self.answer({"data": [{"id": "fake", "created": time.time(), "meta": {"size": BEHAVIOR.get("size", 1)}}]})
         else:
