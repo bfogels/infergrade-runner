@@ -62,7 +62,12 @@ SETTLE_SECONDS = 5  # for requests that were cut when the route closed, to be wr
 ENDS = ("answered", "server_error", "server_lost", "left_by_the_agent", "cut_at_the_deadline", "refused", "refused_after_the_deadline")
 
 
-class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+# Windows has no Unix sockets in Python: there this module still loads, so that every other command runs, and the gate itself refuses.
+UNIX_SOCKETS = hasattr(socketserver, "UnixStreamServer")
+NO_UNIX_SOCKETS = "agent tasks need Unix sockets, which this system does not have: run them on Linux or macOS"
+
+
+class _Server(socketserver.ThreadingMixIn, getattr(socketserver, "UnixStreamServer", socketserver.TCPServer)):  # type: ignore[misc]
     daemon_threads = True
     request_queue_size = 128  # with less, a burst of idle connections would turn the agent away
     gate: "ModelGate"
@@ -386,6 +391,8 @@ class ModelGate:
         self._left = threading.Condition(self.lock)
 
     def __enter__(self) -> "ModelGate":
+        if not UNIX_SOCKETS:
+            raise lane.HarnessError(NO_UNIX_SOCKETS)
         self.folder = Path(tempfile.mkdtemp(prefix="ig-gate-"))  # short: a socket's path may have about 100 characters. Only this user may enter it
         try:
             self._server = _Server(str(self.folder / "model.sock"), _Handler)

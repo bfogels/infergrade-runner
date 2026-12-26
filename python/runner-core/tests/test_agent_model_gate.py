@@ -85,6 +85,32 @@ class Answer(BaseHTTPRequestHandler):
             self.server.cut.set()
 
 
+class NoUnixSocketsTests(unittest.TestCase):
+    """Windows: Python has no socketserver.UnixStreamServer there. Every command loads this module, so it must load, and only the gate refuses."""
+
+    CODE = ("import socketserver, sys\n"
+            "del socketserver.UnixStreamServer\n"
+            "from infergrade import agent_model_gate as gates, public_harness as lane\n"
+            "assert not gates.UNIX_SOCKETS\n"
+            "try:\n"
+            "    gates.ModelGate('http://127.0.0.1:1/v1', 'Example-9B', 'infergrade-' + 'a' * 32).__enter__()\n"
+            "except lane.HarnessError as error:\n"
+            "    print('refused:', error)\n"
+            "from infergrade import cli\n"
+            "sys.argv = ['infergrade', '--version']\n"
+            "cli.main()\n")
+
+    def test_without_unix_sockets_every_command_still_starts_and_the_gate_refuses(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+        found = subprocess.run([sys.executable, "-c", self.CODE], capture_output=True, text=True, timeout=120,
+                               env={**__import__("os").environ, "PYTHONPATH": str(Path(gates.__file__).resolve().parents[1])})
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertIn("refused: " + gates.NO_UNIX_SOCKETS, found.stdout)
+        self.assertRegex(found.stdout.strip().splitlines()[-1], r"\d+\.\d+\.\d+")
+
+
 class GateTests(unittest.TestCase):
     @contextlib.contextmanager
     def way(self, plan="stream", **options):
