@@ -1,0 +1,69 @@
+{
+ "schema_version": "infergrade.public_panel.experimental_v1",
+ "panel_id": "tau2-retail-batch-2-v1",
+ "benchmark": "tau2_retail",
+ "harness": "inspect",
+ "task": "inspect_evals/tau2_retail",
+ "task_args": {
+  "shuffle": false
+ },
+ "min_context_tokens": 32768,
+ "dataset": {
+  "repository": "sierra-research/tau2-bench",
+  "revision": "377cecff73b873e63430a0acfce00e0eff024855",
+  "license": "MIT",
+  "rows": 114,
+  "location": "inside the pinned inspect-evals package, inspect_evals/tau2/data/domains/retail, split 'base'"
+ },
+ "selection_rule": "Batch 2 of 10 of tau2-retail-114-v1: its items 13 to 24, in its order. Batch 1 is tau2-retail-12-v1. No batch holds an item of another, and together they are the complete panel. Cut by this rule alone, after models had been asked other panels of this benchmark: no model's answers were looked at.",
+ "stratum_key": "database",
+ "strata_rule": "database_changes: a conversation in which nothing is done fails the harness's database check. database_stays: it passes that check, so the task's own solution leaves the shop's database as it was.",
+ "passes_when_nothing_is_done": 1,
+ "item_ids": [
+  "87",
+  "67",
+  "60",
+  "106",
+  "9",
+  "31",
+  "13",
+  "33",
+  "79",
+  "10",
+  "71",
+  "89"
+ ],
+ "strata": [
+  "database_changes",
+  "database_stays",
+  "database_changes",
+  "database_changes",
+  "database_changes",
+  "database_changes",
+  "database_changes",
+  "database_changes",
+  "database_changes",
+  "database_stays",
+  "database_changes",
+  "database_changes"
+ ],
+ "item_sha256": [
+  "e9b67a747d21b4e3b629db9bcc63128db9573f5949f85166084bf45760f443e6",
+  "ea909f8233342678258c30843858009cabef3e057627105c7dc78922ef4e23eb",
+  "8857f78b68a1ffa426c4f7972356b47178c40c3f9dcfcf2cc0cfd8dba2174cf7",
+  "d6585d4dcfe41504d40d5be02ba34c7980af0351223ab34231216df5809fcf71",
+  "0669c40c3e6d5cea9787ec16576e0a3cb1ca72b42a06ca6996cb1014428a06d2",
+  "be76f5933fc4b566052093f36142a118a5b2630124a19f4ef3bd2dbbfa7ee2d0",
+  "08b55a6d7d4b7b448ba9b48ca2af2c9cc7f9d4a924f47271ec2a8aac5c12b33f",
+  "a6916d3a79a5afa0066f5bcf386dc6aeff92faaf56c12285dea2247a2bc49d4d",
+  "e5844d20ece23f28f2ca4b43cbae77f882fc57566c96b4310be047e64fd1ee35",
+  "1cb85ba28b6ccc55aab577f9e1aeff4291b63e5c91eebe4e42193337725a8f2f",
+  "f28e7358d1b2ecd8cbfa4022fc7efa10290a613971d6a19689d44b4167d3fa4d",
+  "c83daf5f7ba12a671203d430ca5ae4dfb64ba8fec6e96614fd210bd540fa3316"
+ ],
+ "agent_sha256": "7d2973097b9dbb2d38342ed6ac42dcf91c88b579943bf1a0c1ee604cb038b657",
+ "part_of": "tau2-retail-114-v1",
+ "batch": 2,
+ "batches": 10,
+ "first_item": 13
+}

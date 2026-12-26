@@ -2,6 +2,7 @@
 
 test_public_harness_real.py repeats the important paths with the real EvalScope.
 """
+import argparse
 import ast
 import contextlib
 import copy
@@ -19,9 +20,11 @@ import threading
 import time
 import unittest
 from unittest import mock
+import urllib.error
 
 from infergrade import cli
 from infergrade import public_harness as lane
+from infergrade import public_harness_escalate
 from infergrade import public_harness_evidence
 
 REAL_WRITE = lane.write_json_atomic
@@ -36,6 +39,10 @@ assert sys.argv[1:5] == ["-I", "-m", "evalscope.cli.cli", "eval"]
 assert os.environ["HF_HUB_OFFLINE"] == "1" and "SECRET_TOKEN" not in os.environ
 work, name = Path(arg("--work-dir")), arg("--datasets")
 if Path(sys.argv[0]).with_name("slow").exists(): time.sleep(1)
+if Path(sys.argv[0]).with_name("stuck").exists(): time.sleep(60)
+settings = work / "configs/task_config.yaml"  # EvalScope refuses to go on without the settings that it saves just before the first question
+if "--use-cache" in sys.argv and not settings.exists(): sys.exit("Cannot reuse cache: previous=unknown")
+settings.parent.mkdir(parents=True, exist_ok=True); settings.write_text("saved")
 rows = [json.loads(l) for l in (Path(json.loads(arg("--dataset-args"))[name]["local_path"]) / "default_train.jsonl").read_text().splitlines()]
 files = [work / kind / arg("--model-id") / (name + "_default.jsonl") for kind in ("predictions", "reviews")]
 for f in files: f.parent.mkdir(parents=True, exist_ok=True)
@@ -58,9 +65,13 @@ for i, row in enumerate(rows):
         "messages": [{"role": "user", "content": row["prompt"]}, {"role": "assistant", "content": content}]}, ensure_ascii=False) + "\n")
 if Path(sys.argv[0]).with_name("fail").exists(): sys.exit(1)
 saved = {p["index"]: p for p in map(json.loads, files[0].read_text().strip("\n").split("\n"))}
+marker = Path(sys.argv[0]).with_name("ungraded")  # the places of replies that the grader could not grade
+ungraded = json.loads(marker.read_text()) if marker.exists() else []
 files[1].write_text("".join(json.dumps({"index": i, "messages": saved[i]["messages"], "sample_score": {"sample_metadata": row, "score": {
-    "status": "success", "value": {"prompt_level_loose": float(i %% 3 == 0), "prompt_level_strict": float(i %% 5 == 0)}}}}) + "\n"
+    "status": "failed" if i in ungraded else "success", "value": {"prompt_level_loose": float(i %% 3 == 0), "prompt_level_strict": float(i %% 5 == 0)}}}}) + "\n"
     for i, row in enumerate(rows)))
+if Path(sys.argv[0]).with_name("twice").exists():  # one reply is in the log twice
+    with files[0].open("a") as f: f.write(json.dumps(saved[0], ensure_ascii=False) + "\n")
 '''
 
 
@@ -209,19 +220,36 @@ class PinTests(unittest.TestCase):
 
     def test_every_panel_is_complete_and_balanced(self):
         panels = lane.list_panels()
-        self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
+        # The bins of MRCR are checked in test_mrcr.py.
+        self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items() if "needles" not in panel},
                          {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
                           "bfcl-multi-turn-40-v1": 40, "scicode-6-v1": 6, "scicode-59-v1": 59,
+                          "bfcl-single-turn-40-v1": 40, "bfcl-single-turn-120-v1": 120, "bfcl-single-turn-360-v1": 359,
                           "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
-                          "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88})
+                          "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88, "ifbench-300-v1": 300, "bbeh-mini-460-v1": 460,
+                          "ifbench-100-v1": 100, "bbeh-mini-115-v1": 115, "bbeh-mini-23-v1": 23, "mmlu-pro-compare-200-v1": 200, "scicode-20-v1": 20,
+                          "livecodebench-v6-30-v1": 30, "livecodebench-v6-90-v1": 90, "livecodebench-v6-168-v1": 168,
+                          "tau2-retail-12-v1": 12, "tau2-retail-36-v1": 36, "tau2-retail-114-v1": 114,
+                          "gpqa-diamond-50-v1": 50, "gpqa-diamond-100-v1": 100, "gpqa-diamond-198-v1": 198,
+                          # The batches of the capability index (capability_index_batches): each a stretch of its benchmark's fixed order.
+                          "gpqa-diamond-batch-2-v1": 50, "gpqa-diamond-batch-3-v1": 50, "gpqa-diamond-batch-4-v1": 48,
+                          **{"mmlu-pro-compare-batch-%d-v1" % number: 50 for number in range(1, 5)}, "mmlu-pro-compare-batches-1-2-v1": 100,
+                          **{"ifbench-batch-%d-v1" % number: 30 for number in range(2, 11)}, "ifbench-batches-1-3-v1": 90,
+                          **{"livecodebench-v6-batch-%d-v1" % number: 30 for number in range(2, 6)}, "livecodebench-v6-batch-6-v1": 18,
+                          **{"tau2-retail-batch-%d-v1" % number: 12 for number in range(2, 10)}, "tau2-retail-batch-10-v1": 6,
+                          "automation-bench-12-v1": 12, "automation-bench-30-v1": 30, "automation-bench-102-v1": 102})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)
             if panel["harness"] != "inspect" or panel["benchmark"] in lane._OWN:
                 continue
-            if "compare" not in name:
-                self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {2})
-            self.assertEqual([len(set(panel[key])) for key in ("item_sha256", "sent_sha256")], [len(panel["item_ids"])] * 2)
+            if "compare" not in name and panel["benchmark"] != "gpqa_diamond":  # GPQA Diamond's three domains are of unequal size
+                self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {{"bbeh-mini-460-v1": 20, "bbeh-mini-115-v1": 5, "bbeh-mini-23-v1": 1}.get(name, 2)})
+            repeated = 1 if name == "bbeh-mini-460-v1" else 0  # upstream asks one question twice, with two answer keys
+            self.assertEqual([len(set(panel[key])) for key in ("item_sha256", "sent_sha256")], [len(panel["item_ids"]), len(panel["item_ids"]) - repeated])
+            if "file" in panel["dataset"]:  # a file that Runner fetches itself, pinned where it is fetched from
+                self.assertEqual(pins["scorers"][panel["benchmark"]]["files"][panel["dataset"]["file"]], {key: lane.data_pin(panel)[key] for key in ("sha256", "size_bytes")})
+                continue
             pinned = pins["harnesses"]["inspect"]["datasets"][panel["dataset"]["repository"]]
             self.assertEqual(pinned["revision"], panel["dataset"]["revision"])
 
@@ -230,6 +258,19 @@ class PinTests(unittest.TestCase):
         keys = [str(number) for number in range(panel["dataset"]["rows"])]
         chosen = sorted(keys, key=lambda k: hashlib.sha256(("ifbench-30-v1:" + k).encode()).hexdigest())[:30]
         self.assertEqual(panel["item_ids"], sorted(chosen, key=int))
+
+    def test_the_complete_sets_hold_every_item_once_and_agree_with_their_screens(self):
+        for whole, screen in (("ifbench-300-v1", "ifbench-30-v1"), ("bbeh-mini-460-v1", "bbeh-mini-46-v1")):
+            whole, screen = lane.load_panel(whole), lane.load_panel(screen)
+            self.assertEqual(len(whole["item_ids"]), whole["dataset"]["rows"])
+            self.assertEqual({key: whole[key] for key in whole if key not in ("panel_id", "selection_rule", "item_ids", "strata", "item_sha256", "sent_sha256", "rows_sha256")},
+                             {key: screen[key] for key in screen if key not in ("panel_id", "selection_rule", "item_ids", "strata", "item_sha256", "sent_sha256", "rows_sha256")})
+            places = [whole["item_ids"].index(item) for item in screen["item_ids"]]
+            for key in ("strata", "item_sha256", "sent_sha256"):
+                self.assertEqual([whole[key][place] for place in places] if key in whole else None, screen.get(key))
+        self.assertEqual(lane.load_panel("ifbench-300-v1")["item_ids"], [str(number) for number in range(300)])
+        # A screen's items are in the complete set, so they are no second, independent evidence. MMLU-Pro's are not.
+        self.assertFalse(set(lane.load_panel("mmlu-pro-compare-1000-v1")["item_ids"]) & set(lane.load_panel("mmlu-pro-28-v1")["item_ids"]))
 
     def test_changed_rows_are_refused(self):
         rows = [{"key": "0", "prompt": "a"}, {"key": "1", "prompt": "b"}]
@@ -246,7 +287,8 @@ class PinTests(unittest.TestCase):
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
                           for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
-                                                "public_harness_kv_cache", "managed_vllm", "public_harness_vllm"})
+                                                "public_harness_card_sampling", "public_harness_kv_cache", "public_harness_livecodebench", "public_harness_mrcr", "public_harness_sandbox", "managed_vllm", "public_harness_vllm",
+                                                "public_harness_tau2", "public_harness_gpqa", "public_harness_automation", "public_harness_escalate", "public_harness_scoring"})
         # These two start and read a server. Their imports are relative, so those are counted here too.
         for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
                               ("public_harness_vllm", {"managed_vllm", "public_harness"})):
@@ -255,7 +297,13 @@ class PinTests(unittest.TestCase):
                               for a in node.names} | {a.name for node in ast.walk(code) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}, allowed)
         for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"}),
                                 (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
-                                (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set())):
+                                (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set()), (lane.card_sampling, set()), (lane.mrcr, set()), (lane.lcb, set()),
+                                (lane.sandbox, {"confine_linux", "public_harness", "public_harness_livecodebench", "file_lock"}),
+                                (lane.tau2, {"public_harness", "public_harness_inspect"}), (lane.gpqa, {"public_harness"}), (lane.automation, {"public_harness"}),
+                                # Escalating reply limits decide which items a rung asks and add the rungs up. A scoring version is a number.
+                                (public_harness_escalate, {"public_harness", "public_harness_bfcl", "public_harness_card_sampling", "public_harness_evidence", "public_harness_inspect", "public_harness_livecodebench",
+                                                           "public_harness_sandbox", "write_json_atomic"}),
+                                (lane.scoring, {"HarnessError"})):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
         adapter = ast.parse(Path(lane.scicode.__file__).read_text(encoding="utf-8"))
@@ -309,6 +357,23 @@ class PinTests(unittest.TestCase):
 
 
 class ReadinessTests(unittest.TestCase):
+    def test_the_pinned_language_data_is_writable_by_its_owner_alone(self):
+        # NLTK reads no data that another account could write to. With a umask of 002 every folder and file made
+        # here would be group-writable, the pinned copy refused, and the harness would download while it scores.
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "nltk_data"
+            inner = data / "tokenizers" / "punkt_tab" / "english"
+            inner.mkdir(parents=True)
+            files = [data / "tokenizers" / "punkt_tab.zip", inner / "collocations.tab"]
+            for path in files:
+                path.write_bytes(b"x")
+            every = [data, data / "tokenizers", data / "tokenizers" / "punkt_tab", inner, *files]
+            for path in every:
+                os.chmod(path, 0o777 if path.is_dir() else 0o666)
+            lane._owner_alone_writes(data)
+            self.assertEqual([oct(path.stat().st_mode & 0o777) for path in every], ["0o755"] * 4 + ["0o644"] * 2)
+            lane._owner_alone_writes(Path(tmp) / "not there")  # a harness without such data
+
     def test_only_a_calm_free_machine_may_start(self):
         calm = {"system": "Darwin", "pressure_level": 1}
         self.assertIsNone(lane.readiness_problem(calm, False))
@@ -345,6 +410,13 @@ class ReadinessTests(unittest.TestCase):
                 ("grep", "grep evalscope notes.txt", False, False), ("python3", "python3 -c print('/x/llama-server -m a')", False, False)):
             with self.subTest(line), mock.patch.object(lane, "_output", side_effect=lambda *c: program if c[-1] == "comm" else line):
                 self.assertEqual((lane.competing_benchmark(), lane.competing_benchmark(servers=False)), (managed, attached))
+
+    def test_a_process_list_that_cannot_be_read_is_not_an_idle_machine(self):
+        """It says so, and does not stop a run: a small container image may have no `ps`."""
+        for listed, found in ((["", ""], None), (["COMM", "ARGS"], False), (["", "ARGS"], None), (["COMM", ""], None), (["", "ARGS\nollama runner -m x"], True), (["COMM\n/x/llama-server", ""], True)):  # half a list can show one, and never that there is none
+            with self.subTest(listed=listed), mock.patch.object(lane, "_output", side_effect=listed):
+                self.assertIs(lane.competing_benchmark(), found)
+        self.assertIsNone(lane.readiness_problem({"system": "Linux", "pressure_level": 0}, None))
 
 
 @unittest.skipIf(os.name == "nt", "the lane supports macOS and Linux")
@@ -441,6 +513,58 @@ class RunTests(unittest.TestCase):
         second = self.run_lane(request, resume=True)
         self.assertEqual((second["state"], len(second["attempts"])), ("complete", 2))
         self.assertEqual(second["attempts"][1]["items_already_answered"], first["summary"]["ungraded"])
+
+    def test_sigterm_that_also_ended_the_harness_is_a_stop_and_no_failure(self):
+        request = make_request(self.work)
+        (self.home / "venv/bin/fail").write_text("")
+        real = lane.leashed
+
+        @contextlib.contextmanager
+        def ended(command, env, log, folder):
+            with real(command, env, log, folder) as child:
+                if log.name == "harness.log":  # Runner is told to stop, and the harness is gone before Runner looks again
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    child.wait(30)
+                yield child
+
+        with mock.patch.object(lane, "leashed", ended):
+            first = self.run_lane(request)
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"]), ("incomplete", "interrupted"))
+        self.assert_nothing_left_running()
+        (self.home / "venv/bin/fail").unlink()
+        self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_a_stop_inside_another_counts_for_both(self):
+        before = signal.getsignal(signal.SIGTERM)
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with lane._Stop() as outer:
+                with lane._Stop() as inner:
+                    self.assertEqual((outer.reason, inner.reason), (None, None))
+                    os.kill(os.getpid(), number)
+                    time.sleep(0.05)
+                self.assertEqual((outer.reason, inner.reason, bool(outer.at)), ("interrupted", "interrupted", number == signal.SIGTERM))
+                with lane._Stop() as later:  # begun after the stop was heard: it is stopped from the start
+                    self.assertEqual((later.reason, later.at), ("interrupted", outer.at))
+        with lane._Stop() as fresh:
+            self.assertIsNone(fresh.reason)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_a_stop_before_the_harness_saved_its_settings_does_not_spoil_the_run(self):
+        stuck = next(self.work.rglob("venv/bin/python")).with_name("stuck")
+        stuck.touch()
+        request = make_request(self.work)
+        threading.Thread(target=lambda: (time.sleep(4), os.kill(os.getpid(), signal.SIGINT)), daemon=True).start()
+        first = self.run_lane(request)
+        self.assertEqual((first["attempts"][0]["outcome"], first["attempts"][0]["asked"], first["summary"]["missing"]), ("interrupted", True, len(self.panel["item_ids"])))
+        stuck.unlink()
+        self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_saved_replies_without_the_harness_settings_are_not_asked_again(self):
+        request = make_request(self.work, delay=0.4)
+        self.interrupted(request)
+        (self.out / "private/harness/configs/task_config.yaml").unlink()
+        report = self.run_lane(request, resume=True)
+        self.assertEqual((report["state"], report["attempts"][1]["outcome"]), ("incomplete", "harness_failed"))
 
     def test_resume_refuses_changed_settings_or_files(self):
         request = make_request(self.work)
@@ -550,6 +674,140 @@ class RunTests(unittest.TestCase):
         (self.out / "report.json").write_text(json.dumps(dict(report, state="incomplete")))
         with self.assertRaisesRegex(lane.HarnessError, "complete run"):
             lane.rescore(self.out, self.work / "cache")
+
+    def test_one_reply_without_a_grade_counts_as_not_right_and_the_run_keeps_its_score(self):
+        (self.home / "venv/bin/ungraded").write_text("[1]")  # the second of the four replies
+        report = self.run_lane(make_request(self.work))
+        summary = report["summary"]
+        self.assertEqual((report["state"], report["attempts"][-1]["outcome"], summary["graded"], summary["ungraded"]), ("complete", "finished", 3, 1))
+        self.assertEqual((summary["scores"]["prompt_level_loose"]["passed"], summary["scores"]["prompt_level_loose"]["rate"]), (2, 0.5), "over all four, the one without a grade as not right")
+        lost = summary["without_a_grade"]
+        self.assertEqual((lost["items"], lost["share"], lost["kinds"], lost["counted_as_not_right"], lost["limit"]["items"]), (1, 0.25, {"reply_not_graded": 1}, True, 1))
+        self.assertEqual(lost["scores_if_all_were_right"], {"prompt_level_loose": {"passed": 3, "rate": 0.75}, "prompt_level_strict": {"passed": 2, "rate": 0.5}})
+        (caveat,) = report["caveats"]
+        self.assertEqual((caveat["caveat"], caveat["items"], caveat["of"]), ("items_without_a_grade", 1, 4))
+        self.assertEqual(caveat["words"], "1 of 4 items have no grade and count as not right (1 whose reply the harness gave no grade). With all of them right, "
+                                          "prompt_level_loose would be 75.0% in place of 50.0%; prompt_level_strict would be 50.0% in place of 25.0%")
+        self.assertNotIn("no_score", report)
+        self.assertEqual((report["observed"]["scheduled"], report["observed"]["finished"], report["observed"]["metrics"]["prompt_level_loose"]["correct"]), (4, 3, 2))
+        # The regrade compares what the run graded. The reply without a grade has none to compare, even where the regrade can grade it,
+        # and the regrade says how many there were.
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] or {"prompt_level_loose": 1.0, "prompt_level_strict": 1.0} for item in report["items"]]), \
+                mock.patch.object(lane, "_authors_grades", return_value={name: [(item["scores"] or {name: 1.0})[name] for item in report["items"]] for name in lane.METRICS["ifbench"]}):
+            again = lane.rescore(self.out, self.work / "cache")
+        self.assertEqual((again["harness_regrade_identical"], again["authors_scorer_identical"], again["without_a_grade"]), (True, True, {"items": 1, "graded_by_the_regrade": 1}))
+        # Where the regrade cannot grade it either, nothing is missing from the comparison, so the regrade still ends with grades.
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] or {lane.NOT_REGRADABLE: "as before"} for item in report["items"]]), \
+                mock.patch.object(lane, "_authors_grades", return_value={name: [(item["scores"] or {name: 0.0})[name] for item in report["items"]] for name in lane.METRICS["ifbench"]}):
+            again = lane.rescore(self.out, self.work / "cache")
+        self.assertEqual((again["harness_regrade_identical"], lane.NOT_REGRADABLE in again, again["without_a_grade"]), (True, False, {"items": 1, "graded_by_the_regrade": 0}))
+        self.assertEqual(again["metrics"]["prompt_level_loose"], {"run": 2, "harness_regrade_mismatches": [], "authors_scorer": 2, "authors_scorer_mismatches": []})
+        # An edit of the caveat is an edit of the report.
+        (self.out / "report.json").write_text(json.dumps({**report, "caveats": []}))
+        with self.assertRaises(lane.RescoreError) as refused:
+            lane.rescore(self.out, self.work / "cache")
+        self.assertEqual(refused.exception.kind, lane.REGRADE_CONTRADICTED)
+        with self.assertRaisesRegex(lane.HarnessError, "already complete"):
+            self.run_lane(make_request(self.work), resume=True)
+
+    def test_too_many_replies_without_a_grade_leave_no_score_and_say_why(self):
+        """On one rented machine the grader could not load its language data and graded no IFBench reply at all. That is no 0%."""
+        for places, kinds in (([1, 2], 2), ([0, 1, 2, 3], 4)):
+            with self.subTest(places=places):
+                (self.home / "venv/bin/ungraded").write_text(json.dumps(places))
+                report = self.run_lane(make_request(self.work))
+                summary = report["summary"]
+                self.assertEqual((report["state"], report["attempts"][-1]["outcome"], summary["scores"], "observed" in report and report["observed"]),
+                                 ("incomplete", lane.TOO_MANY_WITHOUT_A_GRADE, None, None))
+                self.assertEqual((summary["without_a_grade"]["items"], summary["without_a_grade"]["counted_as_not_right"], summary["without_a_grade"]["scores_if_all_were_right"]), (kinds, False, None))
+                self.assertEqual(report["no_score"], {"reason": lane.TOO_MANY_WITHOUT_A_GRADE, "words": "%d of 4 items have no grade (%d whose reply the harness gave no grade), and a score "
+                                                      "can stand beside at most 1 here. Nothing was scored: this is not a score of 0%%" % (kinds, kinds)})
+                self.assertNotIn("caveats", report)
+                with self.assertRaisesRegex(lane.HarnessError, "only a complete run"):
+                    lane.rescore(self.out, self.work / "cache")
+                # Such a run can be continued: once the grader works, the same replies are graded.
+                (self.home / "venv/bin/ungraded").unlink()
+                again = self.run_lane(make_request(self.work), resume=True)
+                self.assertEqual((again["state"], again["summary"]["graded"], "without_a_grade" in again["summary"], "no_score" in again), ("complete", 4, False, False))
+                shutil.rmtree(self.out)
+
+    def test_a_reply_that_was_recorded_twice_leaves_no_score_whatever_else_was_graded(self):
+        (self.home / "venv/bin/twice").write_text("")
+        report = self.run_lane(make_request(self.work))
+        self.assertEqual((report["state"], report["attempts"][-1]["outcome"], report["summary"]["scores"], report["summary"]["duplicated"]), ("incomplete", lane.RECORDED_TWICE, None, 1))
+        self.assertEqual(report["no_score"], {"reason": lane.RECORDED_TWICE, "words": "1 of 4 items were recorded twice, and a question that is graded twice is a wrong count"})
+
+    def test_a_regrade_says_whether_the_report_contradicts_its_files_or_the_regrade_could_not_run(self):
+        report = self.run_lane(make_request(self.work))
+        cache, note = self.work / "cache", self.out / lane.REGRADE_FAILED
+        grades = {"_regrade_evalscope": [item["scores"] for item in report["items"]], "_authors_grades": {name: [item["scores"][name] for item in report["items"]] for name in lane.METRICS["ifbench"]}}
+
+        def kind_of(**patched):
+            """The kind of the regrade's failure, which is also what it leaves in the folder for commands that ask no harness."""
+            with contextlib.ExitStack() as stack:
+                for name, value in {**grades, **patched}.items():
+                    stack.enter_context(mock.patch.object(lane, name, **({"side_effect": value} if isinstance(value, Exception) or callable(value) else {"return_value": value})))
+                with self.assertRaises(lane.RescoreError) as refused:
+                    lane.rescore(self.out, cache)
+            left = lane.failed_regrade(self.out, lane._load(self.out / "report.json"))
+            self.assertEqual((left["kind"], left["reason"]), (refused.exception.kind, str(refused.exception)))
+            return refused.exception.kind, str(refused.exception)
+
+        # It could not be done here. Nothing says that the score is wrong.
+        for patched, words in (({"verify_prepared": lane.HarnessError("the harness is not prepared; run `infergrade public-benchmark prepare` first")}, "not prepared"),
+                               ({"verify_prepared": {"package": "evalscope", "version": "another"}}, "not the one that produced this run"),
+                               ({"_regrade_evalscope": lane.HarnessError("the harness could not regrade the saved replies: it was not done within 900 seconds, and was stopped")}, "900 seconds"),
+                               ({"_authors_grades": lane.HarnessError("the authors' scorer failed: no module")}, "authors' scorer failed"),
+                               ({"load_panel": {**self.panel, "item_ids": ["1", "2", "3"]}}, "panel changed")):
+            kind, said = kind_of(**patched)
+            self.assertEqual((kind, words in said), (lane.REGRADE_NOT_RUN, True), said)
+        self.assertFalse((self.out / "rescore.json").exists())
+        # A regrade that ends with grades takes the note away.
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=grades["_regrade_evalscope"]), mock.patch.object(lane, "_authors_grades", return_value=grades["_authors_grades"]):
+            self.assertTrue(lane.rescore(self.out, cache)["harness_regrade_identical"])
+        self.assertFalse(note.exists())
+        self.assertIsNone(lane.failed_regrade(self.out, report))
+        # The report is not what its saved files say: the score is in doubt.
+        edited = copy.deepcopy(report)
+        edited["items"][0]["seconds"] = 0.01
+        (self.out / "report.json").write_text(json.dumps(edited))
+        self.assertEqual(kind_of(), (lane.REGRADE_CONTRADICTED, "the report does not say what its saved logs say, so it was edited"))
+        self.assertIsNone(lane.failed_regrade(self.out, report), "a note is about one report and no other")
+        # The same difference in a report that another version of the lane made proves nothing: this version reads the logs its own way.
+        with mock.patch.object(lane, "_made_by_this_code", return_value=False):
+            kind, said = kind_of()
+        self.assertEqual((kind, "another version made the run" in said), (lane.REGRADE_NOT_RUN, True))
+        (self.out / "report.json").write_text(json.dumps(report))
+        self.assertTrue(lane._made_by_this_code(report["identity"], self.panel))
+        self.assertFalse(lane._made_by_this_code({**report["identity"], "runner": {"version": "x", "lane_sha256": "0" * 64}}, self.panel))
+        for patched in ({"_regrade_evalscope": lane.RescoreError("regrading changed the saved replies", lane.REGRADE_CONTRADICTED)},
+                        {"_record_problem": "run.json holds other settings"}, {"_saved_log_problem": "server_log_does_not_account_for_every_reply"}):
+            self.assertEqual(kind_of(**patched)[0], lane.REGRADE_CONTRADICTED, patched)
+        log = self.out / "private/harness/reviews/stand-in/ifbench_default.jsonl"
+        as_saved = log.read_bytes()
+        log.write_text(log.read_text().replace("1.0", "0.0"))
+        self.assertEqual(kind_of(), (lane.REGRADE_CONTRADICTED, "saved log changed since the run: harness/reviews/stand-in/ifbench_default.jsonl"))
+        log.write_bytes(as_saved)
+        # An item that the harness cannot grade again does not cost the others their regrade. It is named, nothing says that the whole run
+        # matched, and the kind is the one that says nothing against the score.
+        first, rest = report["items"][0]["item_id"], [item["scores"] for item in report["items"][1:]]
+        (self.out / "rescore.json").unlink()
+        kind, said = kind_of(_regrade_evalscope=[{lane.NOT_REGRADABLE: "ValidationError: it cannot be loaded"}, *rest])
+        self.assertEqual((kind, said), (lane.REGRADE_NOT_RUN, "1 of 4 items could not be graded again (%s: ValidationError: it cannot be loaded). The other 3 got the same grades as in the run" % first))
+        left = lane.failed_regrade(self.out, report)["partial"]
+        self.assertEqual((left["items"], left["regraded"], left[lane.NOT_REGRADABLE], left["metrics"]["prompt_level_loose"]["harness_regrade_mismatches"]),
+                         (4, 3, {first: "ValidationError: it cannot be loaded"}, []))
+        self.assertFalse((self.out / "rescore.json").exists())
+        # If another item's grade differs, that is the finding: the regrade ends with grades, says that they differ, and names the item it left out.
+        other = [{lane.NOT_REGRADABLE: "ValidationError: it cannot be loaded"}, {name: 1.0 - value for name, value in rest[0].items()}, *rest[1:]]
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=other), mock.patch.object(lane, "_authors_grades", return_value=grades["_authors_grades"]):
+            again = lane.rescore(self.out, cache)
+        self.assertEqual((again["harness_regrade_identical"], again[lane.NOT_REGRADABLE], again["metrics"]["prompt_level_loose"]["harness_regrade_mismatches"]),
+                         (False, {first: "ValidationError: it cannot be loaded"}, [report["items"][1]["item_id"]]))
+        # A folder without a readable report gets no note, and still says which kind it was.
+        with self.assertRaises(lane.RescoreError) as refused:
+            lane.rescore(self.work / "nothing", cache)
+        self.assertEqual((refused.exception.kind, (self.work / "nothing" / lane.REGRADE_FAILED).exists()), (lane.REGRADE_NOT_RUN, False))
 
     def test_regrading_refuses_lengths_times_and_endings_the_logs_do_not_show(self):
         """Once approved: every time divided by three, the cut-off marks removed and the summary worked out again."""
@@ -992,6 +1250,96 @@ class CutOffTests(unittest.TestCase):
         self.assertEqual(seen["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": self.CAP, "items": 0, "share": 0.0})
 
 
+class WithoutAGradeTests(unittest.TestCase):
+    """A few scheduled items without a grade count as not right and leave the score standing. More than a few leave none."""
+
+    def items(self, right, wrong, ungraded=0, missing=0, duplicated=0, metric="correct"):
+        made = [lane._item("r%d" % n, "A", "stop", 10, 5, 1.0, None, {metric: 1.0}, (metric,), 64) for n in range(right)]
+        made += [lane._item("w%d" % n, "B", "stop", 10, 5, 1.0, None, {metric: 0.0}, (metric,), 64) for n in range(wrong)]
+        made += [lane._item("u%d" % n, "C", "stop", 10, 5, 1.0, None, None, (metric,), 64) for n in range(ungraded)]
+        made += [{"item_id": "m%d" % n, "status": "missing", "scores": None} for n in range(missing)]
+        return made + [{"item_id": "d%d" % n, "status": "duplicated", "scores": None} for n in range(duplicated)]
+
+    def score(self, *counts, **more):
+        summary = lane.summarize(self.items(*counts, **more), ("correct",))
+        return summary["scores"] and summary["scores"]["correct"]["rate"], summary.get("without_a_grade")
+
+    def test_one_item_in_twenty_may_have_no_grade(self):
+        # 300 questions, half of them right: the interval is 5.6 points to each side, so one in twenty decides. 15 is the most.
+        rate, lost = self.score(150, 135, 10, 5)
+        self.assertEqual((rate, lost["items"], lost["share"], lost["kinds"], lost["counted_as_not_right"]), (0.5, 15, 0.05, {"no_reply_saved": 5, "reply_not_graded": 10}, True))
+        self.assertEqual((lost["limit"]["items"], lost["limit"]["share"], round(lost["limit"]["half_interval"], 4)), (15, 0.05, 0.0562))
+        self.assertEqual(lost["scores_if_all_were_right"], {"correct": {"passed": 165, "rate": 0.55}}, "the upper bound")
+        rate, lost = self.score(150, 134, 16)
+        self.assertEqual((rate, lost["items"], lost["counted_as_not_right"], lost["scores_if_all_were_right"], lost["limit"]["items"]), (None, 16, False, None, 15))
+        self.assertEqual(self.score(150, 150), (0.5, None), "a run in which every item has a grade says nothing about it")
+        self.assertNotIn("without_a_grade", lane.summarize(self.items(150, 150), ("correct",)))
+
+    def test_and_never_more_than_half_the_width_of_the_scores_own_interval(self):
+        # Nothing right among 300: the interval reaches 1.26 points up, so half of it is 0.63 points, which is 1.9 questions.
+        rate, lost = self.score(0, 299, 1)
+        self.assertEqual((rate, lost["counted_as_not_right"], lost["limit"]["items"], lost["scores_if_all_were_right"]["correct"]["passed"]), (0.0, True, 1, 1))
+        rate, lost = self.score(0, 298, 2)
+        self.assertEqual((rate, lost["counted_as_not_right"], lost["limit"]["items"]), (None, False, 1))
+        # Everything else right: 299 of 300 with one reply that could not be graded keeps its score, and the bound says 100%.
+        rate, lost = self.score(299, 0, 1)
+        self.assertEqual((rate, lost["counted_as_not_right"], lost["scores_if_all_were_right"]["correct"]["rate"]), (299 / 300, True, 1.0))
+
+    def test_a_panel_of_fewer_than_twenty_may_have_one(self):
+        for size in (12, 6):
+            rate, lost = self.score(size // 2, size // 2 - 1, 1)
+            self.assertEqual((rate, lost["counted_as_not_right"], lost["limit"]["items"]), (0.5, True, 1), size)
+            self.assertEqual(self.score(size // 2, size // 2 - 2, 2)[0], None, size)
+        self.assertEqual(self.score(0, 0, 1)[0], None, "a panel of one item that has no grade has no score")
+
+    def test_an_item_that_was_recorded_twice_leaves_no_score_however_few(self):
+        rate, lost = self.score(150, 149, duplicated=1)
+        self.assertEqual((rate, lost), (None, None))
+        rate, lost = self.score(150, 148, 1, duplicated=1)
+        self.assertEqual((rate, lost["items"], lost["counted_as_not_right"]), (None, 1, False))
+        self.assertEqual(lane.no_score(lane.summarize(self.items(150, 148, 1, duplicated=1), ("correct",)), lane.RECORDED_TWICE)["reason"], lane.RECORDED_TWICE)
+
+    def test_every_answer_without_a_grade_is_no_score_and_not_zero_percent(self):
+        summary = lane.summarize(self.items(0, 0, 400), ("correct",))
+        self.assertEqual((summary["scores"], summary["graded"], summary["without_a_grade"]["limit"]), (None, 0, {"items": 20, "share": 0.05, "half_interval": None}))
+        self.assertEqual(lane.no_score(summary, lane.TOO_MANY_WITHOUT_A_GRADE)["words"], "400 of 400 items have no grade (400 whose reply the harness gave no grade), and a score can stand "
+                                                                                       "beside at most 20 here. Nothing was scored: this is not a score of 0%")
+        self.assertEqual(lane.caveats(summary), [], "a caveat stands beside a score, and here is none")
+
+    def test_the_kinds_are_named(self):
+        cap = 64
+        items = [lane._item("a", "A", "stop", 10, 5, 1.0, None, {"correct": 1.0}, ("correct",), cap) for _ in range(96)]
+        items += [lane._item("b", "A", "stop", 10, 5, 1.0, None, None, ("correct",), cap),                # a reply, and no grade for it
+                  lane._item("c", "A", "model_length", None, None, None, None, {"correct": 1.0}, ("correct",), cap),  # a server error saved as a reply
+                  lane._item("d", "A", "stop", 10, cap + 1, 1.0, None, {"correct": 1.0}, ("correct",), cap),  # a reply longer than its limit
+                  {"item_id": "e", "status": "missing", "scores": None}]
+        lost = lane.summarize(items, ("correct",))["without_a_grade"]
+        self.assertEqual((lost["kinds"], lost["counted_as_not_right"]), ({"no_reply_saved": 1, "no_usable_reply": 2, "reply_not_graded": 1}, True))
+        (caveat,) = lane.caveats(lane.summarize(items, ("correct",)))
+        self.assertIn("(1 without a saved reply, 2 whose saved reply is no finished reply of the model, 1 whose reply the harness gave no grade)", caveat["words"])
+        # The lengths and times of a report read such items too.
+        seen = public_harness_evidence.observed(items, ("correct",), (), cap)
+        self.assertEqual((seen["scheduled"], seen["finished"], seen["cut_off"], seen["metrics"]["correct"]["correct"]), (100, 96, 1, 96))
+
+    def test_a_score_that_is_a_fraction_counts_them_as_zero_and_has_the_share_alone_as_its_limit(self):
+        items = self.items(95, 0, 5, metric="mrcr_score")
+        for item in items[:95]:
+            item["scores"] = {"mrcr_score": 0.5}
+        summary = lane.summarize(items, ("mrcr_score",))
+        self.assertEqual((summary["scores"], summary["without_a_grade"]["limit"], summary["without_a_grade"]["scores_if_all_were_right"]),
+                         ({"mrcr_score": {"mean": 0.475}}, {"items": 5, "share": 0.05, "half_interval": None}, {"mrcr_score": {"mean": 0.525}}))
+        items.append({"item_id": "x", "status": "missing", "scores": None})
+        self.assertIsNone(lane.summarize(items, ("mrcr_score",))["scores"])
+
+    def test_scicode_still_needs_a_grade_for_every_problem(self):
+        problems = self.items(64, 0, 1, metric="main_problem")
+        for problem in problems[:64]:
+            problem["scores"]["subproblems"] = 4
+        lost = lane.without_a_grade(problems, ("subproblems", "main_problem"))
+        self.assertEqual((lost["counted_as_not_right"], lost["limit"]["items"]), (False, 0))
+        self.assertIn("this score needs a grade for every item", lane.no_score({"scheduled": 65, "duplicated": 0, "without_a_grade": lost}, lane.TOO_MANY_WITHOUT_A_GRADE)["words"])
+
+
 class AccountingTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -1110,6 +1458,34 @@ class AccountingTests(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "no separate dataset"):
                 lane.prepare(self.work, name="evalscope", data=("ifbench",))
 
+    def test_a_panel_that_pins_its_own_file_fetches_only_that_file_and_renames_no_prepared_harness(self):
+        pin = {"sha256": hashlib.sha256(b"data").hexdigest(), "size_bytes": 4}
+        spec = {"packages": [], "files": [], "lock_sha256": "x", "name": "evalscope", "scorers": {
+            "big": {"base_url": "https://example.invalid/", "on_request": True, "files": {"a.parquet": pin}}, "small": {"files": {}}}}
+        panel = {"panel_id": "own-v1", "benchmark": "big", "dataset": {"file": "b/c.parquet", **pin}, "item_ids": ["1"]}
+        target, before = self.work / "scorers/big/b/c.parquet", lane._digest(spec)
+        with mock.patch.object(lane, "harness_pins", return_value=spec), mock.patch.object(lane, "_install", return_value=self.work), \
+                mock.patch.object(lane, "load_panel", return_value=panel), mock.patch.object(lane, "_download", return_value=b"data") as fetch:
+            with self.assertRaisesRegex(lane.HarnessError, "not here yet; run `infergrade public-benchmark prepare --panel own-v1`"):
+                lane.read_rows(self.work, panel)
+            for _ in range(2):
+                lane.prepare(self.work, name="evalscope", panels=("own-v1",))
+            fetch.assert_called_once_with("https://example.invalid/b/c.parquet", pin["sha256"], 4)
+            self.assertEqual((target.read_bytes(), (self.work / "scorers/big/a.parquet").exists(), lane._digest(spec)), (b"data", False, before))
+            target.write_bytes(b"other")
+            with self.assertRaisesRegex(lane.HarnessError, "damaged; run `infergrade public-benchmark prepare --panel own-v1`"):
+                lane.read_rows(self.work, panel)
+            panel["benchmark"] = "small"
+            with self.assertRaisesRegex(lane.HarnessError, "no separate dataset is called own-v1"):
+                lane.prepare(self.work, name="evalscope", panels=("own-v1",))
+        parser = argparse.ArgumentParser()
+        lane.add_arguments(parser)
+        for harness, wanted in (("inspect", {}), ("evalscope", {"evalscope": ("mrcr-2needle-12-v1",)}),
+                                ("all", {"aiperf": (), "evalscope": ("mrcr-2needle-12-v1",), "inspect": ()})):
+            with self.subTest(harness), mock.patch.object(lane, "prepare") as prepare, mock.patch("builtins.print"):
+                code = lane.command(parser.parse_args(["prepare", "--harness", harness, "--panel", "mrcr-2needle-12-v1"]))
+                self.assertEqual((code, {call.args[2]: call.args[4] for call in prepare.call_args_list}), (0 if wanted else 2, wanted))
+
     def test_a_benchmark_logged_in_one_file_per_subject_keeps_panel_order(self):
         rows = [{"uuid": u, "field": f, "question": "q" + u, "options": ["x", "y"]} for u, f in (("a", "Law"), ("b", "Art, Music"), ("c", "Law"))]
         panel = {"benchmark": "super_gpqa", "harness": "evalscope", "item_ids": ["a", "b", "c"]}
@@ -1209,6 +1585,22 @@ class InspectLogTests(unittest.TestCase):
                 scores = lane.summarize(items, ("correct",))["scores"]
                 self.assertEqual(scores and scores["correct"]["passed"], 1 if expected == ["graded", "graded"] else None)
 
+    def test_a_question_in_two_items_gets_both_replies_back_in_the_order_it_was_asked(self):
+        samples = [self.sample(item, question, reply=reply) for item, question, reply in ((3, "same", "second"), (1, "same", "first"), (2, "other", "alone"))]
+        (self.logs / "a.json").write_text(json.dumps({"eval": {"dataset": {"sample_ids": [1, 2, 3]}}, "samples": samples}))
+        with lane._replay(lane.inspect_log.saved_replies(self.logs / "a.json")) as base:
+            def ask(question):
+                messages = [{"role": "user", "content": "Question: %s Options: x y" % question}]
+                return lane._http_json(base + "/chat/completions", {"messages": messages})["choices"][0]["message"]["content"]
+            self.assertEqual([ask("same"), ask("other"), ask("same"), ask("same"), ask("other")], ["first", "alone", "second", "second", "alone"])
+            with self.assertRaises(urllib.error.HTTPError):
+                ask("unknown")
+
+    def test_every_reply_is_saved_at_once_on_a_panel_of_any_size(self):
+        for name in ("mmlu-pro-28-v1", "bbeh-mini-460-v1", "mmlu-pro-compare-1000-v1"):
+            words = lane.inspect_log._options(lane.load_panel(name), self.logs)
+            self.assertEqual(words[words.index("--log-buffer") + 1], "1", name)
+
     def test_other_questions_answer_keys_and_replies_are_refused(self):
         changed = dict(self.samples[0], target="B")
         swapped = dict(self.samples[0], messages=self.samples[0]["messages"][:1] + [{"role": "assistant", "content": "other"}])
@@ -1222,6 +1614,35 @@ class InspectLogTests(unittest.TestCase):
             with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):
                 self.ingest(samples)
 
+    def test_inspect_is_told_how_long_the_server_may_be_silent(self):
+        """Its --timeout only ends its retries. The real one is read from the environment, and is 1800 seconds without it."""
+        panel = {"benchmark": "mmlu_pro"}
+        self.assertEqual(lane._inspect_env(Path("h"), panel, "u", Path("f"), 60)["INSPECT_HTTP_REQUEST_TIMEOUT"], "60")
+        self.assertEqual(lane._inspect_env(Path("h"), panel, "u", Path("f"))["INSPECT_HTTP_REQUEST_TIMEOUT"], "7200")  # a regrade
+
+    def test_the_answer_key_that_ifbench_is_regraded_with_is_the_pinned_one(self):
+        """EvalScope puts the saved row's own values over those of the dataset."""
+        row = {"key": "7", "prompt": "Say it.", "instruction_id_list": ["count:words", "format:x"], "kwargs": [{"N": 3}, {}]}
+        asked = [{"role": "user", "content": "Say it."}]
+
+        def refused(**changes):
+            saved = {**row, **changes}
+            return lane._binding_problem("ifbench", row, asked, {name: value for name, value in saved.items() if value is not None})
+        self.assertFalse(refused())
+        self.assertFalse(refused(kwargs=[{"N": 3.0, "keyword": None}, {"N": None, "keyword": None}]))  # as a table with one column for each name gives it
+        for changes in ({"instruction_id_list": ["count:words"]}, {"instruction_id_list": ["format:x", "count:words"]}, {"instruction_id_list": None}, {"kwargs": [{"N": 2}, {}]},
+                        {"kwargs": [{}, {}]}, {"kwargs": [{"N": 3}]}, {"kwargs": None}, {"kwargs": [{"N": 3}, {"keyword": "a"}]},
+                        {"kwargs": [None, {}]}, {"kwargs": [3, {}]}, {"kwargs": {"N": 3}}, {"kwargs": "[]"}, {"instruction_id_list": "count:words"}, {"kwargs": [{"N": float("nan")}, {}]}):
+            with self.subTest(changes):
+                self.assertTrue(refused(**changes))
+        row["kwargs"] = [{"N": 1, "words": ["a", 1]}, {}]
+        self.assertFalse(refused(kwargs=[{"N": 1.0, "words": ["a", 1.0]}, {}]))
+        for value in (True, "1", 1.5):  # in Python, True equals 1
+            self.assertTrue(refused(kwargs=[{"N": value, "words": ["a", 1]}, {}]), value)
+            self.assertTrue(refused(kwargs=[{"N": 1, "words": ["a", value]}, {}]), value)
+        row["kwargs"] = [None, {}]  # a pinned row of another shape is no key either
+        self.assertTrue(refused())
+
     def test_settings_inspect_picked_up_elsewhere_are_noticed(self):
         generation = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
         good = {"model": "openai-api/local/m", "model_generate_config": dict(generation, max_connections=1, max_retries=2, stop_seqs=None)}
@@ -1232,6 +1653,13 @@ class InspectLogTests(unittest.TestCase):
             path.write_text(json.dumps({"eval": dict(good, **change)}))
             with self.subTest(change):
                 self.assertEqual(lane.inspect_log.settings_problem(path, "m", generation), expected)
+        # What one benchmark sets on top has to be in the log too, and nowhere else.
+        history = {"reasoning_history": "none"}
+        path.write_text(json.dumps({"eval": good}))
+        self.assertEqual(lane.inspect_log.settings_problem(path, "m", generation, history), "harness_used_other_settings")
+        path.write_text(json.dumps({"eval": dict(good, model_generate_config=dict(good["model_generate_config"], **history))}))
+        self.assertEqual((lane.inspect_log.settings_problem(path, "m", generation, history), lane.inspect_log.settings_problem(path, "m", generation)),
+                         (None, "harness_used_other_settings"))
         # A log that sent a thinking switch is not a run of the protocol that sends none.
         unswitched = dict(generation, extra_body={key: value for key, value in generation["extra_body"].items() if key != "chat_template_kwargs"})
         path.write_text(json.dumps({"eval": good}))

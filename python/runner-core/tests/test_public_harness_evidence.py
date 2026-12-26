@@ -75,6 +75,49 @@ class ObservedTests(unittest.TestCase):
         self.assertIn("indicative", evidence.side_by_side([item()], [item()])["timing"])
 
 
+class GenerationTests(unittest.TestCase):
+    """Every reply needs a generation of the server's, and generations that no reply owns need a reason."""
+
+    def problem(self, generations, items, **how):
+        return evidence.generation_problem([{"server_logged": {"generations": count}} for count in generations], items, **how)
+
+    def test_single_replies_allow_one_lost_reply_for_each_interrupted_attempt_and_no_more(self):
+        items = [{"item_id": n} for n in range(10)]
+        self.assertIsNone(self.problem([10], items, many_replies=False))
+        self.assertIn("so some were asked again", self.problem([11], items, many_replies=False))
+        self.assertIsNone(self.problem([4, 7], items, many_replies=False))
+        self.assertIn("so some were asked again", self.problem([4, 8], items, many_replies=False))
+        self.assertIn("only 9 generations", self.problem([9], items, many_replies=False))
+        # What an item says about requests that were asked again is for items of many replies. It loosens nothing here.
+        told = [{"item_id": n, "failed_attempts": 5, "generations_passed_over": 5} for n in range(10)]
+        self.assertIn("so some were asked again", self.problem([11], told, many_replies=False))
+        self.assertIn("so some were asked again", self.problem([4, 8], told, many_replies=False, most_replies_per_item=50))
+
+    def test_an_item_of_many_replies_that_was_stopped_can_leave_as_many_generations_as_an_item_has_replies(self):
+        # Twelve tasks of 50 replies. The run was stopped in its third task, which had 47 replies by then and was asked again from its first message.
+        items = [{"item_id": n, "reply_tokens": [5] * 50} for n in range(12)]
+        self.assertIsNone(self.problem([147, 500], items, many_replies=True), "600 replies and the 47 that the stopped task left")
+        self.assertIsNone(self.problem([150, 500], items, many_replies=True))
+        self.assertIn("so some were asked again", self.problem([151, 500], items, many_replies=True), "more than one whole task for one interrupted attempt")
+        self.assertIn("so some were asked again", self.problem([601], items, many_replies=True), "a run that was never stopped left nothing")
+        # The longest item of the run is the least that a stopped one can have left. A caller that knows the benchmark's own most says so.
+        short = [{"item_id": n, "reply_tokens": [5] * 3} for n in range(12)]
+        self.assertIn("so some were asked again", self.problem([40, 36], short, many_replies=True))
+        self.assertIsNone(self.problem([40, 36], short, many_replies=True, most_replies_per_item=50))
+        self.assertIn("so some were asked again", self.problem([87, 36], short, many_replies=True, most_replies_per_item=50))
+
+    def test_a_request_that_was_asked_again_left_a_generation_that_its_item_names(self):
+        # One task ended at a reply that the server could not read: the benchmark asked 40 times, and the lane passed those generations over.
+        items = [{"item_id": 0, "reply_tokens": [7, 7], "generations_passed_over": 40}, {"item_id": 1, "reply_tokens": [5]}]
+        self.assertIsNone(self.problem([43], items, many_replies=True))
+        self.assertIn("so some were asked again", self.problem([44], items, many_replies=True))
+        self.assertIn("so some were asked again", self.problem([43], [{**items[0], "generations_passed_over": 0}, items[1]], many_replies=True))
+        # tau2 and BFCL name the requests that the server answered with an error and that the harness then asked again.
+        talks = [{"item_id": 0, "reply_tokens": [7, 7], "failed_attempts": 2}, {"item_id": 1, "reply_tokens": [5], "failed_attempts": None}]
+        self.assertIsNone(self.problem([5], talks, many_replies=True))
+        self.assertIn("so some were asked again", self.problem([6], talks, many_replies=True))
+
+
 class SideBySideTests(unittest.TestCase):
     def test_ratios_are_taken_on_the_same_questions(self):
         before = [item(seconds=s, tokens=t) for s, t in ((10.0, 100), (20.0, 200), (40.0, 400))]

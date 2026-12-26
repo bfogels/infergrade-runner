@@ -18,6 +18,7 @@ from collections import Counter
 import concurrent.futures
 import contextlib
 import csv
+import email.utils
 import hashlib
 import http.server
 import json
@@ -29,24 +30,33 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 
 from infergrade import __version__
+from infergrade import public_harness_automation as automation
 from infergrade import public_harness_bfcl as bfcl
+from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_documents as documents
 from infergrade import public_harness_evidence
+from infergrade import public_harness_gpqa as gpqa
 from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_kv_cache as kv_cache
+from infergrade import public_harness_livecodebench as lcb
+from infergrade import public_harness_mrcr as mrcr
+from infergrade import public_harness_sandbox as sandbox
 from infergrade import public_harness_scicode as scicode
+from infergrade import public_harness_scoring as scoring
+from infergrade import public_harness_tau2 as tau2
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
 from infergrade.process_locks import file_lock
@@ -81,24 +91,42 @@ SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1
 SEED = 1  # for paired_v1, and for the other protocols when the request names none
 MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random"
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
-           documents.BENCHMARK: ("accuracy",),
-           "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), "scicode": ("subproblems", "main_problem")}
-_OWN = {bfcl.BENCHMARK: bfcl, "scicode": scicode}  # Inspect tasks that are more than one question and one reply
+           documents.BENCHMARK: ("accuracy",), lcb.BENCHMARK: (lcb.METRIC,),
+           "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), bfcl.SINGLE_TURN: ("correct",),
+           gpqa.BENCHMARK: ("correct",),
+           "scicode": ("subproblems", "main_problem"), tau2.BENCHMARK: ("correct",), automation.BENCHMARK: automation.METRICS}
+# Tasks that are more than one plain question and one reply in words. Each has its own reader. All are Inspect's but AutomationBench.
+_OWN = {bfcl.BENCHMARK: bfcl, bfcl.SINGLE_TURN: bfcl, "scicode": scicode, tau2.BENCHMARK: tau2, automation.BENCHMARK: automation}
 # An item here is many replies. Time and tokens are totals over all of them, so nothing may be
-# said per reply, such as "correct and finished within N tokens".
+# said per reply, such as "correct and finished within N tokens". A BFCL single-turn item is one reply, so it is not here.
 MULTI_TIMING = {
     bfcl.BENCHMARK: "elapsed conversation time including tool calls",
     "scicode": "cumulative model response time per problem excluding tests and harness overhead",
+    tau2.BENCHMARK: "elapsed conversation time including the customer's replies and tool calls",
+    automation.BENCHMARK: automation.TIMING,
 }
 MANY_REPLIES = set(MULTI_TIMING)
 # Weight 0 in any headline, whatever they score. Nothing may combine them with other results by default.
 DIAGNOSTIC = {bfcl.BENCHMARK: "its checker's error rate has not been measured, see docs/bfcl_multi_turn.md",
               "super_gpqa": "its answer reader marks correct replies wrong, see docs/public_harness_lane.md"}
 # EvalScope benchmarks: the row field that names an item, and the one that splits the logs into files.
-_ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend", documents.BENCHMARK: "_id"}
+_ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend", documents.BENCHMARK: "_id", lcb.BENCHMARK: "question_id"}
 _ROW_SUBSET = {"super_gpqa": "field", documents.BENCHMARK: "length"}
-_CONTINUOUS = {"mrcr_score"}  # anything from 0 to 1, not only wrong or right
+_CONTINUOUS = {"mrcr_score", automation.PARTIAL}  # anything from 0 to 1, not only wrong or right
 _NON_BINARY = _CONTINUOUS | {scicode.STEPS}
+# The largest share of a panel's items that may have no grade while the run keeps its score, each counted as not right. One item
+# in twenty, and one item on a panel of fewer than twenty, and never more than half the width of the score's own 95% interval:
+# what is missing then moves the score by less than the choice of questions already leaves open. See `without_a_grade`.
+MOST_WITHOUT_A_GRADE = 0.05
+# Why a run that asked everything has no score. An attempt's outcome carries the name.
+TOO_MANY_WITHOUT_A_GRADE, RECORDED_TWICE = "too_many_items_without_a_grade", "an_item_was_recorded_twice"
+_KINDS = {"no_reply_saved": "without a saved reply", "no_usable_reply": "whose saved reply is no finished reply of the model",
+          "reply_not_graded": "whose reply the harness gave no grade", **lcb.NOT_GRADED}
+# The two kinds of a regrade that did not end with grades. Only the first says that a score is wrong.
+REGRADE_CONTRADICTED, REGRADE_NOT_RUN = "report_contradicts_its_saved_files", "could_not_run"
+ESCALATION = "escalation"  # the request's field for escalating reply limits. See public_harness_escalate.py
+REGRADE_FAILED = "rescore-failed.json"  # what `rescore` leaves in a run's folder when it ends with neither
+NOT_REGRADABLE = "not_regradable"  # in place of an item's grades in a regrade: why the harness could not grade this one again
 # Runs in the harness's own environment, which has a Parquet reader. Prints the row count, then the chosen rows.
 _PARQUET_ROWS = (
     "import json,sys,pyarrow.parquet as pq,pyarrow.compute as pc,pyarrow as pa\n"
@@ -128,6 +156,8 @@ _SERVER_IDENTITY = ("build", "chat_template_sha256", "served_model_sha256", "con
 # whole process group ends. Terminal signals never reach the child directly.
 _LEASH = (
     "import os,signal,subprocess,sys,threading\n"
+    # A shutdown sends its signal to every process. The leash outlives it, or nobody could say how its command ended.
+    "signal.signal(signal.SIGTERM,lambda *a: None)\n"
     "c=subprocess.Popen(sys.argv[1:],stdin=subprocess.DEVNULL,start_new_session=True)\n"
     "def k(s):\n"
     "  try: os.killpg(c.pid,s)\n"
@@ -144,6 +174,20 @@ _LEASH = (
 
 class HarnessError(RuntimeError):
     """A run was refused or could not continue. The message is safe to show."""
+
+
+class RescoreError(HarnessError):
+    """A regrade that ended without grades. `kind` says which of two things happened.
+
+    REGRADE_CONTRADICTED: the report is not what its own saved files say, so its score is in doubt.
+    REGRADE_NOT_RUN: the regrade could not be done here. The harness is not prepared or is another one, it ran out of time, or
+    another version of the lane made the run. That says nothing about the score.
+    """
+
+    def __init__(self, message: str, kind: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.partial: Optional[Dict[str, Any]] = None  # what was graded again all the same, where only some items could not be
 
 
 # Request -----------------------------------------------------------------------
@@ -170,9 +214,14 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
     `vllm` allows the managed vLLM container. Only a caller that can start it may, or it would be taken for an attached server.
     """
     request = _exact(payload, "request", {
-        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool})
+        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict},
+        {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool, lcb.FIELD: str, "customer": dict, ESCALATION: dict})
+    if "customer" in request:  # the second model of a tau2 conversation. Whether the panel takes one is checked when it is loaded
+        request["customer"] = tau2.checked_customer(request["customer"])
     if request["request_version"] != REQUEST_VERSION:
         raise HarnessError("request_version must be %s" % REQUEST_VERSION)
+    if lcb.value_problem(request):
+        raise HarnessError(lcb.value_problem(request))
     if request["protocol"] not in PROTOCOLS:
         raise HarnessError("protocol must be one of: %s" % ", ".join(sorted(PROTOCOLS)))
     if (PROTOCOLS[request["protocol"]]["sampler"] is None) != ("sampler" in request):
@@ -195,7 +244,9 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
     mode = request["server"].get("mode")
     if mode == "managed":
         server = _exact(request["server"], "server", {
-            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {kv_cache.FIELD: dict} if cache_types else {})
+            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, **({kv_cache.FIELD: dict} if cache_types else {})})
+        if server.get(card_sampling.FIELD) is False:  # one way to say it, or two requests for the same run would have two identities
+            raise HarnessError("server.%s is true or left out" % card_sampling.FIELD)
         if kv_cache.FIELD in server and kv_cache.request_problem(server[kv_cache.FIELD]):
             raise HarnessError(kv_cache.request_problem(server[kv_cache.FIELD]))
         model = _exact(request["model"], "model", {"label": str, "path": str, "sha256": str})
@@ -220,7 +271,37 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
         raise HarnessError("server.mode must be managed or attach" if not vllm else "server.mode must be managed, managed_vllm or attach")
     if not _LABEL.fullmatch(model["label"]):
         raise HarnessError("model.label may use letters, digits, dots, dashes and underscores only")
-    return {**request, "model": model, "server": server, "limits": limits}
+    request = {**request, "model": model, "server": server, "limits": limits}
+    if ESCALATION in request:
+        request[ESCALATION] = _checked_escalation(request)
+    return request
+
+
+def _checked_escalation(request: Mapping[str, Any]) -> Dict[str, Any]:
+    """Escalating reply limits: ask at limits.output_tokens_per_item, then ask only what ran out again with more room, up to a ceiling.
+
+    The factor is always spelled out in what comes back, so that a request with the default and one that names it are one run.
+    """
+    asked = _exact(request[ESCALATION], ESCALATION, {"ceiling_tokens": int}, {"factor": int, "limits": list})
+    first, ceiling, factor = request["limits"]["output_tokens_per_item"], asked["ceiling_tokens"], asked.get("factor", 2)
+    if not first < ceiling <= LIMITS["output_tokens_per_item"][1]:
+        raise HarnessError("%s.ceiling_tokens must be more than limits.output_tokens_per_item and at most %d" % (ESCALATION, LIMITS["output_tokens_per_item"][1]))
+    ladder = asked.get("limits")
+    if ladder is not None:  # the limits by name, in place of a factor: a ladder can leave a step out
+        if "factor" in asked:
+            raise HarnessError("%s takes limits or a factor, not both" % ESCALATION)
+        if not all(type(limit) is int for limit in ladder) or ladder != sorted(set(ladder)) or len(ladder) < 2 or ladder[0] != first or ladder[-1] != ceiling:
+            raise HarnessError("%s.limits must rise from limits.output_tokens_per_item to %s.ceiling_tokens" % (ESCALATION, ESCALATION))
+    elif not 2 <= factor <= 8:
+        raise HarnessError("%s.factor must be between 2 and 8" % ESCALATION)
+    server = request["server"]
+    if server["mode"] == _VLLM:
+        raise HarnessError("a run on managed vLLM cannot be continued, so it takes no %s" % ESCALATION)
+    if "prompt_cache" in request:
+        raise HarnessError("a run with prompt_cache takes no %s" % ESCALATION)
+    if server["mode"] == "managed" and server["context_tokens"] + ceiling - first + 255 > 1_048_576:  # a rung's context is rounded up to a multiple of 256
+        raise HarnessError("the context for %s.ceiling_tokens would be out of range" % ESCALATION)
+    return {"ceiling_tokens": ceiling, "limits": list(ladder)} if ladder is not None else {"ceiling_tokens": ceiling, "factor": factor}
 
 
 def _check_sampler(value: Any) -> None:
@@ -272,6 +353,14 @@ def load_pins() -> Dict[str, Any]:
     return _load(_resources() / "harnesses.json")
 
 
+IFBENCH_PILOT = "ifbench-all-pilot-v1"
+IFBENCH_DATA_SHA = "a2bf7b8e7ed11d39c65b4ec781da8b99663ed0121f97033d70fcecb61f8a9d85"
+
+
+# The fields of a panel that hold one entry for each item.
+PER_ITEM = ("item_ids", "strata", "steps", "item_sha256", "sent_sha256", "prompt_tokens", "contest_dates", "tests")
+
+
 def load_panel(panel_id: str) -> Dict[str, Any]:
     path = _resources() / "panels" / (panel_id + ".json")
     if not path.is_file():
@@ -281,8 +370,7 @@ def load_panel(panel_id: str) -> Dict[str, Any]:
         whole, count = load_panel(panel["first_of"]), panel["count"]
         if not 0 < count < len(whole["item_ids"]):
             raise HarnessError("panel %s is not a part of %s" % (panel_id, panel["first_of"]))
-        listed = ("item_ids", "strata", "steps", "item_sha256", "sent_sha256", "prompt_tokens")
-        panel = {**whole, **{key: whole[key][:count] for key in listed if key in whole}, **panel}
+        panel = {**whole, **{key: whole[key][:count] for key in PER_ITEM if key in whole}, **panel}
     if len(set(panel["item_ids"])) != len(panel["item_ids"]) or not panel["item_ids"]:
         raise HarnessError("panel %s has repeated or no item ids" % panel_id)
     return panel
@@ -306,23 +394,76 @@ def list_panels() -> Dict[str, Dict[str, Any]]:
     return {path.stem: load_panel(path.stem) for path in sorted((_resources() / "panels").glob("*.json"))}
 
 
+def data_pin(panel: Mapping[str, Any]) -> Dict[str, Any]:
+    """Digest and size of the file that a panel is drawn from.
+
+    A panel can carry them itself. Then a new data file does not rename the prepared harness, which other panels use.
+    """
+    own = panel["dataset"]
+    return own if "sha256" in own else load_pins()["scorers"][panel["benchmark"]]["files"][own["file"]]
+
+
 def read_rows(home: Path, panel: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """The panel's rows from the prepared copy of the pinned file."""
     path = home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]
+    fetch = "--panel %s" % panel["panel_id"] if "sha256" in panel["dataset"] else "--data %s" % panel["benchmark"]
     if not path.is_file():
-        raise HarnessError("this panel's data is not here yet; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
+        raise HarnessError("this panel's data is not here yet; run `infergrade public-benchmark prepare %s`" % fetch)
     if path.suffix == ".jsonl":
-        return panel_rows(panel, path.read_bytes())
-    if _sha256_file(path) != load_pins()["scorers"][panel["benchmark"]]["files"][panel["dataset"]["file"]]["sha256"]:
-        raise HarnessError("this panel's data is damaged; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
+        raw = path.read_bytes()
+        if panel.get("panel_id") == IFBENCH_PILOT:
+            # Regrades must also preserve the original file order, even for identical row sets.
+            if hashlib.sha256(raw).hexdigest() != IFBENCH_DATA_SHA:
+                raise HarnessError("the prepared dataset differs from its pin")
+        return panel_rows(panel, raw)
+    if _sha256_file(path) != data_pin(panel)["sha256"]:
+        raise HarnessError("this panel's data is damaged; run `infergrade public-benchmark prepare %s`" % fetch)
     if path.suffix == ".json":
         return panel_rows(panel, *documents.records(path, panel["item_ids"]))
+    if lcb.applies(panel):
+        return _parquet_panel(home, panel)
     done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", _PARQUET_ROWS, str(path), _ROW_ID[panel["benchmark"]], json.dumps(panel["item_ids"])],
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
     count, _, rows = done.stdout.partition(b"\n")
     if done.returncode or not count.isdigit():
         raise HarnessError("the panel's data could not be read")
     return panel_rows(panel, rows, int(count))
+
+
+def _parquet_panel(home: Path, panel: Mapping[str, Any], target: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """LiveCodeBench: a row holds up to 15 MB of tests, so the rows stay in the harness's environment.
+
+    It checks them against the panel's pin there and, with a target, writes them to that file for the harness, with the
+    pinned file's own column types. What comes back is only each row's id.
+    """
+    key, source = _ROW_ID[panel["benchmark"]], home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]
+    done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", lcb.ROWS, str(source), key, json.dumps(panel["item_ids"]), *([str(target)] if target else [])],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+    found = done.stdout.split()
+    if done.returncode or len(found) != 2 or not found[0].isdigit():
+        raise HarnessError("the panel's data could not be read")
+    if int(found[0]) != panel["dataset"]["rows"] or found[1] != panel["rows_sha256"]:
+        raise HarnessError("the panel's rows differ from the pinned rows")
+    return [{key: item} for item in panel["item_ids"]]
+
+
+def _write_dataset(home: Path, folder: Path, panel: Mapping[str, Any], rows: List[Any]) -> None:
+    """The panel's rows, where the harness reads them."""
+    if not lcb.applies(panel):
+        return _write_rows(folder, rows)
+    target = folder / lcb.data_file()
+    target.parent.mkdir(exist_ok=True, mode=0o700)
+    _parquet_panel(home, panel, target)
+    (folder / "README.md").write_text(lcb.card(), encoding="utf-8")
+
+
+def _harness_folder(private: Path, panel: Mapping[str, Any]) -> Path:
+    """Where the harness runs. LiveCodeBench runs the model's code, so there it is a folder that holds nothing else."""
+    if not lcb.applies(panel):
+        return private
+    folder = private / lcb.FOLDER
+    folder.mkdir(exist_ok=True, mode=0o700)
+    return folder
 
 
 def panel_rows(panel: Mapping[str, Any], dataset: bytes, total: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -358,28 +499,80 @@ def harness_home(spec: Mapping[str, Any], cache: Path) -> Path:
     return cache / ("%s-%s-%s" % (spec["name"], spec["packages"][0]["version"], _digest(spec)[:12]))
 
 
+_LONGEST_RETRY_AFTER = 60  # seconds. `prepare` waits this long for a server that asks for it, and no longer
+_PAUSES = (4, 8, 16, 32)  # seconds between the five tries of a download, a minute in all. Longer where the server asks for it
+# What other programs say when the server was busy. The datasets library: "503 Server Error: ..." or "Server error '503 Service
+# Unavailable' ...". uv: "HTTP status server error (503 ...". pip: "HTTP error 503 while getting" or "too many 503 error responses".
+# Git: "The requested URL returned error: 503".
+_BUSY_WORDS = re.compile(r"(?i)\b(?:429|50[234]) (?:client|server) error\b|\b(?:client|server) error [('\"]?(?:429|50[234])\b"
+                         r"|\bhttp error (?:429|50[234])\b|\btoo many (?:429|50[234]) error responses\b|\breturned error: (?:429|50[234])\b")
+# Data that one benchmark alone reads, by harness and by its name in the pins. `scorers` name their benchmark themselves. What is in
+# neither list is fetched for every benchmark. Kept here and not in the pins, where it would rename every prepared harness.
+_ONLY_FOR = {("evalscope", "tokenizers/punkt_tab"): "ifbench", ("evalscope", "corpora/stopwords"): "ifbench",
+             ("evalscope", "taggers/averaged_perceptron_tagger_eng"): "ifbench",
+             ("evalscope", "tiktoken/fb374d419588a4632f3f557e76b4b70aebbca790"): "openai_mrcr",
+             ("inspect", "TIGER-Lab/MMLU-Pro"): "mmlu_pro", ("inspect", "BBEH/bbeh"): "bbeh_mini"}
+
+
+def _asked_wait(error: OSError) -> Optional[float]:
+    """The seconds for which a server asked to be left alone in `Retry-After`, a number or a date. 0 if it did not ask, None if it cannot be read."""
+    said = (error.headers or {}).get("Retry-After") if isinstance(error, urllib.error.HTTPError) else None
+    if said is None:
+        return 0
+    if re.fullmatch(r"\s*[0-9]{1,9}\s*", said):
+        return int(said)
+    try:
+        return max(0.0, email.utils.parsedate_to_datetime(said).timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _transient_download_error(error: OSError) -> bool:
     if isinstance(error, urllib.error.HTTPError):
         error.close()
-        # Leave any server-directed backoff to a later prepare, never retry sooner.
-        return error.code in (408, 429, 500, 502, 503, 504) and (error.headers or {}).get("Retry-After") is None
+        # A longer wait is left to a later prepare. Never ask again sooner than the server said.
+        asked = _asked_wait(error)
+        return error.code in (408, 429, 500, 502, 503, 504) and asked is not None and asked <= _LONGEST_RETRY_AFTER
     reason = error.reason if isinstance(error, urllib.error.URLError) else error
     return isinstance(reason, (TimeoutError, ConnectionResetError, ConnectionAbortedError)) or (
         isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN)
 
 
-def _download(url: str, sha256: str, limit: int) -> bytes:
+def patiently(url: str, get: Callable[[], Any], ended: Optional[threading.Event] = None) -> Any:
+    """What `get` returns, which downloads `url` from its start. Tried again after a pause where the server is busy or the
+    connection broke. `ended` is set when nobody waits for it any more."""
+    for tries, pause in enumerate((*_PAUSES, None), 1):
+        try:
+            return get()
+        except OSError as error:
+            if pause is None or not _transient_download_error(error):
+                raise HarnessError("could not download %s: %s (asked %s)" % (url, error, "once" if tries == 1 else "%d times" % tries)) from None
+            wait = max(pause, _asked_wait(error) or 0)
+            if ended is None:
+                time.sleep(wait)
+            elif ended.wait(wait):
+                raise HarnessError("could not download %s: %s" % (url, error)) from None
+
+
+def run_patiently(command: Sequence[str], **options: Any) -> "subprocess.CompletedProcess[str]":
+    """Run a program that downloads by itself. Run again after a pause, by the same rule, where it says that the server was busy."""
+    for pause in (*_PAUSES, None):
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, **options)
+        if not done.returncode or pause is None or not _BUSY_WORDS.search(done.stderr or ""):
+            break
+        time.sleep(pause)
+    return done
+
+
+def _download(url: str, sha256: str, limit: int, ended: Optional[threading.Event] = None) -> bytes:
     if urllib.parse.urlsplit(url).scheme != "https":
         raise HarnessError("downloads must use https")
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(url, timeout=60) as response:
-                data = response.read(limit + 1)
-            break
-        except OSError as error:
-            if not _transient_download_error(error) or attempt == 2:
-                raise HarnessError("could not download %s: %s" % (url, error)) from None
-            time.sleep(2 ** attempt)
+
+    def get() -> bytes:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            return response.read(limit + 1)
+
+    data = patiently(url, get, ended)
     if len(data) > limit or hashlib.sha256(data).hexdigest() != sha256:
         raise HarnessError("%s is not the pinned file" % url)
     return data
@@ -400,74 +593,153 @@ def _python_for(spec: Mapping[str, Any], requested: Optional[str]) -> str:
     raise HarnessError("the harness needs Python %d.%d to %d.%d; pass one with --python" % (low + high))
 
 
-def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", data: Tuple[str, ...] = ()) -> Path:
-    """Install one harness, then fetch any large dataset that was asked for by name."""
+def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", data: Tuple[str, ...] = (), panels: Tuple[str, ...] = (),
+            benchmarks: Optional[Sequence[str]] = None) -> Path:
+    """Install one harness, then fetch any large dataset that was asked for by name, or the one file that a named panel is drawn from.
+
+    `benchmarks` are the ones whose usual data is fetched. All of the harness's if it is not given, and with none the tools alone.
+    """
     spec = harness_pins(load_pins(), name)
+    chosen = [load_panel(item) for item in panels]
     unknown = [item for item in data if not spec["scorers"].get(item, {}).get("on_request")]
+    unknown += [panel["panel_id"] for panel in chosen if not _source(spec, panel)]
     if unknown:
         raise HarnessError("no separate dataset is called %s" % ", ".join(unknown))
-    home = _install(cache, python, name)
-    if data:
+    home = _install(cache, python, name, benchmarks)
+    wanted = [(item, rel, pin, spec["scorers"][item]["base_url"]) for item in data for rel, pin in spec["scorers"][item]["files"].items()]
+    wanted += [(panel["benchmark"], panel["dataset"]["file"], data_pin(panel), _source(spec, panel)) for panel in chosen]
+    if wanted:
         with file_lock(cache / "prepare.lock", blocking=False, busy_message="Another harness preparation is running."):
-            for item in data:
-                for rel, pin in spec["scorers"][item]["files"].items():
-                    target = home / "scorers" / item / rel
-                    if not target.is_file() or _sha256_file(target) != pin["sha256"]:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        partial = target.with_name(target.name + ".partial")
-                        partial.write_bytes(_download(spec["scorers"][item]["base_url"] + rel, pin["sha256"], pin["size_bytes"]))
-                        os.replace(partial, target)
+            for item, rel, pin, source in wanted:
+                target = home / "scorers" / item / rel
+                if not target.is_file() or _sha256_file(target) != pin["sha256"]:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    partial = target.with_name(target.name + ".partial")
+                    partial.write_bytes(_download(source + rel, pin["sha256"], pin["size_bytes"]))
+                    os.replace(partial, target)
     return home
 
 
-def _install(cache: Path, python: Optional[str], name: str) -> Path:
-    """Install the locked harness, scorer and data once. Every download is digest-checked.
+def _owner_alone_writes(folder: Path) -> None:
+    """Take the group's and everybody's write permission off a folder of data and all it holds.
 
+    NLTK reads no data from a folder or file that another account could write to, and then the unmodified harness
+    tries to download the data while it scores. Where new files are group-writable (a umask of 002, the default for
+    an ordinary account on Ubuntu and Debian) the pinned copy would be refused on every run.
+    """
+    for path in [folder, *folder.rglob("*")] if folder.is_dir() else []:
+        with contextlib.suppress(OSError):
+            mode = path.lstat().st_mode
+            if not stat.S_ISLNK(mode) and mode & 0o022:
+                os.chmod(path, stat.S_IMODE(mode) & ~0o022)
+
+
+def _source(spec: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
+    """Where a panel's own file is fetched from: its benchmark's separate dataset, or a place that the panel pins itself.
+
+    A panel that names its own place and digest adds a benchmark without renaming the prepared harness, which other panels use.
+    """
+    own = panel["dataset"]
+    if "base_url" in own and "sha256" in own:
+        return own["base_url"]
+    scorer = spec["scorers"].get(panel["benchmark"], {})
+    return scorer["base_url"] if scorer.get("on_request") else None
+
+
+def _data_files(spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]]) -> List[Tuple[str, str, str, int]]:
+    """The files that these benchmarks read, or all benchmarks: place in the prepared harness, address, digest, most bytes."""
+    found = [("scorers/%s/%s" % (name, rel), scorer["base_url"] + rel, pin["sha256"], pin["size_bytes"])
+             for name, scorer in spec["scorers"].items() if not scorer.get("on_request") and (benchmarks is None or name in benchmarks)
+             for rel, pin in scorer["files"].items()]
+    found += [("nltk_data/%s.zip" % item["path"], item["url"], item["sha256"], item["max_bytes"])
+              for item in spec.get("nltk_data", []) if _is_read(spec, item["path"], benchmarks)]
+    return found + [(item["path"], item["url"], item["sha256"], item["max_bytes"])
+                    for item in spec.get("files", []) if _is_read(spec, item["path"], benchmarks)]
+
+
+def _is_read(spec: Mapping[str, Any], part: str, benchmarks: Optional[Sequence[str]]) -> bool:
+    owner = _ONLY_FOR.get((spec["name"], part))
+    return benchmarks is None or owner is None or owner in benchmarks
+
+
+def _datasets(spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]]) -> Dict[str, Mapping[str, Any]]:
+    return {repository: pin for repository, pin in spec.get("datasets", {}).items() if _is_read(spec, repository, benchmarks)}
+
+
+def has_own_data(name: str, benchmark: str) -> bool:
+    """Whether `prepare` fetches anything for this benchmark beyond the harness's tools."""
+    spec = harness_pins(load_pins(), name)
+    return bool(set(_data_files(spec, (benchmark,))) - set(_data_files(spec, ())) or set(_datasets(spec, (benchmark,))) - set(_datasets(spec, ())))
+
+
+def _install(cache: Path, python: Optional[str], name: str, benchmarks: Optional[Sequence[str]] = None) -> Path:
+    """Install the locked harness once, and fetch the data of these benchmarks that is not there yet. Every download is digest-checked.
+
+    The tools come first and stay when some data cannot be had, so that a benchmark whose data is there can still be asked.
     A few locked packages exist only as source archives. They are built here with the
     hash-locked setuptools, never with a build tool chosen at install time.
     """
     spec = harness_pins(load_pins(), name)
     home = harness_home(spec, cache)
     if (home / "ready.json").is_file():
-        with contextlib.suppress(HarnessError):  # damaged since it was prepared: rebuild it
-            verify_prepared(home, spec)
+        with contextlib.suppress(HarnessError):  # incomplete, or damaged since it was prepared
+            verify_prepared(home, spec, benchmarks)
+            _owner_alone_writes(home / "nltk_data")  # also one that was prepared before this was done
             return home
     lock = _resources() / spec["lock_file"]
     if _sha256_file(lock) != spec["lock_sha256"]:
         raise HarnessError("the harness lock file differs from its pin")
-    chosen = _python_for(spec, python)
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PIP_", "UV_", "PYTHON"))}
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(cache / "prepare.lock", blocking=False, busy_message="Another harness preparation is running."):
-        if home.exists():
-            # A competing preparation may have finished between the fast path and the lock.
-            if (home / "ready.json").is_file():
-                with contextlib.suppress(HarnessError):
-                    verify_prepared(home, spec)
-                    return home
-            with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Cannot replace a harness during a benchmark."):
-                shutil.rmtree(home)  # does not follow the shared venv link
-        home.mkdir(mode=0o700)
-        wanted = [(home / "scorers" / name / rel, scorer["base_url"] + rel, pin["sha256"], pin["size_bytes"])
-                  for name, scorer in spec["scorers"].items() if not scorer.get("on_request") for rel, pin in scorer["files"].items()]
-        wanted += [(home / "nltk_data" / (item["path"] + ".zip"), item["url"], item["sha256"], item["max_bytes"])
-                   for item in spec.get("nltk_data", [])]
-        wanted += [(home / item["path"], item["url"], item["sha256"], item["max_bytes"]) for item in spec.get("files", [])]
-        with concurrent.futures.ThreadPoolExecutor(6) as pool:
-            for (target, *_rest), data in zip(wanted, pool.map(lambda entry: _download(*entry[1:]), wanted)):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-                if target.suffix == ".zip":
-                    with zipfile.ZipFile(str(target)) as archive:
-                        archive.extractall(str(target.parent))
-        env = {key: value for key, value in os.environ.items() if not key.startswith(("PIP_", "UV_", "PYTHON"))}
-        slot = _package_environment(cache, spec, chosen, lock, env)
-        (home / "venv").symlink_to(os.path.relpath(slot / "venv", home), target_is_directory=True)
-        _verify_data(home, spec, datasets=False)  # the environment was verified under its own lock
-        for repository, pin in spec.get("datasets", {}).items():
-            _fetch_dataset(home, repository, pin, env)
-        ready = {"pins_sha256": _digest(spec), "environment": slot.name, "environment_sha256": _digest(_load(slot / "ready.json"))}
-        write_json_atomic(str(home / "ready.json"), ready)
+        if not _sound(home, spec, benchmarks):
+            chosen = _python_for(spec, python)
+            if home.exists():
+                with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Cannot replace a harness during a benchmark."):
+                    shutil.rmtree(home)  # does not follow the shared venv link
+            home.mkdir(mode=0o700)
+            slot = _package_environment(cache, spec, chosen, lock, env)
+            (home / "venv").symlink_to(os.path.relpath(slot / "venv", home), target_is_directory=True)
+            ready = {"pins_sha256": _digest(spec), "environment": slot.name, "environment_sha256": _digest(_load(slot / "ready.json"))}
+            write_json_atomic(str(home / "ready.json"), ready)
+        _fetch_data(home, spec, benchmarks, env)
     return home
+
+
+def _sound(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]]) -> bool:
+    """Whether the installed tools are right, and all of these benchmarks' data that is there. Data may be missing."""
+    if (home / "ready.json").is_file():
+        with contextlib.suppress(HarnessError):
+            verify_prepared(home, spec, benchmarks, True)
+            return True
+    return False
+
+
+def _fetch_data(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]], env: Mapping[str, str]) -> None:
+    """Fetch what is not there. A file gets its name when it is whole, so what was fetched stays when another file cannot be had."""
+    ended = threading.Event()  # a stop, or one file that cannot be had, ends the pauses of the others
+
+    def fetch(entry: Tuple[str, str, str, int]) -> None:
+        target = home / entry[0]
+        data = _download(*entry[1:], ended)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(target.name + ".partial")
+        partial.write_bytes(data)
+        if target.suffix == ".zip":
+            with zipfile.ZipFile(str(partial)) as archive:
+                archive.extractall(str(target.parent))
+        os.replace(partial, target)
+
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        try:
+            for _ in pool.map(fetch, [entry for entry in _data_files(spec, benchmarks) if not (home / entry[0]).is_file()]):
+                pass
+        finally:
+            ended.set()
+    _owner_alone_writes(home / "nltk_data")
+    for repository, pin in _datasets(spec, benchmarks).items():
+        if not _has_dataset(home, pin):
+            _fetch_dataset(home, repository, pin, env)
 
 
 def _package_root(cache: Path, spec: Mapping[str, Any]) -> Path:
@@ -523,12 +795,12 @@ def _build_environment(home: Path, spec: Mapping[str, Any], chosen: str, lock: P
         steps = [[chosen, "-m", "venv", str(venv)]]
     if spec.get("builds_from_source"):
         tools = home / "build-tools.txt"
-        tools.write_text(_lock_entry(locked, "setuptools"), encoding="utf-8")
+        tools.write_text("".join(_lock_entry(locked, name) for name in spec.get("build_tools", ["setuptools"])), encoding="utf-8")
         steps += [install + ["-r", str(tools)], install + ["--no-build-isolation", "-r", str(lock)]]
     else:
         steps += [install + ["--only-binary", ":all:", "-r", str(lock)]]
     for step in steps:
-        done = subprocess.run(step, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        done = run_patiently(step, env=env)
         if done.returncode:
             raise HarnessError("installing the locked harness failed: %s" % done.stderr.strip()[-600:])
 
@@ -536,16 +808,19 @@ def _build_environment(home: Path, spec: Mapping[str, Any], chosen: str, lock: P
 def _fetch_dataset(home: Path, repository: str, pin: Mapping[str, Any], env: Mapping[str, str]) -> None:
     """Load a dataset once through the harness's own library, so later runs need no network."""
     code = "import sys; from datasets import load_dataset; [load_dataset(sys.argv[1], split=s, revision=sys.argv[2]) for s in sys.argv[3:]]"
-    done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", code, repository, pin["revision"], *pin["splits"]],
-                          env={**env, "HF_HOME": str(home / "hf"), "HF_HUB_DISABLE_TELEMETRY": "1"},
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    done = run_patiently([str(home / "venv/bin/python"), "-I", "-c", code, repository, pin["revision"], *pin["splits"]],
+                         env={**env, "HF_HOME": str(home / "hf"), "HF_HUB_DISABLE_TELEMETRY": "1"})
     if done.returncode:
         raise HarnessError("could not fetch %s: %s" % (repository, done.stderr.strip()[-400:]))
     _verify_dataset(home, repository, pin)
 
 
+def _has_dataset(home: Path, pin: Mapping[str, Any]) -> bool:
+    return any((home / "hf/datasets").glob("*/**/%s/*.arrow" % pin["revision"]))
+
+
 def _verify_dataset(home: Path, repository: str, pin: Mapping[str, Any]) -> None:
-    if not any((home / "hf/datasets").glob("*/**/%s/*.arrow" % pin["revision"])):
+    if not _has_dataset(home, pin):
         raise HarnessError("the prepared copy of %s is missing; run prepare again" % repository)
     snapshot = home / "hf/hub" / ("datasets--" + repository.replace("/", "--")) / "snapshots" / pin["revision"]
     for rel, sha256 in pin["files"].items():
@@ -560,9 +835,24 @@ def _lock_entry(lock: str, package: str) -> str:
     return found.group(0)
 
 
-def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path) -> Dict[str, Any]:
-    """Identity of everything that asks and grades. SciCode also needs its test container."""
-    return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {})}
+def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path, settings: Mapping[str, Any] = {}) -> Dict[str, Any]:
+    """Identity of everything that asks and grades. SciCode also needs its test container, and LiveCodeBench its sandbox.
+
+    `settings` is the run's request or a finished run's identity. tau2 reads its two context sizes from it, to tell a reply that the
+    context cut short.
+    """
+    return {**verify_prepared(home, spec, (panel["benchmark"],)), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {}),
+            **(tau2.verified(home, settings) if panel["benchmark"] in tau2.BENCHMARKS else {}),
+            **(gpqa.verified(home, panel) if panel["benchmark"] == gpqa.BENCHMARK else {}),
+            **(automation.verified(home) if panel["benchmark"] == automation.BENCHMARK else {}),
+            **(sandbox.verified(cache, home) if lcb.applies(panel) else {})}
+
+
+def _logged(private: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[str, Any]], token_cap: int) -> List[Dict[str, Any]]:
+    """One outcome per scheduled item, from the logs a run keeps. A LiveCodeBench run has the logs of two passes."""
+    if lcb.applies(panel):
+        return sandbox.items(private, label, panel, rows, token_cap)
+    return ingest(private / "harness", label, panel, rows, token_cap)
 
 
 def _site_packages(home: Path) -> Path:
@@ -572,7 +862,8 @@ def _site_packages(home: Path) -> Path:
     return found[0]
 
 
-def verify_prepared(home: Path, spec: Mapping[str, Any]) -> Dict[str, Any]:
+def verify_prepared(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]] = None, unfinished: bool = False) -> Dict[str, Any]:
+    """Check the installed tools and the data of these benchmarks, or of all. With `unfinished`, data may be missing but not wrong."""
     ready = home / "ready.json"
     if not ready.is_file():
         raise HarnessError("the harness is not prepared; run `infergrade public-benchmark prepare` first")
@@ -594,7 +885,7 @@ def verify_prepared(home: Path, spec: Mapping[str, Any]) -> Dict[str, Any]:
             if (_digest(built) != saved.get("environment_sha256") or built["packages"] != root.name
                     or built["installed_python"] != _interpreter_identity(venv / "bin/python")):
                 raise HarnessError("the package environment changed after preparation")
-        return _verify_files(home, spec)
+        return _verify_files(home, spec, benchmarks, unfinished)
     except (OSError, ValueError, TypeError, KeyError, csv.Error) as error:
         raise HarnessError("incomplete harness environment; run prepare again") from error
 
@@ -604,29 +895,27 @@ def _verified_packages(home: Path, spec: Mapping[str, Any]) -> List[Dict[str, An
     return [_verify_package(site, package) for package in spec["packages"]]
 
 
-def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) -> Dict[str, Any]:
+def _verify_files(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]] = None, unfinished: bool = False) -> Dict[str, Any]:
     """Prove the harness package and the authors' scorer are the published, unmodified files.
 
     Covers those two only. Their dependencies were digest-checked when downloaded.
     """
     packages = _verified_packages(home, spec)
-    _verify_data(home, spec, datasets)
+    _verify_data(home, spec, benchmarks, unfinished)
     return {"name": spec["name"], "packages": packages, "lock_sha256": spec["lock_sha256"]}
 
 
-def _verify_data(home: Path, spec: Mapping[str, Any], datasets: bool) -> None:
-    for name, scorer in spec["scorers"].items():
-        for rel, pin in scorer["files"].items():
-            path = home / "scorers" / name / rel
-            if scorer.get("on_request"):  # checked when its own panel reads it, so it cannot block the others
-                continue
-            if not path.is_file() or _sha256_file(path) != pin["sha256"]:
-                raise HarnessError("a pinned %s file was modified: %s" % (name, rel))
-    for item in spec.get("files", []):
-        if not (home / item["path"]).is_file() or _sha256_file(home / item["path"]) != item["sha256"]:
-            raise HarnessError("a prepared file is missing or was modified: %s; run prepare again" % item["path"])
-    for repository, pin in spec.get("datasets", {}).items():
-        if datasets:
+def _verify_data(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]], unfinished: bool) -> None:
+    """A dataset on request is not looked at: it is checked when its own panel reads it, so it cannot block the others."""
+    for place, _url, sha256, _limit in _data_files(spec, benchmarks):
+        path = home / place
+        if not path.is_file():
+            if not unfinished:
+                raise HarnessError("a prepared file is missing: %s; run prepare again" % place)
+        elif _sha256_file(path) != sha256:
+            raise HarnessError("a prepared file was modified: %s; run prepare again" % place)
+    for repository, pin in _datasets(spec, benchmarks).items():
+        if not unfinished or _has_dataset(home, pin):
             _verify_dataset(home, repository, pin)
 
 
@@ -717,11 +1006,14 @@ def _running_programs(commands: str, arguments: str) -> List[str]:
     return names
 
 
-def competing_benchmark(servers: bool = True) -> bool:
-    """With servers=False an idle model server is allowed: it may be the one being measured."""
+def competing_benchmark(servers: bool = True) -> Optional[bool]:
+    """With servers=False an idle model server is allowed: it may be the one being measured. None if nobody could look."""
     unwanted = _BENCHMARKS | _SERVERS if servers else _BENCHMARKS
-    running = _running_programs(_output("ps", "-axo", "comm"), _output("ps", "-axo", "args"))
-    return any(name in unwanted or (len(name) == 15 and any(full.startswith(name) for full in unwanted)) for name in running)
+    listed = _output("ps", "-axo", "comm"), _output("ps", "-axo", "args")  # each names programs that the other hides
+    running = _running_programs(*listed)
+    if any(name in unwanted or (len(name) == 15 and any(full.startswith(name) for full in unwanted)) for name in running):
+        return True
+    return False if all(listed) else None  # even an empty list has a heading
 
 
 @contextlib.contextmanager
@@ -754,8 +1046,8 @@ def _free_port() -> int:
 
 
 def server_command(request: Mapping[str, Any], port: int, slots: int = 1) -> List[str]:
-    """`context_tokens` is per slot. llama-server takes the total. Named KV cache types come last."""
-    return _plain_command(request, port, slots) + kv_cache.arguments(request["server"])
+    """`context_tokens` is per slot. llama-server takes the total. Named KV cache types and sampling on the card come last."""
+    return _plain_command(request, port, slots) + kv_cache.arguments(request["server"]) + card_sampling.arguments(request["server"])
 
 
 def _plain_command(request: Mapping[str, Any], port: int, slots: int) -> List[str]:
@@ -789,6 +1081,8 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
             seen["chat_template_sha256"] = hashlib.sha256(props["chat_template"].encode()).hexdigest()
     with contextlib.suppress(Exception):
         served = [{"id": model["id"], "meta": model.get("meta")} for model in _http_json(root + "/v1/models")["data"]]
+        if request.get("panel") == IFBENCH_PILOT and [m["id"] for m in served] != [request["model"]["label"]]:
+            served = []
         seen["served_model_sha256"] = _digest(served) if served else None
     with contextlib.suppress(Exception):
         def rendered(**switch: Any) -> Any:
@@ -808,6 +1102,28 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         if kv_cache.FIELD in request["server"]:  # only where it was asked for: other reports keep their exact fields
             seen[kv_cache.FIELD] = kv_cache.read(logged)
     return seen
+
+
+def longest_conversation(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], rows: List[Mapping[str, Any]], renders: bool) -> Optional[int]:
+    """Tokens of the longest conversation, as llama-server itself renders and counts it. Null if the server cannot say.
+
+    Asks about the ten that are longest with o200k_base. Another tokenizer needs more tokens, but for all of them alike.
+    A server that `renders` one short question and then refuses a conversation has a chat template that cannot take it.
+    """
+    switch, longest, refused = {key: value for key, value in generation_config(request)["extra_body"].items() if key == "chat_template_kwargs"}, 0, False
+    ranked = sorted(zip(panel["prompt_tokens"], range(len(rows))), reverse=True)[:10]
+    with contextlib.suppress(Exception):
+        for row in (rows[place] for _, place in ranked):
+            try:
+                prompt = _http_json(base[:-3] + "/apply-template", {"messages": json.loads(row["prompt"]), **switch}, timeout=60)["prompt"]
+            except urllib.error.HTTPError as error:
+                refused = renders and error.code in (400, 500)
+                raise
+            longest = max(longest, len(_http_json(base[:-3] + "/tokenize", {"content": prompt, "add_special": True, "parse_special": True}, timeout=60)["tokens"]))
+        return longest
+    if refused:
+        raise HarnessError(mrcr.template_problem(panel))
+    return None
 
 
 def _replaced(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
@@ -875,15 +1191,19 @@ def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, Any], base: str,
-                    dataset: Path, work: Path, *, reuse: bool = False, rescore: bool = False) -> List[str]:
-    """The harness's own command line. Only public options; nothing is patched."""
+                    dataset: Path, work: Path, *, reuse: bool = False, rescore: bool = False, generate: Optional[Mapping[str, str]] = None) -> List[str]:
+    """The harness's own command line. Only public options; nothing is patched. `generate` is for the regrade of a tau2 run that passed an option of its own."""
     name = request["server"].get("model_name") or request["model"]["label"]
     if panel["harness"] == "inspect":
-        return _OWN.get(panel["benchmark"], inspect_log).command(home / "venv/bin/python", panel, name, generation_config(request), work)
+        if panel["benchmark"] in _OWN:
+            return _OWN[panel["benchmark"]].command(home / "venv/bin/python", panel, name, generation_config(request), work, **({"generate": generate} if generate else {}))
+        return inspect_log.command(home / "venv/bin/python", panel, name, generation_config(request), work, request.get("concurrency", 1))
+    if panel["benchmark"] == automation.BENCHMARK:  # EvalScope too, but its tasks come from the benchmark's package and not from a file
+        return automation.command(home / "venv/bin/python", panel, name, request["model"]["label"], generation_config(request), base, work, reuse)
     command = [str(home / "venv/bin/python"), "-I", "-m", "evalscope.cli.cli", "eval",
                "--model", name, "--model-id", request["model"]["label"], "--eval-type", "openai_api",
                "--api-url", base, "--api-key", "none", "--datasets", panel["benchmark"],
-               "--dataset-args", json.dumps({panel["benchmark"]: {"local_path": str(dataset)}}),
+               "--dataset-args", json.dumps({panel["benchmark"]: lcb.dataset_args(dataset) if lcb.applies(panel) else {"local_path": str(dataset)}}),
                "--eval-batch-size", str(request.get("concurrency", 1)), "--generation-config", json.dumps(generation_config(request)),
                "--work-dir", str(work), "--no-timestamp"]
     if reuse:
@@ -891,6 +1211,14 @@ def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, 
     if rescore:
         command += ["--rerun-review"]
     return command
+
+
+def _asked_before(work: Path, saved: int) -> bool:
+    """EvalScope saves its settings just before the first question, and never goes on in a folder without them.
+
+    An attempt that ended earlier asked nothing, so there is nothing to go on with. Replies without settings are left to EvalScope to refuse.
+    """
+    return saved > 0 or (work / "configs/task_config.yaml").is_file()
 
 
 def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dict[str, str]:
@@ -906,9 +1234,17 @@ def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dic
         "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"})
 
 
-def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path) -> Dict[str, str]:
+def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path, silent_seconds: int = LIMITS["request_timeout_seconds"][1]) -> Dict[str, str]:
+    """`silent_seconds` is for a run: how long the server may send nothing. A regrade asks no model, so nothing is waited for."""
     own = _OWN.get(panel["benchmark"])
-    return {**inspect_log.environment(base, home), **(own.environment(home, folder) if own is bfcl else {})}
+    return {**inspect_log.environment(base, home, silent_seconds), **(own.environment(home, folder, panel["benchmark"]) if own is bfcl else {}),
+            **(tau2.environment(base, folder) if own is tau2 else {}),
+            **(gpqa.environment(home, folder, panel) if panel["benchmark"] == gpqa.BENCHMARK else {})}
+
+
+def _log_of(panel: Mapping[str, Any]) -> Any:
+    """Who reads this panel's Inspect log. tau2 keeps Inspect's own compressed format, as one of its logs holds gigabytes as JSON."""
+    return tau2 if panel["benchmark"] in tau2.BENCHMARKS else inspect_log
 
 
 def _jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -931,7 +1267,7 @@ def _places(panel: Mapping[str, Any], rows: List[Mapping[str, Any]]) -> Dict[Tup
     """(log file, index in it) to panel position. EvalScope numbers items separately in each subset."""
     field, seen, places = _ROW_SUBSET.get(panel["benchmark"]), {}, {}
     for position, row in enumerate(rows):
-        subset = row[field] if field else "default"
+        subset = row[field] if field else lcb.SUBSET if lcb.applies(panel) else "default"
         places["%s_%s.jsonl" % (panel["benchmark"], subset), seen.setdefault(subset, 0)] = position
         seen[subset] += 1
     return places
@@ -949,8 +1285,24 @@ def _reply(prediction: Mapping[str, Any]) -> Tuple[str, str]:
     return _split(prediction["model_output"]["choices"][0]["message"]["content"])
 
 
+def _answer_key(row: Mapping[str, Any]) -> Optional[str]:
+    """Which instructions IFBench checks, and with which values. EvalScope may add every other instruction's names, without a value.
+
+    Null if it is not shaped like one. As text, or true would pass as 1. A whole number may come back as 3.0.
+    """
+    names, values = row.get("instruction_id_list"), row.get("kwargs")
+    if not isinstance(names, list) or not isinstance(values, list) or len(names) != len(values) or not all(isinstance(one, dict) for one in values):
+        return None
+
+    def plain(value: Any) -> Any:
+        if isinstance(value, list):
+            return [plain(part) for part in value]
+        return int(value) if isinstance(value, float) and value.is_integer() else value
+    return _digest([names, [{name: plain(value) for name, value in one.items() if value is not None} for one in values]])
+
+
 def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorded: Any) -> bool:
-    """True unless a log row names the pinned item and carries its exact question."""
+    """True unless a log row names the pinned item and carries its exact question, and for IFBench its answer key: EvalScope regrades with the saved one."""
     question = asked[0].get("content") if isinstance(asked, list) and asked and isinstance(asked[0], dict) else None
     key = _ROW_ID[benchmark]
     if not isinstance(recorded, dict) or recorded.get(key) != row[key] or question is None:
@@ -963,6 +1315,9 @@ def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorde
         return len(asked) != len(wanted) + 1 or [(message.get("role"), _split(message.get("content") or "")[0]) for message in asked[:-1]] != wanted
     if benchmark == documents.BENCHMARK:
         return not documents.asked_whole(row, _split(question)[0])
+    if any(name in one for one in (row, recorded) for name in ("instruction_id_list", "kwargs")):  # else neither has a key
+        if _answer_key(recorded) is None or _answer_key(recorded) != _answer_key(row):
+            return True
     return recorded.get("prompt", row["prompt"]) != row["prompt"] or _split(question)[0] != row["prompt"]
 
 
@@ -1031,7 +1386,7 @@ def progress(work: Path, label: str, panel: Mapping[str, Any]) -> Tuple[int, int
 
 def native_logs(work: Path, label: str, panel: Mapping[str, Any]) -> List[Path]:
     if panel["harness"] == "inspect":
-        latest = inspect_log.latest_log(work)
+        latest = _log_of(panel).latest_log(work)
         return [latest] if latest else []
     return [path for kind in ("predictions", "reviews") for path in _native_files(work, kind, label, panel["benchmark"])]
 
@@ -1045,7 +1400,7 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
     Log position alone proves nothing. Every prediction and every review must carry
     the pinned item's id and question, and a review must grade the saved reply.
     """
-    benchmark, places = panel["benchmark"], _places(panel, rows)
+    benchmark, places, coded = panel["benchmark"], _places(panel, rows), lcb.applies(panel)
     logged: Dict[str, Dict[int, List[Dict[str, Any]]]] = {"predictions": {}, "reviews": {}}
     for kind, found_rows in logged.items():
         for path in _native_files(work, kind, label, benchmark):
@@ -1056,15 +1411,15 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
     predictions, reviews = logged["predictions"], logged["reviews"]
     for index, found in predictions.items():
         for entry in found:
-            if _binding_problem(benchmark, rows[index], entry.get("messages"), entry.get("metadata")):
+            if lcb.binding_problem(panel, index, entry.get("messages")) if coded else _binding_problem(benchmark, rows[index], entry.get("messages"), entry.get("metadata")):
                 raise HarnessError("saved reply %d does not belong to pinned item %s" % (index, panel["item_ids"][index]))
     for index, found in reviews.items():
         for entry in found:
-            if _binding_problem(benchmark, rows[index], entry.get("messages"), (entry.get("sample_score") or {}).get("sample_metadata")):
+            if lcb.binding_problem(panel, index, entry.get("messages")) if coded else _binding_problem(benchmark, rows[index], entry.get("messages"), (entry.get("sample_score") or {}).get("sample_metadata")):
                 raise HarnessError("saved grade %d does not belong to pinned item %s" % (index, panel["item_ids"][index]))
     items = []
     for index, item_id in enumerate(panel["item_ids"]):
-        item: Dict[str, Any] = {"item_id": item_id, "status": "missing", "scores": None}
+        item: Dict[str, Any] = {"item_id": item_id, "status": "missing", "scores": None, **(lcb.labels(panel, index) if coded else {})}
         found, graded_rows = predictions.get(index, []), reviews.get(index, [])
         if len(found) > 1 or len(graded_rows) > 1:
             item["status"] = "duplicated"
@@ -1085,14 +1440,60 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
                          score.get("value") if score.get("status") == "success" else None, metrics, token_cap)
             if benchmark == documents.BENCHMARK:
                 item.update(documents.notes(usage, score))
+            if coded:
+                item.update({**lcb.labels(panel, index), **(lcb.notes(score) if review else {})})
             if "strata" in panel:
                 item["stratum"] = panel["strata"][index]
         items.append(item)
     return items
 
 
+def _kind_without_a_grade(item: Mapping[str, Any]) -> str:
+    """Why a scheduled item has no grade, by name. A benchmark's own reader may have named it already."""
+    if item["status"] == "missing":
+        return "no_reply_saved"
+    if item.get("no_outcome"):
+        return str(item["no_outcome"])
+    if not item.get("model_reply"):
+        return "no_usable_reply"
+    return str(item.get("sandbox_problem") or "reply_not_graded")  # LiveCodeBench: why the problem's own sandbox gave no grade
+
+
+def _half_interval(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Optional[float]:
+    """Half the width of the narrowest 95% interval among the pass-or-fail scores, with every item without a grade counted as not right."""
+    graded = [item for item in items if item["status"] == "graded"]
+    halves = []
+    for name in metrics:
+        if name not in _NON_BINARY and graded:
+            low, high = wilson_score_interval(int(sum(item["scores"][name] for item in graded)), len(items), 0.95)
+            halves.append((high - low) / 2)
+    return min(halves) if halves else None
+
+
+def without_a_grade(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
+    """The scheduled items that have no grade, and whether a score can stand beside them. None if every item has one.
+
+    Such an item counts as not right, as a reply that was cut off before its answer does, and the run keeps its score, while there are
+    at most as many as `limit` says. More than that and the run has no score: nothing was measured, which is no 0%.
+    An item that was recorded twice is another matter and is not counted here: it leaves the run without a score, because a question
+    that is graded twice is a wrong count. SciCode's score is of steps inside problems, added up by its own module over whole
+    panels, so there every problem still needs its grade.
+    """
+    lost = [item for item in items if item["status"] in ("ungraded", "missing")]
+    if not lost:
+        return None
+    half = _half_interval(items, metrics)
+    most = 0 if scicode.STEPS in metrics else max(1, int(MOST_WITHOUT_A_GRADE * len(items)))
+    if half is not None:
+        most = min(most, int(half * len(items) + 1e-9))
+    stands = len(lost) <= most and len(lost) < len(items) and not any(item["status"] == "duplicated" for item in items)
+    return {"items": len(lost), "share": len(lost) / len(items), "kinds": dict(sorted(Counter(map(_kind_without_a_grade, lost)).items())),
+            "counted_as_not_right": stands, "limit": {"items": most, "share": MOST_WITHOUT_A_GRADE, "half_interval": half},
+            "scores_if_all_were_right": None}
+
+
 def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[str, Any]:
-    """Counts over every scheduled item. No score unless all of them were graded."""
+    """Counts over every scheduled item. A score needs a grade for every item, or for all but the few that `without_a_grade` allows."""
     counts = {status: sum(item["status"] == status for item in items)
               for status in ("graded", "ungraded", "missing", "duplicated")}
     answered = [item for item in items if "output_tokens" in item]
@@ -1106,23 +1507,68 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
         "generation_seconds": round(sum(item["seconds"] or 0 for item in answered), 3), "scores": None}
     if bfcl.owns(items):
         result.update(bfcl.summary(items))
+    if lcb.owns(items):
+        result.update(lcb.summary(items))
+    if tau2.owns(items):
+        result.update(tau2.summary(items))
+    if automation.owns(items):
+        result.update(automation.summary(items))
     if any("steps" in item for item in items):
         result.update(scicode.totals(items))
-    if counts["graded"] == len(items):
+    lost = without_a_grade(items, metrics)
+    if lost:  # only then, so that a report whose every item has a grade keeps its exact fields
+        result["without_a_grade"] = lost
+    if counts["graded"] == len(items) or (lost and lost["counted_as_not_right"]):
+        graded = [item for item in items if item["status"] == "graded"]
         result["scores"] = {}
         for name in metrics:
             if name == scicode.STEPS:
                 result["scores"][name] = scicode.rate(items)
                 continue
             if name in _CONTINUOUS:
-                result["scores"][name] = {"mean": math.fsum(item["scores"][name] for item in items) / len(items)}
+                result["scores"][name] = {"mean": math.fsum(item["scores"][name] for item in graded) / len(items)}
                 continue
-            passed = int(sum(item["scores"][name] for item in items))
+            passed = int(sum(item["scores"][name] for item in graded))
             low, high = wilson_score_interval(passed, len(items), 0.95)
             result["scores"][name] = {"passed": passed, "rate": passed / len(items), "wilson_95": [low, high]}
         if scicode.STEPS in metrics:
             scicode.check(result["scores"], items)
+        if lost:  # the upper bound: what the scores would be if every item without a grade had been right
+            more = lost["items"]
+            lost["scores_if_all_were_right"] = {
+                name: {"mean": score["mean"] + more / len(items)} if name in _CONTINUOUS else {"passed": score["passed"] + more, "rate": (score["passed"] + more) / len(items)}
+                for name, score in result["scores"].items()}
     return result
+
+
+def _kinds_in_words(kinds: Mapping[str, int]) -> str:
+    return ", ".join("%d %s" % (count, _KINDS.get(kind) or "that the benchmark's reader calls %s" % kind) for kind, count in kinds.items())
+
+
+def caveats(summary: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """What a reader has to know beside a score that stands: a name for programs, the count, and a sentence. From the summary alone.
+
+    A caveat never takes a score away. What does is said by `no_score`.
+    """
+    found, lost, scores = [], summary.get("without_a_grade"), summary.get("scores")
+    if lost and scores:
+        moved = "; ".join("%s would be %.1f%% in place of %.1f%%" % (
+            name, 100 * bound.get("rate", bound.get("mean")), 100 * scores[name].get("rate", scores[name].get("mean"))) for name, bound in lost["scores_if_all_were_right"].items())
+        found.append({"caveat": "items_without_a_grade", "items": lost["items"], "of": summary["scheduled"],
+                      "words": "%d of %d items have no grade and count as not right (%s). With all of them right, %s" % (
+                          lost["items"], summary["scheduled"], _kinds_in_words(lost["kinds"]), moved)})
+    return found + (automation.caveats(summary) if scores else [])
+
+
+def no_score(summary: Mapping[str, Any], reason: str) -> Dict[str, str]:
+    """Why a run that asked everything has no score, by name and in a sentence."""
+    lost = summary.get("without_a_grade") or {"items": 0, "kinds": {}, "limit": {"items": 0}}
+    if reason == RECORDED_TWICE:
+        return {"reason": reason, "words": "%d of %d items were recorded twice, and a question that is graded twice is a wrong count" % (summary["duplicated"], summary["scheduled"])}
+    most = lost["limit"]["items"]
+    return {"reason": reason, "words": "%d of %d items have no grade (%s), and %s. Nothing was scored: this is not a score of 0%%" % (
+        lost["items"], summary["scheduled"], _kinds_in_words(lost["kinds"]),
+        "a score can stand beside at most %d here" % most if most else "this score needs a grade for every item")}
 
 
 def reasoning_verdict(seen: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
@@ -1142,15 +1588,29 @@ def reasoning_verdict(seen: Mapping[str, Any], summary: Mapping[str, Any]) -> st
 # Run -----------------------------------------------------------------------------------
 
 class _Stop:
-    """Turns Ctrl-C and SIGTERM into an orderly stop."""
+    """Turns Ctrl-C and SIGTERM into an orderly stop.
+
+    One can be entered inside another, as a reply limit's run is inside the whole run. A stop that either has heard counts for both.
+    """
+
+    heard = 0  # how many such signals any of them took in this process, for a caller that has to know after the run has ended
 
     def __enter__(self) -> "_Stop":
-        self.reason: Optional[str] = None
+        outer = getattr(signal.getsignal(signal.SIGTERM), "__self__", None)
+        self._outer: Optional[_Stop] = outer if isinstance(outer, _Stop) else None
+        self.reason: Optional[str] = self._outer.reason if self._outer else None
+        self.at: Optional[float] = self._outer.at if self._outer else None  # when the first SIGTERM came: a shutdown sends one to every process, and Ctrl-C reaches Runner alone
         self._old = {s: signal.signal(s, self._set) for s in (signal.SIGINT, signal.SIGTERM)}
         return self
 
-    def _set(self, *_args: Any) -> None:
-        self.reason = "interrupted"
+    def _set(self, number: int, _frame: Any) -> None:
+        _Stop.heard += 1
+        self._stopped(time.time() if number == signal.SIGTERM else None)
+
+    def _stopped(self, at: Optional[float]) -> None:
+        self.reason, self.at = "interrupted", self.at or at
+        if self._outer:
+            self._outer._stopped(at)
 
     def __exit__(self, *_args: Any) -> None:
         for number, handler in self._old.items():
@@ -1158,6 +1618,7 @@ class _Stop:
 
 
 def _over_limit(request: Mapping[str, Any], wall: float, tokens: int) -> Optional[str]:
+    """`request` is the request, or anything else that holds the `limits` to keep."""
     if wall > request["limits"]["wall_seconds"]:
         return "wall_time_limit"
     if tokens > request["limits"]["total_output_tokens"]:
@@ -1180,7 +1641,9 @@ def _wait_ready(url: str, process: Any, stop: _Stop, deadline: float, tick: Call
         time.sleep(0.5)
 
 
-def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Mapping[str, Any], port: Optional[int]) -> Dict[str, Any]:
+def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Mapping[str, Any], port: Optional[int], second: Optional[int] = None,
+              rung: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """`rung` is for one rung of a run with escalating reply limits: the escalation it belongs to and the items it asks."""
     server = {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")}
     engine: List[str] = []
     if server["mode"] == _VLLM:
@@ -1191,13 +1654,23 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     if "binary" in request["server"]:
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
     model = {key: value for key, value in request["model"].items() if key not in ("path", "folder")}
-    adapter = documents if panel["benchmark"] == documents.BENCHMARK else _OWN.get(panel["benchmark"])
+    adapter = (documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else lcb if lcb.applies(panel)
+               else gpqa if panel["benchmark"] == gpqa.BENCHMARK else _OWN.get(panel["benchmark"]))
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
-    code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else [])]
-    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), "generation": generation_config(request),
+    cache += [card_sampling.__file__] if card_sampling.asked(request) else []
+    code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else []), *([sandbox.__file__] if lcb.applies(panel) else [])]
+    steps: Dict[str, Any] = {}
+    if ESCALATION in request or rung:  # only there, so that every other run keeps its exact fields
+        from infergrade import public_harness_escalate as escalate  # here, because it builds on this module
+        code.append(escalate.__file__)
+        steps = {**({ESCALATION: escalate.named(request, panel)} if ESCALATION in request else {}), **({"rung": dict(rung)} if rung else {})}
+    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), **lcb.where(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
+            **({"customer": tau2.identity(request, second)} if second else {}), **steps,
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
-            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache, *engine]])}}
+            # The digest says which code exactly. The scoring version is kept by hand and says whether results may be pooled.
+            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache, *engine]]),
+                       "scoring_version": scoring.version(panel["benchmark"])}}
 
 
 def _libraries_digest(binary: Path) -> str:
@@ -1236,7 +1709,8 @@ def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], it
     wanted = {name: round(float(value), 3) for name, value in sampler(request).items()}  # the log shows three decimals
     if not evidence["samplers"] or any(used.get(name) != value for used in evidence["samplers"] for name, value in wanted.items()):
         return "server_used_another_sampler"
-    chains = evidence["sampler_chains"]
+    # A sampler that ran on the card is logged with a leading "+", and one that the card could not run with a "-". It is the same sampler with the same settings.
+    chains = [card_sampling.plain(chain) for chain in evidence["sampler_chains"]]
     if wanted["temperature"] == 0:
         if not chains or not all(chain.endswith("-> greedy") for chain in chains):
             return "server_did_not_sample_greedily"
@@ -1266,10 +1740,14 @@ def _trim_partial_line(path: Path) -> None:
 
 
 def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False,
-        say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0) -> Dict[str, Any]:
+        say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0, beside_others: bool = False) -> Dict[str, Any]:
+    """`beside_others` starts although another benchmark or model server is running. Only a caller that has given this run
+    cards of its own may say so. The other run needs its own cache folder, and times measured beside it are no timing evidence."""
     if os.name != "posix":
         raise HarnessError("this experimental command supports macOS and Linux only")
     request = validate_request(request_payload, cache_types=True, vllm=True)
+    if request["panel"] == IFBENCH_PILOT:
+        raise HarnessError("plan only: the pilot requires audited forwarding and attempt accounting")
     output = output.resolve()
     if output.exists() and not (output / "run.json").is_file() and any(p.name != ".lock" for p in output.iterdir()):
         raise HarnessError("the output folder is not empty and holds no earlier run")
@@ -1279,20 +1757,36 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
     # Both locks come before anything is read: one per machine cache, one per run folder.
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message=busy), \
             file_lock(output / ".lock", blocking=False, busy_message=busy):
-        return _run_locked(request, output, cache, resume, say, poll_seconds)
+        saved = (_load(output / "run.json").get("identity") or {}) if (output / "run.json").is_file() else {}
+        if lcb.saved_problem(saved):  # whatever the request says now
+            raise HarnessError(lcb.saved_problem(saved))
+        if ESCALATION in request:
+            from infergrade import public_harness_escalate  # here, because it builds on this module
+            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
+        return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
 
 
 def check_files(request: Mapping[str, Any]) -> None:
     for where, path, digest in (("model", request["model"]["path"], request["model"]["sha256"]),
-                                ("server binary", request["server"]["binary"], request["server"]["binary_sha256"])):
+                                ("server binary", request["server"]["binary"], request["server"]["binary_sha256"]),
+                                *([("customer's model", request["customer"]["path"], request["customer"]["sha256"])] if "customer" in request else [])):
         if not Path(path).is_file() or _sha256_file(Path(path)) != digest:
             raise HarnessError("the %s is missing or is not the requested file" % where)
 
 
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
-                say: Callable[[str], None], poll_seconds: float) -> Dict[str, Any]:
+                say: Callable[[str], None], poll_seconds: float, beside_others: bool = False, rung: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """`rung` makes this one rung of a run with escalating reply limits (public_harness_escalate.py): `asks` names the items of the
+    panel that are asked, `left` the wall time and output tokens that the whole run has left for this rung, and `names` is what its
+    identity says about it."""
     panel = load_panel(request["panel"])
+    allowed = {"limits": {**request["limits"], **(rung["left"] if rung else {})}}
+    if lcb.request_problem(request, panel):  # before anything else: this panel runs the model's code
+        raise HarnessError(lcb.request_problem(request, panel))
     request, problem = documents.with_load(request, panel)
+    reply = request["limits"]["output_tokens_per_item"]
+    problem = problem or mrcr.room_problem(panel, reply, request["server"].get("context_tokens")) or lcb.room_problem(panel, reply, request["server"].get("context_tokens")) \
+        or tau2.request_problem(request, panel) or automation.request_problem(request, panel)
     if problem:
         raise HarnessError(problem)
     container = request["server"]["mode"] == _VLLM
@@ -1304,8 +1798,13 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     slots = request.get("concurrency", 1)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
-    harness = _verified(home, spec, panel, cache)
+    harness = _verified(home, spec, panel, cache, request)
+    part: Optional[List[Dict[str, Any]]] = None
+    if rung:  # only the items that this rung asks, with the digest of their rows. Before the identity, which names the panel as it is asked
+        from infergrade import public_harness_escalate
+        panel, part = public_harness_escalate.part(home, panel, rung["asks"])
     managed = request["server"]["mode"] == "managed"
+    confined = lcb.applies(panel)  # always: the harness never sees the model's programs outside a sandbox
     record_path = output / "run.json"
     previous = _load(record_path) if record_path.is_file() else None
     if previous and container:  # vLLM's counters start again with each container, so they could not account for the earlier replies
@@ -1323,10 +1822,15 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         owner = vllm.owner_of(cache)
         cards = vllm.check_machine(request, owner)
     port = _free_port() if container else None if not managed else previous["identity"]["port"] if previous else _free_port()
-    identity = _identity(request, panel, harness, port)
+    second = None  # the port of a tau2 run's customer, which a continued run has to use again as well
+    while "customer" in request and second in (None, port):
+        second = previous["identity"]["customer"]["port"] if previous else _free_port()
+    identity = _identity(request, panel, harness, port, second, rung["names"] if rung else None)
     if previous and previous["identity"] != identity:
         changed = sorted(k for k in identity if previous["identity"].get(k) != identity[k])
         raise HarnessError("the earlier run used a different %s; start a new folder" % ", ".join(changed))
+    if previous and panel["benchmark"] == "scicode" and scicode.resume_problem(output / "private/harness"):  # before anything in the folder is changed
+        raise HarnessError(scicode.resume_problem(output / "private/harness"))
     attempts = list(previous["attempts"]) if previous else []
     server_log = output / "private" / "server.log"
     log_start = server_log.stat().st_size if managed and server_log.is_file() else 0
@@ -1338,38 +1842,54 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 if attempt is not attempts[-1] or type(offset) is not int or not 0 <= offset <= log_start or (attempt.get("asked") and not server_log.is_file()):
                     raise HarnessError("cannot recover the killed attempt's server log")
                 attempt["server_logged"] = _without_lengths(_server_evidence(server_log, offset))
+                if attempt.get(card_sampling.FIELD):
+                    attempt[card_sampling.FIELD].update(card_sampling.read(server_log.read_bytes()[offset:] if server_log.is_file() else b""))
             attempt["outcome"] = "killed"
     spent = sum(attempt["wall_seconds"] for attempt in attempts)
-    if spent >= request["limits"]["wall_seconds"]:
+    if spent >= allowed["limits"]["wall_seconds"]:
         raise HarnessError("the wall time limit for this run is already used up")
     before = machine_sample()
-    problem = readiness_problem(before, competing_benchmark(servers=managed or container))
+    problem = readiness_problem(before, not beside_others and competing_benchmark(servers=managed or container))
     if problem:
         raise HarnessError("not started: %s" % problem)
     own = _OWN.get(panel["benchmark"])
     # Read before any folder is made, so a missing dataset leaves nothing behind. Inspect loads its own pinned dataset.
-    rows: List[Dict[str, Any]] = read_rows(home, panel) if panel["harness"] == "evalscope" else []
+    rows: List[Dict[str, Any]] = part if part is not None else read_rows(home, panel) if panel["harness"] == "evalscope" else []
     private = output / "private"
     for folder in (private, private / "dataset", private / "harness", private / "home"):
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
+    if confined:  # before anything is asked: a machine whose sandbox cannot run the harness would only find out after every reply
+        sandbox.ready(home, private)
     if panel["harness"] == "evalscope":
-        _write_rows(private / "dataset", rows)
+        _write_dataset(home, private / "dataset", panel, rows)
     work, label = private / "harness", request["model"]["label"]
+    # In a sandbox run the harness first collects replies in a folder of its own, and `work` gets the grading pass's logs.
+    asking = private / sandbox.COLLECT if confined else work
+    if confined:  # grades of an earlier attempt's pass are made again
+        shutil.rmtree(str(work), ignore_errors=True)
     for kind in ("predictions", "reviews"):
-        for path in _native_files(work, kind, label, panel["benchmark"]):
+        for path in _native_files(asking, kind, label, panel["benchmark"]):
             _trim_partial_line(path)
+    if previous and panel["benchmark"] == automation.BENCHMARK:  # a task that a server's failure ended is asked again, with those after it
+        automation.ask_again(asking, panel, request["limits"]["output_tokens_per_item"])
+        if automation.resume_problem(asking, panel, request["limits"]["output_tokens_per_item"]):
+            raise HarnessError(automation.resume_problem(asking, panel, request["limits"]["output_tokens_per_item"]))
     done_before = sum(item["status"] in ("graded", "ungraded") for item in
-                      ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]))
+                      ingest(asking, label, panel, rows, request["limits"]["output_tokens_per_item"]))
     base = "http://127.0.0.1:%d/v1" % port if port else request["server"]["url"].rstrip("/")
     started, reason, seen = time.monotonic(), None, None
-    deadline = started + request["limits"]["wall_seconds"] - spent  # covers loading and probes too
+    deadline = started + allowed["limits"]["wall_seconds"] - spent  # covers loading and probes too
     peak = {"pressure_level": before["pressure_level"], "swap_used_mb": before["swap_used_mb"]}
     # Recorded first, so even a killed Runner leaves a resumable record.
     attempt: Dict[str, Any] = {"number": len(attempts) + 1, "started_unix": int(time.time()), "wall_seconds": 0.0,
                                "outcome": "running", "items_already_answered": done_before, "machine_before": before}
     if managed or container:
         attempt["server_log_start"] = log_start
+    on_card = managed and card_sampling.asked(request)  # a wish: the server goes on without it where it cannot
+    if on_card:
+        left_off = card_sampling.left_off(attempts)
+        attempt[card_sampling.FIELD] = {"option_given": not left_off, **({"left_off_because": left_off} if left_off else {})}
     record = {"identity": identity, "identity_sha256": _digest(identity), "state": "incomplete",
               "attempts": attempts + [attempt]}
     write_json_atomic(str(record_path), record)
@@ -1383,6 +1903,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             write_json_atomic(str(record_path), record)
 
     process: Any = None
+    customer: Any = None  # a tau2 run's second server
     count = last_count = ""  # vLLM's own counters, before the first question and after the last
     try:
         with _Stop() as stop, contextlib.ExitStack() as stack:
@@ -1390,10 +1911,25 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
                     raise HarnessError("port %d, which this run must reuse, is taken; try again later" % port)
             if managed:
-                process = stack.enter_context(leashed(server_command(request, port, slots), _base_env({"HOME": str(private / "home")}),
-                                                      server_log, private))
-                say("loading the model")
-                _wait_ready(base[:-3] + "/health", process, stop, min(time.monotonic() + 600, deadline), tick)
+                def launched(how: Mapping[str, Any]) -> Any:
+                    """The server, ready to be asked. One that does not get there is stopped before this ends."""
+                    with contextlib.ExitStack() as opening:
+                        server = opening.enter_context(leashed(server_command(how, port, slots), _base_env({"HOME": str(private / "home")}), server_log, private))
+                        say("loading the model")
+                        _wait_ready(base[:-3] + "/health", server, stop, min(time.monotonic() + 600, deadline), tick)
+                        stack.enter_context(opening.pop_all())
+                        return server
+                if on_card and attempt[card_sampling.FIELD]["option_given"]:
+                    try:
+                        process = launched(request)
+                    except HarnessError:
+                        if stop.reason or time.monotonic() > deadline:
+                            raise
+                        attempt[card_sampling.FIELD] = {"option_given": False, "left_off_because": card_sampling.set_aside(server_log, log_start)}
+                        say("the server did not start with sampling on the card; starting it without")
+                        process = launched(card_sampling.without(request))
+                else:
+                    process = launched(card_sampling.without(request) if on_card else request)
             elif container:
                 process = stack.enter_context(vllm.container(request, cards, port, server_log, owner))
                 say("loading the model")
@@ -1408,7 +1944,10 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             if documents.load_of(request) and not managed and not container:
                 with contextlib.suppress(Exception):
                     seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
-            problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own is bfcl else None)
+            problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own in (bfcl, tau2, automation) else None)
+            if mrcr.applies(panel) and not problem:  # hours of reading would come before the refusal
+                longest = longest_conversation(base, request, panel, rows, seen["thinking_switch"] is not None) if managed else None
+                problem = mrcr.room_problem(panel, reply, seen["context_tokens_per_slot"], longest)
             if problem:
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
@@ -1416,18 +1955,24 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             # On disk before the first question, so replies always have a recorded author.
             attempt.update(server=seen, asked=True, **({"server_log_start": log_start} if documents.load_of(request) else {}))
             write_json_atomic(str(record_path), record)
-            extra = _inspect_env(home, panel, base, private) if panel["harness"] == "inspect" else {}
+            extra = _inspect_env(home, panel, base, private, request["limits"]["request_timeout_seconds"]) if panel["harness"] == "inspect" else {}
             if panel["benchmark"] == "scicode":
                 extra.update(stack.enter_context(scicode.bench(private, cache)))
+            heard = stack.enter_context(sandbox.relay(base, private / sandbox.REPLIES, request["limits"]["request_timeout_seconds"])) if confined else base
+            if second:  # started for this start of the harness, and stopped with it
+                say("loading the customer's model")
+                customer = stack.enter_context(tau2.customer(request, panel, second, private, attempt, lambda url, server: _wait_ready(
+                    url, server, stop, min(time.monotonic() + 600, deadline), tick)))
+                extra.update(customer.environment)
             child = stack.enter_context(leashed(
-                harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
+                harness_command(home, request, panel, heard, private / "dataset", asking, reuse=previous is not None and _asked_before(asking, done_before)),
                 harness_env(home, private / "home", extra),
-                private / "harness.log", private))
-            own_check = panel["benchmark"] == documents.BENCHMARK
-            shown, carried, checked = -1, progress(work, label, panel)[0], not managed and not container and not own_check
+                private / "harness.log", _harness_folder(private, panel)))
+            own_check = panel["benchmark"] == documents.BENCHMARK or mrcr.applies(panel)
+            shown, carried, checked = -1, progress(asking, label, panel)[0], not managed and not container and not own_check
             while child.poll() is None and reason is None:
                 time.sleep(poll_seconds)
-                answered, tokens = progress(work, label, panel)
+                answered, tokens = progress(asking, label, panel)
                 now = machine_sample()
                 for key in peak:
                     if now[key] is not None:
@@ -1436,7 +1981,10 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     checked, reason = True, early_problem(request, _server_evidence(server_log, log_start)) if managed \
                         else on_vllm.early_problem(request, vllm._text(server_log)) if container else None
                     if own_check and reason is None:
-                        reason = documents.run_problem(request, panel, ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]), None)
+                        early = ingest(work, label, panel, rows, reply)
+                        reason = documents.run_problem(request, panel, early, None) if panel["benchmark"] == documents.BENCHMARK else mrcr.run_problem(reply, panel, early)
+                if answered != shown and reason is None and panel["benchmark"] == automation.BENCHMARK:  # no more tasks are asked for a score that cannot be
+                    reason = automation.stop_asking(asking, panel, reply)
                 if answered != shown:
                     shown = answered
                     say("%d of %d items answered" % (shown, len(panel["item_ids"])))
@@ -1445,14 +1993,36 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     reason = stop.reason
                 elif process is not None and process.poll() is not None:
                     reason = "server_exited"
-                elif _over_limit(request, spent + attempt["wall_seconds"], tokens):
-                    reason = _over_limit(request, spent + attempt["wall_seconds"], tokens)
+                elif customer is not None and customer.problem():
+                    reason = customer.problem()
+                elif _over_limit(allowed, spent + attempt["wall_seconds"], tokens):
+                    reason = _over_limit(allowed, spent + attempt["wall_seconds"], tokens)
                 elif now["pressure_level"] == 4:
                     reason = "memory_pressure_critical"
             if reason is None:
-                reason = "finished" if child.returncode == 0 else "harness_failed"
-                if panel["harness"] == "inspect" and inspect_log.newest_status(work) != "success":
-                    reason = "harness_failed"
+                # A signal that was sent to Runner may have ended the harness too. That is a stop, and no failure of the harness.
+                failed = stop.reason or "harness_failed"
+                reason = "finished" if child.returncode == 0 else failed
+                if panel["harness"] == "inspect" and _log_of(panel).newest_status(work) != "success":
+                    reason = failed
+            if confined and reason == "finished":
+                def watch(grading: Any) -> Optional[str]:
+                    """Wait for the grading pass under the same limits as the questions. The total of output tokens no longer grows."""
+                    while grading.poll() is None:
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            grading.wait(poll_seconds)  # no longer than it runs: the pass starts one process for each problem
+                        tick()
+                        if stop.reason:
+                            return stop.reason
+                        if process is not None and process.poll() is not None:
+                            return "server_exited"
+                        if _over_limit(allowed, spent + attempt["wall_seconds"], 0):
+                            return _over_limit(allowed, spent + attempt["wall_seconds"], 0)
+                        if machine_sample()["pressure_level"] == 4:
+                            return "memory_pressure_critical"
+                    return None
+                say("testing the programs in the sandbox")
+                reason = sandbox.grade(home, private, panel, label, request, work, watch) or reason
             if container:
                 if reason in ("finished", "harness_failed") and (process.poll() is not None or not vllm.alive(base[:-3])):
                     reason = "server_exited"  # its web server can outlive the engine and refuse every question politely
@@ -1473,14 +2043,16 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     finally:
         attempt.update(outcome=reason or "failed", wall_seconds=round(time.monotonic() - started, 3), server=seen,
                        server_logged=_without_lengths(_server_evidence(server_log, log_start)) if managed else None, machine_peak=peak, machine_after=machine_sample())
+        if on_card:
+            attempt[card_sampling.FIELD].update(card_sampling.read(server_log.read_bytes()[log_start:] if server_log.is_file() else b""))
         if container:
             attempt["server_logged"] = on_vllm.logged(vllm._text(server_log), count, last_count)
             attempt["server_removed"] = process.stopped if process else None
         write_json_atomic(str(record_path), record)
-    items = ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"])
+    items = _logged(private, label, panel, rows, request["limits"]["output_tokens_per_item"])
     summary = summarize(items, METRICS[panel["benchmark"]])
     # A harness that ends between two checks must not slip past a limit.
-    reason = _over_limit(request, spent + attempt["wall_seconds"], summary["output_tokens"] or 0) or reason  # unknown tokens never score
+    reason = _over_limit(allowed, spent + attempt["wall_seconds"], summary["output_tokens"] or 0) or reason  # unknown tokens never score
     # Over the whole log, so replies carried from any earlier attempt need evidence too.
     if managed and reason == "finished":
         reason = evidence_problem(request, _server_evidence(server_log), items) or reason
@@ -1492,15 +2064,21 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         load = documents.load_seen(request, panel, items, server_log if managed or container else None, record["attempts"])
         if reason == "finished":
             reason = documents.run_problem(request, panel, items, load["most_at_once"]) or reason
+    if reason == "finished":
+        reason = mrcr.run_problem(reply, panel, items) or lcb.run_problem(items) or reason
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
-        reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request)) or reason
+        reason = _log_of(panel).settings_problem(_log_of(panel).latest_log(work), name, generation_config(request), getattr(own, "GENERATE", {})) or reason
     if own and reason in ("finished", "harness_failed"):
         reason = own.log_problem(work, items, reason == "finished") or reason
+    if reason == "finished" and not summary["scores"]:  # everything was asked, and still there is no score: say why, by name
+        reason = RECORDED_TWICE if summary["duplicated"] else TOO_MANY_WITHOUT_A_GRADE
     attempt["outcome"] = reason
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
     if record["state"] != "complete":
         summary["scores"] = None
+        if "without_a_grade" in summary:  # without a score nothing is counted as anything
+            summary["without_a_grade"].update(counted_as_not_right=False, scores_if_all_were_right=None)
     # Keep recovery offsets in run.json. Document loads use them for offline concurrency checks, and named
     # cache types to read each attempt's part of the server log again.
     cache = kv_cache.FIELD in request["server"]
@@ -1520,15 +2098,34 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         # Worked out from the items alone, and only when every one of them was graded.
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
-        "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
-    report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
+        "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in [*native_logs(work, label, panel), *(sandbox.kept_logs(private, label, panel) if confined else [])]}}
+    report.update({**diagnostic_mark(panel["benchmark"]), **lcb.where(identity), **lcb.integrity(identity)})  # adds nothing to other panels, whose reports keep their exact fields
+    if panel["benchmark"] in tau2.BENCHMARKS:  # the floor under a tau2 score, beside it
+        report.update(tau2.report_fields(panel))
+    if panel["benchmark"] == "scicode":
+        report[tau2.HISTORY] = dict(scicode.HISTORY)
+    if panel["benchmark"] == automation.BENCHMARK:  # what its tasks score when nothing is done
+        report.update(automation.report_fields(panel))
     if container:
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
         report[kv_cache.FIELD] = kv_cache.section(request["server"], seen)
+    if on_card:  # where the replies were sampled, and why there
+        report[card_sampling.SECTION] = card_sampling.section(report["attempts"])
+    if caveats(summary):  # beside a score that stands. A report without any keeps its exact fields
+        report["caveats"] = caveats(summary)
+    if reason in (TOO_MANY_WITHOUT_A_GRADE, RECORDED_TWICE):
+        report["no_score"] = no_score(summary, reason)
+    if ESCALATION in identity:  # asked for on a benchmark that keeps a fixed limit: the report says that it did, and why
+        report[ESCALATION] = public_harness_escalate_fixed(identity)
     write_json_atomic(str(output / "report.json"), report)
     write_json_atomic(str(record_path), record)
     return report
+
+
+def public_harness_escalate_fixed(identity: Mapping[str, Any]) -> Dict[str, Any]:
+    from infergrade import public_harness_escalate  # here, because it builds on this module
+    return public_harness_escalate.fixed(identity)
 
 
 # Offline regrading -------------------------------------------------------------------------
@@ -1553,6 +2150,9 @@ def _record_problem(output: Path, report: Mapping[str, Any], panel: Mapping[str,
         return "run.json holds other attempts"
     if not attempts or attempts[-1]["outcome"] != "finished" or _digest(attempts[-1]["server"]) != _digest(report["reported_server"]):
         return "its last attempt did not finish, or on another server"
+    if panel["benchmark"] in tau2.BENCHMARKS and tau2.HISTORY in report and (
+            report[tau2.HISTORY]["sent"] != identity["harness"]["generate"].get("reasoning_history", tau2.DEFAULT)):
+        return "it does not say what was sent of the model's earlier thinking"
     if any(type(entry.get("started_unix")) is not int or entry["started_unix"] <= 0 for entry in attempts):
         return "an attempt does not say when it started"
     attached = server["mode"] == "attach"
@@ -1591,82 +2191,188 @@ def _saved_log_problem(output: Path, identity: Mapping[str, Any], items: List[Ma
     return evidence_problem(_asked(identity), _server_evidence(log), items)
 
 
-def rescore(output: Path, cache: Path) -> Dict[str, Any]:
+@contextlib.contextmanager
+def _regrade_step(kind: str):
+    """Whatever this step of a regrade refuses is of this kind, unless it names its own."""
+    try:
+        yield
+    except RescoreError:
+        raise
+    except HarnessError as error:
+        raise RescoreError(str(error), kind) from None
+
+
+def _made_by_this_code(identity: Mapping[str, Any], panel: Mapping[str, Any]) -> bool:
+    """Whether the lane code that made a run is the code that reads it now. If it is not, a report that this code reads another way proves nothing."""
+    try:
+        return _identity(_asked(identity), panel, {}, None, rung=identity.get("rung"))["runner"]["lane_sha256"] == identity["runner"]["lane_sha256"]
+    except (HarnessError, LookupError, TypeError, AttributeError, OSError):
+        return False
+
+
+def failed_regrade(output: Path, report: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """What `rescore` left when it last ended without grades for exactly this report, or None: `kind` and `reason`.
+
+    For commands that read run folders and ask no harness. A note about another report says nothing about this one.
+    """
+    try:
+        found = _load(output / REGRADE_FAILED)
+        same = found["identity_sha256"] == report["identity_sha256"] and found["report_sha256"] == _digest(report)
+        return found if same and found["kind"] in (REGRADE_CONTRADICTED, REGRADE_NOT_RUN) else None
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+
+
+def rescore(output: Path, cache: Path, *, model_code_on_this_machine: bool = False) -> Dict[str, Any]:
     """Regrade saved replies twice, with no model server: the harness, then the authors' scorer.
 
     This proves the scoring of the saved text. It says nothing about where the text came from.
+    A regrade that ends without grades raises RescoreError, whose `kind` tells a report that contradicts its own saved files from a
+    regrade that could not be done here, and leaves both in the run's folder for `failed_regrade`.
+
+    `model_code_on_this_machine` allows nothing any more. It is there for callers that still pass False, and True is refused.
     """
+    if model_code_on_this_machine:
+        raise RescoreError(lcb.REFUSED, REGRADE_NOT_RUN)
     output = output.resolve()
+    try:
+        result = _regrade(output, cache)
+    except RescoreError as error:
+        with contextlib.suppress(OSError, ValueError, LookupError, TypeError):  # a folder without a readable report gets no note
+            report = _load(output / "report.json")
+            write_json_atomic(str(output / REGRADE_FAILED), {"rescore_version": RESCORE_VERSION, "identity_sha256": report["identity_sha256"],
+                                                             "report_sha256": _digest(report), "kind": error.kind, "reason": str(error),
+                                                             **({"partial": error.partial} if getattr(error, "partial", None) else {})})
+        raise
+    with contextlib.suppress(OSError):
+        (output / REGRADE_FAILED).unlink()
+    return result
+
+
+def _regrade(output: Path, cache: Path) -> Dict[str, Any]:
     if not (output / "report.json").is_file():
-        raise HarnessError("there is no finished run in this folder")
+        raise RescoreError("there is no finished run in this folder", REGRADE_NOT_RUN)
     report = _load(output / "report.json")
     if report.get("report_version") != REPORT_VERSION or report["state"] != "complete":
-        raise HarnessError("only a complete run can be regraded")
+        raise RescoreError("only a complete run can be regraded", REGRADE_NOT_RUN)
     private, label, identity = output / "private", report["model_label"], report["identity"]
+    if lcb.saved_problem(identity):  # a regrade runs the saved programs again
+        raise RescoreError(lcb.saved_problem(identity), REGRADE_NOT_RUN)
+    if (identity.get(ESCALATION) or {}).get("escalates"):  # its replies and their grades are in the folders of its rungs
+        from infergrade import public_harness_escalate
+        return public_harness_escalate.regrade(output, cache, report)
     for name, digest in report["native_logs"].items():
         if not (private / name).is_file() or _sha256_file(private / name) != digest:
-            raise HarnessError("saved log changed since the run: %s" % name)
+            raise RescoreError("saved log changed since the run: %s" % name, REGRADE_CONTRADICTED)
     panel = load_panel(identity["panel_id"])
-    if _digest(panel) != identity["panel_sha256"]:
-        raise HarnessError("the panel changed since the run")
+    if "rung" not in identity and _digest(panel) != identity["panel_sha256"]:
+        raise RescoreError("the panel changed since the run", REGRADE_NOT_RUN)
+    problem = lcb.request_problem(identity, panel)  # a regrade runs the saved programs again
+    if problem:
+        raise RescoreError(problem, REGRADE_NOT_RUN)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
-    if _verified(home, spec, panel, cache) != identity["harness"]:
-        raise HarnessError("the prepared harness is not the one that produced this run")
+    part: Optional[List[Dict[str, Any]]] = None
+    if "rung" in identity:  # one rung of a run with escalating reply limits: the items that it asked, whose rows the prepared harness holds
+        from infergrade import public_harness_escalate
+        with _regrade_step(REGRADE_NOT_RUN):
+            panel, part = public_harness_escalate.part(home, panel, identity["rung"]["asks"])
+        if _digest(panel) != identity["panel_sha256"]:
+            raise RescoreError("the panel changed since the run", REGRADE_NOT_RUN)
+    with _regrade_step(REGRADE_NOT_RUN):  # a harness that is not prepared, or damaged
+        if _verified(home, spec, panel, cache, identity) != identity["harness"]:
+            raise HarnessError("the prepared harness is not the one that produced this run")
+        rows = part if part is not None else read_rows(home, panel) if panel["harness"] == "evalscope" else []
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
+    # A report that this code reads another way contradicts its files only if this code also wrote it.
+    reads_as = REGRADE_CONTRADICTED if _made_by_this_code(identity, panel) else REGRADE_NOT_RUN
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
-    logged = ingest(private / "harness", label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"])
+    with _regrade_step(reads_as):
+        logged = _logged(private, label, panel, rows, identity["limits"]["output_tokens_per_item"])
     if _digest(logged) != _digest(report["items"]) or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
+            or _digest(report.get("caveats") or []) != _digest(caveats(report["summary"])) \
             or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
             or _digest(report.get("load")) != _digest(documents.load_seen(identity, panel, logged, private / "server.log" if identity["server"]["mode"] != "attach" else None, report["attempts"])
                                       if benchmark == documents.BENCHMARK else None):
-        raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
+        if reads_as == REGRADE_NOT_RUN:
+            raise RescoreError("the report does not say what this version of Runner reads from its saved logs, and another version made the run, so this one cannot check it", reads_as)
+        raise RescoreError("the report does not say what its saved logs say, so it was edited", reads_as)
     if benchmark == documents.BENCHMARK:
         problem = documents.run_problem(identity, panel, logged, report["load"]["most_at_once"])
         if problem:
-            raise HarnessError("this run should have had no score: %s" % problem)
+            raise RescoreError("this run should have had no score: %s" % problem, REGRADE_CONTRADICTED)
+    problem = mrcr.run_problem(identity["limits"]["output_tokens_per_item"], panel, logged) or lcb.run_problem(logged)
+    if problem:
+        raise RescoreError("this run should have had no score: %s" % problem, REGRADE_CONTRADICTED)
     if kv_cache.FIELD in identity["server"]:
         problem = kv_cache.recorded_problem(report) or kv_cache.saved_log_problem(report, private / "server.log")
         if problem:
-            raise HarnessError(problem)
-    problem = _record_problem(output, report, panel)
+            raise RescoreError(problem, REGRADE_CONTRADICTED)
+    problem = _record_problem(output, report, panel) or card_sampling.recorded_problem(
+        report, (private / "server.log").read_bytes() if card_sampling.asked(identity) and (private / "server.log").is_file() else None)
     if not problem and identity["server"]["mode"] == "managed":
         problem = _saved_log_problem(output, identity, logged)
     if problem:
-        raise HarnessError("the report is not what this run left behind: %s" % problem)
+        raise RescoreError("the report is not what this run left behind: %s" % problem, REGRADE_CONTRADICTED)
     original = [item["scores"] for item in report["items"]]
-    with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
+    with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary, _regrade_step(REGRADE_NOT_RUN):
         scratch = Path(temporary)
         if panel["benchmark"] == "scicode":
             again = scicode.regrade(home, private, scratch, panel, label, identity, cache)
+        elif lcb.applies(panel):
+            again = sandbox.regrade(home, private, scratch, panel, label, identity)
+        elif panel["benchmark"] == automation.BENCHMARK:
+            again = automation.regrade(home, private, scratch, panel)
         else:
             again = (_regrade_inspect if panel["harness"] == "inspect" else _regrade_evalscope)(home, private, scratch, panel, label, identity)
         # SuperGPQA pins only a dataset here, not a separate scorer.
         has_scorer = "run_eval.py" in spec["scorers"].get(benchmark, {}).get("files", {})
         official = _authors_grades(home, private, scratch, panel, label) if has_scorer else None
+    # Items that the harness could not grade again are left out of the comparison, by name and with the reason. One that the run
+    # gave no grade either has nothing to compare: a program that leaves a process behind does so each time.
+    unread = {str(item): grade[NOT_REGRADABLE] for item, scores, grade in zip(panel["item_ids"], original, again) if NOT_REGRADABLE in grade and scores is not None}
     comparison = {}
     for metric in metrics:
-        first = [scores[metric] for scores in original]
-        comparison[metric] = {"run": math.fsum(first) / len(first) if metric in _CONTINUOUS else int(sum(first)), "harness_regrade_mismatches": _differences(panel, first, [g.get(metric) for g in again])}
+        first = [(scores or {}).get(metric) for scores in original]  # None: the run gave this item no grade, and counted it as not right
+        held = [value for value in first if value is not None]
+        compared = [None if NOT_REGRADABLE in g else value for value, g in zip(first, again)]
+        comparison[metric] = {"run": math.fsum(held) / len(first) if metric in _CONTINUOUS else int(sum(held)), "harness_regrade_mismatches": _differences(panel, compared, [g.get(metric) for g in again])}
         if official:
-            comparison[metric].update(authors_scorer=int(sum(official[metric])),
+            comparison[metric].update(authors_scorer=int(sum(value for value, own in zip(official[metric], first) if own is not None)),
                                       authors_scorer_mismatches=_differences(panel, first, official[metric]))
     result = {"rescore_version": RESCORE_VERSION, **diagnostic_mark(benchmark), "identity_sha256": report["identity_sha256"], "report_sha256": _digest(report), "items": len(original),
-              "model_server_used": False, **({"test_container_used": True} if panel["benchmark"] == "scicode" else {}), "metrics": comparison,
+              "model_server_used": False, **({"test_container_used": True} if panel["benchmark"] == "scicode" else {}), **lcb.where(identity), **lcb.integrity(identity), "metrics": comparison,
+              # Items that the run gave no grade have none to compare. How many the regrade could grade is said, and changes nothing.
+              **({"without_a_grade": {"items": sum(scores is None for scores in original),
+                                      "graded_by_the_regrade": sum(scores is None and all(name in g for name in metrics) for scores, g in zip(original, again))}}
+                 if None in original else {}),
               "authors_scorer_commit": spec["scorers"][benchmark]["commit"] if official else None,
               "harness_regrade_identical": not any(v["harness_regrade_mismatches"] for v in comparison.values()),
               # None: no separate scorer is pinned for this benchmark, so nothing independent was checked.
               "authors_scorer_identical": not any(v["authors_scorer_mismatches"] for v in comparison.values()) if official else None}
+    if unread and result["harness_regrade_identical"]:
+        # Not a regrade of the whole run, so no rescore.json says that it matched. The rest is in the note that `rescore` leaves.
+        same = sum(scores is not None for scores in original) - len(unread)
+        told = RescoreError("%d of %d items could not be graded again (%s). The other %d got the same grades as in the run" % (
+            len(unread), len(original), "; ".join("%s: %s" % one for one in sorted(unread.items())[:3]), same), REGRADE_NOT_RUN)
+        told.partial = {"items": len(original), "regraded": same, NOT_REGRADABLE: unread, "metrics": comparison}
+        raise told
+    if unread:
+        result[NOT_REGRADABLE] = unread
     write_json_atomic(str(output / "rescore.json"), result)
     return result
 
 
 def _differences(panel: Mapping[str, Any], first: List[Any], second: List[Any]) -> List[Any]:
-    return [item for item, a, b in zip(panel["item_ids"], first, second) if a != b]
+    """The items whose grade in the run is not the regrade's. An item that the run gave no grade has none to differ from."""
+    return [item for item, a, b in zip(panel["item_ids"], first, second) if a is not None and a != b]
 
 
 def _offline(command: List[str], env: Mapping[str, str], cwd: Path, failure: str, timeout: float = 900) -> None:
-    done = subprocess.run(command, env=dict(env), cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    try:
+        done = subprocess.run(command, env=dict(env), cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise HarnessError("%s: it was not done within %d seconds, and was stopped" % (failure, timeout)) from None
     if done.returncode:
         raise HarnessError("%s: %s" % (failure, (done.stderr.strip() or done.stdout.strip())[-400:]))
 
@@ -1681,15 +2387,20 @@ def _only_question(asked: List[Mapping[str, Any]]) -> Optional[str]:
 
 
 @contextlib.contextmanager
-def _replay(replies: Mapping[str, Mapping[str, Any]], key: Callable[[List[Mapping[str, Any]]], Optional[str]] = _only_question):
-    """A loopback endpoint that can only repeat saved replies to exactly the same questions."""
+def _replay(replies: Mapping[str, Any], key: Callable[[List[Mapping[str, Any]]], Optional[str]] = _only_question):
+    """A loopback endpoint that can only repeat saved replies to exactly the same questions.
+
+    A question that was asked in several items has a list of replies. They are given in turn, and the last one again.
+    """
+    left = {asked: list(saved) if isinstance(saved, list) else [saved] for asked, saved in replies.items()}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
-            reply = replies.get(key(asked))  # type: ignore[arg-type]
-            if reply is None:
+            saved = left.get(key(asked))  # type: ignore[arg-type]
+            if not saved:
                 return self.send_error(404, "no saved reply to this question")
+            reply = saved.pop(0) if len(saved) > 1 else saved[0]
             text, reasoning = _split(reply["content"])
             message = {"role": "assistant", "content": text, **({"reasoning_content": reasoning} if reasoning else {})}
             used = reply["usage"]
@@ -1719,7 +2430,9 @@ def _replay(replies: Mapping[str, Mapping[str, Any]], key: Callable[[List[Mappin
 
 def _asked(identity: Mapping[str, Any]) -> Dict[str, Any]:
     """The finished run's request, as far as its settings depend on it."""
-    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity)}
+    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity), **lcb.where(identity),
+            **({ESCALATION: {"ceiling_tokens": identity[ESCALATION]["ceiling_tokens"], **({"limits": identity[ESCALATION]["ladder"]} if "ladder" in identity[ESCALATION]
+                                                                                             else {"factor": identity[ESCALATION]["factor"]})}} if ESCALATION in identity else {})}
 
 
 def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
@@ -1728,33 +2441,79 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
 
     `inspect score` would not do: for multiple choice it trusts marks made during the run.
     """
-    cap, saved = identity["limits"]["output_tokens_per_item"], inspect_log.latest_log(private / "harness")
+    cap, saved = identity["limits"]["output_tokens_per_item"], _log_of(panel).latest_log(private / "harness")
     logs, request = scratch / "harness", _asked(identity)
     (scratch / ".env").write_text("")
+    before = ingest(private / "harness", label, panel, [], cap)
+    # A tau2 conversation is dozens of replies, and the harness runs every tool call of it again. Its limit grows with what was saved.
+    allowed = tau2.regrade_seconds(before) if panel["benchmark"] in tau2.BENCHMARKS else 900
     with _OWN[panel["benchmark"]].replay(saved) if panel["benchmark"] in _OWN else _replay(inspect_log.saved_replies(saved)) as base:
-        _offline(harness_command(home, request, panel, base, scratch, logs),
-                 harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies")
-    items, before = ingest(logs, label, panel, [], cap), ingest(private / "harness", label, panel, [], cap)
+        _offline(harness_command(home, request, panel, base, scratch, logs, generate=identity["harness"]["generate"] if panel["benchmark"] in tau2.BENCHMARKS else None),
+                 harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies", allowed)
+    items = ingest(logs, label, panel, [], cap)
     if [item.get("reply_sha256") for item in items] != [item.get("reply_sha256") for item in before]:
-        raise HarnessError("regrading did not see the saved replies")
+        raise RescoreError("regrading did not see the saved replies", REGRADE_CONTRADICTED)
     return [item["scores"] or {} for item in items]
 
 
 def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
-                       identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
+                       identity: Mapping[str, Any], *, fresh_reviews: bool = False,
+                       validate_reviews: Optional[Callable[[Path], None]] = None) -> List[Dict[str, Any]]:
+    if lcb.applies(panel):  # the harness would run the saved programs here, outside a sandbox. sandbox.regrade is their only way
+        raise HarnessError(lcb.REFUSED)
     work, dataset, rows = scratch / "harness", scratch / "dataset", read_rows(home, panel)
-    shutil.copytree(private / "harness", work)
+    if fresh_reviews:
+        shutil.copytree(private / "harness/predictions", work / "predictions")
+    else:
+        shutil.copytree(private / "harness", work)
     # The answers to grade against come from the pinned dataset, never from the copy in the run's own folder.
     dataset.mkdir(mode=0o700)
-    _write_rows(dataset, rows)
+    _write_dataset(home, dataset, panel, rows)
     request = _asked(identity)
     _offline(harness_command(home, request, panel, _closed_base(), dataset, work, reuse=True, rescore=True),
              harness_env(home, scratch), scratch, "the harness could not regrade the saved replies")
     replies = [{path.name: _sha256_file(path) for path in _native_files(folder, "predictions", label, panel["benchmark"])}
                for folder in (work, private / "harness")]
     if replies[0] != replies[1]:
-        raise HarnessError("regrading changed the saved replies")
+        raise RescoreError("regrading changed the saved replies", REGRADE_CONTRADICTED)
+    if validate_reviews is not None:
+        validate_reviews(work)
     return [item["scores"] or {} for item in ingest(work, label, panel, rows, identity["limits"]["output_tokens_per_item"])]
+
+
+def _pilot_author_rows(path: Path) -> List[Dict[str, Any]]:
+    """A completed official grade file must decode in full, unlike interrupted logs."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    def invalid_constant(_):
+        raise ValueError
+
+    rows = []
+    try:
+        with path.open("r", encoding="utf-8", newline="\n") as stream:
+            for line in stream:
+                row = json.loads(line, object_pairs_hook=unique, parse_constant=invalid_constant)
+                if not isinstance(row, dict):
+                    raise ValueError
+                rows.append(row)
+    except (ValueError, RecursionError, OSError):
+        raise HarnessError("invalid IFBench official grade file") from None
+    return rows
+
+
+def _check_author_output(output: dict, row: dict, answer: str) -> None:
+    """Bind the pinned IFBench OutputExample to the exact answer and ordered rules."""
+    flags = output.get("follow_instruction_list")
+    rules = row.get("instruction_id_list")
+    if (output.get("response") != answer or not isinstance(rules, list) or not rules
+            or output.get("instruction_id_list") != rules or not isinstance(flags, list)
+            or len(flags) != len(rules) or any(type(flag) is not bool for flag in flags)
+            or output.get("follow_all_instructions") is not all(flags)):
+        raise HarnessError("invalid IFBench author grade")
 
 
 def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str) -> Dict[str, List[float]]:
@@ -1763,16 +2522,27 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
     rows = read_rows(home, panel)
     saved = {row["index"]: row for path in _native_files(private / "harness", "predictions", label, panel["benchmark"]) for row in _jsonl(path)}
     (scratch / "input.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
+    def answer(place: int) -> str:
+        """The saved answer, or none for an item without a usable reply. The run gave such an item no grade, so nothing is compared for it."""
+        try:
+            return _reply(saved[place])[0]
+        except (LookupError, TypeError, AttributeError):
+            return ""
+
     (scratch / "replies.jsonl").write_text("".join(
-        json.dumps({"prompt": row["prompt"], "response": _reply(saved[i])[0]}) + "\n" for i, row in enumerate(rows)), encoding="utf-8")
+        json.dumps({"prompt": row["prompt"], "response": answer(i)}) + "\n" for i, row in enumerate(rows)), encoding="utf-8")
     _offline([str(home / "venv/bin/python"), str(scorer / "run_eval.py"), "--input_data", str(scratch / "input.jsonl"),
               "--input_response_data", str(scratch / "replies.jsonl"), "--output_dir", str(scratch / "official")],
              harness_env(home, scratch), scratch, "the authors' scorer failed")
     grades = {}
     for metric, name in (("prompt_level_strict", "strict"), ("prompt_level_loose", "loose")):
-        graded = _jsonl(scratch / "official" / ("replies-eval_results_%s.jsonl" % name))
+        path = scratch / "official" / ("replies-eval_results_%s.jsonl" % name)
+        graded = _pilot_author_rows(path) if panel.get("panel_id") == IFBENCH_PILOT else _jsonl(path)
         if [row["prompt"] for row in graded] != [row["prompt"] for row in rows]:
             raise HarnessError("the authors' scorer did not return every item")
+        if panel.get("panel_id") == IFBENCH_PILOT:
+            for i, output in enumerate(graded):
+                _check_author_output(output, rows[i], _reply(saved[i])[0])
         grades[metric] = [float(row["follow_all_instructions"]) for row in graded]
     return grades
 
@@ -1781,11 +2551,31 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="harness_action", required=True)
+    recovery = actions.add_parser("recover-prefix", help="Read a frozen first Spark pilot copy after exit. No execution.")
+    recovery.add_argument("--frozen", type=Path, required=True)
+    recovery.add_argument("--packet-a", type=Path, required=True)
+    recovery.add_argument("--dataset", type=Path, required=True, help="Separate copy of the pinned IFBench_test.jsonl")
+    recovery.add_argument("--propose-extra-seconds", type=int, help="Preview an explicit extension without granting it.")
+    component = actions.add_parser("component", help="List index coverage, plan a panel or inspect saved results.")
+    component.add_argument("--panel", help="Pinned panel ID. Omit to see the draft and open decisions.")
+    component.add_argument("--request-file", type=Path, help="Check a run's request file against the panel, for panels that are started from one. Starts nothing.")
+    component.add_argument("--output", type=Path, help="Inspect a private Runner output folder.")
+    component.add_argument("--advance", action="store_true", help="Request one attempt, subject to admission.")
+    component.add_argument("--setups", type=Path)
+    component.add_argument("--packet-a", type=Path)
+    preview = actions.add_parser("plan", help="Preview a private benchmark plan offline. Does not queue or run it.")
+    preview.add_argument("--panel", required=True, help="Planned panel ID, currently ifbench-all-pilot-v1.")
+    preview.add_argument("--setups", type=Path, help="Check a local experimental setup and its files.")
+    preview.add_argument("--packet-a", type=Path, help="Match the local setup to a verified Packet A CUDA archive.")
+    preview.add_argument("--check-data", action="store_true", help="Verify the already prepared dataset.")
     ready = actions.add_parser("prepare", help="Download and verify the pinned harness. The only step that uses the network.")
-    ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
+    ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", automation.HARNESS, "all"), default="all",
+                       help="all: every harness but automation, which needs Python 3.13 and is prepared when it is named.")
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
     ready.add_argument("--scicode", action="store_true", help="Also fetch SciCode (1 GB) and build its test container. Needs Docker.")
+    ready.add_argument("--livecodebench", action="store_true", help="Also build the container that LiveCodeBench's programs are tested in. Needs Docker. Not needed on macOS, which has a sandbox of its own.")
     ready.add_argument("--data", action="append", default=[], choices=("openai_mrcr", documents.BENCHMARK, "cuad"), help="Also fetch this large dataset (MRCR: 191 MB, LongBench v2: 466 MB, CUAD contracts: 40 MB).")
+    ready.add_argument("--panel", action="append", default=[], help="Also fetch the one large file that this panel is drawn from.")
     execute = actions.add_parser("run", help="Run one request against a real local model server.")
     execute.add_argument("--request-file", required=True)
     execute.add_argument("--output", required=True, help="A new folder, or the folder of the run to resume.")
@@ -1812,20 +2602,58 @@ def command(args: argparse.Namespace) -> int:
     cache = default_cache()
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
+        if args.harness_action == "recover-prefix":
+            from . import ifbench_recovery
+            try:
+                result = ifbench_recovery.inspect(args.frozen, args.packet_a, args.dataset)
+                if args.propose_extra_seconds is not None:
+                    result["proposal"] = ifbench_recovery.proposal(result, args.propose_extra_seconds)
+            except (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError):
+                print("Frozen evidence did not reconcile. Preserve all files. Do not retry.", file=sys.stderr)
+                return 2
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 3 if result["ambiguous_draw"] else 0
+        if args.harness_action == "component":
+            from . import public_benchmark_plans
+            try:
+                bundle = public_benchmark_plans.component(args, cache)
+            except (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError, HarnessError):
+                print("Component unavailable. Check panel, private inputs and admission. No score exported.", file=sys.stderr)
+                return 2
+            print(json.dumps(bundle, indent=2, sort_keys=True))
+            return 0 if (bundle.get("result") or {}).get("state") not in ("refused", "ambiguous") else 4
+        if args.harness_action == "plan":
+            from . import public_benchmark_plans
+            preview = public_benchmark_plans.plan(args.panel, setups=args.setups, packet_a=args.packet_a,
+                                                  cache=cache if args.check_data else None)
+            print(json.dumps(preview, indent=2, sort_keys=True))
+            return 0
         if args.harness_action == "prepare":
             owner = {item: load_pins()["scorers"][item]["harness"] for item in args.data}
             for item in args.data:
                 if args.harness not in (owner[item], "all"):
                     raise HarnessError("--data %s belongs to the %s harness" % (item, owner[item]))
+            drawn = {item: load_panel(item)["harness"] for item in args.panel}
+            for item in args.panel:
+                if args.harness not in (drawn[item], "all"):
+                    raise HarnessError("--panel %s belongs to the %s harness" % (item, drawn[item]))
             if args.scicode and args.harness not in ("inspect", "all"):
                 raise HarnessError("--scicode belongs to the inspect harness")
+            if args.livecodebench and args.harness not in ("evalscope", "all"):
+                raise HarnessError("--livecodebench belongs to the evalscope harness")
             names = ["aiperf", "evalscope", "inspect"] if args.harness == "all" else [args.harness]  # Harbor has its own command
             for name in names:
                 say("preparing %s" % name)
-                home = prepare(cache, args.python, name, tuple(item for item in args.data if owner[item] == name))
+                home = prepare(cache, args.python, name, tuple(item for item in args.data if owner[item] == name),
+                               tuple(item for item in args.panel if drawn[item] == name))
                 if args.scicode and name == "inspect":
                     say("preparing scicode")
                     scicode.prepare(cache, home)
+                if args.livecodebench and name == "evalscope":
+                    say("preparing the sandbox for livecodebench")
+                    sandbox.prepare(cache, home)
+                if name == automation.HARNESS:
+                    automation.prepare(home)
             print(json.dumps({"prepared": names, "panels": sorted(list_panels())}))
             return 0
         if args.harness_action == "rescore":
@@ -1853,5 +2681,5 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a saved or harness file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
-    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", "thinking", kv_cache.FIELD, "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
+    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", lcb.FIELD, "grade_integrity", "thinking", kv_cache.FIELD, "summary", ESCALATION, "caveats", "no_score", "load", "observed") if key in report}, indent=2, sort_keys=True))
     return EXIT_CODES[report["state"]]

@@ -3,6 +3,15 @@
 Draft rules, and a command that holds finished benchmark runs against them. The rules are
 written down before any confirmation result exists, so that no result can bend them.
 
+**These rules are older than the index's definition files, and are not what the index run counts.** What a run
+counts is `runtime/capability_index/capability-index-v1.0-candidate.16.json`
+([the index is a definition file](capability_index_run.md#the-index-is-a-definition-file)). The table below is this
+rules file's own list and differs from it: in `candidate.16`, Terminal-Bench is the extension, reported beside the
+index and never in it; OpenAI MRCR is shown and not counted; BBEH mini and SciCode are shown in the full tier;
+GPQA Diamond, LiveCodeBench v6 and tau2 retail are counted and are not in these rules; and the panels are the
+definition's batches. This command also refuses a run whose reply limits escalated, as the index's runs of
+`candidate.6` and later do by default: hold it against runs with one fixed limit (`--reply-limit`).
+
 **This is a draft.** Nothing is frozen. Components are judged and shown one by one. There is no
 combined number and no automatic winner. Results are private working evidence, and
 "insufficient evidence" is the normal answer.
@@ -24,10 +33,10 @@ SuperGPQA, is refused unless the rules call it a diagnostic too.
 |---|---|---|---|---|
 | Terminal-Bench 2.1 | Coding | Headline | 30 or 89 tasks, open | By `agent-tasks`, whose reports are not read here yet |
 | SciCode | Coding | Candidate | 65 problems | No |
-| BBEH mini | Reasoning and knowledge | Headline | 460 questions | 46-question screen only |
+| BBEH mini | Reasoning and knowledge | Headline | 460 questions | Yes, all 460 (`bbeh-mini-460-v1`). The rules do not name this panel yet |
 | MMLU-Pro | Reasoning and knowledge | Headline | 1,000 questions | Yes |
-| MRCR | Context and instructions | Candidate | Open | 12-question screen only |
-| IFBench | Context and instructions | Headline | 300 questions | 30-question screen only |
+| MRCR | Context and instructions | Candidate | Open | [Every length bin up to 128K](mrcr.md), one at a time. None is chosen |
+| IFBench | Context and instructions | Headline | 300 questions | Yes, all 300 (`ifbench-300-v1`). The rules do not name this panel yet |
 | BFCL multi-turn, SuperGPQA, IFStruct | | Diagnostic | | Shown, never counted |
 
 A candidate is measured like a headline component, but no claim may rest on it. Nothing covers
@@ -183,9 +192,99 @@ The invented abilities are assumptions, so read the directions and not the decim
 ## Not done
 
 - Agent tasks and SciCode cannot be read yet, so they always report insufficient evidence.
-- The 300-question IFBench, 460-question BBEH mini and MRCR panels are not pinned, and no
-  component has its questions for a second run with more room named.
+- The 300-question IFBench and 460-question BBEH mini panels are not pinned, no MRCR panel is
+  chosen, and no component has its questions for a second run with more room named.
 - A new panel counts as kept back until the rules list it as seen in the pilot.
 
 Intervals are those of [paired difference](paired_difference.md). They cover the choice of
 questions. Run-to-run noise is covered only as far as repeats and seeds show it.
+
+## Private component workflow in the source checkout
+
+From the Runner root, list current coverage and all unresolved decisions, then
+send one component plan to the Hub CLI. Use a Hub Python with API dependencies.
+
+```sh
+export PYTHONPATH=python/runner-core/src
+python3 -m infergrade public-benchmark component
+python3 -m infergrade public-benchmark component --panel ifbench-all-pilot-v1 > plan.json
+```
+
+The new command has three local panels, and the length bins of [MRCR](mrcr.md). It never starts a queue job.
+
+| Panel | Saved result input | Interpretation |
+|---|---|---|
+| ifbench-all-pilot-v1 | Native cell with matching --setups and --packet-a | Spark Q4, seed 1, reference_v1. Draft primary is loose. Strict is also reported. Both require per-item agreement with fresh EvalScope and the authors. |
+| mmlu-pro-compare-1000-v1 | Existing managed reference_v1 run and its matching rescore.json | Inspect replay only. Subject balance and final panel choice remain open. |
+| bbeh-mini-46-v1 | Same as MMLU-Pro | Screen only. No independently pinned ordered 460-item panel in this checkout. |
+
+Add `--output DIRECTORY` to inspect an existing result. For IFBench use the
+original setup file, Packet A and prepared local environment. Inspection never
+asks a model or reruns graders. A pending or disagreed regrade yields no score.
+Adding `--advance` requests one IFBench attempt through Runner, currently
+refused before local asset access. The legacy public-benchmark run and rescore
+paths are unchanged. No conversion of the separate server pilot folder.
+Use the new Hub component command on the resulting JSON bundle.
+
+The draft still has nine entries and no tool-use component. Terminal-Bench needs
+the task count, panel and run policy. SciCode needs a protocol and test image.
+MRCR needs a choice of [lengths and needle counts](mrcr.md#open-decisions). BFCL multi-turn, SuperGPQA and IFStruct
+remain diagnostic. The catalog reads the draft each time, including the open
+reply limits, seeds, reruns and statistical decisions. No combined score.
+The Packet A verifier lives in Runner core. The desktop resource map must also include the index draft, Inspect lock and both Inspect panels.
+
+### First Spark preview recovery after exit
+
+Leave the live process alone. Preserve the original folder including hidden files,
+private wire records, native logs, server logs, checkpoint and ledger. Use a
+separate frozen private copy after the wrapper exits. The following read-only
+command requires the original Packet A archive and an independent copy of the
+pinned raw dataset, not the staged canonical rows.
+
+```sh
+python3 -m infergrade public-benchmark recover-prefix --frozen COPY \
+  --packet-a ARCHIVE --dataset IFBench_test.jsonl
+```
+
+This handles the first cell from 5dde1ca1 only. Exit 0 reports a closed partial
+prefix, 3 reports an outstanding request without its reply, and 2 means the
+files did not reconcile. A body alone cannot prove a timeout or absence of a
+generation. Do not replace that draw. A protocol review flag means the recorded
+prefix needs further checking before reuse. The result counts matching saved
+answers, never awards a score, and never runs a model or grader. The hashes
+check consistency of an unsigned copy, not authenticity or the live machine.
+
+**Additional time is disabled.** Add `--propose-extra-seconds N` for a
+read-only projection. A null proposal means no clean continuation. The command
+cannot spend time or write a reservation. The internal continuation gate
+always refuses and is replaced only in synthetic tests. A live coordinator
+would need a single stable private reservation directory shared by all workers.
+Removing or changing that directory defeats local single-use accounting.
+A future continuation needs explicit
+approval of a positive number of extra seconds bound to this exact evidence
+digest, the original plan, and one new private destination. Keep a single
+durable reservation per parent in a separate coordinator ledger. Atomically
+consume it before launch, refusing duplicate, ambiguous, unclosed, changed or
+protocol-flagged histories. Keep all original charges, even overshoot. Maximum
+cumulative seconds would be 14,400 plus the approved increment. Subtract every
+charged second and reserve the original 45-second cleanup margin. Require more
+than 60 seconds left before launch. Keep the original three-attempt ceiling.
+Record elapsed wall and assigned GPU seconds cumulatively. No reset on failure.
+
+Reuse only the reconciled predictions in original order, then start at the first
+unasked row with the same pinned model, runtime, GPU, sampler, seed, one slot,
+context, per-call and token limits. At 54 clean replies this leaves 246 possible
+draws. Recheck every carried answer and prior grade, charge startup and failed
+attempts, and require both upstream regrades after 300. Report the extended
+budget separately from any fixed-budget result. No parallel split of this cell.
+
+For future authorized Linux runs, keep the Runner parent in a persistent
+supervisor session independent of SSH, with private file-backed output and
+no automatic restart. Detached child processes alone cannot preserve a lost
+parent. The native relay now saves private wire-progress.json after each
+completed exchange before delivery to the harness. Its hash chain starts
+at the reservation and covers the current attempt's wire files in order.
+The saved count includes carried answers. It can lead native predictions.
+Its timer excludes startup and is a lower bound only. Keep the full budget
+encumbered on unclosed attempts. Never use the marker to authorize replay.
+This does not change historical preview folders.

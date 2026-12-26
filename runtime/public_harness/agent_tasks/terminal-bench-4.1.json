@@ -1,0 +1,1195 @@
+{
+ "set_id": "terminal-bench-4.1-cpu-reference-v1",
+ "benchmark": "terminal-bench-4.1",
+ "license": "Apache-2.0",
+ "source": {
+  "repository": "https://github.com/harbor-framework/terminal-bench",
+  "commit": "4070d6cef56a7d20cb5dc98d5e10ada88a6b9440",
+  "release": "v4.1.0",
+  "dataset": "terminal-bench/terminal-bench-cpu@4.1.0",
+  "folder": "tasks",
+  "keep_as": "terminal-bench-4.1",
+  "bundle": {
+   "url": "https://github.com/harbor-framework/terminal-bench/releases/download/v4.1.0/terminal-bench-prebuilt-v4.1.0.tar.gz",
+   "sha256": "c8bc0fea10af116061069248595c820d6da927652df1049ec834c6d98a6c12aa",
+   "bytes": 456508604
+  },
+  "images_sha256": "49a2b9ce70dbbb957f3eaf74c737ccb8c6d68b3167d4ccfb5c58762a9726b289"
+ },
+ "agent_seconds_per_task": 3600,
+ "rule": "From the 63 tasks of terminal-bench/terminal-bench-cpu@4.1.0, leave out the 11 that start other containers beside their own (those with an environment/docker-compose.yaml; left_out names them). Sort the other 52 by category, then sha256('terminal-bench-4.1-cpu-reference-v1:' + name). Take 12 at even steps, starting half a step in. Take 6 of those 12 the same way. Run them in the order listed. No task is left out for time, size, or failing on another machine.",
+ "sample_12": [
+  "vpp-loss-divergence",
+  "vba-userform-port",
+  "uefi-bootkit",
+  "distributed-dedup",
+  "retro-console-soc",
+  "roy-polymorph-cn",
+  "risk-scorer-replay",
+  "coq-block-bound",
+  "layout-config-recreation",
+  "vf2-speedup-networkx",
+  "lake-temp-glm",
+  "production-planning"
+ ],
+ "sample_6": [
+  "vpp-loss-divergence",
+  "vba-userform-port",
+  "roy-polymorph-cn",
+  "layout-config-recreation",
+  "vf2-speedup-networkx",
+  "lake-temp-glm"
+ ],
+ "left_out": [
+  {
+   "name": "ctr-optimization",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "cumulative-layout-shift",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "fp8-rmsnorm-gemm",
+   "why": "needs_a_gpu"
+  },
+  {
+   "name": "freight-dispatch-shift",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "heat-pump-warranty",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "intrastat-meldung",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "jax-speedrun-gpu",
+   "why": "needs_a_gpu"
+  },
+  {
+   "name": "kv-live-surgery",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "legacy-utility-triage",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "live-database-cutover",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "math-eval-grader",
+   "why": "needs_a_gpu"
+  },
+  {
+   "name": "medical-claims-processing",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "nextjs-performance",
+   "why": "starts_other_containers"
+  },
+  {
+   "name": "payments-pipeline-fix",
+   "why": "starts_other_containers"
+  }
+ ],
+ "tasks": [
+  {
+   "name": "atrx-vep-crispr",
+   "digest": "sha256:81050619444198001d1b40ff2415d4043283433c8d4efd70e8e160af99f57620",
+   "image": "harborframework/terminal-bench:atrx-vep-crispr-environment-6a602331b8609cd7",
+   "image_digest": "sha256:14292ae6460bef9f75029977f7963864999011a7b405bb635317013f07c37ce2",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:ac47d0daf3b31dc8584881848ca7777fc331829808cbf5906a3fcea1c49dc66a"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Biology",
+   "expert_hours": 7.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "batched-eval-parity",
+   "digest": "sha256:75aa17c7ae108855cf6fc86387a5e1c05ce2fd32625af39535b6390e258b12fe",
+   "image": "harborframework/terminal-bench:batched-eval-parity-environment-6bc3dbb355c127cd",
+   "image_digest": "sha256:f00c28880710dbdac7aad68507784627015429a5dcc68ff7c3ba991affad9e98",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:6b04e77601123a97056a3163716fa768811364ed70a1b18877eb30b8c6ec8bd4"
+   ],
+   "verifier_mode": "separate",
+   "category": "ML",
+   "subcategory": "Evaluation",
+   "expert_hours": 24.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 900,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 1,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": false
+  },
+  {
+   "name": "biped-contact-dynamics",
+   "digest": "sha256:559ced12fc4fd3221b427e156deed810b98158c270db7dd3416bc0d266ff6e79",
+   "image": "harborframework/terminal-bench:biped-contact-dynamics-environment-7b16d8ff653bea3c",
+   "image_digest": "sha256:c5c1646a4994b6fe7fd2d02978a4eac6c934f60071467258cfadc2abb7bd4e85",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:6c135e272e9c8d0498a6481e8aed7e732d7413447faeff3a9000d116efef2ce2"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Robotics",
+   "expert_hours": 5.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 2640,
+   "cpus": 4,
+   "memory_mb": 8192,
+   "storage_mb": 20480,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "bun-sourcemap-leak",
+   "digest": "sha256:84c731731981e3583617c23c6b95597ff9b992bc0a4954c6cfc5ad57060c925b",
+   "image": "harborframework/terminal-bench:bun-sourcemap-leak-environment-b58770c777735c84",
+   "image_digest": "sha256:63828c6572d3b81b4310783094d4ede8d413bf809d271acb5a64b2a4bca752e1",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:634c789ac2fcf3c939e487609a84fb2828d90190346cef935add730a2a045895"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Systems",
+   "expert_hours": 1.5,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "cad-model",
+   "digest": "sha256:75264fb8e309eda38c1f25c31d8757385caa944a9a44252d7ec59d448f5e7eae",
+   "image": "harborframework/terminal-bench:cad-model-environment-3a85c78dec077993",
+   "image_digest": "sha256:f1616e5e593fb1448d9d4a20df066bbdc0359e7fc9efe319443bb0ce4470ce50",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:c5d045b28777eb673d5eb550348af21ef7363654334b5fa8f1e69f4f7d7f674c"
+   ],
+   "verifier_mode": "separate",
+   "category": "Hardware",
+   "subcategory": "CAD",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 240,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "cargo-flight-dispatch",
+   "digest": "sha256:a5ee048cbb791bbebc7e71652f26faf4438bf86c9ca2f231a50ba859a7e423ed",
+   "image": "harborframework/terminal-bench:cargo-flight-dispatch-environment-d56b93286a34dcf7",
+   "image_digest": "sha256:1f78d169d5540528f327d437df1c595e478ad658760f9540d0aad3e83a136532",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:a9fbfd45edb180294b8a2f17b9c2bb04017e150df6999f9a92a5152c4cc4cfdf"
+   ],
+   "verifier_mode": "separate",
+   "category": "Operations",
+   "subcategory": "Logistics",
+   "expert_hours": 2.5,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "coq-block-bound",
+   "digest": "sha256:d191cc72b8c8fb9dfc833061ecd158b13833dbc435b3507177d2cea2678d7cfd",
+   "image": "harborframework/terminal-bench:coq-block-bound-environment-664afc43a37b3ca5",
+   "image_digest": "sha256:fa25a3a53d8f0a6d94010604d1657cb52a5f4ee3ad72cb5312186faa5608c079",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:1e5f9f7cba6a8b5f5956addaabd0b357e013649a590532a4257f43ff2349f252"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Math",
+   "expert_hours": 16.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 1200,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "data-anonymization",
+   "digest": "sha256:4f73e8a9125909be284c14c0b50a3f23a6f3dfa0685623af04715a6670b24072",
+   "image": "harborframework/terminal-bench:data-anonymization-environment-136da81c5a13e8f0",
+   "image_digest": "sha256:f4d058a0f9eb816bd0b49890761ac0d7b015d42fb8aa0888542e55cca3f7204e",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:ad9be4098e0f1874b9e8e80f484d86966f82046a712d7182992d20bdef28ac59"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Data engineering",
+   "expert_hours": 24.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 7200,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "distributed-dedup",
+   "digest": "sha256:3e0bac6d5050ca614eb365244ec6243cd429f13fbc214bf64d12696c68d197aa",
+   "image": "harborframework/terminal-bench:distributed-dedup-environment-69fc9b5ed844b1ea",
+   "image_digest": "sha256:ca54e9096fef00f0c910932f05d9deb8c460fea42ceec818d5426c0e707698a4",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:bb645a78b55645e59f58383464f779ba467291e0b98a88927c3f9b0ba1628b68"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Systems",
+   "expert_hours": 10.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 3900,
+   "cpus": 8,
+   "memory_mb": 16384,
+   "storage_mb": 15000,
+   "verifier_cpus": 8,
+   "verifier_memory_mb": 16384,
+   "verifier_internet": true
+  },
+  {
+   "name": "embedding-drift-monitor",
+   "digest": "sha256:09a36ce8531a9ffa87db44c94a71449c5d8717072e07a135dce6eee8e5c0c003",
+   "image": "harborframework/terminal-bench:embedding-drift-monitor-environment-7339aae3b37d2558",
+   "image_digest": "sha256:bc3a95a7cd0961898852814c7bf348bb879c6e27964991a4d9c19dbd6458d4b1",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:7fad91f14fc0840e32616158ef1e7cdfcb60669f4e61d89e23012208cd112dea"
+   ],
+   "verifier_mode": "separate",
+   "category": "ML",
+   "subcategory": "Inference",
+   "expert_hours": 5.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "fin-saccr-rwa",
+   "digest": "sha256:38095e449bc3eccc2bdc0b61c0899f0d6dad547d3705951c054d9d65ba732e74",
+   "image": "harborframework/terminal-bench:fin-saccr-rwa-environment-2b3426a115c87bef",
+   "image_digest": "sha256:99da0ead996b32412b132ecc59fee12d065d61c7d54738e1613cbd0b63f7e066",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:57ef298bc312a6b0e2f8aaf31b27fee1b73912c3c04f9eaaa856088ffd0b75ec"
+   ],
+   "verifier_mode": "separate",
+   "category": "Operations",
+   "subcategory": "Finance",
+   "expert_hours": 8.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "foodstuff-beta-activity",
+   "digest": "sha256:514596800045a3cff0b21e842c373aed21905ad97f441e150b9cfd8dbe124fdb",
+   "image": "harborframework/terminal-bench:foodstuff-beta-activity-environment-1cf8aa2b3a6ed85d",
+   "image_digest": "sha256:8eea06306850fbd76eb1b0d4d273d068c2a8f1bf0ec3be9b9a66df177098b7f9",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:4e2960b3431fc38b521f7f3565e50d979e1a541292e2477422586bc4f7f389f5"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Chemistry",
+   "expert_hours": 1.5,
+   "agent_seconds": 28800,
+   "verifier_seconds": 120,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "formal-crypto",
+   "digest": "sha256:ece838102904d9e13b161931f69ace2e1b4ed8d13d0d2db9ca92c7b1ae391b77",
+   "image": "harborframework/terminal-bench:formal-crypto-environment-edc8cb902b25e16f",
+   "image_digest": "sha256:173d4ada2cfe1fefb2b037d96cbceb42811c70748a3f76ed36834bcdfdedae36",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:4696ec497bfcaca34cddc6aaa40717a6688793092157f624a5c2dd5b16d3e09d"
+   ],
+   "verifier_mode": "separate",
+   "category": "Security",
+   "subcategory": "Cryptography",
+   "expert_hours": 3.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 5400,
+   "cpus": 8,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 8,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "freecad-impeller",
+   "digest": "sha256:725192587745bd89c06c50fe2fc740a306e7d8eea21afabd846523d1840e255f",
+   "image": "harborframework/terminal-bench:freecad-impeller-environment-aa978c016147fd9b",
+   "image_digest": "sha256:c5d6eb0a4fedc066552f0ba3e6a941138c58cd9be89a15cab3111a8b1a89acc5",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:703f22afc4d188d421a5fcb533754f54e1cee489c7c39ca1e4648bc814f0271f"
+   ],
+   "verifier_mode": "separate",
+   "category": "Hardware",
+   "subcategory": "CAD",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "freecad-platform-drawing",
+   "digest": "sha256:20ac3e2458c2253077dd89a17852bf46db4f753c203bf5d201bc842c42f8a860",
+   "image": "harborframework/terminal-bench:freecad-platform-drawing-environment-38b63ef58ad9d8e0",
+   "image_digest": "sha256:d4a635532c8b6a5056a78241b4600572aded111e1f0841f44c3949ad632d0917",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:85299124ed6f65f185bf3b39bfebe94bf0be935f92eef8223073e3bc0739d97c"
+   ],
+   "verifier_mode": "separate",
+   "category": "Hardware",
+   "subcategory": "CAD",
+   "expert_hours": 1.5,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "freecad-spring-clip",
+   "digest": "sha256:e1fe21fc0c02c357b4462d23697cba247e069621b3800e6f173f02a4cde5d704",
+   "image": "harborframework/terminal-bench:freecad-spring-clip-environment-aa978c016147fd9b",
+   "image_digest": "sha256:a67106437e780babe174ee13dba7b0868fd8b9841beb6de87fa3b876375262dd",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:a0a4349c70621be0273887890f1eac23328b936817e91d033bfe30190fca3e2f"
+   ],
+   "verifier_mode": "separate",
+   "category": "Hardware",
+   "subcategory": "CAD",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "glycan-ms2-elucidation",
+   "digest": "sha256:252bb8507ce685e1c453b8601cec6a125255883986bc1a9edf4d8b9cf489a1b2",
+   "image": "harborframework/terminal-bench:glycan-ms2-elucidation-environment-713f4c3b2544a05d",
+   "image_digest": "sha256:37572d8cfc90c37151286195fd94e17de073c427d7ab3862433c9894481e15f9",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:a9541b366274062f824a72939449684b682a749b49009acd5d66f616d6517a78"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Chemistry",
+   "expert_hours": 5.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "gsea-proteomics",
+   "digest": "sha256:e35f61b7e319fa7eaabaf52636dd2ec0b102bd16e69a13665d1c19d92b7b510e",
+   "image": "harborframework/terminal-bench:gsea-proteomics-environment-7a4fe4d83a65de6a",
+   "image_digest": "sha256:e400f648619756dc7a25d7e47027e191ac5e3c83d46b0329cd3e4fb0f892e4da",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:43e108555adb2bc0a74a2a8c02b069829d5b06bf4149ea652dd967939709259a"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Biology",
+   "expert_hours": 4.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 4,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "hof-topology-interpenetration",
+   "digest": "sha256:46353b47672f2ac6c7e3cbf66a9cddc78c92d63e6bf4c5ffe1baca67c1c08bd0",
+   "image": "harborframework/terminal-bench:hof-topology-interpenetration-environment-7f2225f69353e548",
+   "image_digest": "sha256:a758f32e5d39c06c65819d54622e0212c65f7a00191e32176612377cc3b97c1d",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:cc54700dda4c50c330cc714b49143a8ee0e2f58999e5c24348f74f6582bf1b65"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Chemistry",
+   "expert_hours": 8.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "html-js-filter",
+   "digest": "sha256:7dbe36e64d4fdf1d8206bad74aa3fffefd66a01b3508b983bc8156f09d642ff1",
+   "image": "harborframework/terminal-bench:html-js-filter-environment-9e23de30e7c28c98",
+   "image_digest": "sha256:bf86299e82b5233433eaa7778a79b9b2a5d248a77a45c7847fd66df6de5a6593",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:143e56c1c64ebff7799cd02a586526ec1acf5484fbacc028224794ef2bd2eacc"
+   ],
+   "verifier_mode": "separate",
+   "category": "Security",
+   "subcategory": "AppSec",
+   "expert_hours": 0.75,
+   "agent_seconds": 28800,
+   "verifier_seconds": 1800,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "interleaved-vigenere",
+   "digest": "sha256:bf6936b5ee34569c556255505260dbdabad26fb2c4eb2ba0e9aed35dd93180d9",
+   "image": "harborframework/terminal-bench:interleaved-vigenere-environment-632ab356c1f5f304",
+   "image_digest": "sha256:f1fa69d4114586bda5dad69fc6b5cc2fa02a8d00077717c2ae666c013b12aec6",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:2d6db4bb37f3ee1936d0c5c8ba8f518f6d36658b4e409ad8a2cfe60024cdb402"
+   ],
+   "verifier_mode": "separate",
+   "category": "Security",
+   "subcategory": "Cryptography",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 900,
+   "cpus": 4,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "ks-solver-cpp",
+   "digest": "sha256:91822b59bf137ea4da2ebfd2ce08989868c468f0f90ee3d912e8b9741d7c5be6",
+   "image": "harborframework/terminal-bench:ks-solver-cpp-environment-df7c74289a7b34bc",
+   "image_digest": "sha256:2d75cb189a75dd0794301ecd133df73a9c725e63b7a32d4f952e659efa3fe6d1",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:6689cc4bf8defe89fd8b8a379dd8de238bb6f2bc59dc2ef79c118dc2c5702876"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Physics",
+   "expert_hours": 10.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 180,
+   "cpus": 4,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "lake-temp-glm",
+   "digest": "sha256:b36250ebb7996d3695cb5227dbb64c8efb48c3986acb04aa11ec5df18b5ca9ee",
+   "image": "harborframework/terminal-bench:lake-temp-glm-environment-436200176fce4cae",
+   "image_digest": "sha256:8f1f182ad639a1d3a4dd445f3a0b254f2b242c4f81b32d7d24cf46f4e1b7d79b",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:496fb5526ea1e26019b9d92d0a7d06427a5067216e4431619005d24f42a1353f"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Earth",
+   "expert_hours": 8.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 8,
+   "memory_mb": 8192,
+   "storage_mb": 20480,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": false
+  },
+  {
+   "name": "layout-config-recreation",
+   "digest": "sha256:8e33516f94610f26130a8de335c9713af082dc2e17c883e8d47ee1aeed70ed62",
+   "image": "harborframework/terminal-bench:layout-config-recreation-environment-c086ee1a856b8442",
+   "image_digest": "sha256:a4da00b667b681ac72122397686b3a4618bc93a3e524b77394aea8328089d6ef",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:b5ce220f55d9c28f8901c781bcfcecb04785448b14646f7128ba06c87e98f2c4"
+   ],
+   "verifier_mode": "separate",
+   "category": "Media",
+   "subcategory": "Design",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 180,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "layout-config-recreation2",
+   "digest": "sha256:b894daadcf180377a644232c646f4baf9b9045c957672bc76ed5607094e9fa56",
+   "image": "harborframework/terminal-bench:layout-config-recreation2-environment-5f219f790c169771",
+   "image_digest": "sha256:94bae8fb705be000efe1ed75ac910dbbcc664f398bd7f0474e3cbe3a07b41f21",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:af5a68e3c6b2e55aee08761211a3b6519618050a670d140a8282e3e36dd95350"
+   ],
+   "verifier_mode": "separate",
+   "category": "Media",
+   "subcategory": "Design",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 180,
+   "cpus": 4,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "mp-checkpoint-consolidation",
+   "digest": "sha256:78ab5f7f10b06302408c0c25d9a41d525ebd21cb5961bea6f13da2c1a5d91904",
+   "image": "harborframework/terminal-bench:mp-checkpoint-consolidation-environment-f415e4d5b80aff0c",
+   "image_digest": "sha256:c4dba0641ec18f4bcc5fc5ce415e851e69494422c397a4991fd54a4abeda4df8",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:b07eed52851325e3140de2355cf00f4a65287e04f70031ab147da17b041a530c"
+   ],
+   "verifier_mode": "separate",
+   "category": "ML",
+   "subcategory": "Inference",
+   "expert_hours": 6.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 4,
+   "memory_mb": 4096,
+   "storage_mb": 5120,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "music-harmony",
+   "digest": "sha256:b77713c760d519822ee4f0da9e555c9e124241c2544d0e759a11b52eb7d26c24",
+   "image": "harborframework/terminal-bench:music-harmony-environment-2b88669317e4ec7d",
+   "image_digest": "sha256:5ec316b098f4eef4c05e7916314f980dcc27e6be64a096f78bb799705439648f",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:6eae62059d17981976779c8d2a2e26a545399339d4f973cfd4cca1d74fd9af05"
+   ],
+   "verifier_mode": "separate",
+   "category": "Media",
+   "subcategory": "Music",
+   "expert_hours": 1.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 60,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "mvcc-lsm-compaction",
+   "digest": "sha256:a72c20ba467d6cd8e855ca0cfb00512dc53464ea02d26042e9eb4adc1cb276ce",
+   "image": "harborframework/terminal-bench:mvcc-lsm-compaction-environment-1cd29d7b9ff9712f",
+   "image_digest": "sha256:f066b9356ea898e4588f5e5ed3863926988ca09bd37cc8e3b674f02b5ba3e9f8",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:7a9162429bed62abb205a5c1e3fa1da7c1171865969ad7b5e0d9d9d3efa0ffdf"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Databases",
+   "expert_hours": 4.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 900,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "ontology-kg-querying",
+   "digest": "sha256:8e1da61bec7c4a35dce988fa59b300ce79699e8ffb602265cf06d7ec42a60988",
+   "image": "harborframework/terminal-bench:ontology-kg-querying-environment-ed44b996db8c5fc6",
+   "image_digest": "sha256:71f3185aec8caca90a082e0a172634d1aac44b3562d6e4f46be958374afaf5d1",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:49d24520c6c588c3318c811c2b439ed23bdef78b04d469f22f51f28f52481a27"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Data engineering",
+   "expert_hours": 20.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 1500,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "photonic-waveguide-routing",
+   "digest": "sha256:a4801300795de243b36566833ed1f6ea5bbbbeb9645db0c9ed91dde36bb9444c",
+   "image": "harborframework/terminal-bench:photonic-waveguide-routing-environment-343472a410e36518",
+   "image_digest": "sha256:386b814bc176ab28fc34475db94c323338d74cf81358aaac56ce9b38bae35816",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:87b47707feea8c23a70b08d351abce34d012405c7f5431161c6d60c5d2721f13"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Algorithms",
+   "expert_hours": 0.75,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "pretrain-shard-corruption",
+   "digest": "sha256:8af52917fd976e328805a0d68319d49b4510e9834eb27003f02bd491e85501c6",
+   "image": "harborframework/terminal-bench:pretrain-shard-corruption-environment-754d6171fa653e79",
+   "image_digest": "sha256:ff18338c6eeb85fc2dcc4b4d1f36d1946d8b328953318de7671943319fed8be7",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:336d1e81ebfa73fc34df74663de0647530018f0514de573b5ef344cccf1ec456"
+   ],
+   "verifier_mode": "separate",
+   "category": "ML",
+   "subcategory": "Training",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 600,
+   "cpus": 4,
+   "memory_mb": 8192,
+   "storage_mb": 4096,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "production-planning",
+   "digest": "sha256:7f7237a15a5a8a677a9ddee8d13e5c1576839f3a06202c45f745d1ffada447da",
+   "image": "harborframework/terminal-bench:production-planning-environment-c5889431f3076fed",
+   "image_digest": "sha256:51110ff01e23ca0a0c96394f0d56dbc2e32c86569b6475f3c7a0a7641cedf828",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:0f3eb5e7365486466759aa62585f87fb1b07ef59acede90cfafc572b9adc11a3"
+   ],
+   "verifier_mode": "separate",
+   "category": "Operations",
+   "subcategory": "Supply chain",
+   "expert_hours": 4.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 120,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "protein-autointerp-disulfide",
+   "digest": "sha256:66cf088f53a27f89a1e88bc4dff3d804c74a606ca96274aabd3b14f69fd8cf6a",
+   "image": "harborframework/terminal-bench:protein-autointerp-disulfide-environment-ec02f905e7534a93",
+   "image_digest": "sha256:1ea0589b24b8c40ab7747f931648bc5cfb280794d90fe823fcf15bf5da7911fa",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:76e90086c7a740b89ef4332731b527627942278d634fab1fa9d731b0b598a9d5"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Biology",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 180,
+   "cpus": 4,
+   "memory_mb": 8192,
+   "storage_mb": 20480,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "react-lead-form",
+   "digest": "sha256:1127f3bf27b4b15441623eb07a28e4f4007f8115f8764e4289d10f1bcd894779",
+   "image": "harborframework/terminal-bench:react-lead-form-environment-0c310f9153d5acfe",
+   "image_digest": "sha256:df7f7d6faa482b2988767cfaa82a101ffbd7602ae33ee7a2ce505d46bb5362e0",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:22e73330a28cedde1da0a308b1003b0e922f1a51fa62ab27fb1d2d492cd894d1"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Frontend",
+   "expert_hours": 5.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 900,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "retro-console-soc",
+   "digest": "sha256:79361cf9b5f7af1966a1707a21e5b4528c6f638ababe8710e7b99cb7766e3046",
+   "image": "harborframework/terminal-bench:retro-console-soc-environment-6ab33aade245cc0c",
+   "image_digest": "sha256:11b017483cf6fa17cc217940e75e121a63f17a5623fc963dc114b89c4a427ad0",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:359a891415a23f45a852e36096fb2aa8f8dccb399cef27ff440ae73b6b70e81a"
+   ],
+   "verifier_mode": "separate",
+   "category": "Hardware",
+   "subcategory": "RTL",
+   "expert_hours": 10.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 1200,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "risk-scorer-replay",
+   "digest": "sha256:8817c0b4a542b3f6802a8e4fa72d450a5ae5fb22b15f4cdc9d95b7128af9a955",
+   "image": "harborframework/terminal-bench:risk-scorer-replay-environment-cd0dcbe5bf9ff3b3",
+   "image_digest": "sha256:ea5d86271c4200460e6edd02b53f5c53fd50077c1c2664c9b12b2553e002b7b2",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:3bd349d01bca272a09dad77fdc7d746d900cfa59beef42689736bc2ee2d3c308"
+   ],
+   "verifier_mode": "separate",
+   "category": "ML",
+   "subcategory": "Evaluation",
+   "expert_hours": 4.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "roy-polymorph-cn",
+   "digest": "sha256:358642adec89de562eb01a0e543d8da3bacf60d3fb591cef9eec7920830926be",
+   "image": "harborframework/terminal-bench:roy-polymorph-cn-environment-7505caee8b2d7b43",
+   "image_digest": "sha256:ec42a0858ef13b6da622e83e8e8c39610acd28d0045a3e462406a9a65fb93d0e",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:4606480cae2b2681421d1787c3b877f01a3328db44a4ab6488e2065244bbb052"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Chemistry",
+   "expert_hours": 3.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "rs-archive-clone",
+   "digest": "sha256:3ce4ecae3481bd5177dc33eeb057fe1486ac4050016fe0ce765cde3f0d2138bf",
+   "image": "harborframework/terminal-bench:rs-archive-clone-environment-98d75e09a2f0b502",
+   "image_digest": "sha256:396a2f9f0af2079eac7a61f38cec875b2002663e04c77bfee5b2252d0b8b5c1c",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:a890aca2de72a12ba5ed879fb79a72c27204c00513edcf9128f28e8679088190"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Algorithms",
+   "expert_hours": 16.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 1200,
+   "cpus": 4,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "satb-audio-transcription",
+   "digest": "sha256:134c71221d0ee432bd8c9235242f4727ca55a1cc960adb34538dd8f07f2e9adc",
+   "image": "harborframework/terminal-bench:satb-audio-transcription-environment-1969acbce1578437",
+   "image_digest": "sha256:35bf5a8f8866d53f796ac499418b3161938ef7be35352e53451ccbf3fd51df04",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:508d71ebef2fad5f7d36c98e4d1481cdea7533fcb458497158289dea10cda1c3"
+   ],
+   "verifier_mode": "separate",
+   "category": "Media",
+   "subcategory": "Music",
+   "expert_hours": 8.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 4,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "session-window-debug",
+   "digest": "sha256:2f1a6389c24ab58d0ca4765031fe7c8799ba31284f0af9c7fcd203ad652bfa45",
+   "image": "harborframework/terminal-bench:session-window-debug-environment-1979e39a2d0785d9",
+   "image_digest": "sha256:62d159cb3a81205766c5560037802d4b951c15626d86e7a8aaf0e9912cc78b2a",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:ae6248a5d486bbdf600f0133c8440910b437f1dc9b734e7b8240fe26e3f603d1"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Systems",
+   "expert_hours": 8.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "sglang-qwen-burst",
+   "digest": "sha256:9af4c258e9cd709b82c97e91a9a27920c2f411cfbf609c70277aaa1466b5a430",
+   "image": "harborframework/terminal-bench:sglang-qwen-burst-environment-2103437a7ed9d16f",
+   "image_digest": "sha256:c0c17ded98e27d5bc2a044347989ed091c053601a15b795fc71bf4b30b085e57",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:8927007eb2b4c48d81009d30952641ff7a20a27a9a848178878b14786f0ea020"
+   ],
+   "verifier_mode": "separate",
+   "category": "ML",
+   "subcategory": "Inference",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 420,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 18000,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "shadow-relay",
+   "digest": "sha256:baf97deb06f62f91235d01d72ce34187f8147c726c60f961bb486d9e1252b1da",
+   "image": "harborframework/terminal-bench:shadow-relay-environment-0d9ab3daf6e5bf73",
+   "image_digest": "sha256:584cd120342b153054ca2d87a420fe4ba987f46ed02f8f444354e75119cdb928",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:864d9d5dc76698a788ed746d370a4242709325573d7b185d519d3f093a2e8add"
+   ],
+   "verifier_mode": "separate",
+   "category": "Security",
+   "subcategory": "Forensics",
+   "expert_hours": 3.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 8,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 8,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "sound-change-cascade",
+   "digest": "sha256:65d43e3fe13768e8983f31bf7b9d265d1a15c4d6a721e5cff469c39cbebf2367",
+   "image": "harborframework/terminal-bench:sound-change-cascade-environment-a15c89a3496c7168",
+   "image_digest": "sha256:95bd365954dfecf3cc661853b0576473a85cf8bdf44eb01af64995e7de6cecc0",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:8980723c9498d52e56a1f6d934924bb9e294f657961f4b5e5c81ddb6921aacf0"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Linguistics",
+   "expert_hours": 4.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "takens-embedding-lean",
+   "digest": "sha256:e5c338cf7f6330f7b7fdf052042763b0aad4b830163a95d062a5fa03541c4f3d",
+   "image": "harborframework/terminal-bench:takens-embedding-lean-environment-fcb45ec9f5e257fc",
+   "image_digest": "sha256:ae08a40268fac519bbf81be7e38424ae3d8e8949c76c3430c8b68eec93a92a29",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:fe1b774eee23bfca24aaa1686c2e9b662ad6690d698a7bbcd054e59ed4e2beb4"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Math",
+   "expert_hours": 60.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 1800,
+   "cpus": 4,
+   "memory_mb": 16384,
+   "storage_mb": 51200,
+   "verifier_cpus": 4,
+   "verifier_memory_mb": 16384,
+   "verifier_internet": true
+  },
+  {
+   "name": "telecom-entity-resolution",
+   "digest": "sha256:fd037ff5d13efd33dceb4f23f621122ff1f1b0dda8fe9d75dfe5e3164a9e7e20",
+   "image": "harborframework/terminal-bench:telecom-entity-resolution-environment-d7e4fd0de592a12c",
+   "image_digest": "sha256:f4991ac7deeccfe4aa814c1fff80f264650c40be823009934923d3e998eaa86c",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:ff732554b2fd40b655a08e7eaabedc1c5b2d6684e40921edaa1eba48d32cb6da"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Data engineering",
+   "expert_hours": 16.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 1500,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "uefi-bootkit",
+   "digest": "sha256:0fcc21a9caa2e68f61d69612e1e0095b96830824c01768f62c8632a393b859f3",
+   "image": "harborframework/terminal-bench:uefi-bootkit-environment-f91c98379475fd48",
+   "image_digest": "sha256:1a69c2e0820fb25310c95a7074ccd605a27181bf43ef7aedbce2433111d82940",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:66b6bc52d81ab3d4e303a67f48de0df26e64896fdcc11af4d5dfb2e7465af90c"
+   ],
+   "verifier_mode": "separate",
+   "category": "Security",
+   "subcategory": "Forensics",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 700,
+   "cpus": 2,
+   "memory_mb": 16384,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 16384,
+   "verifier_internet": true
+  },
+  {
+   "name": "vba-userform-port",
+   "digest": "sha256:bb2c3e8769cb334b52b69b0cb0dcf964e10cf13eb1d0c2f15d74e407e62be651",
+   "image": "harborframework/terminal-bench:vba-userform-port-environment-bf930c7a5b5b812c",
+   "image_digest": "sha256:104fb670ee582f21fb4bb56814e25c4e846d099c3af765aeed7a04a038a5ed28",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:ce013facbe7cdaf21cd60b1930282bcfc3cdb6b0543682bed253453952e82a28"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Frontend",
+   "expert_hours": 4.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 900,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 20480,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "vf2-speedup-networkx",
+   "digest": "sha256:180215f27a59c91af95176c47c9cd41a158b5709f75a62ab519482a90123b527",
+   "image": "harborframework/terminal-bench:vf2-speedup-networkx-environment-59eb15e45ae0d4f9",
+   "image_digest": "sha256:b90a9278109552c04b9d3535690ecd3dda8f3372992df445f9d47412e85cc608",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:a84e6fc87075ee3f62ff8479a1566731cc52b3231decca45b3c235c455b00ed4"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Algorithms",
+   "expert_hours": 4.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 900,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "vllm-deepseek-streaming",
+   "digest": "sha256:5b64c30e3d43e6b138351df02858d09f795f6af4cc48f80d25113fe46f7c499b",
+   "image": "harborframework/terminal-bench:vllm-deepseek-streaming-environment-deec1257fc28c910",
+   "image_digest": "sha256:46fcd577d1d050070b8a1218eb0d66b7c1a87ba90d763728d98cbd823856346f",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:92dfc8e4b244612b650344b190744606e0b80269e04e1be407befb5d5efffbf9"
+   ],
+   "verifier_mode": "separate",
+   "category": "ML",
+   "subcategory": "Inference",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 300,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "vpp-loss-divergence",
+   "digest": "sha256:8c4071ec1b7ff23009b572515d7eb4f10216d3b5c8b9c3c955f9274413b16109",
+   "image": "harborframework/terminal-bench:vpp-loss-divergence-environment-02f6e588846fd410",
+   "image_digest": "sha256:81611f7fdd8d76366cd1f23145306b4fda4661d328d9eaeef81b8663c7b8dd7f",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:460f7e2596897c3303791a72ae171841ca55231077f866180c771401a480fe99"
+   ],
+   "verifier_mode": "separate",
+   "category": "ML",
+   "subcategory": "Training",
+   "expert_hours": 2.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 900,
+   "cpus": 2,
+   "memory_mb": 8192,
+   "storage_mb": 15360,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 8192,
+   "verifier_internet": true
+  },
+  {
+   "name": "wal-recovery-ordering",
+   "digest": "sha256:79ba48ef2fcf2a9f06243b66ae332eafa93b929a2475a2c6203e71708b41c6e5",
+   "image": "harborframework/terminal-bench:wal-recovery-ordering-environment-4b8e041ddc112263",
+   "image_digest": "sha256:71d215eab08bf95f60d828a5328d7bc1424b4a048ebf6551027267a651396657",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:627bc7812cd00b6e6ff30fec94e1adb413f0eb211adbb1bb11f7e288d75046ef"
+   ],
+   "verifier_mode": "separate",
+   "category": "Software",
+   "subcategory": "Databases",
+   "expert_hours": 6.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 1800,
+   "cpus": 2,
+   "memory_mb": 4096,
+   "storage_mb": 10240,
+   "verifier_cpus": 2,
+   "verifier_memory_mb": 4096,
+   "verifier_internet": true
+  },
+  {
+   "name": "wdm-design",
+   "digest": "sha256:1cc948e21fdbd149b77d77d3a016dd1a395e87a08f0f89da4f8de74496a85f76",
+   "image": "harborframework/terminal-bench:wdm-design-environment-2a24bf7c4d951c23",
+   "image_digest": "sha256:090e85641eb60bea147c52323818b8ec3593f0c101ad8a67c1510d807d3b52b3",
+   "more_images": [
+    "harborframework/terminal-bench@sha256:154476d6f2e30109902699683fda3e59c21061f1dbbc585dea13dabde683ad90"
+   ],
+   "verifier_mode": "separate",
+   "category": "Science",
+   "subcategory": "Physics",
+   "expert_hours": 4.0,
+   "agent_seconds": 28800,
+   "verifier_seconds": 1200,
+   "cpus": 8,
+   "memory_mb": 16384,
+   "storage_mb": 10240,
+   "verifier_cpus": 8,
+   "verifier_memory_mb": 16384,
+   "verifier_internet": true
+  }
+ ]
+}

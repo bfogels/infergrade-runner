@@ -24,15 +24,15 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from . import cuda_device_policy, endpoint_performance as perf, public_harness as lane, transport
+from . import capability_index_job as index_job, cuda_device_policy, endpoint_performance as perf, public_harness as lane, transport
 from .atomic_json import write_json_atomic
 from .process_locks import file_lock
 
 JOB_VERSION = 1
-TYPES = ("endpoint-performance", "public-benchmark")
+TYPES = ("endpoint-performance", "public-benchmark", index_job.JOB_TYPE)
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _WHOLE = {"output_tokens_per_item": 65536, "total_output_tokens": 50_000_000, "wall_seconds": 604800, "request_timeout_seconds": 7200,
-          "requests_per_level": 1000, "max_tokens": 65536, "first_answer_target_ms": 600_000}
+          "requests_per_level": 1000, "max_tokens": 65536, "first_answer_target_ms": 600_000, "component_wall_seconds": 604800}
 HEARTBEAT_SECONDS = 15.0
 MOST_SETUPS = 64  # the Hub refuses an offer with more names
 TOO_MANY = "more than 64 setups could be offered, and the Hub takes no more at once, so none is offered; remove some from the setup file"
@@ -67,7 +67,7 @@ def _closed(value: Any, where: str, required: Mapping[str, type], optional: Mapp
 
 
 def validate_job(job: Any) -> Dict[str, Any]:
-    """The whole vocabulary. No path, address, command or free text fits in it."""
+    """The whole vocabulary. No path, address, command or free text fits in it, but for the link to a model card."""
     common = {"job_version": int, "type": str, "setup": str, "limits": dict}
     if not isinstance(job, dict) or job.get("type") not in TYPES or type(job.get("job_version")) is not int or job["job_version"] != JOB_VERSION:
         raise JobError("this Runner does not support that kind of job")
@@ -76,6 +76,14 @@ def validate_job(job: Any) -> Dict[str, Any]:
         _closed(job["limits"], "limits", dict.fromkeys(("output_tokens_per_item", "total_output_tokens", "wall_seconds", "request_timeout_seconds"), int))
         if job["protocol"] != "paired_v1":
             raise JobError("only the paired_v1 protocol can be queued")  # reference_v1 and default_v1 need a sampler quoted from a model card
+        return job
+    if job["type"] == index_job.JOB_TYPE:
+        # The one job under reference_v1. It quotes the sampler with its source, a citation that neither side opens.
+        _closed(job, "job", {**common, "index": str, "tier": str, "protocol": str, "sampler": dict})
+        _closed(job["limits"], "limits", {"component_wall_seconds": int})
+        problem = index_job.job_problem(job)
+        if problem:
+            raise JobError(problem)
         return job
     _closed(job, "job", {**common, "workload": str, "load": dict, "reply": dict}, {"first_answer_target_ms": int})
     _closed(job["limits"], "limits", {"wall_seconds": int, "request_timeout_seconds": int})
@@ -88,18 +96,30 @@ def validate_job(job: Any) -> Dict[str, Any]:
 
 # What this machine offers -----------------------------------------------------------------------
 
+def check_setup(name: str, setup: Mapping[str, Any]) -> None:
+    """Refuse a setup that a job could not use: its model and server as the lane takes them, and what it says about the capability index."""
+    lane.validate_request({"request_version": lane.REQUEST_VERSION, "panel": "ifbench-30-v1", "protocol": "paired_v1", "model": setup["model"], "server": setup["server"],
+                           "limits": {"output_tokens_per_item": 1, "total_output_tokens": 1, "wall_seconds": 10, "request_timeout_seconds": 5}})
+    problem = index_job.setup_problem(setup)
+    if problem:
+        raise JobError("setup %s: %s" % (name, problem))
+
+
 def load_setups(path: Path) -> Dict[str, Dict[str, Any]]:
-    """{"setups": {"<name>": {"model": {...}, "server": {...}}}}, as in the benchmark lane's request."""
+    """{"setups": {"<name>": {"model": {...}, "server": {...}}}}, as in the benchmark lane's request.
+
+    A setup may hold a third entry, "capability_index", which allows it to run the capability index. See capability_index_job.
+    """
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
         setups = document["setups"]
-        if set(document) != {"setups"} or not setups or not all(_NAME.fullmatch(name) and set(setup) == {"model", "server"} for name, setup in setups.items()):
+        if set(document) != {"setups"} or not setups or not all(
+                _NAME.fullmatch(name) and {"model", "server"} <= set(setup) <= {"model", "server", index_job.SETUP_KEY} for name, setup in setups.items()):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise JobError("the setup file is missing or has an unexpected shape") from None
-    for setup in setups.values():
-        lane.validate_request({"request_version": lane.REQUEST_VERSION, "panel": "ifbench-30-v1", "protocol": "paired_v1", **setup,
-                               "limits": {"output_tokens_per_item": 1, "total_output_tokens": 1, "wall_seconds": 10, "request_timeout_seconds": 5}})
+    for name, setup in setups.items():
+        check_setup(name, setup)
     return setups
 
 
@@ -108,7 +128,9 @@ def build_request(job: Mapping[str, Any], setups: Mapping[str, Mapping[str, Any]
     if job["setup"] not in setups:
         raise JobError("this Runner has no setup with that name")
     version = lane.REQUEST_VERSION if job["type"] == "public-benchmark" else perf.REQUEST_VERSION
-    return {"request_version": version, **setups[job["setup"]], **{key: value for key, value in job.items() if key not in ("job_version", "type", "setup")}}
+    setup = setups[job["setup"]]
+    return {"request_version": version, "model": setup["model"], "server": setup["server"],
+            **{key: value for key, value in job.items() if key not in ("job_version", "type", "setup")}}
 
 
 # One job ----------------------------------------------------------------------------------------
@@ -180,11 +202,15 @@ def _worker_devices(mask: Optional[str]):
 
 
 def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
-    """The finished report. Uses a saved one if there is one, and continues a panel where it stopped."""
+    """The finished report. Uses a saved one if there is one, and continues a panel or an index run where it stopped."""
     saved = folder / "result.json"
     if saved.is_file():
         say("already finished here; sending the saved result")
         return lane._load(saved)
+    if job["type"] == index_job.JOB_TYPE:  # the index run continues by itself in the job's folder, and stops with InterruptedError
+        report = index_job.run(job, folder, setups, say)
+        write_json_atomic(str(saved), report, durable=True)
+        return report
     request = build_request(job, setups)
     earlier = sorted(folder.glob("run-*"), key=lambda path: int(path.name[4:]))
     new = folder / ("run-%d" % (len(earlier) + 1))
@@ -205,8 +231,11 @@ def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[s
 
 
 def offer_now(setups: Mapping[str, Mapping[str, Any]], usable: Any = None) -> Tuple[List[str], Mapping[str, Mapping[str, Any]], Optional[str]]:
-    """The job types and setups to name to the Hub, and why something is missing. Runner never chooses which setups to leave out."""
-    types, offered, missing = usable.now() if usable else (list(TYPES), setups, None)
+    """The job types and setups to name to the Hub, and why something is missing. Runner never chooses which setups to leave out.
+
+    The capability index is named only if this copy of Runner carries what its run reads and a setup allows it.
+    """
+    types, offered, missing = usable.now() if usable else ([name for name in TYPES if name != index_job.JOB_TYPE or not index_job.offer_problem(setups)], setups, None)
     return (types, {}, TOO_MANY) if len(offered) > MOST_SETUPS else (types, offered, missing)
 
 
@@ -367,7 +396,8 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
             write_json_atomic(str(pending), {"claim_id": claim_id, "devices": offered_devices}, durable=True)  # kept until this claim is settled
         elif usable:
             ready = []  # the Hub continues an earlier claim anyway, and gives nothing new to one that it does not know
-        claimed = queue.claim(claim_id, {"types": types, "setups": sorted(offered), "ready": ready})
+        # Beside the names, what a capability index job has to fit here. A Hub that does not read it works as before.
+        claimed = queue.claim(claim_id, {"types": types, "setups": sorted(offered), "ready": ready, **index_job.offer(types, offered)})
         if claimed is None:
             pending.unlink()
             problem = missing or (None if ready else problem)

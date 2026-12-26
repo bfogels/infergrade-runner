@@ -572,6 +572,19 @@ class FileTests(unittest.TestCase):
             with self.assertRaises(index.RuleError):
                 index.check_generations(attempts, [bad], many_replies=True)
 
+    def test_an_item_that_was_stopped_can_have_left_as_many_generations_as_the_settings_allow_an_item(self):
+        items = [{"reply_tokens": [30, 40]}, {"reply_tokens": [60]}]
+        for generations, most, fits in ((5, None, True), (6, None, False), (53, 50, True), (54, 50, False)):
+            attempts = [{"server_logged": {"generations": generations - 1}}, {"server_logged": {"generations": 1}}]
+            with contextlib.nullcontext() if fits else self.assertRaisesRegex(index.RuleError, "asked again"):
+                index.check_generations(attempts, items, many_replies=True, most_replies_per_item=most)
+        # A run hands over what its own settings name: AutomationBench's do, others' do not.
+        for harness, most in (({"name": "h", "turns": 50}, 50), ({"name": "h"}, None)):
+            folder = self.work / "store" / self.folder("a", harness=harness)
+            with mock.patch.object(index, "check_generations") as check:
+                index._read_run(folder, folder.name, {SHA["a"]: self.setup_of("ash", "Ash", "a")})
+            self.assertEqual(check.call_args.kwargs["most_replies_per_item"], most)
+
     def test_a_time_or_count_that_cannot_be_true_is_refused(self):
         setups = [self.setup_of("ash", "Ash", "a")]
         for change in ({"input_tokens": 10 ** 400}, {"seconds": 1e308}, {"seconds": float("inf")}):

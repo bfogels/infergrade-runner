@@ -7,6 +7,254 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, capability index: **SIGTERM and Ctrl-C end a run, however the benchmark in progress ended.** A signal that also
+  ended the harness, or that came while a benchmark was made ready, was lost before and the run went on. The same command continues.
+- Experimental, benchmark lane: **code that a model wrote runs only in a sandbox.** LiveCodeBench's
+  `"model_code": "runs_on_this_machine"` and `rescore --model-code-on-this-machine` are gone. A request that names the
+  value is refused before anything starts, and a folder made that way is neither continued nor regraded. It stays as it is.
+  - A stopped SciCode run is continued only if its saved log names Runner's own closed container. Inspect takes the
+    container from that log.
+  - `prepare` tries a download five times over about a minute where the server is busy (429, 500, 502, 503, 504) or the connection
+    broke, and waits up to 60 seconds where it says `Retry-After`. A run says before it asks anything which benchmarks it goes without.
+- Experimental, capability index: a run that asked again what ran out, and whose record does not say with which reply limits (no list, or one that does not begin at its first limit, rise and end at its ceiling), keeps its own score and is matched with no other run in `pool` or `compare`, also when named first. Its row's `reply_limits_asked` is null. A server given by `--server-binary` is pooled only where both its digests are SHA-256 strings.
+- Experimental, capability index: **`capability-index-v1.0-candidate.16`: runs are matched by every reply limit they were asked
+  with, in order.** One asked once with 32,768 tokens and one asked with 8,192 and then 32,768 are no longer pooled, and `compare`
+  names no winner between them on that benchmark. It still shows every run and compares what matches. It asks and counts what `candidate.15` does.
+  - `pool` tells servers given by `--server-binary` apart by the digests of the file and the libraries beside it. Two different
+    ones were pooled before. A run whose records lack the digests, or name two servers, is left out with the reason.
+- Experimental, capability index: **`capability-index-v1.0-candidate.15`: tau2 retail is asked with the harness's own default
+  for earlier reasoning,** which sends all of it back, for every model. Runner passes no `--reasoning-history` and no longer reads
+  the chat template for it. Our `none` had caused a fault on one model: 60 of 635 replies of one or two tokens, and 0 of 526 without
+  it (33.3% and 47.2%). A tau2 retail run begun by an earlier version cannot be continued.
+- Experimental, capability index: **`capability-index-v1.0-candidate.14`: tau2 retail sends a model its own earlier reasoning
+  back where the model's chat template keeps it,** as the server says. Without it, one such model gave 187 of 303 garbled replies in
+  mid-conversation. Three failing requests, sent again five times each with it, gave no garbled or empty reply. Reports have `reasoning_history`. Two runs of one model
+  file, with and without, are not pooled. SciCode still sends none, because its context would not hold it.
+  - An index run fetches only the data of the benchmarks that it asks. It fetched every benchmark's before, so a busy server
+    for BFCL's files ended runs that ask no BFCL. A benchmark whose data cannot be had is left out and named, the others are
+    asked, and a run with nothing left to ask ends before it fetches a server and a model.
+  - `public-benchmark prepare` still fetches everything. The tools and files that it got stay when one file cannot be had, and
+    the next call fetches what is missing. The installation of the tools and Git's copy of the task files are tried again too.
+- Experimental, capability index: **`compare` always shows every run's index, and gives a difference for each pair that
+  matches.** One model that was asked otherwise no longer empties the table. With three or more runs each cause is one line.
+  - `capability-index-v1.0-candidate.13`: a run asked once with 32,768 tokens and one asked with 8,192 and then 32,768 are
+    pooled and compared, because every reply could run to the same last limit. That this makes little difference is a
+    judgement, not measured yet. A row has `reply_limits_count_as` beside `reply_limits_asked`.
+  - `compare` ends with 0 whenever it printed the table. It was 2 where nothing was shared.
+- Experimental, capability index: **`capability-index-v1.0-candidate.12`: the standard and full tiers ask as many at once
+  as the cards hold,** at most 16, and sample on the card for a plain sampler, as the quick tier does.
+  - The first standard run took 51 minutes for 100 GPQA Diamond questions at the first limit, with the card 26% busy.
+  - Questions, reply limits and scoring are the same. Runs of `candidate.11` are pooled and compared with it.
+- Experimental, capability index: **`plan` gives the time as a range from whole runs that were measured,** such as 45 to
+  120 minutes for a 4B model on one RTX 4090, where the run took 81. Where no such run was measured it says so.
+  - The table of the most a tier can write now says that it is a ceiling, and the explanations are a line each.
+- Experimental, capability index: **`capability-index-v1.0-candidate.11`: runs are pooled and compared only where their
+  sampling counts as the same,** and with the same scoring version and kind of sandbox. What is asked and counted is the same.
+  - The card counts as the processor for a plain sampler. With a top-k or a penalty it is a kind of its own.
+  - Another place of sampling and another number at once are named and leave nothing out.
+  - `pool` refuses folders of two model files, and keeps a batch out whose regrade gave other grades.
+  - A regrade that once gave other grades keeps a score from being verified, also when a later one matches.
+  - A report says which definition its run was asked under. A comparison names each side's report by its digest.
+  - A benchmark's folder is removed and begun again only where its records prove that nothing was asked.
+- Experimental, capability index: **`capability-index-v1.0-candidate.10`: a quick run samples on the graphics card only
+  for a model with a plain sampler:** top-k off and no penalty, mirostat or XTC. Others sample on the processor again.
+  - LFM3 1.7B, with a top-k and a repeat penalty, had a quick index of 59.2, 60.9 and 57.4 on the processor and 65.6,
+    67.2 and 64.4 on the card. Why is not tested.
+  - The setup and each row say so: `the_models_sampler_has_top_k_or_a_penalty`.
+- Experimental, capability index: **`capability-index-v1.0-candidate.9`: a quick run samples on the graphics card,**
+  on NVIDIA, where `llama-server` can (`--backend-sampling`). The sampler settings are the same.
+  - On one RTX 4090 with a 4B model and short replies: 916 tokens a second at 16 at once, where it was 532. The quick
+    tier is estimated at about 78 minutes, where `candidate.8` took 105. No whole run has measured it.
+  - Each row says where it ran and why (`sampling`). It is no part of a setup: such runs are pooled and compared.
+  - A server that cannot do it samples on the processor, and the run keeps its score.
+  - The benchmark lane takes `server.sampling_on_card`.
+- Experimental, capability index: a run's report records every sampler setting that was sent
+  (`setup.model.sampler_sent`), beside what the model card says. What is sent does not change.
+- Experimental, capability index: **`capability-index-v1.0-candidate.8`: a quick run in about 70 minutes,** worked out for
+  a 4B model on one RTX 4090 and not measured.
+  - **As many at once as the cards hold.** The quick tier reads what the model takes from its server's log and what is
+    free from `nvidia-smi`, and asks up to 16 at once, where it asked 4. Each row says how many and why
+    (`at_once_chosen`). `--slots` still sets the number, now up to 16.
+  - **LiveCodeBench is asked several at once,** and once with 32,768 tokens where the cards hold it, like the others; where not,
+    its re-asks are several at once too. Its programs are tested as before: after the last reply, one at a time,
+    each in its own sandbox. `concurrency` on the open machine is still refused.
+  - **The quick tier no longer asks tau2 retail,** which it only showed. The quick index is the same number.
+  - `compare` says "not asked" for a benchmark that a run did not ask, where it said "no score".
+  - A quick LiveCodeBench run is not pooled or compared with one of `candidate.7` where it was asked once with 32,768
+    tokens. Start a new folder.
+- Experimental, capability index: **`capability-index-v1.0-candidate.7`: each tier lists its reply limits, and the
+  quick tier is hours shorter.** It counts and asks what `candidate.6` did. The first real run of `candidate.6`
+  spent about three hours on the quick tier's 50 GPQA Diamond questions with one 4B model on one RTX 4090.
+  - **Fewer limits.** Quick asks with 8,192 tokens and then 32,768, and stops. Standard asks 8,192, 32,768 and
+    65,536. Full keeps every doubling. The lists are data, `reply_limits.by_tier` in the definition. A reply that
+    never ends is written at 40,960 tokens in the quick tier, where it was 122,880.
+  - **A re-ask is asked several at once,** as many as the cards hold with its larger context: from what the first
+    server logged about its memory and what `nvidia-smi` has free, and one fewer each time the server cannot load.
+    Each limit's row says how many (`escalation.rungs[].at_once`). `--slots 1` asks one at a time on every limit and
+    continues the reply, as before.
+  - **Once with the last limit, where the cards hold it.** A quick run on NVIDIA cards that asks several at once
+    first tries every question once with 32,768 tokens. If the server loads, nothing is asked again. If not, it asks
+    with both limits. A row says which (`reply_limits_asked`).
+  - **Runs asked with other limits are kept apart:** `compare` leaves that benchmark out of their differences,
+    `pool` does not pool them, `--batch next` does not count one as a batch of the other's setup, and a folder is
+    not continued with other limits. So a quick and a standard run of `candidate.7` are no longer one setup, and
+    neither is one with a run of `candidate.6`.
+  - **`plan` prints the most each tier can write,** every reply running to its limit on every limit, in tokens and
+    hours, and what the earlier runs of the model beside the run's folder wrote. `plan` takes `--output`.
+  - The lane's request can list its limits: `"escalation": {"ceiling_tokens": 32768, "limits": [8192, 32768]}`.
+  - Folders of `candidate.3` to `candidate.6` are still read. A worker offers `candidate.7`.
+- Experimental, capability index: **`capability-index-v1.0-candidate.6`, whose tiers are numbers of batches.**
+  The index run follows it, and its report's format is `infergrade.capability_index_run.candidate_7`.
+  - **What is counted.** Reasoning and knowledge: GPQA Diamond and, again, MMLU-Pro. Context and instructions:
+    IFBench alone; OpenAI's MRCR is shown in the standard and full tiers and no longer counted, because no recent
+    release cites it as an evaluation. Coding: LiveCodeBench v6. Tool use: tau2 retail from 36 conversations on, so
+    the quick tier asks 12 and shows them. AutomationBench and both BFCL panels run on request.
+  - **Only a quick index is an estimate,** for want of tool use. The report names what is missing.
+  - **The extension.** Terminal-Bench 2.1 and 4.1 are no part of the index. `--extension BENCHMARK:TASKS` asks for
+    one (`--terminal-bench` still asks for 2.1), on Linux with Docker, and each is reported as its tasks passed with
+    an interval, in a block of its own. `compare` sets two runs' extensions side by side task by task.
+  - **Batches.** `run --batch next` asks the next stretch of each benchmark for a setup and, after the last one,
+    begins again with the next seed. `pool` reports the runs of one setup together, each question counted once, by
+    each benchmark's scoring version where the lane records one. Every benchmark with batches has its panels:
+    GPQA Diamond, MMLU-Pro (drawn within its subjects), IFBench, LiveCodeBench v6, tau2 retail and OpenAI MRCR.
+  - **Reply limits escalate** for the benchmarks of one reply and for LiveCodeBench: 8,192 tokens first, and a
+    reply that ran out is asked again, from its first token, with twice as many, up to 65,536. With several at once
+    on the first limit a reply to a re-ask is another draw, with `--slots 1` it continues the reply that ran out, and
+    each row says which. `--reply-limit` asks with one fixed limit. `scripts/reply_budget.py` takes the lane's own
+    limits as its default ladder for such a benchmark.
+  - **The report says first what matters most.** Its first line says that this is measured on this model file on
+    this machine. The index stands with its interval, the number of its questions and at most two caveats, and the
+    rest is under "Read before using a score". Each row begins with the share of replies that reached an answer.
+  - **The count of model cards** in the definition is the one `scripts/benchmark_citations.py` made of 112
+    releases, with one correction that the definition names.
+  - Folders of `candidate.3` to `candidate.5` are still read by `report`, `compare` and `pool`, by today's
+    definition. A worker offers `candidate.6` and the report format `candidate_7`.
+- Experimental, `public-benchmark` lane: **a score is held back only where the number itself is wrong.** What
+  used to cost a run or a comparison its result is now a caveat beside it, as a named field and in words.
+  - **A few items without a grade no longer cost a run its score.** Each counts as not right, as a reply cut off
+    before its answer does. At most one item in twenty, one on a panel of fewer than twenty, and never more than
+    half the width of the score's own 95% interval. `summary.without_a_grade` says how many, of which kind, and
+    what the scores would be if all had been right, and the report's `caveats` says it in a sentence. More than
+    that leaves no score, by name (`too_many_items_without_a_grade`, with `no_score` in words): a grader that
+    graded nothing is no 0%. An item recorded twice still leaves none. SciCode still needs every problem graded.
+  - **LiveCodeBench in a sandbox follows the same rule.** A problem that its own sandbox could not grade, for one
+    because its program left a process running, counts as not right and is named with the reason. If no program at
+    all could be tested, there is no score. A regrade that cannot grade a problem this time says so
+    (`could_not_run`) and does not call it another grade.
+  - **The capability index says beside every LiveCodeBench score what its grades are not protected against,** once,
+    in the text report, the page and the JSON (`grade_integrity` and the caveat `grades_not_protected`, in
+    `candidate_6`). It changes neither whether the score is counted nor whether it is verified.
+  - **`rescore` says which kind of failure it was.** It raises `RescoreError` with `kind`
+    `report_contradicts_its_saved_files`, where the number is in doubt, or `could_not_run`, where nothing is known
+    against it: no prepared harness, out of time, a run of another Runner version. It leaves both in the run's
+    folder as `rescore-failed.json` for commands that ask no harness.
+  - **`compare` and `scripts/setup_effects.py`** take a run whose regrade is missing or could not run, and name
+    it in `caveats`. Over 10% of replies cut off withhold a result only if counting them as lost or as won
+    changes it, and then the report says what each way gives. Many empty replies, thinking that was switched off
+    and is there, and thinking that was switched on and is not, are caveats. Still refused: a regrade that gave
+    other grades, a server that Runner did not start, runs that differ in more than the setup. Code that calls
+    `public_harness_compare.compare` without `with_caveats` keeps the earlier rules.
+  - **AutomationBench:** a task that the context ended keeps the benchmark's own grade, with a caveat. Tasks
+    without a usable grade fall under the rule above. A server that kept failing still leaves no score, and the
+    same command now continues from that task. A run stops asking once it cannot have a score.
+  - **AutomationBench, fixed:** the server's log could give a generation to the wrong task and still pass its
+    own check, so it is now read by the lengths of the requests too, and says nothing where two readings fit.
+    `request_timeout_seconds` reaches the benchmark's client, which gave up after 600 seconds whatever the
+    request said. A reply of the model's that held words such as "context length" could pass for a server's
+    refusal. One saved state that cannot be loaded again no longer makes a whole run impossible to regrade.
+    A run that was stopped inside a task and continued is no longer refused by the reader of index components.
+  - **This changes `lane_sha256`,** the digest of the lane's code in every run's identity. Runs made before
+    cannot be continued or compared with runs made after. Finish and compare earlier runs with the Runner
+    version that made them.
+  See `docs/public_harness_lane.md`, `docs/setup_effects.md` and `docs/automation_bench.md`.
+- tau2-bench retail holds a score back only when the number would be wrong. A conversation that grew longer
+  than the model's context, or the customer model's, now counts as not passed and the run keeps its score,
+  where it used to end the run without one. So does a conversation that came to nothing that can be trusted,
+  while such conversations are at most one in twenty, or one on a smaller panel. The report counts them beside the score, by side and by
+  name, and gives the score if all of them had passed (`summary.conversations.counted_as_not_passed`). A run
+  that ended because a server kept failing on one reply can now be continued with `--resume`: Inspect runs
+  that conversation again. The lane's code changed, and a run's identity covers it, so finish and compare
+  earlier `public-benchmark` runs with the Runner version that made them. See `docs/tau2.md`.
+- Experimental: LiveCodeBench in the `public-benchmark` lane, as three nested panels of 30, 90 and 168 of the
+  175 contest problems that release 6 added, asked and graded by the pinned EvalScope with its port of the
+  benchmark's own test runner. That runner executes the programs a model writes, so a request has to say
+  where: `"model_code": "runs_in_a_sandbox"` tests each problem's program in a sandbox of its own, without
+  network and with one folder to write in: macOS's own sandbox, Linux's own where the machine allows it
+  (Ubuntu 22.04 as shipped does), and otherwise a container that `prepare --livecodebench` builds with Docker.
+  A program then finds nothing of another problem. It can still pass its own problem without solving it,
+  because the benchmark's runner executes it beside the expected outputs, so every report says in
+  `grade_integrity` what its grades are not protected against, and that they are no trusted public score.
+  `"model_code": "runs_on_this_machine"` tests them as your user, behind the benchmark's own guard only, which
+  is no sandbox, and a regrade of such a run needs `rescore --model-code-on-this-machine`. Without the field
+  the panels are refused. See `docs/livecodebench.md`. A LiveCodeBench run made before each problem had a sandbox
+  of its own cannot be continued or regraded. Finish and compare
+  earlier runs of any panel with the Runner version that made them, because a run's identity covers the
+  lane's code.
+- Experimental: `scripts/capability_index.py run --model … --tier quick|standard|full`
+  asks one model file IFBench, MMLU-Pro, BBEH mini, MRCR, SciCode and BFCL single-turn with the pinned public
+  harnesses and writes one report with an index number, each score's interval, cut-off replies and time. Panels of
+  single questions can be asked several at once. BFCL single-turn is shown beside the index and not counted, as
+  it does not tell small and large models apart. An index that lacks a category is marked `*` as an estimate, with
+  what was not measured and why, and the report page draws the benchmarks as a spider chart. See
+  `docs/capability_index_run.md`.
+- Experimental: the capability index run is part of the installed Runner as `infergrade capability-index
+  plan|run|report|compare|describe`, with the script's options. A Runner installed on Linux with
+  `scripts/install.sh` has the files the run reads, and the desktop app's bundle list now names them; no desktop
+  release with them has been built yet. A copy without the files says so and runs nothing. A report from an
+  installed Runner names its version, such as `v0.3.75`, where a checkout names its commit. The experimental
+  worker can therefore run a `capability-index` job without a checkout, and each time it asks the Hub for work it
+  says which index and tiers it runs, which setups allow the index, with the sampler a setup names, and the format
+  of the report it would send, so that a Hub can keep a job that would fail on that machine. See `docs/capability_index_run.md` and
+  `docs/experimental_worker.md`.
+- Experimental: the capability index run's definition `candidate.4` counts tool use, with tau2-bench retail
+  conversations in which a fixed small model on the processor plays the customer. Its quick tier asks 23 BBEH
+  questions in place of 46, MMLU-Pro's floor is named for each panel, and reports carry the format name
+  `infergrade.capability_index_run.candidate_2`.
+- Experimental: the public benchmark lane can ask GPQA Diamond, with the pinned inspect-evals task: all 198
+  questions, or the first 50 or 100 of one fixed order (`gpqa-diamond-198-v1`, `-100-v1`, `-50-v1`). The questions
+  are fetched from their authors' own password-protected archive with `prepare --panel gpqa-diamond-198-v1`, without
+  an account, and the repository holds ids and digests only. See `docs/public_harness_lane.md`.
+- Experimental: the capability index run's definition `candidate.5` counts benchmarks that current model cards
+  cite, by a count that the definition records with its date. GPQA Diamond is counted for reasoning and knowledge
+  and LiveCodeBench v6 for coding, whose programs are only ever tested in a sandbox; a machine without one does
+  not measure coding and says what its owner can do. MMLU-Pro, BBEH mini and SciCode are shown in the full tier
+  and no longer counted, and BFCL single-turn runs with `--bfcl-single-turn`. The quick tier asks one counted
+  benchmark for each category and leaves out MRCR, so its index is an estimate and says so. The agent of tau2
+  retail gets a context of 49,152 tokens. Reports carry the format name
+  `infergrade.capability_index_run.candidate_3`, because an index is now also an estimate when its tier does not
+  ask a counted benchmark. AutomationBench runs on request with `--automation-bench 12|30|102` and is shown with
+  its pass rate and its partial credit, not counted. A counted score with more than a quarter of its replies cut
+  off is named directly under the index. No model has run `candidate.5` yet.
+- Experimental: a capability index report says for each score whether it is verified, which is more than
+  measured: an offline regrade of exactly that report's answers gave the same grades, and no answer holds
+  thinking text. A score that is not verified is shown, counted and compared like any other, with the reason in
+  one line; only a regrade that gave other grades takes a score out of the index, and it says on how many
+  questions. `report` and `compare` now take a saved regrade only when it names the report, as `run` did.
+  Thinking text inside answers no longer takes a score out of the index at any share: the row gives the count
+  and the share. Reports carry the format name `infergrade.capability_index_run.candidate_4`.
+- Experimental: `capability_index.py compare` compares what two runs share and says what it could not, where it
+  used to refuse. A quick and a standard run are compared on the questions that both asked; a benchmark with
+  another reply limit, customer model or number of turns is left out of the differences and the rest is
+  compared; runs whose LiveCodeBench programs ran in other kinds of sandbox are compared with each side's
+  sandbox named. Only another mode is still refused. Each row of a report says what share of its replies reached
+  an answer and what share ran out of tokens, and the batch's line for each model says whether its index is
+  verified. Reports and comparisons carry the format name `infergrade.capability_index_run.candidate_5`.
+- Experimental: the capability index run follows the lane's caveats. A few questions without a grade, and tau2
+  conversations that outgrew a context or came to nothing, count as not right and the score stays in the index.
+  Each row says so in `caveats` and in words, with the score it would have if all of them had been right
+  (`score_if_all_right`), which is not folded into the interval. A regrade that found a report to contradict its
+  own saved files takes the score out of the index (`regrade` is `contradicted`); one that could not be done does
+  not. After a server that kept failing on one reply the same command now continues tau2 retail,
+  AutomationBench and BFCL. Reports and comparisons carry the format name
+  `infergrade.capability_index_run.candidate_6`, which also covers a change made under the earlier name: a regrade
+  of a model's programs that differs takes no score out of the index.
+- Experimental, from a source checkout only: `scripts/benchmark_citations.py` counts which benchmarks the model
+  cards of new open-weight text models cite, so that the capability index can follow what makers report.
+  `collect` reads the public cards of a window from Hugging Face without a token; `tally` counts each benchmark
+  as an evaluation and, apart, as training data, overall and for small, medium and large models, and holds the
+  count against an index definition's admission and retirement rules. It decides nothing and changes no
+  definition. The makers and the benchmark spellings are data files, and a count of 14 October to 24 December
+  2026 is kept in `runtime/capability_index/citations/`. See `docs/benchmark_citations.md`.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
   works from Home. The app removes or replaces a saved connection only after you say yes,
@@ -44,6 +292,24 @@ incremental changes only — see the git history.
   Two LongBench v2 panels ask about whole documents, up to eight at once, to check that
   a setup still answers well at the load it was chosen for. `check-load` judges the change
   on questions that took no part in choosing the settings.
+- SciCode in `public-benchmark` no longer sends a model its earlier thinking again with every step
+  (the harness's own `--reasoning-history none`). Problems of many steps then fit the context with
+  thinking on. SciCode runs made before this cannot be continued by this version.
+- Adds BFCL single-turn to `public-benchmark` as a benchmark of its own: three nested panels of 40, 120 and
+  359 single requests with tools from ten categories, asked and graded by the same unmodified harness as
+  BFCL multi-turn. Items for which the harness marks the benchmark's own answer wrong are left out. Run
+  `public-benchmark prepare --harness inspect` again, as the Inspect folder holds new pinned files. A run's
+  identity covers the lane's code, and for `bfcl-multi-turn-40-v1` also the adapter that both BFCL benchmarks
+  now share. Both changed, so finish and compare earlier `public-benchmark` runs with the Runner version that
+  made them: this one refuses to resume them and to compare them with new runs.
+  See `docs/bfcl_single_turn.md`.
+- Adds tau2-bench retail to `public-benchmark`: three nested panels of 12, 36 and all 114 customer service
+  conversations with tools, run and graded by the unmodified inspect-evals task. A second model plays the
+  customer. The request names it in a new `customer` block, and Runner starts it on processors with the same
+  llama-server. Scores depend on the customer, so they compare only between runs with the same one, and not
+  with published tau2 numbers. A request that either server refuses ends the run without a score instead of
+  becoming a failed conversation. The lane's code changed, and a run's identity covers it, so finish and
+  compare earlier `public-benchmark` runs with the Runner version that made them. See `docs/tau2.md`.
 - Adds BFCL multi-turn to `public-benchmark` as a diagnostic with weight 0: 40 whole
   tool conversations, graded by the unmodified harness, with a tool for auditing how often its
   checker is wrong. Run `public-benchmark prepare` again, as the Inspect environment changed.
@@ -61,6 +327,11 @@ incremental changes only — see the git history.
   with the one in use on pinned current models: loading, device, memory, chat template, tool
   calls, thinking, answers and speed. The result is qualified, rejected or not proven, for
   exactly those files. It changes no pin and offers nothing.
+- Adds pinned OpenAI MRCR panels for 2, 4 and 8 needles in every length bin up to 128K
+  tokens. `public-benchmark prepare --panel` fetches the one file that a panel needs. A setup
+  that cannot hold a conversation, or whose chat template refuses it, is named before the first
+  question and never scored 0. `public-benchmark component` plans and reads one bin at a time and
+  says what an unfinished or refused run is. Which bins count is not decided.
 - Adds the experimental `index-components` command and a draft of the rules that decide
   whether a public benchmark is fit to be shown as a component of a capability index. It
   finds every benchmark run in a folder, holds each component against three gates and usually

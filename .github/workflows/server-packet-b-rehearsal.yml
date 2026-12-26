@@ -10,6 +10,7 @@ on:
     paths:
       - ".github/workflows/server-packet-b-rehearsal.yml"
       - "scripts/server_packet_a.py"
+      - "python/runner-core/src/infergrade/packet_a_machine.py"
       - "scripts/server_packet_b.py"
       - "python/runner-core/tests/test_server_packet_b.py"
       - "python/runner-core/src/infergrade/agent_tasks.py"

@@ -12,14 +12,27 @@ too small to compare models.
 | Panel | Benchmark | Harness | Items |
 |---|---|---|---|
 | `ifbench-30-v1` | IFBench | EvalScope 1.16.0 | 30 of 300 |
+| `ifbench-300-v1` | IFBench | same | All 300, among them the 30 above |
 | `mmlu-pro-28-v1` | MMLU-Pro | Inspect 0.3.298, inspect-evals 0.30.0 | 2 in each of 14 subjects |
 | `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
+| `bbeh-mini-460-v1` | BBEH mini | same | All 460, 20 in each task, among them the 46 above. The published set asks one question in two items with two answer keys. Both are kept |
 | `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
+| `gpqa-diamond-50-v1`, `-100-v1`, `-198-v1` | GPQA Diamond | Inspect, as above | The first 50 or 100 of one fixed order, or all 198. Each smaller panel is the start of the next. See [GPQA Diamond](#gpqa-diamond) |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
 | `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
+| `mrcr-{2,4,8}needle-{8k,16k,32k,64k,128k}-v1`, `mrcr-8needle-32k-24-v1` | OpenAI MRCR | EvalScope 1.16.0 | Every item of one upstream length bin, 94 to 106, or the first 24. See [MRCR](mrcr.md) |
 | `longbench-v2-docs-24-v1`, `-88-v1` | LongBench v2 | EvalScope 1.16.0 | 24 or 88 questions about whole documents, several at once if asked. See [document questions](document_questions.md) |
 | `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
+| `bfcl-single-turn-40-v1`, `-120-v1`, `-360-v1` | BFCL single-turn | Inspect, as above | 4, 12 or up to 40 single requests with tools in each of 10 categories, 359 in the largest. Each smaller panel is the start of the next. See [BFCL single-turn](bfcl_single_turn.md) |
+| `livecodebench-v6-30-v1`, `-90-v1`, `-168-v1` | LiveCodeBench | EvalScope 1.16.0 | 30, 90 or 168 of the 175 contest problems that release 6 added. Each smaller panel is the start of the next. **Grading runs code that the model wrote,** each problem's program in a sandbox of its own and never on the machine itself, and the request has to say that it may. A program can pass its own problem without solving it, so these are no trusted public scores, and each report says so. See [LiveCodeBench](livecodebench.md) |
+| `tau2-retail-12-v1`, `-36-v1`, `-114-v1` | tau2-bench retail | Inspect, as above | 12, 36 or all 114 customer service conversations with tools. Each smaller panel is the start of the next. A second model plays the customer, and scores compare only between runs with the same one. See [tau2-bench retail](tau2.md) |
+| `automation-bench-12-v1`, `-30-v1`, `-102-v1` | AutomationBench | EvalScope 1.16.0, in an environment of its own | 2, 5 or 17 business tasks in each of 6 domains, done with the tools of simulated apps. Each smaller panel is the start of the next. Prepared with `prepare --harness automation`, which needs Python 3.13. See [AutomationBench](automation_bench.md) |
+
+**Do not put these scores beside published ones without checking how those were made.** A panel is a part of a benchmark, and
+the settings differ. MMLU-Pro is asked without worked examples, the default of inspect-evals, which also has an option
+for up to five. GPQA Diamond is asked once for each question, where inspect-evals asks four times unless told otherwise.
+IFBench has a strict and a loose score. Runner puts the loose one first, EvalScope the strict one. Reports show both.
 
 Two benchmarks are diagnostics with weight 0: BFCL multi-turn and SuperGPQA. Every report, regrade and
 comparison says so. `index-components` shows them beside the components of a capability index but never judges
@@ -42,6 +55,9 @@ New preparations can reuse a verified Python environment under `packages/` when
 the interpreter, package pins, lock and build settings match. Older standalone
 installs still work. Keep the shared package folders while any prepared harness
 links to them. An incomplete or damaged environment is never rebuilt in place.
+If a file cannot be had, what was fetched stays and the next `prepare` fetches the rest. A benchmark whose own data is
+there can be run meanwhile. The capability index fetches only the data of the benchmarks that it asks, so after an index
+run another benchmark may still need `prepare`.
 
 MRCR needs a 191 MB dataset that is fetched only on request:
 `infergrade public-benchmark prepare --data openai_mrcr`. Give the server at least
@@ -49,6 +65,12 @@ MRCR needs a 191 MB dataset that is fetched only on request:
 item has 31,162 tokens, counted with another tokenizer than your model's. If a
 conversation does not fit, llama-server refuses it and the run gets no score. **A reply
 that is cut off still earns part of the score,** so check that `hit_token_cap` is 0.
+That is the 12-item panel. The larger ones each fetch one file with `prepare --panel`, and Runner
+refuses a context that is too small for them before it asks anything. See [MRCR](mrcr.md).
+
+GPQA Diamond's questions are fetched only on request too, 2.3 MB:
+`infergrade public-benchmark prepare --panel gpqa-diamond-198-v1`. One fetch serves all three panels.
+See [GPQA Diamond](#gpqa-diamond).
 
 ```json
 {
@@ -140,10 +162,216 @@ Unknown fields are refused. There is no simulated mode.
 
 | Exit | Meaning |
 |---|---|
-| 0 | Every scheduled item was answered and graded, or the regrade matched |
+| 0 | The run has a score: every scheduled item was graded, or all but [a few](#items-without-a-grade). Or the regrade matched |
 | 2 | Refused or failed; nothing to score |
-| 3 | Stopped early; `--resume` continues it |
+| 3 | No score yet: stopped early, or too many items without a grade. `--resume` continues it |
 | 4 | The regrade did not match |
+
+### Items without a grade
+
+A scheduled item can end without a grade: the harness saved no reply for it, the saved reply is a server error or is
+longer than its limit, or the grader gave a real reply no grade. Until now one such item cost the whole run its score.
+
+**A few of them now count as not right, and the run keeps its score.** That is the rule for a reply that was cut off
+before its answer, applied to a reply that could not be graded.
+
+- **How many:** at most one item in twenty (`MOST_WITHOUT_A_GRADE`, 5%), and one item on a panel of fewer than
+  twenty. And never more than half the width of the score's own 95% interval, in questions. What is missing then
+  moves the score by less than the choice of questions already leaves open. On 300 questions with half of them right
+  that is 15. With none or nearly all right the interval is narrow and it is 1 or 2.
+- **What the report says:** `summary.without_a_grade` has how many (`items`, `share`), of which kind (`kinds`), the
+  limit that applied (`limit`), and `scores_if_all_were_right`: the upper bound, each score as it would be if every
+  one of them had been right. The same in a sentence is in the report's `caveats`, under the name
+  `items_without_a_grade`. A run in which every item has a grade has neither field.
+- **The kinds:** `no_reply_saved`, `no_usable_reply` (a server error saved as a reply, or a reply longer than its
+  limit), `reply_not_graded` (a real reply that the grader gave no grade), or the name that a benchmark's own reader
+  gives, as [AutomationBench](automation_bench.md) does and
+  [LiveCodeBench](livecodebench.md#problems-without-a-grade) for a problem that its sandbox could not grade.
+- **More than that, and the run has no score.** Its last attempt ends as `too_many_items_without_a_grade`, the
+  report's `no_score` says why in a sentence, and the state is `incomplete`. This is no 0%: on one machine the
+  grader could not load its language data and graded none of 400 IFBench answers, which says nothing about the
+  model. `--resume` has the harness grade the saved replies again, so once the cause is gone the same folder
+  finishes.
+- **An item that was recorded twice still leaves no score** (`an_item_was_recorded_twice`): a question that is
+  graded twice is a wrong count, however few. So does a panel whose items are not the scheduled ones.
+- **Not for SciCode.** Its score is of steps inside problems, so every problem still needs its grade.
+- **A comparison still needs every question.** `compare` pairs each question with itself, so it refuses a run that
+  counts a question without a grade as not right, and says so.
+- A run with a score cannot be continued. One reply that a second try might have graded stays as it is.
+
+### Escalating reply limits
+
+A thinking model writes thousands of tokens before it answers, and a reply that reaches its limit first has no answer. A
+fixed limit cuts different models off at different rates, so their scores are partly a measure of the limit. One 4B model
+on the same 50 GPQA Diamond questions scored 48.0% with 8,192 tokens a reply (24 replies ran out), 56.0% with 16,384 (19)
+and 62.0% with 32,768 (12).
+
+A request can name a ceiling. The rule is then the same for every model:
+
+1. Every item is asked with `limits.output_tokens_per_item`, the first limit.
+2. Only the items whose reply ran out are asked again, with the limit multiplied by the factor, or with the next
+   of the limits that the request lists.
+3. That repeats up to the ceiling, which is always the last limit.
+4. A reply that has still not ended at the ceiling stays as it is. It is not answered, the harness grades what is
+   there, and the report says how many there are.
+
+```json
+"limits": {"output_tokens_per_item": 8192, "total_output_tokens": 6000000, "wall_seconds": 86400, "request_timeout_seconds": 3600},
+"escalation": {"ceiling_tokens": 32768, "factor": 2}
+```
+
+| Field | Meaning |
+|---|---|
+| `escalation.ceiling_tokens` | The last limit: more than the first, at most 65,536 |
+| `escalation.factor` | A whole number from 2 to 8, or 2 if left out. With 8,192 and a ceiling of 40,000 the limits are 8,192, 16,384, 32,768 and 40,000 |
+| `escalation.limits` | In place of the factor: every limit by name, rising from the first limit to the ceiling, such as `[8192, 32768]`. A list can leave a step out. The run's identity then has `ladder` and no factor |
+| `server.context_tokens` | The context for the **first** limit. Each later limit gets as much more context as it is larger, rounded up to a multiple of 256, which is what llama-server confirms |
+| `limits.total_output_tokens`, `limits.wall_seconds` | For the whole run: every limit together, model loading included |
+| `concurrency` | How many at once on the first limit, and the most on any later one. A later limit asks as many as the cards hold with its larger context. See below |
+
+**Without `escalation` nothing changes**: the run, its report and its fields are as before.
+
+**Each limit is a rung, and each rung is an ordinary run of this lane** in a folder of its own, `rungs/<limit>/`, over the
+items it asks: the same unmodified harness, the same checks of server, sampler and log, and its own regrade. Nothing is
+patched and no request is rewritten on its way. The run's own folder holds `report.json`, `run.json` and `rescore.json`
+as always, about **each item's final reply**. The score is the harness's grade of those.
+
+**How many at once on a later limit.** A run that asks one at a time does so on every limit. A run that asks
+several at once on a server that Runner starts asks a re-ask's rung with as many as the cards hold beside the model
+at that rung's context, at least one and never more than `concurrency`:
+
+1. From the first rung's server log, what llama-server wrote while it loaded: the megabytes of its attention cache
+   for each token of context (`llama_kv_cache: size = ...`) and of its model and compute buffers that are not on the
+   processor.
+2. From `nvidia-smi`, what the run's cards (`CUDA_VISIBLE_DEVICES`) have free now, less 3% and 512 MiB.
+3. As many contexts of the rung's size as fit in what is left beside the model.
+4. If the server still ends while it loads, the rung is tried with one fewer, down to one. Its folder held no reply.
+
+Where either figure is missing (no NVIDIA card, a server that logs no cache) the rung starts with as many as the
+first and step 4 finds out. Each rung's identity says what it was given (`rung.at_once`: `asked`, `used`, `because`
+and the figures), so a continued rung keeps it, and the report's `rungs` have `at_once` and `at_once_chosen`. On a
+server that Runner did not start, every re-ask is asked alone, as before.
+
+**Server starts.** A larger limit needs a larger context, and llama-server takes its context when it starts, so each
+rung that asks something starts the server once: at most one start for each limit, three for 8,192 to 32,768. A rung
+with nothing to ask starts nothing, so a run in which no reply ran out is one start, as without escalation. Starts are
+seconds to a minute each, beside rungs of minutes to hours. One server with the ceiling's context for every re-ask would
+save a start or two, and would need the ceiling's memory also when no item gets that far. Not done.
+
+**What a re-ask is, and what a run may claim.** The report says which of two things happened (`escalation.re_asks`):
+
+| `re_asks` | Means | When |
+|---|---|---|
+| `continued` | Every re-asked reply is the reply that ran out, gone on with. The run's final replies are the ones a single run with the ceiling as its limit, asked one at a time, would have given | Runner started the llama-server, every rung asked one item at a time, **and** every re-asked reply was read again and begins with the reply before it |
+| `asked_again` | A re-ask is another draw for that item. An item got up to one draw for each limit, and its first reply that ended counts | Several items at once on the first rung, a server that Runner did not start, or any re-asked reply that does not begin with the one before it or could not be read |
+| `none` | No reply ran out, so nothing was asked again | |
+
+- Why one at a time continues: llama-server builds a sampler for each request from the request's own seed and settings
+  (`launch_slot_with_task` in `tools/server/server-context.cpp` at b13368), and the reply limit is only compared with
+  the number of tokens written so far (`has_budget`). It is not part of what is drawn. Runner starts the server without a
+  prompt cache, so the same question is computed the same way each time. Measured on real runs: every reply that had
+  ended under a smaller limit was the same reply, byte for byte, under a larger one (57 of 57, GPQA Diamond, one at a
+  time, with a fixed seed and a temperature above 0). Greedy runs (`paired_v1`) draw nothing and continue for the same reason.
+- Why several at once does not: each slot has its own sampler, but the tokens of all slots are computed in one shared
+  batch, and what a card computes for one reply then depends on what is beside it. That last step is not read from the
+  source. The lane has seen its effect ([reply budget](reply_budget.md)): of 6 MMLU-Pro replies that had ended when two
+  were asked at once, 4 were the same reply when asked alone with a larger limit. The seed still makes it likely that a
+  re-ask goes on with the same reply. It is not promised, so it is not claimed.
+- **Re-asking only what ran out is sound with several at once, as a rule, and is not the same measurement as a fixed
+  limit.** Every item is treated by the same rule, so two models are still compared fairly. But an item's final reply
+  is then the first of several draws that ended, which favours short replies a little, and no single run with one limit
+  gives the same replies. Until the first real run every re-ask was asked alone, so that the tail was at least the
+  reply that the model gives when it is asked alone. That cost more than it was worth: on that run the re-asks wrote
+  at under half the speed of the first rung and took 31 minutes for 22 replies. Now a re-ask is asked beside others
+  where the first rung was, and is a draw like the first. Ask one at a time on every rung when the run has to be
+  exact.
+- **The claim is never taken from the setup alone.** Each re-asked reply is read from the rung's own log and compared
+  with the cut-off reply before it: the same thinking and text, as far as the earlier one got, without its last 16
+  characters. `escalation.re_asks_checked` has both counts and each item has `continued`. If the setup should continue and
+  a reply does not, the report's caveat `re_asks_did_not_continue` says so and the run counts as `asked_again`.
+
+**Which benchmarks.**
+
+| Benchmark | Escalates |
+|---|---|
+| GPQA Diamond, MMLU-Pro, BBEH mini, IFBench, MRCR, BFCL single-turn | Yes: one reply for each item |
+| LiveCodeBench | Yes. The reply is the program. Each rung tests the programs that it holds, each in a sandbox, and an item's grade is that of its final reply. A reply that ran out is tested too, on its rung, and that grade is not used |
+| tau2 retail, AutomationBench, BFCL multi-turn, SciCode | No. One item is many replies. The unmodified harness applies the limit to each of them and goes on with the conversation, so a single reply that ran out cannot be asked again with more room, and asking the whole item again would change what a cut-off reply did to the rest of it. The run keeps the fixed first limit |
+| SuperGPQA, LongBench v2 documents | No. A diagnostic, and a panel whose load is measured and checked. Both keep the fixed first limit |
+
+A request with `escalation` on a benchmark that keeps its fixed limit is run as without it. Its report has
+`"escalation": {"escalates": false, "limits": [8192], "why": "..."}`, and its identity names what was asked for.
+Refused: `managed_vllm`, whose runs cannot be continued, and a request that names `prompt_cache`.
+
+**What the report adds.** The run's identity names the first limit, the factor, the ceiling and the limits
+(`identity.escalation`). Each item has `reply_limit`, the limit at which its reply ended, or the ceiling with
+`hit_token_cap` true if it never did; `asked_at`, every limit it was asked with; and `continued`. The section `escalation` has:
+
+| Field | Meaning |
+|---|---|
+| `limits` | The limit of each rung |
+| `re_asks`, `re_asks_expected`, `re_asks_why`, `re_asks_checked` | See above |
+| `rungs` | For each limit: `state` (`complete`, `incomplete`, `not_asked_yet`, or `not_needed` if nothing ran out before it), the context and how many at once, how many items it `asked`, how many `ended` there and `ran_out`, its `output_tokens`, `generation_seconds`, `wall_seconds` and `server_starts`, and `scores_up_to_here`: what the run would have scored had it stopped after this rung |
+| `not_ended_at_the_ceiling` | Items whose reply ran out at the ceiling too. Also `summary.hit_token_cap`, and the caveat `replies_not_ended_at_the_ceiling` |
+| `output_tokens`, `generation_seconds`, `wall_seconds`, `server_starts` | Over every rung: what the run cost |
+| `output_tokens_asked_again` | Of those tokens, the ones of replies that ran out and were asked again |
+
+`summary` and `observed` are about final replies. So `summary.output_tokens` is what the final replies hold, and
+`escalation.output_tokens` is what was generated to get them.
+
+**What it costs.** A reply that ran out is written again from its first token: the unmodified harness can only ask its
+question again. With a factor of 2, a reply that ends on a later rung costs less than three times its own length in
+all, and one that never ends costs every limit added up, 57,344 tokens for 8,192 to 32,768. On the ladder above, 8,192 to 32,768 on 50
+questions asks 50, then 24, then 19, starts the server three times, and writes 24 × 8,192 + 19 × 16,384 = 507,904 tokens
+that are then written again, beside the 12 × 32,768 = 393,216 of the replies that never ended. **One at a time, a single
+run with the ceiling as its limit gives the same final replies and the same score without those 507,904 tokens.** What
+escalating buys is this: the first rung can ask several at once in a small context, where a run with the ceiling as
+its limit needs the ceiling's context in every slot; and one run shows the score at every limit (`scores_up_to_here`),
+which a single run only shows as far as its token counts allow.
+
+**Stopping and going on.** `--resume` continues inside the rung that was stopped, or with the next rung, and asks no
+saved reply again. A run that reached `limits.wall_seconds` or `limits.total_output_tokens` ends `incomplete`, with
+`escalation.stopped_by`, and with the replies of its complete rungs. It can be continued with a larger budget: those
+two limits are the only settings that a `--resume` may change. A budget that is used up starts no server.
+The ceiling is the stop for one reply, and the two budgets are the stop for a run.
+
+**Regrading.** `rescore` first works the report out again from the rungs' folders and refuses one that says anything
+else. Then it regrades every rung as it regrades any run. `rescore.json` compares the grades of final replies only: another
+grade for a reply that was then asked again changes no score.
+
+**Not yet.** `compare`, `check-curve`, `index-components` and [setup effects](setup_effects.md) refuse an
+escalated run, and a single rung of one: their checks know one limit and one server for a run.
+
+**One real model has been asked this way,** with every re-ask alone: 50 GPQA Diamond questions, a 4B model on one
+RTX 4090, 22 replies ran out at 8,192 and 18 of those at 16,384. Re-asks with several at once, the memory estimate
+and a listed ladder have run only in the tests. The tests use a stand-in server whose replies depend on the limit as a
+model's do. With it, the real, pinned harnesses ran whole escalated runs (`test_public_harness_escalate.py`, opt-in):
+GPQA Diamond's 50 through Inspect, stopped inside the second rung, continued and regraded; MMLU-Pro's 28 with two at
+once and a stand-in that draws another reply each time; IFBench's 30 through EvalScope, with the authors' scorer on
+the final replies. BBEH mini, MRCR, BFCL single-turn and LiveCodeBench have not run a rung with their real harness,
+and LiveCodeBench not with a sandbox. What a real llama-server does with a re-ask on NVIDIA cards at a temperature
+above 0 is known from the ladder above, where every limit was a run of its own, and not yet from a run made this way.
+
+### Scoring versions
+
+Results of several runs of one setup are [pooled](capability_index_batches.md) only if they were asked, produced and
+graded the same way. `identity.runner.lane_sha256`, the digest of the lane's code, says which code exactly made a run. It
+changes with every fix, so pools keyed on it would never grow. Beside it every run's identity now has
+`identity.runner.scoring_version`: a whole number for the run's benchmark, kept by hand in
+`python/runner-core/src/infergrade/public_harness_scoring.py`, with one line for each benchmark that says what its
+current version covers.
+
+**Raise a benchmark's version with any change that could alter one of its questions, one of its grades, or how a reply
+to it is produced.** Another harness version, dataset or scorer pin. Another prompt, option or environment setting
+handed to the harness. A change to what is sent with a request. A change to which replies count as answered, cut off
+or without a grade, or to how a score is added up. A change that only reads, checks, reports or refuses more leaves it
+alone. **When unsure, raise it.** Change the line's words with the number. A new benchmark starts at 1, and a test
+fails while a benchmark that the lane knows has none.
+
+What a version does not cover, because the identity names it by itself: the model, sampler and seed, the reply limit and
+`escalation`, the context, the server's build and the panel's questions. Pools key on the version and on those.
+`compare` and setup effects still require the same `lane_sha256` on both sides, as before. Every benchmark is at
+version 1, which means the lane as it is at the commit that added the versions.
 
 ## What is checked
 
@@ -177,14 +405,26 @@ Unknown fields are refused. There is no simulated mode.
   fixes the sampler order. A managed run gets no score unless the server's log shows
   the same settings and greedy selection. It stops after two replies if they differ.
 - **One outcome per item.** Missing, repeated and failed items are counted over
-  all scheduled items. There is no score unless every item was graded.
+  all scheduled items. A score needs a grade for every item, or for all but
+  [a few](#items-without-a-grade), which count as not right and are named.
 - **Limits.** Output tokens, total tokens and wall time, including model loading,
   earlier attempts and killed ones. The total-token limit is checked after each
   reply, so one reply can pass it; that run gets no score.
+- **How long a server may be silent.** `request_timeout_seconds` (5 to 7200) is how long the harness waits for the next bytes
+  of a reply. If none come in that time, it gives up on the request, and an item that stays without a reply leaves the run without a score. This is no
+  limit on how long a reply or an item takes: each piece that arrives starts the time again, and the harness can ask again.
+  Only a server that sends nothing before the reply is finished is held to it for the whole reply. So the setting does not show that each reply came within
+  that time. Only `wall_seconds` limits the run. On Inspect panels made before this was fixed, Inspect
+  waited 1800 seconds for the next bytes, whatever the request said.
+- **The reply limit's name.** Inspect takes a model name with an "o" before a digit, such as `olmo3`, or with `gpt-5`, for
+  an OpenAI reasoning model. It then sends `max_completion_tokens` instead of `max_tokens`. The code of llama-server and of vLLM
+  reads both. Another attached server may not, and then a reply can pass the limit. Such a run gets no score.
 - **A calm machine.** On macOS a run starts only at normal memory pressure, and
   stops at critical pressure. No run starts beside another benchmark. A managed run
   also refuses to start beside another local model server. An attached run cannot
   tell which server is being measured, so other servers are your responsibility.
+  The [capability index run](capability_index_run.md) can start a run beside another one that holds
+  other cards (`--share-machine`). Its scores stand, and its times are no timing evidence.
 
 `rescore` grades the saved replies again without a model server. First it reads every reply's
 length, time, ending, thinking and grade from the saved logs again, and refuses a report that says
@@ -194,12 +434,34 @@ that the report says about the server is worked out again from the saved log, re
 For managed llama.cpp the saved server log is read again too: each attempt must say what its own part of the
 log says, and the log must show every reply, at its length and under the requested sampler. A run from before
 `run.json` kept the place where each attempt begins is checked on the sum of its attempts.
-The answers to grade against always come from the pinned dataset, not from the copy in the run's folder.
+The answers to grade against always come from the pinned dataset. For IFBench the harness reads the rules to check from the
+run's folder, so Runner first compares them with the pinned ones and refuses any other.
 This finds a report that does not fit its own folder. It is no proof of where the folder came from:
 someone who changes every file to fit is not found out.
 
 If Runner was killed in the moment between writing the report and `run.json`, `rescore` refuses and says so.
 Continue the run with `--resume`. A run on managed vLLM cannot be resumed and has to be made again.
+
+**A regrade that ends without grades says which of two things happened.** `rescore` raises `RescoreError`, and its
+`kind` is one of two words:
+
+| `kind` | Means | For a score |
+|---|---|---|
+| `report_contradicts_its_saved_files` | A saved log changed since the run, the report does not say what its logs say, its attempts are not those of `run.json`, the server's log does not show its replies, or the regrade did not see the saved replies | The number is in doubt |
+| `could_not_run` | The harness is not prepared or is another one, the panel's data is missing, the regrade ran out of time or the harness failed, another version of the lane made the run, or some items could not be graded again | Nothing is known against the number. It is not verified |
+
+- A report that this version reads differently from its logs contradicts them only if this version of the lane also
+  made the run (`identity.runner.lane_sha256`). Otherwise the kind is `could_not_run`.
+- `rescore` leaves the kind and the reason in the run's folder as `rescore-failed.json`, with the digests of the
+  report it was about, and removes the file when a regrade ends with grades. `public_harness.failed_regrade` reads
+  it for exactly one report. So commands that read folders and ask no harness can tell the two apart.
+- **An item that the harness cannot grade again** does not cost the others their regrade. If the others get the
+  same grades, the regrade ends as `could_not_run` with the item's name and reason, writes no `rescore.json`, and
+  keeps what it found under `partial` in the note. If another item's grade differs, that is the finding:
+  `rescore.json` says so and lists the items left out under `not_regradable`.
+- An item that the run gave no grade has none to compare. `rescore.json` then has `without_a_grade`, with how many
+  there were and how many of them the regrade could grade. One that the regrade could not grade either is no reason
+  for `could_not_run`.
 
 - **IFBench:** by the harness, and by the benchmark authors' own code at a pinned
   commit. EvalScope carries its own version of the IFBench scorer, so agreement is
@@ -213,6 +475,7 @@ Continue the run with `--resume`. A run on managed vLLM cannot be resumed and ha
 - **MRCR:** by the harness only. The score is how closely the reply matches the hidden
   passage, from 0 to 1, so the report gives a mean and no pass count. EvalScope ignores
   blank space before the required opening code, which OpenAI's own script does not.
+  `scripts/mrcr_upstream.py regrade` grades a finished run again with OpenAI's function.
 - **Inspect panels:** the whole upstream task runs again against a loopback stub that
   can only repeat saved replies to exactly the same questions. A changed question
   would get no answer, so this also checks the questions. No separate authors' scorer
@@ -221,6 +484,53 @@ Continue the run with `--resume`. A run on managed vLLM cannot be resumed and ha
 This proves the grading of the saved text, not where the text came from.
 
 An item the model left unanswered counts as wrong, as in both harnesses.
+
+## GPQA Diamond
+
+198 questions in biology, chemistry and physics, each with four answers to choose from. They were written and
+checked by people who have a doctorate in the field or are working towards one. There are three panels: all 198 in
+one fixed order, and the first 50 and the first 100 of that order. So a longer run asks everything a shorter one
+asked, and a result on 50 can be firmed up later without starting again from other questions. 19 of the 198 are
+biology, 93 chemistry and 86 physics; the 50 hold 4, 24 and 22, the 100 hold 10, 45 and 45.
+
+```bash
+infergrade public-benchmark prepare --panel gpqa-diamond-198-v1
+```
+
+**Where the questions come from.** The authors ask that the questions are not shown in plain text online, so that
+they do not end up in the text that models are trained on. Their dataset on Hugging Face can only be had with an
+account, after agreeing to that. They publish the same files in their own repository as well, in an archive with a
+password, and their README gives the password. Runner fetches that archive from the authors' repository at a fixed
+commit and checks its digest. It needs no account, login or key. The licence is CC BY 4.0.
+
+Left to itself, the pinned inspect-evals task downloads the questions from a plain copy that OpenAI hosts for its
+own evaluation code. It accepts only a file with the digest that it carries. The file in the authors' archive has
+exactly that digest. For each run Runner takes the file out of the archive and puts it where the task looks. The
+unchanged task accepts it and downloads nothing, and the run has no network to download with. EvalScope has a GPQA
+Diamond benchmark as well. It reads a plain copy on ModelScope, which others than the authors made in another file
+format, so this lane does not use it.
+
+The panels in this repository hold each question's id and two digests, and no question or answer. A run's `private/`
+folder holds the questions and the replies, as it does for every panel, and here also the file of questions as the
+harness read it (`private/inspect_evals/gpqa/gpqa_diamond.csv`). Keep them off the web.
+
+**How it is asked and graded.**
+
+- **Once each.** inspect-evals asks every question four times and averages, unless it is told otherwise. Runner
+  tells it to ask once, with the harness's own setting for that (`INSPECT_EVAL_EPOCHS`, the same as `--epochs 1`),
+  because this lane counts one reply for each question. A published score can be the average of several askings.
+- **With the harness's own prompt:** think step by step, then end with a line `ANSWER:` and a letter. No worked examples.
+- **Answers in a fixed order.** The published file lists the right answer first, so the harness shuffles the four
+  answers of each question. It does so with a fixed seed of its own, 42, and the order is the same in every run.
+  The panel pins every question together with its answers in that order and with the text that is sent, so a run in
+  any other order is refused. In this order the right answer is A 45 times, B 49, C 49 and D 55.
+- **Guessing scores 25%** on each panel, as every question offers four answers. A model that always gives the same
+  letter scores between 16% and 30% on the first 50, depending on the letter, between 23% and 27% on the first 100,
+  and between 22.7% and 27.8% on all 198. Two questions list one wrong answer twice, as published.
+- **Graded by the harness's reader,** the one that also reads MMLU-Pro's replies: the last line that says `ANSWER:`
+  and a letter counts. A reply that is cut off before that line has no answer and is wrong, so check `hit_token_cap`.
+  Regrading works as for the other Inspect panels, and no separate authors' scorer is pinned.
+- Several questions can be asked at once, as on the other panels of single questions.
 
 ## vLLM
 
@@ -241,9 +551,20 @@ machine needs, options and names of failures are described there. Take `model` a
 "concurrency": 4
 ```
 
-`concurrency` is for [document panels](document_questions.md) only. Every other panel asks one question at a time.
+`concurrency` is the number of questions asked at once, 1 to 16. [Document panels](document_questions.md) measure and
+check that load. IFBench, MMLU-Pro, BBEH mini, GPQA Diamond, SuperGPQA and LiveCodeBench in a sandbox also take it, on llama.cpp too, only to save time: it is
+handed to the harness's own option (`--eval-batch-size`, `--max-connections`), the server gets as many slots with the
+full context each, and nothing about the load is checked. Replies are then not reproducible from the seed. A request
+that names no `concurrency` is unchanged. Every other panel asks one question at a time.
 
-**Refused before anything starts:** any protocol but `paired_v1`, SciCode and BFCL, fewer `max_sessions` than
+`server.sampling_on_card: true`, for a managed `llama-server`, starts it with `--backend-sampling`: it then samples on
+the graphics card where it can, with the same settings, which saves time with many questions at once. The report's
+`sampling` says where it ran and why, from the server's log. A server that does not start with the option is started
+without it, and the run keeps its score. Requests with a grammar, as those that offer tools, are sampled on the processor.
+
+`model_code` is for [LiveCodeBench](livecodebench.md) panels only, and can only be `runs_in_a_sandbox`. They are refused without it, and every other panel is refused with it.
+
+**Refused before anything starts:** any protocol but `paired_v1`, SciCode, BFCL, tau2, LiveCodeBench and AutomationBench, fewer `max_sessions` than
 `concurrency`, less context than 2,048 tokens plus one reply (for documents, than the longest one plus a reply),
 and a `prefix_caching` that differs from `prompt_cache`, because vLLM decides about reuse when it starts.
 
@@ -306,9 +627,14 @@ start again with each container, so they could not account for the earlier repli
 infergrade public-benchmark compare --comparator runs/q8 --candidate runs/q4 --margin 0.03 --repeat runs/q4-again
 ```
 
-Every run must be finished, and regraded as it is now: the regrade holds a digest of
-the report. The command asks no model and grades nothing. It recomputes the totals from
+Every run must be finished. The command asks no model and grades nothing. It recomputes the totals from
 the items and refuses a report that does not add up.
+
+**The regrade.** A regrade holds a digest of the report it is about. If the run's folder has a regrade of this very
+report, it has to agree, or the pair is refused. So is a run whose regrade found that the report contradicts its
+saved files. A regrade that has not run, that is of another report, or that could not be done is a caveat: the
+run is compared, and `caveats` names it with the reason (`regrade_missing`, `regrade_of_another_report`,
+`regrade_could_not_run`).
 Choose the margin, the loss you accept, before the runs. For several planned claims,
 divide the error rate: `--alpha 0.01` for five.
 
@@ -362,7 +688,30 @@ directions, from the interval of candidate minus comparator (95% unless you set 
 | `improvement_detected`, `loss_detected` | The whole interval is on one side of zero. `change_detected` says the same as `gain` or `loss` |
 | `equivalent_within_margin` | The whole interval is within the margin, and includes zero |
 | `unresolved` | None of these |
-| `withheld` | Not judged, because a run is too weak: over 10% of replies cut off or empty, over 2% with thinking that was switched off, no thinking although it was switched on, two seeds with the same replies, or a server that Runner did not start |
+| `withheld` | Not judged, because the number itself would be in doubt: a server that Runner did not start, two seeds with the same replies, or over 10% of a side's replies cut off **and** an answer that changes with how they are counted |
+
+**What is said beside a result and takes nothing away.** `caveats` lists, for each side, with a name, the count and
+a sentence:
+
+| Caveat | When |
+|---|---|
+| `replies_cut_off` | Over 10% of the side's replies were cut off. The result stands if it is the same as graded, with every cut-off reply counted as lost, and with every one counted as won. If not, it is withheld, `budget_label` says so, and `cut_off_check` shows what each of the three gives |
+| `replies_empty` | Over 10% of the side's replies were empty. An empty reply that ended by itself is the model's answer, and its grade stands |
+| `thinking_although_switched_off` | Thinking was switched off, and over 2% of the replies hold some |
+| `no_thinking_although_switched_on` | Thinking was switched on, and no reply holds any |
+| `regrade_missing`, `regrade_of_another_report`, `regrade_could_not_run` | See above |
+
+At 10% of replies cut off and below, nothing changed: a result that the cut-off replies could decide is marked
+`budget_specific` and not withheld.
+
+**In practice many cut-off replies still withhold most results.** Counting them as lost or as won moves the
+difference by up to their share, so the three ways agree only where the difference is larger than that. On a
+real ladder with 16% to 37% of MMLU-Pro replies cut off at 2,048 tokens, none of three comparisons agreed. Such
+runs need more room, not another rule.
+
+`public-benchmark compare` and [setup effects](setup_effects.md) ask for these rules. Code that calls
+`public_harness_compare.compare` without `with_caveats`, as the planned comparison and the index rules do, gets the
+earlier ones: every entry above withholds the verdict and is listed in `weak_spots`.
 
 A `default_v1` run asked for nothing about thinking, so nothing its replies hold can contradict
 the request: neither thinking rule applies to it. How many replies hold thinking is shown and is
@@ -426,7 +775,7 @@ These times are **indicative**. They come from quality runs, on a machine that o
 programs may have used. Use `endpoint-performance` to measure speed. Tokens carry over to
 other machines, but only compare them between files of one model.
 
-BFCL conversations and SciCode problems span multiple replies. Their time and token
+BFCL multi-turn conversations, tau2 conversations, AutomationBench tasks and SciCode problems span multiple replies. Their time and token
 totals cover the whole item. The token cap applies to each reply, so these reports
 leave the per-item limit and token curve null and record the per-reply limit.
 `check-curve` refuses these panels. SciCode step counts have no binary success label.
@@ -434,9 +783,9 @@ Step changes stay grouped by problem across all seeds. In these comparisons, `it
 counts distinct problems or conversations and `items_per_side` includes each seed.
 `reply_counts` counts individual replies on each side. `replies_per_side` is null if
 the counts differ or are unknown. A changed hash identifies a changed item. The number of
-changed replies within it is unknown. BFCL timing uses elapsed conversation time
-including tool calls. SciCode uses cumulative model response time and reports
-elapsed problem time separately.
+changed replies within it is unknown. BFCL multi-turn timing uses elapsed conversation time
+including tool calls, and tau2 timing also includes the customer's replies. SciCode uses
+cumulative model response time and reports elapsed problem time separately.
 
 `correct_and_finished_within_tokens` is the completion curve of that one run: the share of all
 questions that were correct and finished in fewer than N tokens. It stops at the run's own
@@ -532,6 +881,10 @@ infergrade public-benchmark prepare --harness inspect --scicode
 
 That fetches 1 GB of test data and builds a container on your machine. Nothing is uploaded.
 
+The model's code runs in that container and nowhere else. Inspect takes a continued run's container from its saved
+log, so `run --resume` first reads that log. If it names no container or another one, the run is refused before
+anything starts, and its folder stays as it is.
+
 **What is scored, and why**
 
 - **Scientific background is on.** Each question carries the scientists' own background text, where they wrote
@@ -546,6 +899,13 @@ That fetches 1 GB of test data and builds a container on your machine. Nothing i
 - **The headline is `subproblems`, the share of steps passed.** `main_problem`, where every step
   has to pass, is always shown beside it. The authors rank by the second. With background, the best model in
   their paper solved 12.3% of the problems and 35.4% of the steps, and the weakest one problem in 65. So for small local models only the steps can show a difference.
+- **Earlier thinking is not sent again.** A problem is one conversation. By the harness's default every step would
+  send the model all its thinking of the steps before, and a model that thinks 10,000 tokens a step outgrows any
+  context after a few steps: the server then refuses the request and the problem has no grade. Runner sets the
+  harness's own option `--reasoning-history none`, so a step gets every earlier question and the model's earlier
+  answers without the thinking, as chat templates do for earlier turns. It is part of a run's identity
+  (`harness.generate`), and a log made without it is refused. It changes nothing for a model that does not think.
+  tau2 sends earlier thinking back, which is the harness's own default. SciCode does not, because its context would not hold it.
 - **Whole problems are resampled, never steps,** because steps build on each other. The report
   gives an interval from 10 problems with a passed step, so never for the 6. `compare` pairs the steps
   and follows the same rule. A passed step never counts as a solved problem.
@@ -609,7 +969,9 @@ experimental worker to a Hub, the Hub can queue this panel, but only after you p
 ## Files
 
 `report.json` holds counts, settings, token totals, lengths, times and per-item outcomes without
-question or reply text. `private/` (owner-only) holds the native logs, questions,
+question or reply text. Where there is something to say beside a score that stands, `caveats` lists it: each entry
+has a name (`caveat`), the count (`items`, `of`) and a sentence (`words`). A run that asked everything and has no
+score has `no_score`, with a `reason` and a sentence. `private/` (owner-only) holds the native logs, questions,
 replies and server log. `run.json` records identity and attempts, and is what
 `--resume` checks. EvalScope saves replies at once but publishes grades only when
 it finishes, so an interrupted run shows its replies as `ungraded`.
@@ -635,7 +997,7 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
   the real harnesses. `index-components` and the experimental worker refuse it by name.
   Agent tasks share this lane's request check, so they accept it; that path is untested.
 - Inspect panels are regraded by Inspect only. No separate authors' scorer is pinned
-  for MMLU-Pro or BBEH, and the report says so. BBEH's scorer in inspect-evals is a
+  for MMLU-Pro, BBEH or GPQA Diamond, and the report says so. BBEH's scorer in inspect-evals is a
   copy of its authors' code.
 - EvalScope makes up to five attempts per question and its client library retries
   inside each, so one question can send up to 15 requests. Managed runs record how
@@ -658,3 +1020,70 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 - If only the small supervisor process beside the server is killed, the server
   keeps running and has to be stopped by hand.
 - No GPU placement evidence beyond the server's own report.
+
+## Offline plans
+
+Preview the first private full IFBench cell with
+`infergrade public-benchmark plan --panel ifbench-all-pilot-v1`. This reads
+Runner's pins and prints requested settings for Spark Q4_K_M, seed 1, with
+thinking requested. The plan covers all 300 rows in pinned file order,
+including the 30 previously screened rows. It cannot establish independent
+confirmation or contribute to a ranking.
+
+Add `--check-data` to verify the already prepared IFBench file and compute the
+panel digest. Add `--setups FILE` to verify the local experimental setup named
+`spark-x2.6-4b-q4`, including its model and server files. The server digest is
+checked against that local file's declaration by default.
+
+Add `--packet-a /path/to/packet-a.tar.gz` alongside
+`--setups FILE` to check the original two-GPU CUDA receipt. Runner verifies the
+archive against the producer commit `36c9adb809bf2ddc47c5ce84fdbf1563986ebe27`
+in an isolated Python process using the packaged verifier and matches the executable and adjacent library
+hashes to that receipt. It reads the original archive without unpacking it to
+disk. The receipt is unsigned. The check establishes file consistency only,
+and excludes system libraries outside the server directory.
+
+Planning downloads nothing, launches no model and returns no grades. The nested
+job describes the requested work. Both the worker's paired-only queue and the
+executable panel registry still exclude this reference run. Execution requires
+separate wire, attempt accounting and dual offline regrade checks.
+
+For native staging, `public_benchmark_plans.build_request(panel_id, setups)`
+returns a private validated request, including paths. Keep it local.
+`materialize_panel(panel_id, cache)` returns the resolved harness home, panel
+and source rows for the normal EvalScope adapter. Both regrade readers check
+the raw-file pin again. `bind_packet_a(panel_id, setups, archive)` returns
+the private request and a path-free receipt for the matching b13368 runtime.
+A plan asks for one slot. GPU assignment, actual slot count, context and
+effective server settings remain unverified. Generic execution refuses this
+panel even with a matching receipt.
+
+### Local Spark cell under review
+
+The private ifbench_cell.advance API rechecks the setup, Packet A, prepared harness and files.
+Admission is closed. The managed adapter is a port of 5dde1ca1 for just Spark on GPU 0.
+Only inert adapters exercise the cell in tests. Keep the output directory private and intact.
+A reservation, checkpoint or grade error blocks reuse. Never start another directory to
+bypass it. Accounting covers only this directory, with wall seconds rounded up for each
+generation attempt, excluding independent offline regrades. Receipts are unsigned.
+
+The version 1 pilot_only projection binds to the canonical Runner plan digest. Only a
+complete 300-answer panel with matching native, fresh EvalScope and author grades has
+strict_passed. Incomplete attempts report counts and seconds. Unresolved regrades
+return refused without a score. Ambiguous wire histories fail closed. interrupted_cost returns closed receipt charges
+only for an outstanding draw, without inferring an answer count. Inline tags and separate reasoning are independent counts. No ranking or admission.
+
+For this local Linux adapter, use a private directory owned by the effective user
+with mode 0700. Runner checks POSIX ownership and mode before opening the lock.
+The checkpoint reserves grading before the first sidecar write and stores the
+final verdict digest. A missing, partial or altered verdict cannot trigger another
+pass. Older completed checkpoints without this reservation cannot be resumed.
+This does not detect replacement of the entire unsigned history.
+
+Offline compatibility checks use the checked-in b13368 LFM3 one-reply trace
+as a negative control. The positive multiline Spark case changes its settings
+and chain synthetically. It does not establish how the Spark build logs disabled
+stages. The author output fields follow the pinned evaluation_lib.py OutputExample.
+Physical Spark logs and parity with both pinned scorers still require independent
+validation before opening admission. A retry requires more than 60 seconds
+remaining and an unused attempt. An interruption preserves the previous charges.

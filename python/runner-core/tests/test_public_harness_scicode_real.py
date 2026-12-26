@@ -107,7 +107,7 @@ class RealScicodeTests(unittest.TestCase):
                 except OSError:
                     time.sleep(0.05)
             done = subprocess.run(scicode.command(self.home / "venv/bin/python", panel, "stand-in", lane.generation_config(request), logs), cwd=str(self.work), stdin=subprocess.DEVNULL,
-                                  env=lane.harness_env(self.home, self.work, {**lane.inspect_log.environment(base, self.home), **extra}), capture_output=True, text=True)
+                                  env=lane.harness_env(self.home, self.work, {**lane.inspect_log.environment(base, self.home, 60), **extra}), capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, (done.stdout + done.stderr)[-3000:])
         print("harness peak memory: %d MB" % (resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024), file=sys.stderr)
         log = lane.inspect_log._read(lane.inspect_log.latest_log(logs))

@@ -73,15 +73,24 @@ class DocumentTests(unittest.TestCase):
 
 class LoadTests(unittest.TestCase):
     def test_only_document_panels_take_a_load_and_only_a_sensible_one(self):
-        for load in ({"concurrency": 1}, {"concurrency": 8, "prompt_cache": True}):
+        for load in ({"concurrency": 1}, {"concurrency": 16, "prompt_cache": True}):
             self.assertEqual(lane.validate_request(request(**load)), request(**load))
-        for load in ({"concurrency": 0}, {"concurrency": 9}, {"concurrency": True}, {"concurrency": "4"}, {"concurrency": 2.0}, {"prompt_cache": 1}):
+        for load in ({"concurrency": 0}, {"concurrency": 17}, {"concurrency": True}, {"concurrency": "4"}, {"concurrency": 2.0}, {"prompt_cache": 1}):
             with self.subTest(load=load), self.assertRaises(lane.HarnessError):
                 lane.validate_request(request(**load))
         other = lane.load_panel("ifbench-30-v1")
         self.assertEqual(documents.with_load(request("ifbench-30-v1"), other), (request("ifbench-30-v1"), None))
-        for load in ({"concurrency": 1}, {"prompt_cache": False}):
-            self.assertIn("only document panels", documents.with_load(request("ifbench-30-v1", **load), other)[1])
+        self.assertIn("only document panels", documents.with_load(request("ifbench-30-v1", prompt_cache=False), other)[1])
+
+    def test_panels_of_single_questions_may_be_asked_several_at_once_and_others_may_not(self):
+        # Nothing is added to a request that names no load, so earlier runs keep their identity.
+        for name in ("ifbench-30-v1", "mmlu-pro-28-v1", "bbeh-mini-46-v1"):
+            asked = request(name, concurrency=4)
+            self.assertEqual(documents.with_load(asked, lane.load_panel(name)), (asked, None))
+            self.assertEqual(documents.load_of(asked), {"concurrency": 4})
+        for name in ("scicode-6-v1", "bfcl-multi-turn-40-v1", "bfcl-single-turn-40-v1", "mrcr-2needle-12-v1"):
+            self.assertIn("one question at a time", documents.with_load(request(name, concurrency=2), lane.load_panel(name))[1])
+            self.assertIsNone(documents.with_load(request(name, concurrency=1), lane.load_panel(name))[1])
 
     def test_a_context_that_cannot_hold_the_longest_question_is_refused_before_anything_starts(self):
         longest = max(lane.load_panel(SMALL)["prompt_tokens"])

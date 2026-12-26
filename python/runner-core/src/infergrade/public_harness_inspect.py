@@ -16,29 +16,32 @@ PROVIDER = "local"  # openai-api/<provider>/<model> reads <PROVIDER>_BASE_URL an
 GRADES = {"C": 1.0, "I": 0.0, "N": 0.0}
 
 
-def environment(base: str, home: Path) -> Dict[str, str]:
+def environment(base: str, home: Path, silent_seconds: int) -> Dict[str, str]:
     return {"LOCAL_BASE_URL": base, "LOCAL_API_KEY": "none", "HF_HOME": str(home / "hf"),
+            # --timeout only ends Inspect's retries. Without this it waits 1800 seconds for the next bytes of a reply, whatever
+            # was asked for. It limits a silence and not a reply's whole time, as EvalScope's timeout does.
+            "INSPECT_HTTP_REQUEST_TIMEOUT": str(silent_seconds),
             "INSPECT_LOG_LEVEL": "warning"}
 
 
-def _options(panel: Mapping[str, Any], logs: Path) -> List[str]:
-    # The whole JSON file is rewritten at each save, so larger panels save less often.
-    buffer = max(1, len(panel["item_ids"]) // 50)
-    return ["--log-dir", str(logs), "--log-buffer", str(buffer), "--display", "none", "--max-connections", "1",
-            "--max-samples", "1", "--max-retries", "2"]
+def _options(panel: Mapping[str, Any], logs: Path, at_once: int = 1) -> List[str]:
+    # Saved after every reply, also on a large panel. A finished reply that a stop loses is asked again, and a run with
+    # more such replies than stops is not counted. Rewriting the file costs a fraction of a second.
+    return ["--log-dir", str(logs), "--log-buffer", "1", "--display", "none", "--max-connections", str(at_once),
+            "--max-samples", str(at_once), "--max-retries", "2"]
 
 
-def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapping[str, Any], logs: Path) -> List[str]:
-    """A first run, or a resume when an earlier log holds finished items."""
+def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapping[str, Any], logs: Path, at_once: int = 1) -> List[str]:
+    """A first run, or a resume when an earlier log holds finished items. `at_once` is how many questions Inspect asks together."""
     earlier = latest_log(logs)
     if earlier:
-        return [str(python), "-I", "-m", "inspect_ai", "eval-retry", str(earlier), *_options(panel, logs)]
+        return [str(python), "-I", "-m", "inspect_ai", "eval-retry", str(earlier), *_options(panel, logs, at_once)]
     task = [str(python), "-I", "-m", "inspect_ai", "eval", panel["task"]]
     for name, value in sorted(panel["task_args"].items()):
         task += ["-T", "%s=%s" % (name, json.dumps(value))]
     return task + [
         "--sample-id", ",".join(map(str, panel["item_ids"])), "--model", "openai-api/%s/%s" % (PROVIDER, model),
-        "--log-format", "json", *_options(panel, logs), "--temperature", str(generation["temperature"]),
+        "--log-format", "json", *_options(panel, logs, at_once), "--temperature", str(generation["temperature"]),
         "--seed", str(generation["seed"]), "--max-tokens", str(generation["max_tokens"]),
         "--timeout", str(generation["timeout"]), "--extra-body", json.dumps(generation["extra_body"])]
 
@@ -82,10 +85,10 @@ def newest_status(logs: Path) -> Optional[str]:
     return _read(logs / names[-1]).get("status") if names else None
 
 
-def settings_problem(path: Optional[Path], model: str, generation: Mapping[str, Any]) -> Optional[str]:
-    """Inspect also reads options from its environment, so compare what it says it used."""
+def settings_problem(path: Optional[Path], model: str, generation: Mapping[str, Any], also: Mapping[str, Any] = {}) -> Optional[str]:
+    """Inspect also reads options from its environment, so compare what it says it used. `also` is what one benchmark sets on top."""
     used = (_read(path).get("eval") or {}) if path else {}
-    wanted = {name: generation[name] for name in ("temperature", "seed", "max_tokens", "timeout", "extra_body")}
+    wanted = {**{name: generation[name] for name in ("temperature", "seed", "max_tokens", "timeout", "extra_body")}, **also}
     config = {name: value for name, value in (used.get("model_generate_config") or {}).items()
               if value is not None and name not in ("max_connections", "max_retries")}
     if used.get("model") != "openai-api/%s/%s" % (PROVIDER, model) or config != wanted:
@@ -93,13 +96,17 @@ def settings_problem(path: Optional[Path], model: str, generation: Mapping[str, 
     return None
 
 
-def saved_replies(path: Path) -> Dict[str, Dict[str, Any]]:
-    """Question as sent -> reply as saved, for replaying a finished run."""
-    replies = {}
-    for sample in _finished(_read(path)):
+def saved_replies(path: Path) -> Dict[str, List[Dict[str, Any]]]:
+    """Question as sent -> replies as saved, for replaying a finished run.
+
+    BBEH mini asks one question in two items, with two answer keys. Both replies count, in the order in which the harness asks.
+    """
+    log, replies = _read(path), {}  # type: Dict[str, Any], Dict[str, List[Dict[str, Any]]]
+    order = {item: place for place, item in enumerate(((log.get("eval") or {}).get("dataset") or {}).get("sample_ids") or [])}
+    for sample in sorted(_finished(log), key=lambda sample: order.get(sample["id"], len(order))):
         choice = sample["output"]["choices"][0]
-        replies[_text(sample["messages"][0]["content"])] = {"content": choice["message"].get("content") or "",
-                                                           "stop": choice.get("stop_reason"), "usage": sample["output"].get("usage") or {}}
+        replies.setdefault(_text(sample["messages"][0]["content"]), []).append({
+            "content": choice["message"].get("content") or "", "stop": choice.get("stop_reason"), "usage": sample["output"].get("usage") or {}})
     return replies
 
 

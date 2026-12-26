@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__, agent_tasks, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, one_benchmark, public_harness, public_harness_helmet
+from infergrade import __version__, agent_tasks, capability_index_job, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, one_benchmark, public_harness, public_harness_helmet
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
@@ -69,6 +69,7 @@ from infergrade.worker import run_worker_loop, run_worker_once
 
 ADVANCED_COMMANDS = {
     "agent-tasks",
+    "capability-index",
     "experimental-setup",
     "experimental-worker",
     "endpoint-performance",
@@ -177,6 +178,38 @@ READINESS_HELP = (
     "nothing and exits 75; rerun with --resume and the same --output to continue. Listener jobs (start, worker, "
     "run-job) and benchmark-local do not take these readings."
 )
+
+
+def _when_used(parser: argparse.ArgumentParser, add_arguments) -> None:
+    """Give a command its options only when it is the command that runs.
+
+    For a command whose options come from a module that reads files when it is imported: no other command waits for
+    that, or fails with it.
+    """
+    parse = parser.parse_known_args
+
+    def parse_known_args(args=None, namespace=None):
+        parser.parse_known_args = parse
+        add_arguments(parser)
+        return parse(args, namespace)
+
+    parser.parse_known_args = parse_known_args
+
+
+def _capability_index_arguments(parser: argparse.ArgumentParser) -> None:
+    """The index run's own commands and options. A copy of Runner without the files of the run gets a command that says so."""
+    try:
+        capability_index_job.index_run().add_arguments(parser)
+    except public_harness.HarnessError as error:
+        parser.add_argument("words", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+        parser.set_defaults(index_refusal=str(error))
+
+
+def _capability_index(args: argparse.Namespace) -> int:
+    if getattr(args, "index_refusal", None):
+        print("capability index: %s" % args.index_refusal, file=sys.stderr)
+        return 2
+    return capability_index_job.index_run().command(args)
 
 
 def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
@@ -524,6 +557,12 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     index_components.add_arguments(index_parser)
 
+    index_run_parser = subparsers.add_parser(
+        "capability-index",
+        help=_command_help("capability-index", "Experimental: run the capability index for one model file on this machine.", show_advanced),
+    )
+    _when_used(index_run_parser, _capability_index_arguments)
+
     jobs_parser = subparsers.add_parser(
         "experimental-worker",
         help=_command_help("experimental-worker", "Experimental: run typed benchmark jobs queued by the paired Hub.", show_advanced),
@@ -820,6 +859,8 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "index-components":
         return index_components.command(args)
+    if args.command == "capability-index":
+        return _capability_index(args)
     if args.command == "experimental-setup":
         return experimental_setup.command(args)
     if args.command == "experimental-worker":

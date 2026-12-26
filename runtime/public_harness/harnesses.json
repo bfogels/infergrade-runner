@@ -172,6 +172,41 @@
         13
       ],
       "builds_from_source": true
+    },
+    "automation": {
+      "packages": [
+        {
+          "name": "evalscope",
+          "version": "1.16.0",
+          "files_sha256": "a44e9a759ba7eb6434785659c33ab3b27ea2107d0c2df4e6edc9b0c766742ed2"
+        },
+        {
+          "name": "verifiers",
+          "version": "0.1.12.dev2",
+          "files_sha256": "3307b7cc768a22b02552711bdf1a0235073ea71838de02ebcda50c103afc9590"
+        }
+      ],
+      "lock_file": "automation-bench-a321764.lock.txt",
+      "lock_sha256": "cafc987dab8ccc7f4785c3a16d89d81e634697bd66ef767eb3fe2ab68928aadf",
+      "python_min": [
+        3,
+        13
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "builds_from_source": true,
+      "build_tools": [
+        "setuptools",
+        "hatchling",
+        "packaging",
+        "pathspec",
+        "pluggy",
+        "trove-classifiers",
+        "pdm-backend",
+        "cython"
+      ]
     }
   },
   "scorers": {
@@ -281,6 +316,20 @@
         "RAG.jsonl": {
           "sha256": "5d5201da9fabd072fd8f6b8d051bfaafa7ef031e76722a4920c66e94cede1873",
           "size_bytes": 10195362
+        }
+      }
+    },
+    "gpqa_diamond": {
+      "harness": "inspect",
+      "repository": "https://github.com/idavidrein/gpqa",
+      "commit": "56686c06f5e19865c153de0fdb11be3890014df7",
+      "license": "CC-BY-4.0",
+      "base_url": "https://raw.githubusercontent.com/idavidrein/gpqa/56686c06f5e19865c153de0fdb11be3890014df7/",
+      "on_request": true,
+      "files": {
+        "dataset.zip": {
+          "sha256": "461ae7329f15a3e35f8184d2dac24b990f34fdf12f366ca4062d8e6638cd08dc",
+          "size_bytes": 2348038
         }
       }
     },
@@ -421,6 +470,87 @@
         }
       }
     },
+    "bfcl_single_turn": {
+      "harness": "inspect",
+      "repository": "https://github.com/ShishirPatil/gorilla",
+      "commit": "dac44e7ac9db5ff26a01ab0c1ec5de5a1e703b7a",
+      "license": "Apache-2.0",
+      "base_url": "https://raw.githubusercontent.com/ShishirPatil/gorilla/dac44e7ac9db5ff26a01ab0c1ec5de5a1e703b7a/berkeley-function-call-leaderboard/bfcl_eval/",
+      "files": {
+        "data/BFCL_v4_simple_python.json": {
+          "sha256": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+          "size_bytes": 283274
+        },
+        "data/BFCL_v4_multiple.json": {
+          "sha256": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+          "size_bytes": 316583
+        },
+        "data/BFCL_v4_parallel.json": {
+          "sha256": "19f51a82eff42e5d62541aa500115a056eb78f437c2ba1f10415fd7c8e5dda84",
+          "size_bytes": 171896
+        },
+        "data/BFCL_v4_parallel_multiple.json": {
+          "sha256": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+          "size_bytes": 347080
+        },
+        "data/BFCL_v4_live_simple.json": {
+          "sha256": "1af2ac87dca47556db7b7e37e51e28b459a38b594e3c7b3c792b4903598ca0c4",
+          "size_bytes": 260140
+        },
+        "data/BFCL_v4_live_multiple.json": {
+          "sha256": "fd8ccfad4d911420d0e3341dbe2fff77d1d341da934248b9bb2bda24ab3a10c8",
+          "size_bytes": 3891277
+        },
+        "data/BFCL_v4_live_parallel.json": {
+          "sha256": "6c26e9fdc3350cf596e6d1ea9c179cbff834761bccf562f4141ed29a839ca421",
+          "size_bytes": 15649
+        },
+        "data/BFCL_v4_live_parallel_multiple.json": {
+          "sha256": "21d4b9319c1faac431e22757b367ea28917fe467364c3a4b17f16ec06d4f6e79",
+          "size_bytes": 82332
+        },
+        "data/BFCL_v4_irrelevance.json": {
+          "sha256": "2b6ed4c2e992cdcf5f1678a701851f944bef7550ee026ed1ddb89efed5be01a6",
+          "size_bytes": 159940
+        },
+        "data/BFCL_v4_live_irrelevance.json": {
+          "sha256": "6559fda2beaceb609a2cd2e504c65b4a56cb448e1ef88fddfd199e163d163349",
+          "size_bytes": 2209534
+        },
+        "data/possible_answer/BFCL_v4_simple_python.json": {
+          "sha256": "90cd5bc653690ee8e459b5b3f3fc9458606f7f3fcbf795bb51b7dc581f8c86dc",
+          "size_bytes": 63627
+        },
+        "data/possible_answer/BFCL_v4_multiple.json": {
+          "sha256": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+          "size_bytes": 32254
+        },
+        "data/possible_answer/BFCL_v4_parallel.json": {
+          "sha256": "8a6aa19c1adddc6a5a2f7e40f9dbf30cc7e95815e7b830c90589ab318229e0f0",
+          "size_bytes": 66005
+        },
+        "data/possible_answer/BFCL_v4_parallel_multiple.json": {
+          "sha256": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+          "size_bytes": 74602
+        },
+        "data/possible_answer/BFCL_v4_live_simple.json": {
+          "sha256": "fec9cfa9744a936f9126981e85a2023da1e63e273eafebc81923a1162fad70ce",
+          "size_bytes": 46972
+        },
+        "data/possible_answer/BFCL_v4_live_multiple.json": {
+          "sha256": "97e90d59c5bd76c55a2920ce93e5566e9046307d3f558578f085f9d3a56c3084",
+          "size_bytes": 199668
+        },
+        "data/possible_answer/BFCL_v4_live_parallel.json": {
+          "sha256": "8a9f189ff0e832ebbbbdade1fd95a7dbcc67406e9177df3f0aad76f59ab00350",
+          "size_bytes": 4972
+        },
+        "data/possible_answer/BFCL_v4_live_parallel_multiple.json": {
+          "sha256": "f5b5f360556c5feb51db46fb9f56ee4b304f4b45b161599bbb14161c98a2873f",
+          "size_bytes": 7420
+        }
+      }
+    },
     "helmet": {
       "harness": "helmet",
       "repository": "https://github.com/princeton-nlp/HELMET",
@@ -456,6 +586,29 @@
           "sha256": "f460854d0318a2e3bdaece7970c6417e2a84e3b2e7c653f0046128af01315f77",
           "size_bytes": 1094
         }
+      }
+    },
+    "automation_bench": {
+      "harness": "automation",
+      "repository": "https://github.com/zapier/AutomationBench",
+      "commit": "a321764ace3cfbe42289e6a13abef2f0f4f56fad",
+      "license": "MIT",
+      "base_url": "https://raw.githubusercontent.com/zapier/AutomationBench/a321764ace3cfbe42289e6a13abef2f0f4f56fad/",
+      "files": {},
+      "archive": {
+        "url": "https://github.com/zapier/AutomationBench/archive/a321764ace3cfbe42289e6a13abef2f0f4f56fad.tar.gz",
+        "sha256": "200992893d5c8f9aa17219565c3c6a5f0bb5333f8b0f49b9967d4713a21105c9"
+      },
+      "package": {
+        "distribution": "automation_bench",
+        "version": "1.0.5",
+        "folder": "automationbench",
+        "files": 484,
+        "files_sha256": "f7dd391d59cc61c688d274a763c68487c6a6341b92091b225c36c7f3cd342a70"
+      },
+      "search_index": {
+        "file": "tools/api/schemas/index.txt",
+        "sha256": "754ab936846b5725093e1594afac8f8abf313e5c27f78459efb99e9f439b0f80"
       }
     }
   }

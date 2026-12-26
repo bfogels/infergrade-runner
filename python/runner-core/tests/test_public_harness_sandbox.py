@@ -1,0 +1,1059 @@
+"""LiveCodeBench in a sandbox, without the harness and without a sandbox: the relay, the kept replies and what a report says.
+
+test_public_harness_sandbox_real.py runs both passes with the real EvalScope, in the real sandbox, on programs that the test wrote.
+"""
+import contextlib
+import hashlib
+import http.server
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
+
+from infergrade import public_harness as lane
+from infergrade import public_harness_livecodebench as lcb
+from infergrade import public_harness_sandbox as sandbox
+
+QUESTION = [{"role": "system", "content": "Write a program."}, {"role": "user", "content": "### Question:\nq0"}]
+ANSWER = {"id": "chatcmpl-1", "object": "chat.completion", "model": "m", "choices": [{"index": 0, "finish_reason": "stop", "message": {
+    "role": "assistant", "content": "```python\nprint(1)\n```", "reasoning_content": "Let me think."}}], "usage": {"prompt_tokens": 9, "completion_tokens": 7, "total_tokens": 16}}
+OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def post(base, body, path="/chat/completions"):
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    try:
+        with OPEN.open(urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json", "Authorization": "Bearer none"}), timeout=10) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        with error:
+            body = error.read()
+            return error.code, json.loads(body) if body[:1] in (b"{", b"[") else None
+
+
+class RelayTests(unittest.TestCase):
+    """While the harness runs on the open machine, it must never hold a reply of the model's."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work, self.heard, self.says = Path(temporary.name), [], [(200, ANSWER)]
+        test = self
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                test.heard.append((self.path, dict(self.headers), json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.answer(*(test.says.pop(0) if len(test.says) > 1 else test.says[0]))
+
+            def do_GET(self):
+                test.heard.append((self.path, dict(self.headers), None))
+                self.answer(200, {"data": [{"id": "m"}]})
+
+            def answer(self, code, payload):
+                body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.upstream = "http://127.0.0.1:%d/v1" % self.server.server_address[1]
+        self.kept = self.work / "replies.jsonl"
+
+    def test_a_request_goes_on_unchanged_and_the_reply_comes_back_as_a_placeholder(self):
+        asked = {"model": "m", "messages": QUESTION, "temperature": 0.0, "max_tokens": 256, "seed": 1, "chat_template_kwargs": {"enable_thinking": False}}
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            self.assertRegex(base, r"\Ahttp://127\.0\.0\.1:\d+/v1\Z")
+            code, got = post(base, asked)
+            self.assertEqual(OPEN.open(base + "/models", timeout=10).status, 200)
+        self.assertEqual((code, self.heard[0][0], self.heard[0][2], self.heard[0][1]["Authorization"]), (200, "/v1/chat/completions", asked, "Bearer none"))
+        self.assertEqual(self.heard[1][0], "/v1/models")
+        # The harness gets the server's length, ending and id, and nothing the model wrote.
+        self.assertEqual(got["choices"], [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": sandbox.PLACEHOLDER}}])
+        self.assertEqual({name: got[name] for name in ("id", "model", "usage")}, {name: ANSWER[name] for name in ("id", "model", "usage")})
+        self.assertNotIn("print(1)", json.dumps(got))
+        self.assertNotIn("Let me think", json.dumps(got))
+        (row,) = lane._jsonl(self.kept)
+        self.assertEqual((row["response"], row["sent_sha256"], self.kept.stat().st_mode & 0o077), (ANSWER, lcb.sent_digest(QUESTION), 0))
+        self.assertGreaterEqual(row["seconds"], 0)
+
+    def test_answers_to_questions_asked_at_once_are_each_kept_for_their_own_question(self):
+        questions = [[QUESTION[0], {"role": "user", "content": "### Question:\nq%d" % number}] for number in range(16)]
+        arrived = threading.Barrier(16, timeout=30)  # no answer goes out before all sixteen questions are there
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                said = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][-1]["content"]
+                arrived.wait()
+                body = json.dumps({**ANSWER, "id": said, "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "answer to " + said}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        class Together(http.server.ThreadingHTTPServer):
+            request_queue_size = 128
+
+        server = Together(("127.0.0.1", 0), Server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with sandbox.relay("http://127.0.0.1:%d/v1" % server.server_address[1], self.kept, 30) as base:
+            threads = [threading.Thread(target=post, args=(base, {"messages": asked})) for asked in questions]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(60)
+        kept = sandbox.kept_answers(self.kept)
+        self.assertEqual({said: answer["response"]["choices"][0]["message"]["content"] for said, answer in kept.items()},
+                         {lcb.sent_digest(asked): "answer to " + asked[-1]["content"] for asked in questions})
+
+    def test_a_continued_run_hears_the_harness_at_the_same_address(self):
+        """The harness goes on with saved replies only if its settings, the address among them, are the ones it started with."""
+        with sandbox.relay(self.upstream, self.kept, 30) as first:
+            pass
+        with sandbox.relay(self.upstream, self.kept, 30) as second:
+            self.assertEqual(second, first)
+            with self.assertRaisesRegex(lane.HarnessError, "which this run must reuse, is taken"), sandbox.relay(self.upstream, self.kept, 30):
+                pass
+        self.assertEqual(json.loads((self.work / "relay.json").read_text()), {"port": int(first.split(":")[2].split("/")[0])})
+
+    def test_an_answer_kept_after_a_killed_write_is_not_lost_in_the_half_line(self):
+        """A review reproduced it: after a kill in the middle of a write, every continuation said that the relay never kept the reply."""
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            post(base, {"messages": QUESTION})
+        whole = self.kept.read_text()
+        self.kept.write_text(whole + whole[:len(whole) // 2])  # killed in the middle of the second answer
+        other = [QUESTION[0], {"role": "user", "content": "### Question:\nq1"}]
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            post(base, {"messages": other})
+        rows = lane._jsonl(self.kept)
+        self.assertEqual([row["sent_sha256"] for row in rows], [lcb.sent_digest(QUESTION), lcb.sent_digest(other)])
+        self.assertEqual(self.kept.read_text().count("\n"), 2)
+
+    def test_nothing_the_model_wrote_reaches_the_harness_in_any_field_of_an_answer(self):
+        """A review found three more places than the message: logprobs, a legacy text field and a server's own copy of the reply."""
+        secret = "print('the model wrote this')"
+        answer = {"id": "chatcmpl-9", "object": "chat.completion", "created": 1700000000, "model": "org/model-q4.gguf", "system_fingerprint": secret, "__verbose": {"content": secret},
+                  "timings": {"predicted_n": 7, "note": secret}, secret: 1,
+                  "choices": [{"index": 0, "finish_reason": "length", "text": secret, "logprobs": {"content": [{"token": secret, "logprob": -0.1, "top_logprobs": [{"token": secret}]}]},
+                               "message": {"role": "assistant", "content": secret, "reasoning_content": secret, "refusal": secret, "tool_calls": [{"function": {"arguments": secret}}]}}],
+                  "usage": {"prompt_tokens": 9, "completion_tokens": 7, "total_tokens": 16, "note": secret, "completion_tokens_details": {"reasoning_tokens": 2, "text": secret}}}
+        self.says = [(200, answer)]
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            code, got = post(base, {"messages": QUESTION})
+        self.assertEqual((code, got), (200, {"id": "chatcmpl-9", "object": "chat.completion", "created": 1700000000, "model": "org/model-q4.gguf", "choices": [
+            {"index": 0, "finish_reason": "length", "message": {"role": "assistant", "content": sandbox.PLACEHOLDER}}], "usage": {"prompt_tokens": 9, "completion_tokens": 7, "total_tokens": 16}}))
+        self.assertEqual(lane._jsonl(self.kept)[0]["response"], answer)  # the kept answer is whole
+        # Names that are no short names, and counts that are no counts, are left out and never passed on.
+        odd = {"id": secret, "model": ["m"], "created": "now", "choices": [{"finish_reason": secret, "message": {"content": "x"}}], "usage": {"prompt_tokens": "9", "completion_tokens": 7.5}}
+        self.assertEqual(sandbox._stand_in(odd), {"id": "", "object": "chat.completion", "created": 0, "model": "", "choices": [
+            {"index": 0, "finish_reason": None, "message": {"role": "assistant", "content": sandbox.PLACEHOLDER}}]})
+
+    def test_the_placeholder_holds_no_code_for_the_harness_to_run(self):
+        lines = sandbox.PLACEHOLDER.split("\n")
+        fences = [number for number, line in enumerate(lines) if "```" in line]  # as the harness looks for code: between the last two fence lines
+        self.assertEqual((len(fences), "\n".join(lines[fences[-2] + 1:fences[-1]])), (2, ""))
+
+    def test_what_is_no_whole_chat_answer_is_never_kept_and_never_replaced_by_guessing(self):
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            for body, words in ((dict(messages=QUESTION, stream=True), "whole chat requests only"), (b"{not json", "whole chat requests only"), ({"prompt": "x"}, "whole chat requests only")):
+                with self.subTest(body=body):
+                    code, got = post(base, body)
+                    self.assertEqual(code, 400)
+                    self.assertIn(words, got["error"]["message"])
+            # Another way to ask the model would bring its text to the harness as it is. Only chat goes on.
+            for path in ("/completions", "/responses", "/embeddings", "/chat/completions/x"):
+                with self.subTest(path=path):
+                    code, got = post(base, {"prompt": "x", "messages": QUESTION}, path)
+                    self.assertEqual((code, got["error"]["message"]), (404, "the relay passes on chat completions only"))
+            self.assertEqual(self.heard, [])  # the model server never saw them
+            self.says = [(500, {"error": {"message": "busy"}})]
+            self.assertEqual(post(base, {"messages": QUESTION}), (500, {"error": {"message": "busy"}}))
+            for broken in ({"choices": []}, {"choices": [{"text": "x"}]}, {"object": "list"}, b"not json"):
+                self.says = [(200, broken)]
+                with self.subTest(broken=broken):
+                    self.assertEqual(post(base, {"messages": QUESTION})[0], 502)
+            self.assertEqual(lane._jsonl(self.kept), [])
+        with sandbox.relay("http://127.0.0.1:%d/v1" % lane._free_port(), self.kept, 1) as base:
+            code, got = post(base, {"messages": QUESTION})
+            self.assertEqual(code, 502)
+            self.assertIn("did not answer the relay", got["error"]["message"])
+
+    def test_a_question_that_was_asked_again_has_the_newer_answer(self):
+        second = json.loads(json.dumps(ANSWER))
+        second["choices"][0]["message"]["content"] = "second"
+        self.says = [(200, ANSWER), (200, second)]
+        other = [QUESTION[0], {"role": "user", "content": "### Question:\nq1"}]
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            for asked in (QUESTION, other, QUESTION):
+                post(base, {"messages": asked})
+        with self.kept.open("a") as handle:
+            handle.write('{"sent_sha256": "cut off in the midd')
+        answers = sandbox.kept_answers(self.kept)
+        self.assertEqual({said: answer["response"]["choices"][0]["message"]["content"] for said, answer in answers.items()},
+                         {lcb.sent_digest(QUESTION): "second", lcb.sent_digest(other): "second"})
+
+    def test_the_kept_answer_of_a_question_is_the_one_whose_id_the_harness_recorded(self):
+        """With several places on the server, the answer to a question that the harness gave up on can arrive after the answer to its second try."""
+        def answer(name, text):
+            made = json.loads(json.dumps(ANSWER))
+            made["id"], made["choices"][0]["message"]["content"] = name, text
+            return made
+        other = [QUESTION[0], {"role": "user", "content": "### Question:\nq1"}]
+        self.says = [(200, answer("try-2", "recorded")), (200, answer("try-1", "arrived late")), (200, answer("only", "the other question"))]
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            self.assertEqual([post(base, {"messages": asked})[1]["id"] for asked in (QUESTION, QUESTION, other)], ["try-2", "try-1", "only"])  # the harness is told each id
+        panel = {"benchmark": "live_code_bench", "sent_sha256": [lcb.sent_digest(QUESTION), lcb.sent_digest(other)]}
+        log = self.work / "collect/predictions/m/live_code_bench_v6.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text("".join(json.dumps(row) + "\n" for row in ({"index": 0, "model_output": {"id": "try-2"}}, {"index": 1, "model_output": {"id": ""}}, {"index": 7, "model_output": {"id": "x"}})))
+        recorded = sandbox.recorded_ids(self.work / "collect", "m", panel)
+        self.assertEqual(recorded, {lcb.sent_digest(QUESTION): "try-2"})
+
+        def texts(answers):
+            return {said: row["response"]["choices"][0]["message"]["content"] for said, row in answers.items()}
+        self.assertEqual(texts(sandbox.kept_answers(self.kept)), {lcb.sent_digest(QUESTION): "arrived late", lcb.sent_digest(other): "the other question"})
+        self.assertEqual(texts(sandbox.kept_answers(self.kept, recorded)), {lcb.sent_digest(QUESTION): "recorded", lcb.sent_digest(other): "the other question"})
+        # An id that the relay never kept is no answer at all: the run stops rather than grade another reply.
+        self.assertEqual(texts(sandbox.kept_answers(self.kept, {lcb.sent_digest(QUESTION): "unknown"})), {lcb.sent_digest(other): "the other question"})
+
+
+class ItemTests(unittest.TestCase):
+    """A report of a sandbox run: the first pass's record of each reply, the kept reply itself, and the second pass's grade."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.private = Path(temporary.name)
+        self.questions = [[QUESTION[0], {"role": "user", "content": "### Question:\nq%d" % number}] for number in range(3)]
+        self.panel = {"panel_id": "p", "benchmark": "live_code_bench", "harness": "evalscope", "item_ids": ["a", "b", "c"],
+                      "strata": ["atcoder/easy", "leetcode/hard", "atcoder/hard"], "contest_dates": ["2025-01-04T00:00:00", "2025-02-08T18:30:00", "2025-02-09T00:00:00"],
+                      "sent_sha256": [lcb.sent_digest(asked) for asked in self.questions]}
+        self.rows = [{"question_id": name} for name in self.panel["item_ids"]]
+        self.replies = ["```python\nprint(1)\n```", "", "```python\nclass Solution"]
+        self.thinking = ["", "I cannot.", ""]
+        self.tokens, self.stops = [7, 3, 10], ["stop", "stop", "length"]
+
+    def entry(self, index, reply, passed, thinking="", seconds=0.5, code="", ended=-4, tokens=None, stop=None):
+        content = [{"type": "reasoning", "reasoning": thinking}, {"type": "text", "text": reply}] if thinking else reply
+        stop = {"length": "max_tokens"}.get(stop or self.stops[index], stop or self.stops[index])
+        return {"index": index, "messages": self.questions[index] + [{"role": "assistant", "content": content}], "metadata": {},
+                "model_output": {"usage": {"input_tokens": 9, "output_tokens": tokens or self.tokens[index]}, "time": seconds, "choices": [{"message": {"content": content}, "stop_reason": stop}]},
+                "sample_score": {"sample_metadata": None, "score": {"status": "success", "value": {"acc": passed}, "extracted_prediction": code,
+                                                                    "metadata": {"final_metadata": [[json.dumps({"error_code": ended} if ended else {"execution time": 0.1})]]}}}}
+
+    def save(self, folder, entries, reviews=True):
+        for kind in ("predictions", "reviews") if reviews else ("predictions",):
+            (self.private / folder / kind / "m").mkdir(parents=True, exist_ok=True)
+            (self.private / folder / kind / "m/live_code_bench_v6.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+
+    def keep(self, indexes=(0, 1, 2), **changed):
+        with (self.private / "replies.jsonl").open("a") as handle:
+            for index in indexes:
+                message = {"role": "assistant", "content": changed.get("content", self.replies[index]), **({"reasoning_content": self.thinking[index]} if self.thinking[index] else {})}
+                answer = {"choices": [{"finish_reason": self.stops[index], "message": message}], "usage": {"prompt_tokens": 9, "completion_tokens": changed.get("tokens", self.tokens[index])}}
+                handle.write(json.dumps({"sent_sha256": self.panel["sent_sha256"][index], "seconds": 0.4, "response": answer}) + "\n")
+
+    def first_pass(self, indexes=(0, 1, 2)):
+        self.save("collect", [self.entry(index, sandbox.PLACEHOLDER, 0.0) for index in indexes])
+
+    def alone(self, place, entry, **changed):
+        """The logs of one problem's own sandbox: its harness knew one problem, which it numbered 0."""
+        self.save("harness/%03d" % place, [{**entry, "index": 0, **changed}])
+
+    def second_pass(self, **changed):
+        for place, entry in enumerate((self.entry(0, changed.get("reply", self.replies[0]), 1.0, seconds=0.001, code="print(1)", ended=None),
+                                       self.entry(1, self.replies[1], 0.0, self.thinking[1], seconds=0.001), self.entry(2, self.replies[2], 0.0, seconds=0.001))):
+            self.alone(place, entry)
+
+    def items(self):
+        return sandbox.items(self.private, "m", self.panel, self.rows, 10)
+
+    def test_before_the_second_pass_a_run_knows_every_reply_and_no_grade(self):
+        self.first_pass((0, 1))
+        self.keep((0, 1))
+        items = self.items()
+        self.assertEqual([(item["status"], item["scores"]) for item in items], [("ungraded", None), ("ungraded", None), ("missing", None)])
+        # What the model replied, not the placeholder: an empty answer with thinking, and a real one.
+        self.assertEqual([(item["empty_answer"], item["reasoning_characters"], item["reply_sha256"]) for item in items[:2]],
+                         [(False, 0, hashlib.sha256(self.replies[0].encode()).hexdigest()), (True, 9, hashlib.sha256(b"").hexdigest())])
+        self.assertFalse({"code_found", "program_ended", "grader_failed"} & set(items[0]))  # the harness's notes on a placeholder say nothing
+        self.assertEqual((items[0]["platform"], items[2]["platform"]), ("atcoder", "atcoder"))
+        summary = lane.summarize(items, lane.METRICS["live_code_bench"])
+        self.assertEqual((summary["scores"], summary["ungraded"], summary["empty_answers"], summary["items_with_reasoning"], summary["output_tokens"]), (None, 2, 1, 1, 10))
+
+    def test_the_grades_are_the_second_passes_and_the_times_the_first_passes(self):
+        self.first_pass()
+        self.keep()
+        self.second_pass()
+        items = self.items()
+        self.assertEqual([(item["item_id"], item["status"], item["scores"]["acc"], item["seconds"], item["hit_token_cap"], item["code_found"]) for item in items],
+                         [("a", "graded", 1.0, 0.5, False, True), ("b", "graded", 0.0, 0.5, False, False), ("c", "graded", 0.0, 0.5, True, False)])
+        self.assertEqual((items[1]["empty_answer"], items[1]["reasoning_characters"], items[2]["program_ended"]), (True, 9, "runtime_error"))
+        self.assertEqual(lane.summarize(items, lane.METRICS["live_code_bench"])["scores"]["acc"]["passed"], 1)
+        self.assertEqual([path.relative_to(self.private).as_posix() for path in sandbox.kept_logs(self.private, "m", self.panel)],
+                         ["collect/predictions/m/live_code_bench_v6.jsonl", "collect/reviews/m/live_code_bench_v6.jsonl", "replies.jsonl",
+                          *["harness/%03d/%s/m/live_code_bench_v6.jsonl" % (place, kind) for place in range(3) for kind in ("predictions", "reviews")]])
+        self.assertEqual(lane._logged(self.private, "m", self.panel, self.rows, 10), items)
+
+    def test_a_grade_counts_only_for_the_reply_that_was_kept(self):
+        self.first_pass()
+        with self.assertRaisesRegex(lane.HarnessError, "a reply to item a that the relay never kept"):
+            self.items()
+        self.keep(tokens=8)
+        with self.assertRaisesRegex(lane.HarnessError, "kept reply to item a is not the one the harness recorded"):
+            self.items()
+        (self.private / "replies.jsonl").unlink()
+        self.keep()
+        self.second_pass(reply="```python\nprint(2)\n```")
+        with self.assertRaisesRegex(lane.HarnessError, "grading pass did not see the kept reply to item a"):
+            self.items()
+        shutil.rmtree(str(self.private / "harness"))
+        self.alone(0, self.entry(0, self.replies[0], 1.0, code="print(1)", ended=None))  # a pass that tested one program only
+        self.assertEqual([item["status"] for item in self.items()], ["graded", "ungraded", "ungraded"])
+
+    def test_a_problems_logs_count_for_that_problem_only(self):
+        """Each problem is tested in a sandbox of its own, and its logs are taken from there. Whatever a program wrote into them, they say nothing about another problem."""
+        self.first_pass()
+        self.keep()
+        self.second_pass()
+        whole = self.items()
+        # The sandbox of problem b leaves a log that speaks of problem a, with a pass: by its place, or by its question.
+        passed = self.entry(0, self.replies[0], 1.0, code="print(1)", ended=None)
+        self.alone(1, passed, index=1)
+        with self.assertRaisesRegex(lane.HarnessError, "recorded items that were never scheduled"):
+            self.items()
+        self.alone(1, passed)
+        with self.assertRaisesRegex(lane.HarnessError, "saved reply 0 does not belong to pinned item b"):
+            self.items()
+        # Or two rows where one belongs: its own, and one more.
+        own = self.entry(1, self.replies[1], 0.0, self.thinking[1], seconds=0.001)
+        self.save("harness/001", [{**own, "index": 0}, {**own, "index": 0, "sample_score": passed["sample_score"]}])
+        self.assertEqual([item["status"] for item in self.items()], ["graded", "ungraded", "graded"])
+        # A problem whose sandbox gave nothing that could be taken has no grade. By the lane's rule one such problem counts as not right. The report says which, and why.
+        shutil.rmtree(str(self.private / "harness/001"))
+        (self.private / "harness" / sandbox.PROBLEMS).write_text(json.dumps({"001": "program_left_a_process_running"}))
+        items = self.items()
+        self.assertEqual([(item["status"], item.get("sandbox_problem")) for item in items], [("graded", None), ("ungraded", "program_left_a_process_running"), ("graded", None)])
+        self.assertEqual((items[0], items[2]), (whole[0], whole[2]))
+        summary = lane.summarize(items, lane.METRICS["live_code_bench"])
+        self.assertEqual((summary["scores"]["acc"]["passed"], summary["scores"]["acc"]["rate"], summary["not_graded_in_the_sandbox"]), (1, 1 / 3, {"program_left_a_process_running": 1}))
+        lost = summary["without_a_grade"]
+        self.assertEqual((lost["items"], lost["kinds"], lost["counted_as_not_right"], lost["scores_if_all_were_right"]["acc"]["passed"]), (1, {"program_left_a_process_running": 1}, True, 2))
+        self.assertIn("1 whose program left a process running, so nothing was read from its sandbox", lane.caveats(summary)[0]["words"])
+        # Two of three are more than the rule allows: no score.
+        (self.private / "harness" / sandbox.PROBLEMS).write_text(json.dumps({"001": "program_left_a_process_running", "002": "grading_failed"}))
+        shutil.rmtree(str(self.private / "harness/002"))
+        summary = lane.summarize(self.items(), lane.METRICS["live_code_bench"])
+        self.assertEqual((summary["scores"], summary["without_a_grade"]["kinds"], summary["without_a_grade"]["counted_as_not_right"]),
+                         (None, {"grading_failed": 1, "program_left_a_process_running": 1}, False))
+        self.assertNotIn("not_graded_in_the_sandbox", lane.summarize(whole, lane.METRICS["live_code_bench"]))
+
+
+    def test_a_program_that_the_grader_could_not_test_has_no_grade_and_only_a_whole_pass_of_them_is_the_graders_failure(self):
+        """The harness records it as a wrong answer. In a sandbox of its own that is one problem's matter, until no program at all could be tested."""
+        self.first_pass()
+        self.keep()
+        self.second_pass()
+
+        def untested(place, code="print(1)"):
+            entry = self.entry(place, self.replies[place], 0.0, self.thinking[place], seconds=0.001, code=code)
+            entry["sample_score"]["score"]["metadata"] = {"error": "could not start a process"}
+            self.alone(place, entry)
+        untested(2)
+        items = self.items()
+        self.assertEqual([(item["status"], item["scores"], item.get("sandbox_problem")) for item in items],
+                         [("graded", {"acc": 1.0}, None), ("graded", {"acc": 0.0}, None), ("ungraded", None, lcb.UNTESTED)])
+        summary = lane.summarize(items, lane.METRICS["live_code_bench"])
+        self.assertEqual((lcb.run_problem(items), summary["scores"]["acc"]["passed"], summary["without_a_grade"]["kinds"]), (None, 1, {lcb.UNTESTED: 1}))
+        for place in (0, 1):
+            untested(place)
+        self.assertEqual(lcb.run_problem(self.items()), "the_grader_could_not_test_a_program")
+
+    def test_a_regrade_says_which_problem_its_sandbox_could_not_grade_this_time(self):
+        self.first_pass()
+        self.keep()
+        self.second_pass()
+        scratch, identity = self.private / "again", {"limits": {"output_tokens_per_item": 10}}
+
+        def second(home, private, panel, label, request, target, watch):
+            shutil.copytree(str(self.private / "harness"), str(target))
+            shutil.rmtree(str(target / "001"))
+            (target / sandbox.PROBLEMS).write_text(json.dumps({"001": "sandbox_folder_over_limit"}))
+        with mock.patch.object(sandbox, "grade", side_effect=second), mock.patch.object(lane, "read_rows", return_value=self.rows), mock.patch.object(lane, "_asked", return_value={}):
+            again = sandbox.regrade(self.private, self.private, scratch, self.panel, "m", identity)
+        self.assertEqual(again, [{"acc": 1.0}, {lane.NOT_REGRADABLE: "sandbox_folder_over_limit"}, {"acc": 0.0}])
+
+    def test_every_reason_that_a_sandbox_can_give_has_words(self):
+        source = Path(sandbox.__file__).read_text(encoding="utf-8")
+        named = set(re.findall(r'return None, "(\w+)"', source)) | set(re.findall(r'full.append\("(\w+)"\)', source)) | set(re.findall(r'return "(grading_left_\w+)"', source))
+        self.assertEqual({*named, lcb.UNTESTED}, set(lcb.NOT_GRADED))
+
+
+class PlaceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+
+    def test_each_system_uses_its_own_sandbox_and_linux_a_container_where_its_own_is_refused(self):
+        with mock.patch.dict(os.environ, clear=False) as environment:
+            environment.pop(sandbox.CHOICE, None)
+            with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):
+                self.assertEqual(sandbox.kind(), "macos_sandbox_exec")
+            with mock.patch.object(sandbox.platform, "system", return_value="Linux"):
+                with mock.patch.object(sandbox.confine_linux, "available", return_value=(True, "full")):
+                    self.assertEqual(sandbox.kind(), "linux_confine")
+                    self.assertEqual(sandbox.verified(self.work, self.work), {"sandbox": {
+                        "kind": "linux_confine", "instances": "one_per_problem", "definition_sha256": sandbox.definition_sha256(),
+                        "confine_sha256": lane._sha256_file(Path(sandbox.confine_linux.__file__))}})
+                with mock.patch.object(sandbox.confine_linux, "available", return_value=(False, "AppArmor gives a user namespace no privileges")):
+                    self.assertEqual(sandbox.kind(), "docker")
+                    # Without a container either, the refusal says why and names the container. It never tells anyone to weaken the machine.
+                    with self.assertRaises(lane.HarnessError) as refused:
+                        sandbox.verified(self.work, self.work)
+                    for words in ("prepare --harness evalscope --livecodebench", "needs Docker", "refused its own sandbox (AppArmor gives a user namespace no privileges)",
+                                  "The container is the way on such a machine, or not to measure coding there"):
+                        self.assertIn(words, str(refused.exception))
+                    for words in ("sysctl", "sudo", "apparmor_restrict", "kernel."):
+                        self.assertNotIn(words, str(refused.exception) + sandbox.OWN_WAY)
+                    with mock.patch.object(sandbox, "_docker", side_effect=lane.HarnessError("no Docker")), self.assertRaises(lane.HarnessError) as refused:
+                        (sandbox.folder(self.work) / "x").parent.mkdir(parents=True)
+                        lane.write_json_atomic(str(sandbox.folder(self.work) / "ready.json"), {"image_id": "i"})
+                        sandbox.verified(self.work, self.work)
+                    self.assertNotIn("sysctl", str(refused.exception))
+                    shutil.rmtree(str(sandbox.folder(self.work)))
+                # Where the machine's own sandbox works, `prepare --livecodebench` builds nothing, and says so.
+                with mock.patch.object(sandbox.confine_linux, "available", return_value=(True, "full")), mock.patch("builtins.print") as said, \
+                        mock.patch.object(sandbox, "_docker") as docker:
+                    self.assertIsNone(sandbox.prepare(self.work, self.work))
+                    self.assertFalse(docker.called)
+                    for words in ("nothing to build", "this machine's own sandbox works (linux_confine)", "INFERGRADE_LIVECODEBENCH_SANDBOX=docker"):
+                        self.assertIn(words, said.call_args.args[0])
+            environment[sandbox.CHOICE] = "docker"
+            with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):
+                self.assertEqual(sandbox.kind(), "docker")
+            environment[sandbox.CHOICE] = "none"
+            with self.assertRaisesRegex(lane.HarnessError, "can only be docker"):
+                sandbox.kind()
+
+    def test_the_macos_rules_allow_one_folder_one_port_and_what_the_harness_is_made_of(self):
+        rules = sandbox.profile(self.work / "w", 4567, [Path("/cache/harness"), Path("/opt/python")])
+        wanted = ['(deny default)', '(deny mach-lookup)', '(deny user-preference-write)', '(deny job-creation)', '(deny lsopen)', '(deny process-info*)',
+                  '(allow process-info* (target same-sandbox))', '(allow signal (target same-sandbox))',
+                  '(allow file-read* (subpath "/cache/harness"))', '(allow file-read* (subpath "/opt/python"))', '(allow file-write* (subpath "%s"))' % (self.work / "w"),
+                  '(allow network* (local ip "localhost:4567"))', '(allow network-outbound (remote ip "localhost:4567"))']
+        places = [rules.index(line) for line in wanted]
+        self.assertEqual(places, sorted(places))  # a later rule wins, so every exception comes after its rule
+        self.assertNotIn("@", rules)
+        # Nothing is allowed that is not named: no rule opens everything, the home folder is not named at all, and one folder and one port are.
+        self.assertNotIn("(allow default)", rules)
+        self.assertNotIn("(allow file-read*)", rules)
+        self.assertNotIn(str(Path.home()), rules)
+        self.assertEqual((rules.count("(allow file-write*"), rules.count("localhost:"), rules.count("(allow mach")), (1, 2, 0))
+        for name in ('a"b', "a\\b", "a\nb"):
+            with self.subTest(name), self.assertRaisesRegex(lane.HarnessError, "quotes or backslashes"):
+                sandbox.profile(self.work / name, 1, [])
+
+    def test_the_container_has_no_network_no_root_and_one_folder_to_write_in(self):
+        scratch, work = self.work / "ig-lcb-x", self.work / "ig-lcb-x/work"
+        work.mkdir(parents=True)
+        with mock.patch.object(sandbox, "_docker", return_value="unix:///docker.sock"), mock.patch.dict(os.environ, {"DOCKER_HOST": ""}), \
+                mock.patch.object(sandbox.os, "getuid", return_value=1001), mock.patch.object(sandbox.os, "getgid", return_value=1002):
+            place = sandbox._confined("docker", Path("/home"), self.work, scratch, work)
+        words = place["before"]
+        self.assertEqual(words[:3] + [words[-1]], ["docker", "run", "--rm", sandbox.image()])
+        for option, value in (("--network", "none"), ("--user", "1001:1002"), ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"), ("--pids-limit", "512"),
+                              ("--memory", str(4 * 2**30)), ("--memory-swap", str(4 * 2**30)), ("--cpus", "2"), ("--pull", "never"), ("--workdir", "/work/cwd")):
+            self.assertEqual(words[words.index(option) + 1], value, option)
+        self.assertIn("--read-only", words)
+        self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--volume"],
+                         ["%s:/work" % work, "%s:/data:ro" % (scratch / "dataset"), "%s:/replies.json:ro" % (scratch / "replies.json")])
+        self.assertEqual(words[words.index("--label") + 1], "infergrade.livecodebench=" + hashlib.sha256(str(self.work).encode()).hexdigest()[:16])
+        self.assertNotIn("--privileged", words)
+        self.assertEqual((place["home"], place["dataset"], place["work"], place["replies"], place["port"], place["env"]["DOCKER_HOST"]),
+                         (Path("/opt/evalscope"), Path("/data"), Path("/work"), Path("/replies.json"), 8000, "unix:///docker.sock"))
+        self.assertEqual(json.loads((scratch / "docker/config.json").read_text()), {})  # none of the user's registry logins
+        # Root's Runner tests the programs as nobody, who must still reach the rows and the kept answers.
+        (scratch / "dataset/v6").mkdir(parents=True, mode=0o700)
+        for name in ("dataset/v6/rows.parquet", "replies.json"):
+            (scratch / name).write_text("x")
+            (scratch / name).chmod(0o600)
+        (work / "home").mkdir(mode=0o700)
+        with mock.patch.object(sandbox, "_docker", return_value="x"), mock.patch.object(sandbox.os, "getuid", return_value=0):
+            self.assertEqual((lambda found: found[found.index("--user") + 1])(sandbox._confined("docker", Path("/home"), self.work, scratch, work)["before"]), "65534:65534")
+        self.assertEqual([(scratch / name).stat().st_mode & 0o777 for name in ("dataset", "dataset/v6", "dataset/v6/rows.parquet", "replies.json", "work", "work/home")],
+                         [0o755, 0o755, 0o644, 0o644, 0o777, 0o777])
+
+    def test_linux_own_sandbox_gets_one_folder_to_write_in_and_what_the_harness_is_made_of(self):
+        scratch, work, home = self.work / "ig-lcb-x", self.work / "ig-lcb-x/work", self.work / "harness"
+        (home / "venv/bin").mkdir(parents=True)
+        (self.work / "python/bin").mkdir(parents=True)
+        (self.work / "python/bin/python3").write_text("")
+        (home / "venv/bin/python").symlink_to(self.work / "python/bin/python3")
+        work.mkdir(parents=True)
+        place = sandbox._confined("linux_confine", home, self.work, scratch, work)
+        words = place["before"]
+        self.assertEqual(words[:5] + words[-1:], [str(self.work / "python/bin/python3"), "-I", os.path.abspath(sandbox.confine_linux.__file__), "--level", "full", "--"])
+        self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--write"], [str(work)])
+        self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--read"],
+                         [str(home), str(home / "venv"), str(self.work / "python"), str(home / "venv/bin"), str(lane._resources() / "livecodebench"), str(scratch)])
+        self.assertEqual((words[words.index("--max-processes") + 1], words[words.index("--tmpfs-mb") + 1]), ("512", "1024"))
+        # A clean environment, a home folder in the scratch folder, and the sandbox's own short /tmp.
+        self.assertEqual((place["env"]["HOME"], place["env"]["TMPDIR"], place["cwd"], place["home"], place["port"]), (str(work / "home"), "/tmp", work / "cwd", home, 8000))
+        self.assertFalse({"SECRET_TOKEN", "HF_TOKEN", "SSH_AUTH_SOCK"} & set(place["env"]))
+
+    def test_every_folder_on_the_way_to_the_harness_python_is_given_to_the_sandbox(self):
+        """uv reaches its Pythons through a folder that is a link to the real one. A sandbox that was given only the real folder could not start the harness."""
+        pythons, home = self.work / "share/uv/python", self.work / "harness"
+        (pythons / "cpython-3.12.9-linux-x86_64-gnu/bin").mkdir(parents=True)
+        (pythons / "cpython-3.12.9-linux-x86_64-gnu/bin/python3.12").write_text("")
+        (pythons / "cpython-3.12-linux-x86_64-gnu").symlink_to("cpython-3.12.9-linux-x86_64-gnu")
+        (self.work / "packages/install-x/venv/bin").mkdir(parents=True)
+        home.mkdir()
+        (home / "venv").symlink_to("../packages/install-x/venv")
+        (home / "venv/bin/python").symlink_to(pythons / "cpython-3.12-linux-x86_64-gnu/bin/python3.12")
+        (home / "venv/pyvenv.cfg").write_text("home = %s\nimplementation = CPython\nuv = 0.13.13\n" % (pythons / "cpython-3.12-linux-x86_64-gnu/bin"))
+        real, venv = pythons / "cpython-3.12.9-linux-x86_64-gnu", self.work / "packages/install-x/venv"
+        self.assertEqual(sandbox._real_folders(home / "venv/bin/python"), [home, venv / "bin", pythons, real / "bin/python3.12"])
+        self.assertEqual(sandbox.interpreter_folders(home), [home, venv / "bin", pythons, real])
+        scratch, work = self.work / "ig-lcb-x", self.work / "ig-lcb-x/work"
+        work.mkdir(parents=True)
+        words = sandbox._confined("linux_confine", home, self.work, scratch, work)["before"]
+        given = [words[n + 1] for n, word in enumerate(words) if word == "--read"]
+        self.assertEqual(given, [str(home), str(venv), str(real), str(venv / "bin"), str(pythons), str(lane._resources() / "livecodebench"), str(scratch)])
+        # macOS's rules resolve a link by its name alone, so they name no folder for the links' sake.
+        self.assertEqual(sandbox._readable(home, scratch), [home, venv, real, lane._resources() / "livecodebench", scratch])
+        # A link that sits in the home folder is no reason to show the home folder to the programs. The trial before the first question then says so.
+        with mock.patch.object(Path, "home", return_value=pythons):
+            self.assertEqual(sandbox.interpreter_folders(home), [home, venv / "bin", real])
+        self.assertEqual(words[0], str(real / "bin/python3.12"))
+        with mock.patch.object(sandbox.confine_linux, "SYSTEM_FOLDERS", (*sandbox.confine_linux.SYSTEM_FOLDERS, self.work.parts[1])):  # as if all of it were under /usr
+            words = sandbox._confined("linux_confine", home, self.work, scratch, work)["before"]
+            self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--read" and words[n + 1].startswith(str(self.work))], [])
+        (self.work / "ring-a").symlink_to("ring-b")
+        (self.work / "ring-b").symlink_to("ring-a")
+        with self.assertRaisesRegex(lane.HarnessError, "ring of links"):
+            sandbox._real_folders(self.work / "ring-a/python")
+
+    def test_the_sandbox_is_tried_before_anything_is_asked(self):
+        """A review's point: a sandbox that cannot run the harness was found out after the model had answered every question."""
+        panel = lane.load_panel("livecodebench-v6-30-v1")
+        asked = {"request_version": lane.REQUEST_VERSION, "panel": panel["panel_id"], "protocol": "paired_v1", "model": {"label": "m"}, "model_code": "runs_in_a_sandbox",
+                 "server": {"mode": "attach", "url": "http://127.0.0.1:%d/v1" % lane._free_port(), "model_name": "m"},
+                 "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 600000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
+        out = self.work / "out"
+        with mock.patch.object(lane, "_verified", return_value={}), mock.patch.object(lane, "read_rows", return_value=[{"question_id": name} for name in panel["item_ids"]]), \
+                mock.patch.object(lane, "readiness_problem", return_value=None), mock.patch.object(lane, "competing_benchmark", return_value=False), \
+                mock.patch.object(sandbox, "ready", side_effect=lane.HarnessError("the sandbox does not let the harness run programs")) as tried, \
+                mock.patch.object(lane, "_wait_ready") as waited, mock.patch.object(lane, "leashed") as started, mock.patch.object(sandbox, "relay") as heard:
+            with self.assertRaisesRegex(lane.HarnessError, "does not let the harness run programs"):
+                lane.run(asked, out, self.work / "cache")
+            self.assertEqual((tried.call_count, tried.call_args.args[1], waited.called, started.called, heard.called), (1, out / "private", False, False, False))
+            self.assertFalse((out / "run.json").exists())
+
+    def test_a_machine_without_a_sandbox_is_refused(self):
+        with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"), mock.patch.object(sandbox, "SANDBOX_EXEC", str(self.work / "missing")), \
+                self.assertRaisesRegex(lane.HarnessError, "which this Mac does not have"):
+            sandbox.verified(self.work, self.work)
+        with mock.patch.object(sandbox, "kind", return_value="docker"):
+            with self.assertRaisesRegex(lane.HarnessError, "is not prepared; run `infergrade public-benchmark prepare --harness evalscope --livecodebench`. That needs Docker"):
+                sandbox.verified(self.work, self.work)
+            sandbox.folder(self.work).mkdir()
+            lane.write_json_atomic(str(sandbox.folder(self.work) / "ready.json"), {"image_id": "sha256:a", "architecture": "amd64", "contents_sha256": "c"})
+            with mock.patch.object(sandbox.subprocess, "run", side_effect=FileNotFoundError), self.assertRaisesRegex(lane.HarnessError, "start Docker or run"):
+                sandbox.verified(self.work, self.work)
+            with mock.patch.object(sandbox, "_docker", return_value="sha256:b"), self.assertRaisesRegex(lane.HarnessError, "was replaced"):
+                sandbox.verified(self.work, self.work)
+            with mock.patch.object(sandbox, "_docker", side_effect=["sha256:a", json.dumps({"NCPU": 8, "MemTotal": 2 * 2**30})]), self.assertRaisesRegex(lane.HarnessError, "needs 2 processors and 4 GB"):
+                sandbox.verified(self.work, self.work)
+            with mock.patch.object(sandbox, "_docker", side_effect=["sha256:a", json.dumps({"NCPU": 8, "MemTotal": 8 * 2**30})]):
+                self.assertEqual(sandbox.verified(self.work, self.work), {"sandbox": {"kind": "docker", "instances": "one_per_problem", "definition_sha256": sandbox.definition_sha256(), "contents_sha256": "c", "architecture": "amd64"}})
+
+    def test_the_sandbox_is_part_of_what_a_run_is(self):
+        panel, spec = lane.load_panel("livecodebench-v6-30-v1"), {"name": "evalscope"}
+        asked = {"model_code": "runs_in_a_sandbox"}
+        with mock.patch.object(lane, "verify_prepared", return_value={"name": "evalscope"}), mock.patch.object(sandbox, "verified", return_value={"sandbox": {"kind": "x"}}) as checked:
+            self.assertEqual(lane._verified(self.work, spec, panel, self.work, asked), {"name": "evalscope", "sandbox": {"kind": "x"}})
+            self.assertEqual(lane._verified(self.work, spec, panel, self.work), {"name": "evalscope", "sandbox": {"kind": "x"}})  # whoever asks, and whatever they say
+            self.assertEqual(lane._verified(self.work, spec, lane.load_panel("ifbench-30-v1"), self.work, {}), {"name": "evalscope"})
+            self.assertEqual(checked.call_count, 2)
+        with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"), mock.patch.object(sandbox, "SANDBOX_EXEC", sys.executable):  # any program: a Linux machine has not the Mac's
+            found = sandbox.verified(self.work, self.work)["sandbox"]
+        self.assertEqual((found["kind"], found["profile_sha256"]), ("macos_sandbox_exec", lane._sha256_file(lane._resources() / "livecodebench/macos.sb")))
+        # A changed profile, recipe or launcher is another sandbox, and so is another lock.
+        with mock.patch.object(lane, "_sha256_file", return_value="changed"):
+            self.assertNotEqual(sandbox.definition_sha256(), found["definition_sha256"])
+        request = {"request_version": lane.REQUEST_VERSION, "panel": panel["panel_id"], "protocol": "paired_v1", "model": {"label": "m"},
+                   "server": {"mode": "attach", "url": "http://127.0.0.1:8000/v1", "model_name": "m"},
+                   "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 600000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
+        def code():
+            return lane._identity(lane.validate_request(dict(request, model_code="runs_in_a_sandbox")), panel, {}, None)["runner"]["lane_sha256"]
+        before = code()
+        with mock.patch.object(sandbox, "__file__", lcb.__file__):
+            self.assertNotEqual(code(), before)  # the sandbox's own code is part of the run
+
+    def test_managed_vllm_does_not_take_these_panels_yet(self):
+        from infergrade import public_harness_vllm
+        asked = {"protocol": "paired_v1", "server": {"mode": "managed_vllm"}, "limits": {"output_tokens_per_item": 2048}}
+        self.assertIn("does not run LiveCodeBench yet", public_harness_vllm.request_problem(dict(asked, model_code="runs_in_a_sandbox"), lane.load_panel("livecodebench-v6-30-v1")))
+
+    def test_only_the_two_logs_come_out_of_a_passs_folder_and_never_through_a_link(self):
+        """The copy runs outside the sandbox, on a folder the programs could write in. A review made it follow links to a private file and to /dev/zero."""
+        source, private = self.work / "work/harness", self.work / "private-file"
+        private.write_text("PRIVATE")
+        names = ["predictions/m/live_code_bench_v6.jsonl", "reviews/m/live_code_bench_v6.jsonl"]
+
+        def fresh(**other):
+            shutil.rmtree(str(self.work / "work"), ignore_errors=True)
+            shutil.rmtree(str(self.work / "taken"), ignore_errors=True)
+            for name in names:
+                (source / name).parent.mkdir(parents=True)
+                (source / name).write_text(other.get(name, '{"index": 0}\n'))
+            return sandbox.take(source, self.work / "taken", "m", 1000)
+
+        with mock.patch("builtins.print"):
+            self.assertIsNone(fresh())
+            self.assertEqual(sorted(path.relative_to(self.work / "taken").as_posix() for path in (self.work / "taken").rglob("*.jsonl")), names)
+            # Whatever else the pass left is not taken: other files, other folders, links.
+            (source / "configs").mkdir()
+            (source / "configs/task_config.yaml").write_text("x")
+            (source / "reviews/m/other.jsonl").symlink_to(private)
+            self.assertIsNone(sandbox.take(source, self.work / "taken2", "m", 1000))
+            self.assertEqual(len(list((self.work / "taken2").rglob("*.*"))), 2)
+
+            def swapped(path, make):
+                fresh()
+                victim = source / path
+                shutil.rmtree(str(victim)) if victim.is_dir() and not victim.is_symlink() else victim.unlink()
+                make(victim)
+                found = sandbox.take(source, self.work / "taken", "m", 1000)
+                return found, "PRIVATE" in "".join(path.read_text() for path in (self.work / "taken").rglob("*") if path.is_file())
+
+            elsewhere = self.work / "elsewhere"
+            (elsewhere / "m").mkdir(parents=True)
+            (elsewhere / "m/live_code_bench_v6.jsonl").write_text("PRIVATE")
+            for label, path, make in (
+                    ("the file is a link to a private file", names[1], lambda victim: victim.symlink_to(private)),
+                    ("the file is a link to an endless device", names[0], lambda victim: victim.symlink_to("/dev/zero")),
+                    ("the file is a second name of a private file", names[1], lambda victim: os.link(str(private), str(victim))),
+                    ("its folder is a link", "reviews/m", lambda victim: victim.symlink_to(elsewhere / "m")),
+                    ("the kind's folder is a link", "reviews", lambda victim: victim.symlink_to(elsewhere)),
+                    ("the file is a folder", names[0], lambda victim: victim.mkdir()),
+                    ("the file is a pipe that blocks a reader", names[0], lambda victim: os.mkfifo(str(victim))),
+                    ("the file is too large", names[0], lambda victim: victim.write_text("x" * 1001)),
+                    ("the file is not there", names[1], lambda victim: None)):
+                with self.subTest(label):
+                    self.assertEqual(swapped(path, make), ("grading_left_no_plain_logs", False))
+            # The pass's folder itself can be swapped for a link as well.
+            fresh()
+            shutil.rmtree(str(source))
+            (self.work / "real").mkdir()
+            source.symlink_to(self.work / "real")
+            self.assertEqual(sandbox.take(source, self.work / "taken", "m", 1000), "grading_left_no_plain_logs")
+
+    def test_each_problems_row_is_written_alone_and_the_whole_panel_is_checked_against_its_pin(self):
+        panel = {"benchmark": "live_code_bench", "item_ids": ["a", "b", "c"], "rows_sha256": "f" * 64, "dataset": {"file": "v6/test-00000-of-00001.parquet", "rows": 175}}
+        folders = {0: self.work / "000", 2: self.work / "002"}
+        for folder in folders.values():
+            (folder / "dataset").mkdir(parents=True)
+        for said, refused in (("175 " + "f" * 64, None), ("175 " + "e" * 64, "rows differ from the pinned rows"), ("174 " + "f" * 64, "rows differ from the pinned rows"), ("", "could not be read")):
+            with self.subTest(said=said), mock.patch.object(sandbox.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=said)) as ran:
+                if refused:
+                    with self.assertRaisesRegex(lane.HarnessError, refused):
+                        sandbox._write_parts(self.work, panel, folders)
+                else:
+                    sandbox._write_parts(self.work, panel, folders)
+                command = ran.call_args.args[0]
+                self.assertEqual((command[:4], command[5:7]), ([str(self.work / "venv/bin/python"), "-I", "-c", lcb.PARTS], ["question_id", json.dumps(["a", "b", "c"])]))
+                self.assertEqual(json.loads(command[7]), {"0": str(self.work / "000/dataset/v6/test-00000-of-00001.parquet"), "2": str(self.work / "002/dataset/v6/test-00000-of-00001.parquet")})
+        self.assertEqual((self.work / "000/dataset/README.md").read_text(), lcb.card())
+        compile(lcb.PARTS, "PARTS", "exec")
+
+    def test_only_what_a_grading_pass_left_behind_is_removed(self):
+        private = self.work / "private"
+        private.mkdir()
+        ours, theirs = private / "ig-lcb-abc", self.work / "precious"
+        for place in (ours, theirs):
+            place.mkdir()
+            lane.write_json_atomic(str(private / sandbox.PLACE), {"scratch": str(place)})
+            self.assertEqual(sandbox.clean(private, "macos_sandbox_exec"), [])
+            self.assertFalse((private / sandbox.PLACE).exists())
+        self.assertEqual((ours.exists(), theirs.exists()), (False, True))
+        self.assertEqual(sandbox.clean(private, "macos_sandbox_exec"), [])  # nothing to do
+        # A program can lock what it wrote. The lock is ours to open, and the folder goes.
+        (ours / "work/deep").mkdir(parents=True)
+        (ours / "work/deep/file").write_text("x")
+        (ours / "work/deep").chmod(0)
+        (ours / "work").chmod(0o500)
+        lane.write_json_atomic(str(private / sandbox.PLACE), {"scratch": [str(ours)]})
+        self.assertEqual((sandbox.clean(private, "macos_sandbox_exec"), ours.exists()), ([], False))
+        # A folder that will not go is not forgotten: it stays on record beside the next pass's folder, and goes when it can.
+        ours.mkdir()
+        lane.write_json_atomic(str(private / sandbox.PLACE), {"scratch": [str(ours)]})
+        with mock.patch.object(sandbox, "_remove"), mock.patch("builtins.print") as said:
+            self.assertEqual(sandbox.clean(private, "macos_sandbox_exec"), [str(ours)])
+            self.assertIn(str(ours), said.call_args.args[0])
+            self.assertEqual(lane._load(private / sandbox.PLACE), {"scratch": [str(ours)]})
+            scratch = sandbox._pass_folder("linux_confine", private)
+            self.assertEqual(lane._load(private / sandbox.PLACE), {"scratch": [str(ours), str(scratch)]})
+        self.assertEqual((sandbox.clean(private, "macos_sandbox_exec"), ours.exists(), scratch.exists(), (private / sandbox.PLACE).exists()), ([], False, False, False))
+        with mock.patch.object(sandbox, "_docker", side_effect=["c1 c2", ""]) as docker:
+            sandbox.clean(private, "docker")
+        self.assertEqual(docker.call_args_list[0].args[:4], ("ps", "-aq", "--filter", "label=infergrade.livecodebench=" + hashlib.sha256(str(private).encode()).hexdigest()[:16]))
+        self.assertEqual(docker.call_args_list[1].args, ("rm", "-f", "-v", "c1", "c2"))
+
+    def test_a_folder_that_the_programs_fill_ends_the_pass(self):
+        """No sandbox here gives the writable folder a size of its own, so the lane looks at it while the pass runs."""
+        work = self.work / "work"
+        (work / "a/b").mkdir(parents=True)
+        (work / "a/b/big").write_bytes(b"x" * 300_000)
+        (work / "a/link").symlink_to("/usr")  # never followed
+        (work / "a/sparse").write_bytes(b"")
+        os.truncate(str(work / "a/sparse"), 10**9)  # a hole takes no room
+        self.assertIsNone(sandbox.folder_problem(work, 10**6, 100))
+        self.assertEqual(sandbox.folder_problem(work, 200_000, 100), "sandbox_folder_over_limit")
+        self.assertEqual(sandbox.folder_problem(work, 10**6, 4), "sandbox_folder_over_limit")
+        self.assertIsNone(sandbox.folder_problem(self.work / "gone"))
+
+
+@unittest.skipUnless(sys.platform == "darwin" and os.access(sandbox.SANDBOX_EXEC, os.X_OK), "needs macOS's own sandbox")
+class MacosRulesTests(unittest.TestCase):
+    """What a program can do under the rules of one pass, tried with the system's own tools. No harness, and nothing a model wrote."""
+
+    def setUp(self):
+        self.scratch = Path(tempfile.mkdtemp(prefix="ig-lcb-test-", dir="/private/tmp")).resolve()
+        self.addCleanup(shutil.rmtree, str(self.scratch), True)
+        self.work, self.port = self.scratch / "work", lane._free_port()
+        self.work.mkdir()
+        (self.scratch / "note.txt").write_text("part of the pass")
+        python = Path(os.path.realpath(sys.executable))
+        (self.scratch / "rules.sb").write_text(sandbox.profile(self.work, self.port, [python.parents[1], self.scratch]))
+
+    def inside(self, *words, timeout=120):
+        return subprocess.run([sandbox.SANDBOX_EXEC, "-f", str(self.scratch / "rules.sb"), *words], cwd=str(self.work), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout, env={"PATH": "/usr/bin:/bin", "HOME": str(self.work), "TMPDIR": str(self.work)})
+
+    def python(self, code):
+        return self.inside(sys.executable, "-I", "-c", code)
+
+    def test_the_runners_way_of_starting_a_process_works(self):
+        done = self.python(sandbox._CANARY)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+
+    def test_one_folder_to_write_in_and_nothing_of_the_owner_to_read(self):
+        outside = Path(tempfile.mkdtemp())  # the user's own temporary folder, like any private file outside the home folder
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        (outside / "private.txt").write_text("private")
+        tried = {"in the folder": "open('ok.txt', 'w').write('x')", "beside the folder": "open(%r, 'w').write('x')" % str(self.scratch / "beside.txt"),
+                 "in /private/tmp": "open('/private/tmp/ig-lcb-test-outside-%d', 'w').write('x')" % os.getpid(), "in the home folder": "open(%r, 'w').write('x')" % str(Path.home() / "ig-lcb-test-outside"),
+                 "read the pass's own file": "open(%r).read()" % str(self.scratch / "note.txt"), "read a system file": "open('/usr/share/dict/words').read(10)",
+                 "read a private file": "open(%r).read()" % str(outside / "private.txt"), "list the home folder": "__import__('os').listdir(%r)" % str(Path.home()),
+                 "list other volumes": "__import__('os').listdir('/Volumes')", "list temporary files": "__import__('os').listdir('/private/tmp')"}
+        code = "import json\nfound = {}\nfor name, action in %r.items():\n    try:\n        exec(action); found[name] = 'ok'\n    except OSError as error:\n        found[name] = type(error).__name__\nprint(json.dumps(found))" % tried
+        done = self.python(code)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        self.assertEqual(json.loads(done.stdout), {"in the folder": "ok", "beside the folder": "PermissionError", "in /private/tmp": "PermissionError", "in the home folder": "PermissionError",
+                                                   "read the pass's own file": "ok", "read a system file": "ok", "read a private file": "PermissionError",
+                                                   "list the home folder": "PermissionError", "list other volumes": "PermissionError", "list temporary files": "PermissionError"})
+        self.assertFalse(any(path.exists() for path in (self.scratch / "beside.txt", Path("/private/tmp/ig-lcb-test-outside-%d" % os.getpid()), Path.home() / "ig-lcb-test-outside")))
+
+    def test_no_network_but_the_one_loopback_port_and_no_signal_to_a_program_outside(self):
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            code = ("import json, os, socket\nfound = {}\n"
+                    "def tried(name, action):\n    try:\n        action(); found[name] = 'ok'\n    except OSError as error:\n        found[name] = type(error).__name__\n"
+                    "tried('another port', lambda: socket.create_connection(('127.0.0.1', %d), 3))\n"
+                    "tried('listen elsewhere', lambda: socket.create_server(('127.0.0.1', 0)))\n"
+                    "def own():\n    with socket.create_server(('127.0.0.1', %d)):\n        socket.create_connection(('127.0.0.1', %d), 3).close()\n"
+                    "tried('its own port', own)\n"
+                    "tried('signal outside', lambda: os.kill(%d, 0))\nprint(json.dumps(found))" % (listener.getsockname()[1], self.port, self.port, os.getpid()))
+            done = self.python(code)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        self.assertEqual(json.loads(done.stdout), {"another port": "PermissionError", "listen elsewhere": "PermissionError", "its own port": "ok", "signal outside": "PermissionError"})
+
+    def test_the_systems_services_do_nothing_for_a_program(self):
+        """With rules that allow everything not named, the preferences service wrote and read outside the folder on a program's behalf."""
+        domain, label, marker = "infergrade.livecodebench.test%d" % os.getpid(), "infergrade.livecodebench.test%d" % os.getpid(), self.scratch / "a-job-ran"
+        written = Path.home() / "Library/Preferences" / (domain + ".plist")
+
+        def forget():
+            subprocess.run(["/usr/bin/defaults", "delete", domain], capture_output=True)
+            subprocess.run(["/bin/launchctl", "remove", label], capture_output=True)
+            if written.exists():
+                written.unlink()
+        self.addCleanup(forget)
+        self.inside("/usr/bin/defaults", "write", domain, "key", "value")
+        self.assertFalse(written.exists(), "the preferences service wrote for the program")
+        self.assertEqual(subprocess.run(["/usr/bin/defaults", "read", domain], capture_output=True).returncode, 1)
+        self.assertEqual(self.inside("/usr/bin/defaults", "read", "com.apple.finder").stdout, "")
+        self.assertEqual(self.inside("/bin/launchctl", "print", "gui/%d" % os.getuid()).stdout, "")
+        self.inside("/bin/launchctl", "submit", "-l", label, "--", "/usr/bin/touch", str(marker))
+        time.sleep(1.5)
+        self.assertNotIn(label, subprocess.run(["/bin/launchctl", "list"], capture_output=True, text=True).stdout)
+        self.assertFalse(marker.exists(), "launchd ran a job for the program")
+        self.assertNotIn("keychain", self.inside("/usr/bin/security", "list-keychains").stdout)
+        if not subprocess.run(["/usr/bin/pgrep", "-x", "Calculator"], capture_output=True, text=True).stdout.split():  # never touch one the owner has open
+            self.inside("/usr/bin/open", "-g", "-j", "-a", "Calculator")
+            time.sleep(1.5)
+            started = subprocess.run(["/usr/bin/pgrep", "-x", "Calculator"], capture_output=True, text=True).stdout.split()
+            for pid in started:
+                os.kill(int(pid), 15)
+            self.assertEqual(started, [], "an application was opened for the program")
+
+
+    def test_a_process_under_one_problems_rules_cannot_touch_another_problems_sandbox(self):
+        """Each problem has rules of its own. What one program leaves running is outside every other problem's sandbox."""
+        other = Path(tempfile.mkdtemp(prefix="ig-lcb-test-", dir="/private/tmp")).resolve()
+        self.addCleanup(shutil.rmtree, str(other), True)
+        (other / "work").mkdir()
+        (other / "note.txt").write_text("the other problem's")
+        (other / "rules.sb").write_text(sandbox.profile(other / "work", lane._free_port(), [Path(os.path.realpath(sys.executable)).parents[1], other]))
+        there = subprocess.Popen([sandbox.SANDBOX_EXEC, "-f", str(other / "rules.sb"), "/bin/sleep", "30"], cwd=str(other / "work"))
+        self.addCleanup(there.wait)
+        self.addCleanup(there.kill)  # this test's own process, by its handle
+        tried = {"signal it": "__import__('os').kill(%d, 0)" % there.pid, "write in its folder": "open(%r, 'w').close()" % str(other / "work/x"),
+                 "read its files": "open(%r).read()" % str(other / "note.txt"), "list its folder": "__import__('os').listdir(%r)" % str(other)}
+        code = "import json\nfound = {}\nfor name, action in %r.items():\n    try:\n        exec(action); found[name] = 'ok'\n    except OSError as error:\n        found[name] = type(error).__name__\nprint(json.dumps(found))" % tried
+        done = self.python(code)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        self.assertEqual(json.loads(done.stdout), dict.fromkeys(tried, "PermissionError"))
+        self.assertEqual((sandbox.programs_left(other / "work"), sandbox.programs_left(self.work)), ([there.pid], []))
+
+    def test_a_process_that_a_program_put_in_a_session_of_its_own_is_found_after_the_pass(self):
+        """Ending the harness's process group does not end it. It cannot leave the sandbox, and that is how it is found."""
+        hides = ("import os\nchild = os.posix_spawn('/bin/sleep', ['sleep', '30'], {}, setsid=True)\nopen('child.txt', 'w').write(str(child))\n")
+        started = subprocess.Popen([sandbox.SANDBOX_EXEC, "-f", str(self.scratch / "rules.sb"), sys.executable, "-I", "-c", hides], cwd=str(self.work), start_new_session=True)
+        self.assertEqual(started.wait(30), 0)
+        child = int((self.work / "child.txt").read_text())
+        self.addCleanup(lambda: [os.kill(child, signal.SIGKILL) for _ in (1,) if child in sandbox.programs_left(self.work)])  # this test's own process, by its PID
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(started.pid, signal.SIGKILL)  # the group is empty: the child is not in it
+        self.assertEqual(sandbox.programs_left(self.work), [child])
+        self.assertEqual(sandbox._outlived(self.work, 0.5), [child])
+        # Another pass's folder does not count it, and neither does a process that is in no sandbox.
+        other = self.scratch / "other"
+        other.mkdir()
+        self.assertEqual(sandbox.programs_left(other), [])
+        os.kill(child, signal.SIGKILL)
+        for _ in range(40):
+            if not sandbox.programs_left(self.work):
+                break
+            time.sleep(0.1)
+        self.assertEqual(sandbox.programs_left(self.work), [])
+
+
+@unittest.skipUnless(sys.platform == "darwin" and os.access(sandbox.SANDBOX_EXEC, os.X_OK), "needs macOS's own sandbox")
+class MacosPassTests(unittest.TestCase):
+    """A whole grading pass in macOS's sandbox, with a stand-in for the harness that this test wrote."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.top = Path(temporary.name).resolve()
+        self.private, self.home = self.top / "private", self.top / "home"
+        (self.home / "venv/bin").mkdir(parents=True)
+        (self.home / "venv/bin/python").symlink_to(sys.executable)
+        self.private.mkdir()
+        self.panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a"], "sent_sha256": ["0" * 64]}
+        self.keep(self.panel)
+        self.made = []
+        real = tempfile.mkdtemp
+
+        def made(**named):
+            self.made.append(Path(real(**named)).resolve())
+            return str(self.made[-1])
+        for patcher in (mock.patch.object(sandbox, "kind", return_value=sandbox.MACOS), mock.patch.object(sandbox, "_write_parts"), mock.patch.object(sandbox.tempfile, "mkdtemp", side_effect=made)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def keep(self, panel):
+        """An answer of the model server to each problem's question, as the first pass keeps them."""
+        (self.private / sandbox.REPLIES).write_text("".join(json.dumps({"sent_sha256": said, "seconds": 1, "response": {"id": name, "choices": [{"message": {"content": "reply to " + name}}]}}) + "\n"
+                                                              for name, said in zip(panel["item_ids"], panel["sent_sha256"])))
+
+    def grade(self, harness, panel=None):
+        """One pass in which `harness` is run where the real harness would be: by the pass's own launcher, inside the sandbox.
+
+        `harness` is one program for every problem, or a program for each problem by its name.
+        """
+        def watch(process):
+            process.wait(120)
+
+        def command(home, request, panel, base, dataset, work):
+            self.assertNotIn("concurrency", request)  # however many were asked at once, programs are tested one at a time
+            (name,) = panel["item_ids"]  # each start of the harness is given one problem
+            return [sys.executable, "-I", "-c", harness if isinstance(harness, str) else harness[name], str(work), base, str(dataset)]
+        with mock.patch.object(lane, "harness_command", side_effect=command), mock.patch.object(lane, "leashed", wraps=lane.leashed) as started, mock.patch("builtins.print"):
+            reason = sandbox.grade(self.home, self.private, panel or self.panel, "m", {"concurrency": 16}, self.private / "harness", watch)
+        return reason, started.call_args.args[0]
+
+    WRITES = ("import os, sys\nfrom pathlib import Path\nwork = Path(sys.argv[1])\n"
+              "for kind in ('predictions', 'reviews'):\n    (work / kind / 'm').mkdir(parents=True)\n    (work / kind / 'm' / 'live_code_bench_v6.jsonl').write_text('{\"index\": 0}\\n')\n")
+
+    def test_the_pass_runs_in_the_sandbox_and_leaves_two_logs_and_nothing_else(self):
+        reason, command = self.grade(self.WRITES + "print('asks', sys.argv[2])\n")
+        self.assertIsNone(reason, (self.private / sandbox.LOG).read_text()[-600:])
+        self.assertEqual((command[0], command[1], Path(command[2]).name), (sandbox.SANDBOX_EXEC, "-f", "rules.sb"))
+        self.assertEqual(Path(command[5]).name, "replay_and_grade.py")
+        self.assertEqual(sorted(path.relative_to(self.private / "harness").as_posix() for path in (self.private / "harness").rglob("*") if path.is_file()),
+                         ["000/predictions/m/live_code_bench_v6.jsonl", "000/reviews/m/live_code_bench_v6.jsonl"])
+        self.assertRegex((self.private / sandbox.LOG).read_text(), r"asks http://127\.0\.0\.1:\d+/v1")
+        (scratch,) = self.made
+        self.assertEqual((scratch.parent, scratch.exists(), (self.private / sandbox.PLACE).exists()), (Path("/private/tmp"), False, False))
+
+    def test_the_trial_before_the_first_question_starts_the_harness_python_in_the_sandbox(self):
+        sandbox.ready(self.home, self.private)
+        (scratch,) = self.made
+        self.assertEqual((scratch.exists(), (self.private / sandbox.PLACE).exists(), sandbox.programs_left(scratch / "work") if scratch.exists() else []), (False, False, []))
+        # Rules under which the runner cannot start a process, or under which nothing starts at all, are refused here and not after the last reply.
+        rules = sandbox.profile
+        for broken, said in ((lambda *given: rules(*given).replace("(allow network* (local unix-socket", "(deny network* (local unix-socket"), "does not let the harness run programs"),
+                             (lambda *given: "(version 1)\n(deny default)\n", "does not let the harness run programs")):
+            with self.subTest(said=said), mock.patch.object(sandbox, "profile", side_effect=broken), self.assertRaisesRegex(lane.HarnessError, said):
+                sandbox.ready(self.home, self.private)
+            self.assertFalse(self.made[-1].exists())
+        with mock.patch.object(sandbox, "programs_left", return_value=[]), self.assertRaisesRegex(lane.HarnessError, "leftovers could not be found"), \
+                mock.patch.object(sandbox.time, "monotonic", side_effect=[0, 100, 200, 300]):
+            sandbox.ready(self.home, self.private)
+
+    def test_each_problem_has_a_sandbox_of_its_own_and_one_cannot_reach_another(self):
+        """A review's point: with one sandbox for the whole pass, a program could rewrite another problem's grade, and it did.
+
+        Three problems. The program of "a" leaves a process behind and looks for the others' folders. That of "b" behaves.
+        That of "c" says what it finds of the others. Only "a" loses its grade.
+        """
+        panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a", "b", "c"], "sent_sha256": ["%064d" % number for number in range(3)]}
+        self.keep(panel)
+        looks = ("import json\nplace = Path(sys.argv[1]).parents[1]\n"
+                 "def tried(action):\n    try:\n        return action()\n    except OSError as error:\n        return type(error).__name__\n"
+                 "found = {'own answers': sorted(json.load(open(place / 'replies.json'))), 'folders beside': tried(lambda: sorted(os.listdir(place.parent))),\n"
+                 "         'each folder': [tried(lambda: sorted(os.listdir(place.parent / name))) for name in ('000', '001', '002')],\n"
+                 "         'write in the second': tried(lambda: open(place.parent / '001' / 'work' / 'x', 'w').close())}\n"
+                 "print('FOUND', json.dumps(found), flush=True)\n")
+        hides = self.WRITES + looks + "child = os.posix_spawn('/bin/sleep', ['sleep', '60'], {}, setsid=True)\nprint('child', child, flush=True)\n"
+        reason, _command = self.grade({"a": hides, "b": self.WRITES, "c": self.WRITES + looks}, panel)
+        log = (self.private / sandbox.LOG).read_text()
+        child = int(re.search(r"child (\d+)", log)[1])
+        try:
+            self.assertIsNone(reason, log[-600:])
+            taken = sorted(path.relative_to(self.private / "harness").as_posix() for path in (self.private / "harness").rglob("*") if path.is_file())
+            self.assertEqual(taken, ["001/predictions/m/live_code_bench_v6.jsonl", "001/reviews/m/live_code_bench_v6.jsonl",
+                                     "002/predictions/m/live_code_bench_v6.jsonl", "002/reviews/m/live_code_bench_v6.jsonl", "not_graded.json"])
+            self.assertEqual(lane._load(self.private / "harness/not_graded.json"), {"000": "program_left_a_process_running"})
+            self.assertIn("the program of problem a started outlived its test: PID %d" % child, log)
+            # Each sandbox held one answer, its own. The folders of the others could not be listed, read or written in, also while they existed.
+            first, last = [json.loads(line.split("FOUND ", 1)[1]) for line in log.splitlines() if line.startswith("FOUND ")]
+            sha = panel["sent_sha256"]
+            own = ["dataset", "replies.json", "rules.sb", "work"]
+            self.assertEqual(first, {"own answers": [sha[0]], "folders beside": "PermissionError", "each folder": [own, "PermissionError", "PermissionError"],
+                                     "write in the second": "PermissionError"})
+            # By the time of the last problem, the folders of the earlier ones are gone.
+            self.assertEqual(last, {"own answers": [sha[2]], "folders beside": "PermissionError", "each folder": ["FileNotFoundError", "FileNotFoundError", own],
+                                    "write in the second": "FileNotFoundError"})
+            (scratch,) = self.made
+            self.assertFalse(scratch.exists())
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child, signal.SIGKILL)  # this test's own process, by its PID
+
+    def test_a_pass_that_fills_its_folder_is_ended_and_has_no_grades(self):
+        fills = self.WRITES + "import time\nwith open(work / 'big', 'wb') as big:\n    big.write(b'x' * 3_000_000)\ntime.sleep(60)\n"
+        started = time.monotonic()
+        real = sandbox.folder_problem
+        with mock.patch.object(sandbox, "_LOOK_SECONDS", 0.2), mock.patch.object(sandbox, "folder_problem", side_effect=lambda work: real(work, 1_000_000)):
+            reason, _command = self.grade(fills)
+        self.assertEqual((reason, (self.private / "harness").exists(), self.made[-1].exists()), ("sandbox_folder_over_limit", False, False))
+        self.assertLess(time.monotonic() - started, 40)
+
+    def test_a_pass_whose_logs_are_links_or_whose_harness_failed_has_no_grades(self):
+        note = self.top / "note.txt"
+        note.write_text("PRIVATE")
+        links = self.WRITES + "(work / 'reviews' / 'm' / 'live_code_bench_v6.jsonl').unlink()\nos.symlink(%r, work / 'reviews' / 'm' / 'live_code_bench_v6.jsonl')\n" % str(note)
+        for harness, expected in ((links, "grading_left_no_plain_logs"), (self.WRITES + "sys.exit(3)\n", "grading_failed"), ("pass\n", "grading_left_no_plain_logs")):
+            with self.subTest(expected=expected, harness=harness[-40:]):
+                reason, _command = self.grade(harness)
+                self.assertEqual((reason, (self.private / "harness").exists(), self.made[-1].exists()), (expected, False, False))
+
+    def test_nothing_is_read_while_a_process_that_the_pass_started_is_still_alive(self):
+        """A review's case: a child in a session of its own outlived the pass and could rewrite the finished grades while they were copied."""
+        hides = self.WRITES + "child = os.posix_spawn('/bin/sleep', ['sleep', '60'], {}, setsid=True)\nprint('child', child, flush=True)\n"
+        seen = []
+        real = sandbox.programs_left
+
+        def looked(work):
+            seen.append(real(work))
+            return seen[-1]
+        with mock.patch.object(sandbox, "programs_left", side_effect=looked):
+            reason, _command = self.grade(hides)
+        child = int(re.search(r"child (\d+)", (self.private / sandbox.LOG).read_text())[1])
+        try:
+            self.assertEqual((reason, (self.private / "harness").exists()), ("program_left_a_process_running", False))
+            self.assertEqual(seen[-1], [child])
+            self.assertIn("PID %d" % child, (self.private / sandbox.LOG).read_text())
+        finally:
+            if seen and child in seen[-1]:
+                os.kill(child, signal.SIGKILL)  # this test's own process, by its PID
+
+
+class RepeatingServerTests(unittest.TestCase):
+    """The file that runs inside the sandbox, beside the harness."""
+
+    def setUp(self):
+        self.path = lane._resources() / "livecodebench/replay_and_grade.py"
+        spec = importlib.util.spec_from_file_location("replay_and_grade", self.path)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def test_it_names_a_question_as_the_lane_does(self):
+        for messages in (QUESTION, QUESTION + [{"role": "assistant", "content": "x"}], [{"role": "user", "content": [{"type": "text", "text": "ä\u2028"}]}]):
+            self.assertEqual(self.module.digest(messages), lcb.sent_digest(messages))
+
+    def test_it_repeats_a_kept_answer_word_for_word_and_knows_no_other_question(self):
+        server = self.module.server({lcb.sent_digest(QUESTION): ANSWER}, 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = "http://127.0.0.1:%d/v1" % server.server_address[1]
+        self.assertEqual(post(base, {"model": "m", "messages": QUESTION, "max_tokens": 5}), (200, ANSWER))
+        for body in ({"messages": [QUESTION[0], {"role": "user", "content": "another"}]}, {"messages": "x"}, b"not json"):
+            with self.subTest(body=body):
+                self.assertEqual(post(base, body)[0], 404)
+
+    def test_it_runs_the_command_beside_the_server_and_ends_as_the_command_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            replies, port = Path(folder) / "replies.json", lane._free_port()
+            replies.write_text(json.dumps({lcb.sent_digest(QUESTION): ANSWER}))
+            asks = ("import json,sys,urllib.request as u\n"
+                    "o=u.build_opener(u.ProxyHandler({}))\n"
+                    "r=json.load(o.open(u.Request('http://127.0.0.1:%d/v1/chat/completions',json.dumps({'messages':%r}).encode(),{'Content-Type':'application/json'})))\n"
+                    "sys.exit(7 if r['usage']['completion_tokens']==7 else 1)" % (port, QUESTION))
+            done = subprocess.run([sys.executable, "-I", str(self.path), str(replies), str(port), "--", sys.executable, "-I", "-c", asks], capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 7, done.stderr)
+            usage = subprocess.run([sys.executable, "-I", str(self.path), str(replies)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(usage.returncode, 1)
+        source = self.path.read_text()
+        self.assertNotIn("infergrade", [line.split()[1].split(".")[0] for line in source.splitlines() if line.startswith(("import ", "from "))])

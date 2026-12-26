@@ -20,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
-import urllib.error
 import urllib.request
 
 from infergrade import public_harness as lane
@@ -31,6 +30,14 @@ from infergrade.process_locks import file_lock
 STEPS, PROBLEMS = "subproblems", "main_problem"  # the headline, and the authors' stricter count
 # With the scientists' background text in the prompt, and the harness's own time limit per step.
 TASK_ARGS = {"provide_scientific_background": True, "timeout": 300}
+# A problem is one conversation, and the harness's default sends the model all its earlier thinking again with every
+# step. A model that thinks 10,000 tokens a step then outgrows any context after a few steps, the server refuses the
+# request, and the problem has no grade. Inspect's own option leaves earlier thinking out, as chat templates and model
+# cards do for earlier turns. The model still gets every earlier question and its own earlier answers.
+# That holds for every model, also where the chat template would keep earlier thinking (tau2 sends it back): in a measured
+# run a problem's third step would have needed 35,000 tokens before its reply, and the context holds 49,152 with a reply of 16,384.
+GENERATE = {"reasoning_history": "none"}
+HISTORY = {"sent": "none", "because": "the_context_would_not_hold_it"}  # as a report says it
 # The harness appends its tests to the model's code and looks only at how the program ended. Code that ends it
 # first passes untested, and so does every later step, because it runs the earlier code again. Our container's
 # sitecustomize.py prints this line when the harness's module is loaded, just before the first test. Its absence shows
@@ -101,7 +108,8 @@ def _fetch(pin: Mapping[str, Any], target: Path) -> None:
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".partial")
-    try:
+
+    def get() -> None:
         with urllib.request.urlopen(pin["url"], timeout=60) as response, partial.open("wb") as handle:
             left = pin["size_bytes"] + 1
             while left > 0:
@@ -110,8 +118,8 @@ def _fetch(pin: Mapping[str, Any], target: Path) -> None:
                     break
                 handle.write(block)
                 left -= len(block)
-    except (urllib.error.URLError, OSError) as error:
-        raise lane.HarnessError("could not download %s: %s" % (pin["url"], error)) from None
+
+    lane.patiently(pin["url"], get)
     if partial.stat().st_size != pin["size_bytes"] or lane._sha256_file(partial) != pin["sha256"]:
         raise lane.HarnessError("%s is not the pinned file" % pin["url"])
     os.replace(partial, target)
@@ -170,7 +178,7 @@ def verified(cache: Path) -> Dict[str, Any]:
         raise lane.HarnessError("SciCode's test container needs %d processors, and Docker offers %s" % (_CPUS, offered.get("NCPU")))
     if (offered.get("MemTotal") or 0) < _MEMORY:  # right code could then fail for lack of memory
         raise lane.HarnessError("SciCode's test container needs 8 GB of memory, and Docker has %d MB" % ((offered.get("MemTotal") or 0) // 2**20))
-    return {"task_args": TASK_ARGS, "container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
+    return {"task_args": TASK_ARGS, "generate": GENERATE, "container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
 
 
 # One start of the harness ----------------------------------------------------------------
@@ -219,9 +227,31 @@ def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapp
 
     The harness would start the tests of all steps at once. They would share two processors
     and could run out of time, so they run one after another.
+
+    A resume is refused unless that log names our container: Inspect would run the model's code wherever the log says.
     """
     words = inspect_log.command(python, panel, model, generation, logs) + ["--max-subprocesses", "1"]
-    return words if "eval-retry" in words else words + ["--sandbox", "docker:%s" % (_resources() / "compose.yaml")]
+    if "eval-retry" in words:
+        if resume_problem(logs):
+            raise lane.HarnessError(resume_problem(logs))
+        return words
+    return words + ["--sandbox", "docker:%s" % (_resources() / "compose.yaml"), "--reasoning-history", GENERATE["reasoning_history"]]
+
+
+def _shut_in(log: Mapping[str, Any]) -> bool:
+    """Whether a log says that its code was tested in our container, as compose.yaml describes it, and in nothing else."""
+    return (log.get("eval") or {}).get("sandbox") == {"type": "docker", "config": str(_resources() / "compose.yaml")}
+
+
+def resume_problem(logs: Path) -> Optional[str]:
+    """Why a stopped run cannot be continued. Asked of the very log that Inspect would continue from; without one, the run begins again.
+
+    What compose.yaml says is part of the run's identity, which the lane compares before this.
+    """
+    path = inspect_log.latest_log(logs)
+    if path is None or (_shut_in(inspect_log._read(path)) and (_resources() / "compose.yaml").is_file()):
+        return None
+    return "the saved log of this SciCode run does not name the closed container that the model's code has to run in, so it is not continued; start a new folder"
 
 
 # The harness's log -----------------------------------------------------------------------
@@ -411,7 +441,7 @@ def log_problem(logs: Path, items: List[Mapping[str, Any]], finished: bool) -> O
     path = inspect_log.latest_log(logs)
     log = inspect_log._read(path) if path else {}
     used = log.get("eval") or {}
-    if used.get("sandbox") != {"type": "docker", "config": str(_resources() / "compose.yaml")} or used.get("task_args") != {"include_dev_set": False, **TASK_ARGS}:
+    if not _shut_in(log) or used.get("task_args") != {"include_dev_set": False, **TASK_ARGS}:
         return "harness_used_other_settings"
     if any(item["status"] != "graded" for item in items):
         return None  # already no score
@@ -446,7 +476,7 @@ def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], 
     with file_lock(private / "scicode.lock", blocking=False, busy_message="This run is being regraded already."), \
             bench(scratch, cache, private) as extra, lane._replay(_saved_replies(private / "harness"), sent_digest) as base:
         lane._offline(command(home / "venv/bin/python", panel, label, lane.generation_config(request), logs),
-                      lane.harness_env(home, scratch, {**inspect_log.environment(base, home), **extra}), scratch,
+                      lane.harness_env(home, scratch, {**inspect_log.environment(base, home, lane.LIMITS["request_timeout_seconds"][1]), **extra}), scratch,
                       "the harness could not regrade the saved replies", timeout=allowed)
     again = ingest(logs, panel, cap)
     if [item.get("reply_sha256") for item in again] != [item["reply_sha256"] for item in before]:

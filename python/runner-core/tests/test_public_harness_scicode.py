@@ -389,11 +389,61 @@ class LogTests(unittest.TestCase):
         command = scicode.command(Path("py"), self.panel, "m", generation, self.logs)
         self.assertEqual(command[command.index("--sandbox") + 1], "docker:%s" % (scicode._resources() / "compose.yaml"))
         self.assertEqual(command[command.index("--max-subprocesses") + 1], "1")
+        self.assertEqual(command[command.index("--reasoning-history") + 1], "none")  # earlier thinking is not sent again
         self.assertIn("provide_scientific_background=true", command)
         self.assertFalse({"--system-message", "--solver", "--prompt", "--no-score", "--limit"} & set(command))
         self.ingest(self.samples[0])
         again = scicode.command(Path("py"), self.panel, "m", generation, self.logs)
-        self.assertEqual((again[4], "--sandbox" in again), ("eval-retry", False))
+        self.assertEqual((again[4], "--sandbox" in again, "--reasoning-history" in again), ("eval-retry", False, False))  # a retry takes both from the log
+
+    def test_a_run_is_only_continued_in_our_closed_container(self):
+        """Inspect takes a continued run's sandbox from the saved log, so that log is read before Inspect gets it."""
+        generation = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
+        ours = str(scicode._resources() / "compose.yaml")
+        self.assertIsNone(scicode.resume_problem(self.logs), "nothing is saved, so the run begins with our own option")
+        self.ingest(self.samples[0])
+        self.assertIsNone(scicode.resume_problem(self.logs))
+        for label, named in (("missing", None), ("local", {"type": "local"}), ("no configuration", {"type": "docker"}), ("empty configuration", {"type": "docker", "config": None}),
+                             ("another file", {"type": "docker", "config": "/tmp/compose.yaml"}), ("another kind", {"type": "k8s", "config": ours}), ("a name", "docker"),
+                             ("more than ours", {"type": "docker", "config": ours, "user": "root"})):
+            self.ingest(self.samples[0], sandbox=named)
+            with self.subTest(label):
+                self.assertIn("does not name the closed container", scicode.resume_problem(self.logs))
+                with self.assertRaisesRegex(lane.HarnessError, "it is not continued; start a new folder"):
+                    scicode.command(Path("py"), self.panel, "m", generation, self.logs)
+        self.ingest(self.samples[0])
+        with tempfile.TemporaryDirectory() as empty, mock.patch.object(scicode, "_resources", return_value=Path(empty)):  # the file itself is gone
+            self.assertIsNotNone(scicode.resume_problem(self.logs))
+
+    def test_the_lane_refuses_such_a_folder_before_anything_starts_and_leaves_it_as_it_is(self):
+        asked = {"request_version": lane.REQUEST_VERSION, "panel": "scicode-6-v1", "protocol": "paired_v1", "model": {"label": "m"},
+                 "server": {"mode": "attach", "url": "http://127.0.0.1:%d/v1" % lane._free_port(), "model_name": "m"},
+                 "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 600000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
+        out = self.logs / "out"
+        saved = out / "private/harness"
+        saved.mkdir(parents=True)
+        identity = lane._identity(lane.validate_request(asked), lane.load_panel("scicode-6-v1"), {"container": "ours"}, None)
+        lane.write_json_atomic(str(out / "run.json"), {"identity": identity, "state": "incomplete", "attempts": []})
+
+        def files():
+            return {str(path.relative_to(out)): path.read_bytes() for path in sorted(out.rglob("*")) if path.is_file() and path.name != ".lock"}
+
+        def resumed(harness):
+            with mock.patch.object(lane, "_verified", return_value=harness), mock.patch.object(lane, "leashed", side_effect=AssertionError("started")), \
+                    mock.patch.object(scicode, "bench", side_effect=AssertionError("started")), mock.patch.object(lane, "competing_benchmark", return_value=False), \
+                    mock.patch.object(lane, "readiness_problem", return_value="went on"):
+                lane.run(asked, out, self.logs / "cache", resume=True)
+
+        for label, evaluation, harness, expected in (("missing", {"sandbox": None}, {"container": "ours"}, "does not name the closed container"),
+                                                     ("changed", {"sandbox": {"type": "local"}}, {"container": "ours"}, "does not name the closed container"),
+                                                     ("the container's definition changed", {}, {"container": "another"}, "used a different harness"),
+                                                     ("as it was", {}, {"container": "ours"}, "not started: went on")):
+            (saved / "2026-01-01_a.json").write_text(json.dumps(log_of([self.samples[0]], **evaluation)))
+            before = files()
+            with self.subTest(label):
+                with self.assertRaisesRegex(lane.HarnessError, expected):
+                    resumed(harness)
+                self.assertEqual(files(), before)
 
     def test_saved_replies_answer_only_the_same_conversation(self):
         self.ingest(*self.samples)
@@ -518,8 +568,11 @@ class ReportTests(unittest.TestCase):
             edited = json.loads((one / "report.json").read_text())
             edited["items"][0]["steps"][0]["scores"]["passed"] = 0.0
             (one / "report.json").write_text(json.dumps(edited))
-            with self.assertRaisesRegex(lane.HarnessError, "regraded"):
+            # The regrade in the folder is of the report as it was, so it says nothing about this one, which contradicts itself.
+            with self.assertRaisesRegex(lane.HarnessError, "summary does not match its items"):
                 compare.run(one, two, 0.03, 0.05)
+            with self.assertRaisesRegex(lane.HarnessError, "regraded"):
+                compare.load(one)
 
 
 class BenchTests(unittest.TestCase):
@@ -605,7 +658,7 @@ class BenchTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "prepare --scicode"):
             scicode.verified(self.cache)
         home = self.prepare()
-        self.assertEqual(scicode.verified(self.cache), {"task_args": scicode.TASK_ARGS, "container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
+        self.assertEqual(scicode.verified(self.cache), {"task_args": scicode.TASK_ARGS, "generate": {"reasoning_history": "none"}, "container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
         for state, message in (({"image": "sha256:other"}, "replaced"), ({}, "not available"), ({"image": "sha256:abc", "down": True}, "not available"), ({"image": "sha256:abc", "cpus": 1}, "2 processors"),
                                ({"image": "sha256:abc", "memory": 8 * 2**30 - 1}, "8 GB of memory"), ({"image": "sha256:abc", "memory": None}, "8 GB of memory")):
             self.docker(**state)

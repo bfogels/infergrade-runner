@@ -1,0 +1,85 @@
+name: Confine Linux
+
+# Runs the tests of the experimental Linux confinement wrapper on real hosts, where a container's
+# own restrictions do not get in the way, and prints what each host offers. The wrapper is not
+# wired into anything; this proves only what its own tests cover, on these images.
+on:
+  workflow_dispatch:
+  push:
+    branches: [develop-claude, develop-claude-sandbox]
+    paths:
+      - ".github/workflows/confine-linux.yml"
+      - "python/runner-core/src/infergrade/confine_linux.py"
+      - "python/runner-core/tests/test_confine_linux.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, ${{ matrix.case }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            case: as shipped
+            expect: full
+          # Ubuntu 23.10 and later let only programs with an AppArmor profile use user namespaces.
+          - os: ubuntu-24.04
+            case: as shipped
+            expect: reduced
+          - os: ubuntu-24.04-arm
+            case: as shipped
+            expect: reduced
+          - os: ubuntu-24.04
+            case: AppArmor restriction lifted
+            setting: kernel.apparmor_restrict_unprivileged_userns=0
+            expect: full
+          - os: ubuntu-24.04-arm
+            case: AppArmor restriction lifted
+            setting: kernel.apparmor_restrict_unprivileged_userns=0
+            expect: full
+          # What some hardened systems do.
+          - os: ubuntu-22.04
+            case: user namespaces off
+            setting: kernel.unprivileged_userns_clone=0
+            expect: reduced
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Change a setting of the host
+        if: matrix.setting
+        run: sudo sysctl -w "${{ matrix.setting }}"
+      - name: What this host offers
+        run: |
+          uname -srm
+          python3 --version
+          echo "security modules: $(cat /sys/kernel/security/lsm)"
+          sysctl kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces || true
+          python3 -I python/runner-core/src/infergrade/confine_linux.py --status
+      - name: Tests
+        env:
+          INFERGRADE_CONFINE_EXPECT: ${{ matrix.expect }}
+        run: |
+          PYTHONPATH=python/runner-core/src python3 -m unittest discover -v \
+            -s python/runner-core/tests -p "test_confine_linux.py"
+      - name: What the wrapper costs
+        run: |
+          for level in reduced full; do
+            echo "$level:"
+            time (for _ in $(seq 20); do
+              python3 -I python/runner-core/src/infergrade/confine_linux.py --level "$level" --write "$RUNNER_TEMP" -- true || break
+            done) || true
+          done
+          echo "no wrapper:"; time (for _ in $(seq 20); do python3 -I -c pass; done)
+      - name: What the kernel logged
+        if: always()
+        run: sudo dmesg | grep -E "DENIED|userns_create|landlock" | tail -n 12 || true

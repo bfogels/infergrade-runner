@@ -563,7 +563,7 @@ class PacketTests(unittest.TestCase):
         # The same inconsistency must invalidate a previously accepted archive.
         results = good_results()
         results["gpu0"]["report"]["levels"][-1]["requests"][-1]["context_too_small"] = True
-        with mock.patch.object(packet, "_speed_problem", return_value=None):
+        with mock.patch("infergrade.packet_a_verifier._speed_problem", return_value=None):
             self.assertTrue(self.run_packet(results)["passed"])
         with self.assertRaisesRegex(packet.PacketError, "verdict"):
             packet.verify(self.out / "packet-a.tar.gz", COMMIT)
@@ -603,7 +603,7 @@ class PacketTests(unittest.TestCase):
 
         # A prior writer could accept an early length ending as a fast success.
         results = {**good_results(), "speed": self._changed_speed(tokens=1)}
-        with mock.patch.object(packet, "_speed_problem", return_value=None):
+        with mock.patch("infergrade.packet_a_verifier._speed_problem", return_value=None):
             self.assertTrue(self.run_packet(results)["passed"])
         with self.assertRaisesRegex(packet.PacketError, "verdict"):
             packet.verify(self.out / "packet-a.tar.gz", COMMIT)

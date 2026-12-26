@@ -1,0 +1,660 @@
+"""Experimental: batches of the capability index, and one report pooled over several run folders of one setup.
+
+A batch is a stretch of a benchmark's fixed order, of the size of the quick tier's panel. Batch 1 is the quick tier's
+panel, and the next short run of the same setup asks batch 2: other questions, not the same ones again and not a fresh
+random sample. Runs of one setup are then reported together, each question counted once, so that the interval narrows
+as batches are added. Two models that asked the same batch are still compared question by question.
+
+Since capability-index-v1.0-candidate.6 the index's definition names the batches of each benchmark (`batches`), and its
+tiers are numbers of batches. For an older definition they are read off its quick and full tiers, as the prototype did.
+docs/capability_index_batches.md has the design, the statistics and what real runs showed. Nothing here asks a model.
+`infergrade.capability_index` calls it for `run --batch` and for `pool`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import time
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from infergrade import public_harness as lane
+from infergrade import public_harness_card_sampling as card_sampling
+from infergrade import public_harness_tau2 as tau2
+from infergrade.paths import runner_root
+
+# The name of a pooled report's format. candidate_1, after prototype_1: runs are pooled by each benchmark's scoring version where the
+# lane records one, and by the digest of the lane's code only where it does not; a benchmark that counts only from a number of
+# questions on (tau2 retail) is counted in a pool that holds that many; a row says how its replies used the reply limits; and
+# `rounds` names the runs that asked a batch again with another seed. A run that asked a batch has no format name of its own any
+# more: from the run's candidate_7 on, `batch` is part of every report.
+POOL_VERSION = "infergrade.capability_index_pool.candidate_1"
+FIRST, WHOLE = "quick", "full"  # the tier whose panels are batch 1, and the tier whose panels hold every question of a benchmark
+FAR = 3.0  # a run this many standard errors from the other runs of its setup is said: with ten batches chance does that about once in forty pools
+NOT_MADE = ("its panel for batch %d is not made yet: it needs figures from the benchmark's own data, which only a machine with "
+            "this benchmark's harness prepared can take (scripts/capability_index_panels.py)")
+# What two runs may differ in and still be pooled: none of it changes what a model is asked or how its replies are drawn.
+POOLED_ALL_THE_SAME = ("machine", "seed", "at once", "where sampling ran", "Runner", "lane code")
+# What a run's setup calls its server where it is no pinned build. Every such server has this name, so its files say which it is.
+CUSTOM_SERVER = "given by --server-binary"
+# What a row's sampling counts as when two runs are matched (`sampling.counts_as`). None, for partly on the card or unknown, matches nothing.
+AS_THE_PROCESSOR, CARD_NOT_PLAIN = "as_the_processor", "card_sampler_not_plain"
+# How a definition can order a benchmark's questions for its batches.
+OWN_ORDER, FIRST_THEN_HASH, WITHIN_STRATA = "the_panels_own", "first_then_by_hash", "within_strata"
+# What every pooled report says in one line: the band narrows with batches, and not to nothing.
+NOT_TO_NOTHING = ("More batches narrow an interval, and never to nothing: one setup asked the same questions twice changed 14 to 23% of its grades, "
+                  "and new questions do not remove that.")
+
+
+def bounds(total: int, size: int) -> List[Tuple[int, int]]:
+    """Where each batch begins and ends in a benchmark's order. What is left after the last whole batch is a batch of its own
+    when it is at least half a batch, and otherwise belongs to the last one: 198 by 50 gives 50, 50, 50, 48, and 98 by 24 gives 24, 24, 24, 26."""
+    whole, rest = divmod(total, size)
+    count = max(1, whole + (1 if rest * 2 >= size and whole else 0)) if rest else whole
+    return [(number * size, total if number == count - 1 else (number + 1) * size) for number in range(count)]
+
+
+def stem(whole: str) -> str:
+    """gpqa-diamond-198-v1 is gpqa-diamond, and its second batch is gpqa-diamond-batch-2-v1."""
+    return re.sub(r"(-\d+)?-v1$", "", whole)
+
+
+def order(first: Sequence[Any], whole: Sequence[Any], name: str) -> List[Any]:
+    """Every question of a benchmark in the order its batches follow.
+
+    Where the quick panel is the start of the complete panel's own fixed order, that order. Where it is a draw of its own, as
+    IFBench's 30 are, those questions first, so that every quick run so far is batch 1, and then the rest by a hash of each id.
+    """
+    if list(whole[:len(first)]) == list(first):
+        return list(whole)
+    kept = set(first)
+    rest = [item for item in whole if item not in kept]
+    return list(first) + sorted(rest, key=lambda item: hashlib.sha256(("%s-batches-v1:%s" % (name, item)).encode()).hexdigest())
+
+
+def within_strata(items: Sequence[Any], strata: Sequence[Any], name: str) -> List[Any]:
+    """Every question of a benchmark that has categories, in an order of which every stretch holds each category by its share.
+
+    Inside a category the questions are ranked by a hash of their id. A question's place in the whole order is how far
+    through its own category it stands, so a batch of a quarter of the questions holds a quarter of each category, to
+    within one question. A panel that is ordered by category would give batches of one category each: BFCL single-turn's
+    gave 70, 13, 40 and 27% where the whole panel scored 37.5%.
+    """
+    def rank(item: Any) -> str:
+        return hashlib.sha256(("%s-batches-v1:%s" % (name, item)).encode()).hexdigest()
+
+    groups: Dict[Any, List[Any]] = {}
+    for item, stratum in zip(items, strata):
+        groups.setdefault(stratum, []).append(item)
+    placed = [((place + 0.5) / len(members), rank(item), item) for members in groups.values() for place, item in enumerate(sorted(members, key=rank))]
+    return [item for _, _, item in sorted(placed, key=lambda one: one[:2])]
+
+
+def plan(tiers: Mapping[str, Mapping[str, str]], declared: Optional[Mapping[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    """For each benchmark that has batches: its first and its complete panel, and the questions of every batch.
+
+    `declared` is the `batches` of an index's definition, which names for each benchmark the complete panel, the panel of
+    batch 1, the size of a batch and the order. Without it (a definition up to candidate.5) a benchmark has batches when the
+    quick tier asks it and the full tier holds all of it.
+    """
+    found: Dict[str, Dict[str, Any]] = {}
+    for component, one in ((declared or {}).get("components") or {}).items():
+        whole = lane.load_panel(one["whole"])
+        every, name = whole["item_ids"], one.get("stem") or stem(one["whole"])
+        if one["order"] == WITHIN_STRATA:
+            ranked = within_strata(every, whole["strata"], name)
+        elif one["order"] == FIRST_THEN_HASH:
+            ranked = order(lane.load_panel(one["first"])["item_ids"], every, name)
+        else:
+            ranked = list(every)
+        found[component] = {"first": one["first"], "whole": one["whole"], "stem": name, "size": one["size"], "questions": len(every), "order": one["order"],
+                            "batches": [ranked[start:end] for start, end in bounds(len(every), one["size"])]}
+    for component, first in tiers.get(FIRST, {}).items() if declared is None else ():
+        whole = tiers.get(WHOLE, {}).get(component)
+        if not whole or whole == first:
+            continue
+        mine, every = lane.load_panel(first)["item_ids"], lane.load_panel(whole)["item_ids"]
+        if not set(mine) < set(every):
+            continue
+        ranked = order(mine, every, stem(whole))
+        found[component] = {"first": first, "whole": whole, "size": len(mine), "questions": len(every),
+                            "batches": [ranked[start:end] for start, end in bounds(len(every), len(mine))]}
+    return found
+
+
+def panel_of(one: Mapping[str, Any], number: int) -> str:
+    return one["first"] if number == 1 else "%s-batch-%d-v1" % (one.get("stem") or stem(one["whole"]), number)
+
+
+def is_made(panel: str) -> bool:
+    return (runner_root() / "runtime/public_harness/panels" / (panel + ".json")).is_file()
+
+
+def covers(one: Mapping[str, Any], panel: str) -> Optional[List[int]]:
+    """The batches that a panel asks, when it asks whole batches and nothing else: [1] for the quick panel, [1, 2] for GPQA
+    Diamond's standard panel, every batch for the complete one. None for a panel that cuts across batches, as ifbench-100-v1 does."""
+    try:
+        asked = set(lane.load_panel(panel)["item_ids"])
+    except lane.HarnessError:
+        return None
+    held = [number for number, items in enumerate(one["batches"], 1) if set(items) <= asked]
+    return held if held and sum(len(one["batches"][number - 1]) for number in held) == len(asked) else None
+
+
+def asked(tiers: Mapping[str, Mapping[str, str]], number: int, already: Optional[Mapping[str, Mapping[int, str]]] = None,
+          declared: Optional[Mapping[str, Any]] = None, also: Sequence[str] = ()) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """What batch `number` asks: a panel for each benchmark that has one, and for each that is left out the reason.
+
+    A batch run asks the benchmarks of the quick tier. `also` names benchmarks with batches that the quick tier does not ask
+    and that this run asks all the same: MRCR, when it is named. `already` names, for a benchmark, the batches that finished
+    runs of this setup hold and the folder of each: such a batch is not asked a second time.
+    """
+    panels: Dict[str, str] = {}
+    gone: Dict[str, str] = {}
+    batches = plan(tiers, declared)
+    for component in [*tiers[FIRST], *(name for name in also if name in batches and name not in tiers[FIRST])]:
+        one = batches.get(component)
+        if one is None:
+            gone[component] = "it has no batches"
+        elif number > len(one["batches"]):
+            gone[component] = "all %d of its questions are in batches 1 to %d" % (one["questions"], len(one["batches"]))
+        elif number in (already or {}).get(component, {}):
+            gone[component] = "%s holds batch %d of it for this setup" % (already[component][number], number)
+        elif not is_made(panel_of(one, number)):
+            gone[component] = NOT_MADE % number
+        else:
+            panels[component] = panel_of(one, number)
+    return panels, gone
+
+
+def parsed(word: Optional[str]) -> Optional[Any]:
+    """--batch takes a number from 1 on, or the word next."""
+    if word is None or word == "next":
+        return word
+    if not str(word).isdigit() or int(word) < 1:
+        raise ValueError("--batch takes a number from 1 on, or next")
+    return int(word)
+
+
+def counts_as(ran_on: Optional[str], sent: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """How a run's sampling counts when it is matched with another's, from where it ran and the sampler settings that were sent.
+
+    With a plain sampler the card was seen to follow the processor: 9 of 10 replies the same one at a time, 1.4 index points apart.
+    LFM3 1.7B, with a top-k and a penalty, scored about 7 points more on the card, so such a run is a kind of its own.
+    """
+    if ran_on == card_sampling.PROCESSOR:
+        return AS_THE_PROCESSOR
+    if ran_on != card_sampling.CARD or not sent:
+        return None
+    return AS_THE_PROCESSOR if card_sampling.plain_sampler(sent) else CARD_NOT_PLAIN
+
+
+def sampled_alike(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two rows of a benchmark are known to have sampled alike, by what their sampling counts as."""
+    first, second = ((row.get("sampling") or {}).get("counts_as") for row in (one, other))
+    return first == second and first is not None
+
+
+def place_words(row: Mapping[str, Any]) -> str:
+    found = row.get("sampling") or {}
+    return card_sampling._PLACES.get(found.get("ran_on"), "in a place that is not recorded") + (
+        " with a sampler that is not plain" if found.get("counts_as") == CARD_NOT_PLAIN else "")
+
+
+def at_once_of(row: Mapping[str, Any]) -> List[int]:
+    """How many questions at once a row's benchmark was asked with: one number, or one for each reply limit that was asked, in order."""
+    rungs = [rung["at_once"] for rung in (row.get("escalation") or {}).get("rungs") or [] if rung.get("at_once") and rung.get("asked")]
+    return rungs or [row.get("slots") or 1]
+
+
+def planned_limits(setup: Mapping[str, Any], name: str) -> List[Any]:
+    """The reply limits that a run's setup says one benchmark is asked with, in order: one, or the first and each larger one
+    that a reply that ran out is asked again with. A setup from before the limits were listed names the last and the factor.
+    What a run was asked with in the end is in its row (`reply_limits_asked`): a run may ask once with the last limit alone."""
+    first, last, rule = (setup.get("reply_limits") or {}).get(name), (setup.get("reply_ceilings") or {}).get(name), setup.get("escalation") or {}
+    if not last or not first or not rule.get("by_the_lane"):
+        return [first]
+    if name in (setup.get("reply_ladders") or {}):
+        return list(setup["reply_ladders"][name])
+    steps = [first]
+    while steps[-1] * rule.get("factor", 2) < last:
+        steps.append(steps[-1] * rule.get("factor", 2))
+    return steps + [last]
+
+
+def limits_count_as(row: Optional[Mapping[str, Any]], planned: Sequence[Any]) -> Any:
+    """The last reply limit, which a reply could run to. A row says it (`reply_limits_count_as`), and until there is one the setup.
+
+    It does not make two runs alike: they are matched by every limit they were asked with, in order (`reply_limits_asked`). Where only
+    what ran out at 8,192 tokens is drawn again, a reply gets one more chance to be short, and that can raise a score."""
+    return (row or {}).get("reply_limits_count_as") or planned[-1]
+
+
+def limits_words(steps: Optional[Sequence[Any]]) -> str:
+    """"32,768", or "8,192 then 32,768" for a run that asked again what ran out, or "not recorded"."""
+    return "not recorded" if steps is None else " then ".join("none" if step is None else format(step, ",") for step in steps)
+
+
+def limits_path(identity: Mapping[str, Any]) -> Optional[List[Any]]:
+    """Every reply limit a benchmark was asked with, in order, by its lane's record. One limit where nothing is asked again.
+
+    None where the lane asked again what ran out and its record does not say with which limits: no list, or one that does not begin at its
+    first limit, rise, and end at its ceiling. Such a run's own score stands, and it is matched with no other run, not even one like it."""
+    first, rungs = (identity.get("limits") or {}).get("output_tokens_per_item"), identity.get("escalation") or {}
+    if not rungs.get("escalates"):
+        return [first]
+    steps, ceiling = rungs.get("limits"), rungs.get("ceiling_tokens")
+    if not isinstance(steps, list) or not steps or not all(isinstance(step, int) and not isinstance(step, bool) for step in steps):
+        return None
+    if steps[0] != first or any(lower >= higher for lower, higher in zip(steps, steps[1:])) or ceiling not in (None, steps[-1]):
+        return None
+    return list(steps)
+
+
+def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two run folders hold the same setup, as far as their own records say before anything is asked: the model by its
+    label, the sampler, the mode, what the sampling that they ask for counts as, and the reply limits of each benchmark that both name, in order. `pool` checks more, from what the lane recorded of each run."""
+    limits = [name for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {})]
+    def held(setup: Mapping[str, Any]) -> Tuple[Any, ...]:
+        place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
+        return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")))
+    return held(one) == held(other) and all(
+        planned_limits(one, name) == planned_limits(other, name) for name in limits)
+
+
+def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mapping[str, str]], finished: Callable[[Path], Sequence[str]],
+              skip: Optional[Path] = None, declared: Optional[Mapping[str, Any]] = None, round_: int = 1) -> Dict[str, Dict[int, str]]:
+    """The batches that the run folders in `folders` hold for this setup, with a score: for each benchmark, batch number to folder name.
+    `skip` is this run's own folder: what it holds already is continued, and is no reason to leave anything out. `round_` is
+    which asking of the batches is looked for: 1 for the first, 2 for the runs that asked them again with another seed."""
+    found: Dict[str, Dict[int, str]] = {}
+    batches = plan(tiers, declared)
+    for saved in sorted(folders.glob("*/index-run.json")) if folders.is_dir() else ():
+        if skip is not None and saved.parent.resolve() == skip:
+            continue
+        try:
+            other = json.loads(saved.read_text(encoding="utf-8"))["setup"]
+            if not same_run_setup(setup, other) or other.get("round", 1) != round_:
+                continue
+            done = finished(saved.parent)
+            for component, panel in other["panels"].items():
+                for number in (covers(batches[component], panel) or ()) if component in batches and component in done else ():
+                    found.setdefault(component, {}).setdefault(number, saved.parent.name)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # not a run folder that this version reads
+    return found
+
+
+def next_number(tiers: Mapping[str, Mapping[str, str]], already: Mapping[str, Mapping[int, str]], declared: Optional[Mapping[str, Any]] = None) -> Optional[int]:
+    """The lowest batch of which something can still be asked here: a benchmark has it, its panel is made, and no finished run of
+    this setup holds it. None when there is none."""
+    batches = plan(tiers, declared)
+    for number in range(1, max((len(one["batches"]) for one in batches.values()), default=0) + 1):
+        if asked(tiers, number, already, declared)[0]:
+            return number
+    return None
+
+
+def described(tiers: Mapping[str, Mapping[str, str]], number: int, panels: Mapping[str, str], declared: Optional[Mapping[str, Any]] = None,
+              round_: int = 1) -> Dict[str, Any]:
+    """What a run's report says of its batch: for each benchmark asked, which of its questions these are."""
+    batches, parts = plan(tiers, declared), {}
+    for component, panel in panels.items():
+        one = batches.get(component)
+        if one is None or panel != panel_of(one, number):
+            continue
+        start = sum(len(items) for items in one["batches"][:number - 1])
+        parts[component] = {"batch": number, "of": len(one["batches"]), "first_question": start + 1, "last_question": start + len(one["batches"][number - 1]),
+                            "of_questions": one["questions"], "whole": one["whole"]}
+    again = "" if round_ == 1 else " This is asking %d of these batches, with another seed: the same questions, answered anew." % round_
+    return {"number": number, "round": round_, "components": parts,
+            "words": "Batch %d of each benchmark: questions that the batches before it did not ask. Batch 1 is the quick tier's panel. "
+                     "`pool` reports the batches of one setup together.%s" % (number, again)}
+
+
+# One report over several run folders ---------------------------------------------------------------------
+
+def build_of(runtime: Any) -> Any:
+    """llama-cpp-b13368-linux-x86_64-cuda and llama-cpp-b13368-macos-aarch64-metal are one build of the server for two machines."""
+    found = re.search(r"\bb\d+\b", str(runtime or ""))
+    return found.group(0) if found else runtime
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def server_of(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Any:
+    """The build of a pinned server, the same on two machines. For one given by --server-binary, its file and the libraries beside it."""
+    if setup.get("runtime") != CUSTOM_SERVER:
+        return build_of(setup.get("runtime"))
+    server = identity.get("server") or {}
+    return {"custom binary": server.get("binary_sha256"), "libraries": server.get("beside_binary_sha256")}
+
+
+def server_in_doubt(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Optional[str]:
+    """Why it is not known which server given by --server-binary a benchmark was asked with, or None."""
+    if setup.get("runtime") != CUSTOM_SERVER:
+        return None
+    held = server_of(identity, setup)
+    if not all(isinstance(digest, str) and _SHA256.fullmatch(digest) for digest in held.values()):
+        return "its server was %s, and its record does not hold the digests of that file and the libraries beside it" % CUSTOM_SERVER
+    if setup.get("server_sha256") not in (None, held["custom binary"]):
+        return "its records name two servers %s (%s and %s)" % (CUSTOM_SERVER, _short(setup["server_sha256"]), _short(held["custom binary"]))
+    return None
+
+
+def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mapping[str, Any], sampling: Optional[str] = None) -> Dict[str, Any]:
+    """What one benchmark's run was asked with, as far as it decides how a reply comes out: two runs are pooled only if all of it is the same.
+
+    From the lane's own record of the run, the folder's record of its setup, and `sampling`, what its sampling counts as.
+    Left out on purpose: the panel, which is what differs between batches; the seed, the machine and how many questions were asked at
+    once, which change single replies and are named beside the pool; ports, time budgets and the model's label.
+
+    How a benchmark is scored is its scoring version: a number kept by hand for each benchmark, which changes only when a change
+    to the lane can move a score. The digest of the lane's code changes with every edit, so it decides only for a run from
+    before the lane recorded a scoring version, and is otherwise kept beside the pooled runs for whoever audits them.
+    """
+    generation = {name: value for name, value in (identity.get("generation") or {}).items() if name not in ("seed", "timeout")}
+    harness = {name: value for name, value in (identity.get("harness") or {}).items() if name != "epochs"}
+    if harness.get("generate") == {}:  # tau2 retail with the harness's own default, which comes to the same as a run that passed "all"
+        harness["generate"] = {tau2.HISTORY: tau2.RESOLVES_TO}
+    model, runner, rungs = setup.get("model") or {}, identity.get("runner") or {}, identity.get("escalation") or {}
+    scored = runner.get("scoring_version")
+    # A run with escalating limits asked again, with a larger limit and as much more context, what ran out. Two runs are matched by every limit they were
+    # asked with, in order, and the context at the last one: a run that drew again only what ran out is another measurement than one that asked once.
+    first, context = (identity.get("limits") or {}).get("output_tokens_per_item"), (identity.get("server") or {}).get("context_tokens")
+    last = (rungs.get("ceiling_tokens") or (rungs.get("limits") or [None])[-1] or first) if rungs.get("escalates") else first
+    return {"model file": (identity.get("model") or {}).get("sha256") or model.get("sha256"),
+            "mode": identity.get("protocol") or setup.get("protocol"),
+            "sampler": ((identity.get("sampler") or model.get("sampler") or {}).get("settings")),
+            "request settings": generation or None,
+            "sampling counts": sampling,
+            "reply limits": limits_path(identity),
+            "context": context + last - first if context and last and first else context,
+            "benchmark tools": harness or None,
+            "where the model's programs ran": identity.get("model_code"),
+            "scoring version": scored,
+            "lane code": None if scored is not None else runner.get("lane_sha256"),
+            "server build": server_of(identity, setup),
+            "customer": setup.get("customer") if spec.get("needs_customer") else None}
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _short(value: Any) -> str:
+    text = format(value, ",") if type(value) is int else value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+    return "none" if value is None else text if len(text) <= 40 else text[:16] + "..."
+
+
+def history_sent(held: Mapping[str, Any]) -> Any:
+    """From a row's `reasoning_history`: "all" or "none". The harness's own default counts as what it comes to."""
+    return held.get("resolves_to") or held.get("sent")
+
+
+HISTORY_WORDS = {"all": "sent back", "none": "not sent back"}  # the model's own earlier reasoning, with each request of a conversation
+_HISTORY_BECAUSE = {"the_template_keeps_earlier_thinking": "the model's template keeps it", "the_template_does_not": "the model's template does not keep it",
+                    "the_server_did_not_say": "the server did not say whether the model's template keeps it", "the_context_would_not_hold_it": "the context would not hold it"}
+
+
+def reasoning_history_words(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """Whether the model got its earlier reasoning back, for each benchmark that has the choice, with the reason where it is recorded. None without any."""
+    told = []
+    for row in rows:
+        held = row.get("reasoning_history")
+        if held:
+            why = "the benchmark tool's own default" if held["sent"] == "harness_default" else _HISTORY_BECAUSE.get(held["because"])
+            told.append("%s for %s%s" % (HISTORY_WORDS[history_sent(held)], row["name"], " (%s)" % why if why else ""))
+    return "; ".join(told) or None
+
+
+def differs_in(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
+    """In which parts two setups differ, each with both values. Inside a part that has parts of its own, the ones that differ are named."""
+    found = []
+    for name in one:
+        mine, theirs = one[name], other.get(name)
+        if mine == theirs:
+            continue
+        if name == "reply limits":
+            found.append("%s (%s; %s tokens)" % (name, limits_words(mine), limits_words(theirs or [None])))
+        elif isinstance(mine, dict) and isinstance(theirs, dict):
+            inside = sorted(key for key in {*mine, *theirs} if mine.get(key) != theirs.get(key))
+            sent = [(part.get("generate") or {}).get("reasoning_history", "none") for part in (mine, theirs)]
+            if name == "benchmark tools" and sent[0] != sent[1]:
+                found.append("the model's own earlier reasoning (%s and %s)" % tuple(HISTORY_WORDS.get(value, value) for value in sent))
+                inside.remove("generate")
+            if inside:
+                found.append("%s (%s)" % (name, "; ".join("%s: %s and %s" % (key, _short(mine.get(key)), _short(theirs.get(key))) for key in inside)))
+        else:
+            found.append("%s (%s and %s)" % (name, _short(mine), _short(theirs)))
+    return found
+
+
+def _mean_and_spread(values: Sequence[float]) -> Tuple[float, float]:
+    mean = math.fsum(values) / len(values)
+    return mean, (math.fsum((value - mean) ** 2 for value in values) / (len(values) - 1) if len(values) > 1 else 0.0)
+
+
+def distance(mine: Sequence[float], others: Sequence[float]) -> Optional[float]:
+    """How far one run's score lies from the other runs' of its setup, in standard errors of that difference (Welch)."""
+    if len(mine) < 2 or len(others) < 2:
+        return None
+    (a, spread_a), (b, spread_b) = _mean_and_spread(mine), _mean_and_spread(others)
+    error = math.sqrt(spread_a / len(mine) + spread_b / len(others))
+    return (a - b) / error if error > 1e-12 else None
+
+
+def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
+    """Several run folders of one setup as one report: each question counts once, whichever run asked it.
+
+    `index` is the index run's module, which reads each folder as `report` would. Folders of two model files or two modes are
+    refused, whatever they asked: an index is one model's. Beyond that the first folder named says what the setup is. A benchmark's run in a later folder that was asked with another setup is left out, with the parts that
+    differ, and so is one without a counted score. Nothing is written into the folders.
+    """
+    summaries = [(folder, index.read_run(folder)) for folder in folders]
+    names = [folder.name for folder in folders]
+    if len(set(names)) != len(names):
+        names = [str(folder) for folder in folders]
+    for what, held in (("model file", [summary["setup"]["model"].get("sha256") for _, summary in summaries]), ("mode", [summary["setup"].get("protocol") for _, summary in summaries])):
+        for name, value in zip(names, held):
+            if not value:
+                raise index.IndexError_("%s does not record its %s, so it cannot be pooled" % (name, what))
+            if value != held[0]:
+                raise index.IndexError_("%s and %s are runs of another %s (%s and %s). A pooled index is one model's in one mode" % (names[0], name, what, _short(held[0]), _short(value)))
+    batches = plan(index.TIERS, index.DEFINITION.get("batches"))
+    components: List[Dict[str, Any]] = []
+    separated: List[Dict[str, Any]] = []
+    for component, spec in index.COMPONENTS.items():
+        members: List[Dict[str, Any]] = []
+        for name, (folder, summary) in zip(names, summaries):
+            row = next((one for one in summary["components"] if one["component"] == component), None)
+            if row is None:
+                continue
+            if spec.get("agent"):
+                separated.append({"run": name, "component": component, "name": spec["name"], "why": "its tasks are not pooled in this prototype"})
+                continue
+            if row["score"] is None or not (row["counted"] or row["diagnostic"]):  # a score that is only shown is pooled too, and stays shown
+                why = row.get("problem") or row.get("why_not_counted") or "it has no score there"
+                separated.append({"run": name, "component": component, "name": spec["name"], "why": "it has no counted score there: %s" % why})
+                continue
+            if row.get("disputed"):  # also where it was only shown for its few questions: more of them do not settle a grade
+                separated.append({"run": name, "component": component, "name": spec["name"], "why": "its grades are in doubt, so it is not counted: %s" % next(
+                    why["words"] for why in row["not_verified"] if why["reason"] in ("regrade_differs", "regrade_contradicted"))})
+                continue
+            report = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8"))
+            if members and None in ((one.get("sampling") or {}).get("counts_as") for one in (row, members[0]["row"])):
+                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["sampling counts"],
+                                  "why": "it is not known to have sampled as %s did (%s; %s)" % (members[0]["run"], place_words(members[0]["row"]), place_words(row))})
+                continue
+            if limits_path(report.get("identity") or {}) is None:  # also the first run named: it is pooled with nothing
+                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["reply limits"],
+                                  "why": "it asked again what ran out, and its record does not say with which reply limits"})
+                continue
+            doubt = server_in_doubt(report.get("identity") or {}, summary["setup"])
+            if doubt:
+                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["server build"], "why": doubt})
+                continue
+            key = setup_of(report.get("identity") or {}, summary["setup"], spec, (row.get("sampling") or {}).get("counts_as"))
+            if members and key != members[0]["setup"]:
+                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": differs_in(members[0]["setup"], key),
+                                  "why": "another setup than %s: %s" % (members[0]["run"], "; ".join(differs_in(members[0]["setup"], key)))})
+                continue
+            points = index._points(folder, component)
+            members.append({"run": name, "row": row, "setup": key, "points": points, "panel": row["panel"], "round": summary["setup"].get("round", 1),
+                            "lane_sha256": ((report.get("identity") or {}).get("runner") or {}).get("lane_sha256"),
+                            "batches": covers(batches[component], row["panel"]) if component in batches else None})
+        if not members:
+            continue
+        # Each question once. One that several runs asked has the mean of its points, so that it weighs no more than any other.
+        groups: Dict[str, List[Tuple[float, int]]] = {}
+        for member in members:
+            for group, values in member["points"].items():
+                groups.setdefault(group, []).append((math.fsum(values), len(values)))
+        once = {group: (math.fsum(points for points, _ in found) / len(found), found[0][1]) for group, found in groups.items()}
+        repeated = sum(len(found) > 1 for found in groups.values())
+        mean, error = index.mean_and_error(once)
+        replies = sum(count for _, count in once.values())
+        if spec.get("continuous") or spec.get("clustered") or repeated:
+            interval, how = index.spread_interval(mean, error, len(once)), "the spread of the %ss, with Student's t" % index.unit_of(component)
+        else:
+            interval, how = index.wilson(round(mean * replies), replies), "Wilson's, over all the questions pooled"
+        per_group = {member["run"]: [points / count for points, count in ((math.fsum(values), len(values)) for values in member["points"].values())] for member in members}
+        each = []
+        for member in members:
+            others = [value for run, values in per_group.items() if run != member["run"] for value in values]
+            far = distance(per_group[member["run"]], others)
+            each.append({"run": member["run"], "panel": member["panel"], "batches": member["batches"], "round": member["round"], "questions": member["row"]["questions"],
+                         "at_once": at_once_of(member["row"]), "reply_limits_asked": member["row"].get("reply_limits_asked"), "sampling_ran_on": (member["row"].get("sampling") or {}).get("ran_on"),
+                         "score": member["row"]["score"], "interval": member["row"].get("interval"), "empty_replies": member["row"].get("empty_replies"), "lane_sha256": member["lane_sha256"],
+                         "standard_errors_from_the_others": None if far is None else round(far, 2), "far_from_the_others": far is not None and abs(far) >= FAR})
+        whole = batches.get(component)
+        held = sorted({number for member in members for number in member["batches"] or ()})
+        first = members[0]["row"]
+        sampling = first.get("sampling")
+        if len({one["sampling_ran_on"] for one in each}) > 1:  # runs that count as sampled alike, in two places: each run's own is in `runs`
+            sampling = {"ran_on": card_sampling.BOTH, "counts_as": sampling["counts_as"], "because": None}
+        # A benchmark that counts only from a number of questions on, as tau2 retail does, is shown in each short run and counted in
+        # a pool that holds that many: three quick batches are, question for question, the standard tier's panel.
+        few = [member["row"].get("too_few_to_count") for member in members]
+        counted = first["counted"] if not any(few) else len(once) >= spec["counted_from"] and all(row.get("counted") or short for row, short in zip(
+            (member["row"] for member in members), few))
+        diagnostic = first["diagnostic"] if not any(few) else not counted
+        budgets = [member["row"].get("reply_budget") or {} for member in members]
+        answered = None if any(budget.get("reached_an_answer") is None for budget in budgets) else sum(budget["reached_an_answer"] for budget in budgets)
+        asked_replies = sum(budget.get("replies") or 0 for budget in budgets)
+        components.append({
+            "component": component, "name": spec["name"], "category": spec["category"], "diagnostic": diagnostic, "counted": counted,
+            **({"too_few_to_count": {"questions": len(once), "counted_from": spec["counted_from"]}} if any(few) and not counted else {}),
+            # Over every reply of the pooled runs, so a question that two runs asked is here twice.
+            "reply_budget": {"replies": asked_replies, "reached_an_answer": answered, "reached_an_answer_share": answered / asked_replies if answered is not None and asked_replies else None},
+            "sampling": sampling, "score": mean, "interval": [max(0.0, interval[0]), min(1.0, interval[1])], "interval_from": how, "questions": len(once), "replies": replies,
+            "asked_more_than_once": repeated, "runs": each, "setup": members[0]["setup"], "setup_sha256": digest(members[0]["setup"]),
+            "batches": held or None, "of_batches": len(whole["batches"]) if whole else None, "of_questions": whole["questions"] if whole else None,
+            "verified": all(member["row"].get("verified") for member in members),
+            **({index.ONCE_DIFFERED: True} if any("earlier_regrade_differed_on" in member["row"] or member["row"].get("regrade") == "differs" for member in members) else {}),
+            "not_verified": [{"run": member["run"], **why} for member in members for why in member["row"].get("not_verified") or []]})
+    found = index.index_of(components)
+    asked_names = {one["component"] for one in components}
+    found["not_measured"] = [index.COMPONENTS[name]["name"] for name in index.expected() if name not in asked_names or not any(
+        one["component"] == name and one["counted"] for one in components)]
+    found["estimated"] = bool(found["not_measured"]) and found["value"] is not None
+    # A run with many empty replies in a benchmark, by name: a pool of it with others would dilute the count and hide the run.
+    hollow = [{"component": one["component"], "name": one["name"], "run": each["run"], "counted": one["counted"], **each["empty_replies"]}
+              for one in components for each in one["runs"] if (each["empty_replies"] or {}).get("many")]
+    used = [(name, summary["setup"]) for name, (_, summary) in zip(names, summaries) if any(each["run"] == name for one in components for each in one["runs"])]
+    # How many at once each run really asked: one number for all its benchmarks here, or each benchmark's. The cards' memory can decide it.
+    at_once = {name: {one["name"]: each["at_once"] for one in components for each in one["runs"] if each["run"] == name} for name, _ in used}
+    other_number = any(len({tuple(each["at_once"]) for each in one["runs"]}) > 1 for one in components) or len({tuple(sorted(set(map(tuple, found.values())))) for found in at_once.values()}) > 1
+    places = {name: {one["name"]: str(each["sampling_ran_on"]) for one in components for each in one["runs"] if each["run"] == name} for name, _ in used}
+    other_place = any(len({each["sampling_ran_on"] for each in one["runs"]}) > 1 for one in components)
+    varies = {"machine": [", ".join(gpu["name"] for gpu in setup["machine"].get("gpus") or []) or setup["machine"].get("chip") or setup["machine"].get("system") for _, setup in used],
+              "seed": [setup.get("seed") for _, setup in used], "at once": [int(words) if words.isdigit() else words for words in (at_once_words(at_once[name]) for name, _ in used)] if other_number else [],
+              "where sampling ran": [by_benchmark(places[name]) for name, _ in used] if other_place else [],
+              "Runner": [setup.get("commit") for _, setup in used],
+              # For an audit: runs with one scoring version are pooled whatever the digest of the lane's code that asked them.
+              "lane code": [sorted({each["lane_sha256"] for one in components for each in one["runs"] if each["run"] == name and each["lane_sha256"]}) for name, _ in used]}
+    first_setup = summaries[0][1]["setup"]
+    return {"version": POOL_VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
+            "asked_under": {name: {**summary["asked_under"], "words": index.asked_under_words(summary["asked_under"])} for name, (_, summary) in zip(names, summaries)},
+            "pooled_runs": [name for name, _ in used], "index": found, "components": components, "separated": separated,
+            "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
+            "pooled_all_the_same": {name: values for name, values in varies.items() if len({json.dumps(value, sort_keys=True) for value in values}) > 1},
+            "many_empty_replies": hollow, "many_empty_replies_words": {counted: index.empty_words([
+                "%s, %s %s" % (one["run"], one["name"], index.empty_count(one)) for one in hollow if one["counted"] is (counted == "counted")])
+                for counted in ("counted", "shown") if any(one["counted"] is (counted == "counted") for one in hollow)},
+            "far_from_the_others": [{"component": one["component"], "name": one["name"], "run": each["run"], "standard_errors": each["standard_errors_from_the_others"]}
+                                    for one in components for each in one["runs"] if each["far_from_the_others"]]}
+
+
+def at_once_words(found: Mapping[str, Sequence[int]]) -> str:
+    """"16", or "GPQA Diamond 14, IFBench 16 then 4" where a run's benchmarks differ or a later reply limit asked fewer."""
+    words = {name: " then ".join(map(str, numbers if len(set(numbers)) > 1 else numbers[:1])) for name, numbers in found.items()}
+    return by_benchmark(words)
+
+
+def by_benchmark(words: Mapping[str, str]) -> str:
+    """One word where it holds for every benchmark, or each benchmark's."""
+    return next(iter(words.values())) if len(set(words.values())) == 1 else ", ".join("%s %s" % pair for pair in words.items())
+
+
+def pooled_text(found: Mapping[str, Any]) -> str:
+    index = found["index"]
+    lines = ["InferGrade capability index, pooled over %d run%s of one setup (experimental, %s): measured on this model file, on the machines of these runs" % (
+                 len(found["pooled_runs"]), "" if len(found["pooled_runs"]) == 1 else "s", index["index"]), "",
+             "Model     %s  (sha256 %s...)" % (found["model"]["label"], str(found["model"]["sha256"])[:16]),
+             "Runs      %s" % ", ".join(found["pooled_runs"]), ""]
+    if index["value"] is None:
+        lines.append("INDEX     none: no counted score could be pooled")
+    else:
+        lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f, %d questions)   over every question that these runs asked, each counted once" % (
+            index["value"], "*" if index.get("estimated") else " ", *index["interval"], sum(one["questions"] for one in found["components"] if one["counted"])))
+        if index.get("estimated"):
+            lines.append("          * Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
+        lines += ["          %s" % words for words in [(found.get("many_empty_replies_words") or {}).get("counted")] if words]
+        lines.append("          %s" % found.get("not_to_nothing", NOT_TO_NOTHING))
+    lines += ["", "%-16s %8s %7s %15s %9s %6s %-10s  %s" % ("component", "answered", "score", "95% interval", "questions", "of", "batches", "each run")]
+    for one in found["components"]:
+        each = " · ".join("%s %.1f%% of %d" % (run["run"], 100 * run["score"], run["questions"]) for run in one["runs"])
+        reached = (one.get("reply_budget") or {}).get("reached_an_answer_share")
+        short = one.get("too_few_to_count")
+        lines.append("%-16s %8s %6.1f%% %6.1f to %5.1f %9d %6s %-10s  %s%s" % (
+            one["name"], "-" if reached is None else "%.0f%%" % (100 * reached), 100 * one["score"], 100 * one["interval"][0], 100 * one["interval"][1],
+            one["questions"], one["of_questions"] or "-", ", ".join(map(str, one["batches"] or [])) or "-", each,
+            "" if one["counted"] else "   (shown, not counted: it counts from %d %ss on)" % (short["counted_from"], "question") if short else "   (shown, not counted)"))
+    lines += ["", "answered: the share of these runs' replies that reached an answer. A reply that never did is graded as wrong.",
+              "Compare a pooled index only with a pooled index of the same batches. Two models are compared question by question on the batches that both asked: `compare`.",
+              "An interval that overlaps another model's decides nothing between the two."]
+    for one in found["components"]:
+        if one["asked_more_than_once"]:
+            lines.append("  %s: %d of its %d questions were asked by more than one run. Each counts once, with the mean of its grades, and the interval is from %s." % (
+                one["name"], one["asked_more_than_once"], one["questions"], one["interval_from"]))
+    shown = (found.get("many_empty_replies_words") or {}).get("shown")
+    lines += ["", "Shown, not counted. %s." % shown] if shown else []
+    if found["far_from_the_others"]:
+        lines += ["", "Read before using a pooled score:"]
+        lines += ["  %-16s %s lies %.1f standard errors from the other runs of this setup. Batches differ by chance, but rarely by this much: "
+                  "check that nothing changed between the runs that their records do not hold" % (one["name"], one["run"], abs(one["standard_errors"]))
+                  for one in found["far_from_the_others"]]
+    if found["separated"]:
+        lines += ["", "Left out of the pool:"]
+        lines += ["  %s, %s: %s" % (one["run"], one["name"], one["why"]) for one in found["separated"]]
+    if found["pooled_all_the_same"]:
+        lines += ["", "These runs differ in %s, and are pooled all the same: none of it changes what a model is asked or what its replies are drawn from." % ", ".join(
+            "%s (%s)" % (name, "; ".join(dict.fromkeys(str(value) if name in ("at once", "where sampling ran") else _short(value) for value in values))) for name, values in found["pooled_all_the_same"].items())]
+    sampled = card_sampling.in_words(found["components"])
+    if sampled:
+        lines += ["", "Sampling ran %s." % sampled]
+    asked_under = ["%s: %s." % (name, found["asked_under"][name]["words"]) for name in found["pooled_runs"] if found["asked_under"][name]["words"]]
+    if asked_under:
+        lines += ["", *asked_under]
+    if len(found.get("rounds") or []) > 1:
+        lines += ["", "Some of these runs asked batches again with another seed. A question that several runs asked counts once, with the mean of its grades."]
+    lines += ["", "A pooled score treats the runs' questions as one sample of the benchmark and each reply as one draw of the model. Its interval is no narrower",
+              "than that when most of a benchmark is covered: the questions are then nearly all of them, but each was still answered once.",
+              "This report is experimental. Nothing is uploaded."]
+    return "\n".join(lines) + "\n"

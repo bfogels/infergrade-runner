@@ -1,0 +1,7 @@
+{
+ "schema_version": "infergrade.public_panel.experimental_v1",
+ "panel_id": "scicode-20-v1",
+ "first_of": "scicode-59-v1",
+ "count": 20,
+ "selection_rule": "The first 20 problems of scicode-59-v1, whose order is a hash order."
+}

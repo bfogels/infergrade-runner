@@ -201,7 +201,7 @@ class PacketProvenanceTests(unittest.TestCase):
             self.addCleanup(case.doCleanups)
         name = "small-ifbench-standard"
         # Emulate a writer predating both checks. The offline readers below remain unpatched.
-        with patch.object(a.packet, "regrade_problem", return_value=None), patch.object(a.packet, "_time_problem", return_value=None):
+        with patch("infergrade.packet_a_verifier.regrade_problem", return_value=None), patch.object(a.packet, "_time_problem", return_value=None):
             self.assertTrue(first.run_packet({**a.good_results(), "panel": a.panel_result(change=missing)})["passed"])
         with patch.object(b.packet.first, "regrade_problem", return_value=None), patch.object(b.packet, "_check_time", return_value=None):
             self.assertTrue(second.run_packet(reports={name: b.text_report(name, change=missing)})["passed"])
@@ -265,7 +265,7 @@ class PacketProvenanceTests(unittest.TestCase):
         results = a.good_results()
         results["gpu0"]["report"]["levels"][0]["requests"][0]["replay"] = True
         # Model a prior writer that sealed consistent digests but never checked origin.
-        with patch.object(a.packet, "_speed_problem", return_value=None):
+        with patch("infergrade.packet_a_verifier._speed_problem", return_value=None):
             self.assertTrue(case.run_packet(results)["passed"])
         with self.assertRaisesRegex(a.packet.PacketError, "verdict"):
             a.packet.verify(case.out / "packet-a.tar.gz", a.COMMIT)

@@ -1,0 +1,796 @@
+"""The capability index as a job of the experimental worker.
+
+No model, GPU, server or real Hub. In the first classes the index run is a stand-in that only records how it was called. In
+the last one it is the real run, `infergrade.capability_index`, with the lane, the downloads and the machine replaced.
+"""
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from infergrade import capability_index_job as index_job
+from infergrade import cli, experimental_jobs as jobs, experimental_setup
+from infergrade import public_harness as lane
+from test_experimental_jobs import EXAMPLES, FakeHub
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[3] / "scripts")]
+import capability_index as index  # noqa: E402 - the real run, for the last classes
+from test_capability_index import left_by_the_lane, regraded, report_of  # noqa: E402 - a report and its regrade as the lane writes them, for any component of the index
+
+REAL_RUN = index_job.index_run
+OFFER = json.loads((Path(__file__).parent / "experimental_offer_v1.examples.json").read_text())  # what a claim says of the index, and the jobs that fit it
+JOB = next(job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE)
+CURRENT = index.definition.CURRENT  # the index this Runner runs: whatever its current definition is
+CARD = SimpleNamespace
+
+
+def made_up_report(rows, **headline):
+    """A report in the shape the index run writes, as far as this side reads it. The numbers mean nothing."""
+    return {"version": "infergrade.capability_index_run.candidate_3", "experimental": True, "publishable": False, "written": "2026-01-01T00:00:00Z",
+            "setup": {"tier": "quick"}, "index": {"index": JOB["index"], "value": 50.0, "interval": [40.0, 60.0], "estimated": False, "not_measured": [], **headline},
+            "components": rows}
+
+
+class Worker(unittest.TestCase):
+    """A machine with one setup that allows the index, a stand-in Hub, and nothing that could start a model."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        self.model, self.server = self.work / "models" / "Some-Model.Q4.gguf", self.work / "llama-server"
+        self.model.parent.mkdir()
+        self.model.write_bytes(b"GGUF" + b"weights" * 100)
+        self.server.write_bytes(b"#!/bin/sh\n")
+        self.server.chmod(0o755)
+        digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()  # noqa: E731
+        self.setups = {"small-q4": {"model": {"label": "some-model-q4", "path": str(self.model), "sha256": digest(self.model)},
+                                    "server": {"mode": "managed", "binary": str(self.server), "binary_sha256": digest(self.server), "context_tokens": 8192, "gpu_layers": 99},
+                                    index_job.SETUP_KEY: {}}}
+        self.said, self.busy, self.cards = [], None, RuntimeError("no NVIDIA card here")
+        for patch in (mock.patch.object(jobs.time, "sleep"), mock.patch.object(jobs, "HEARTBEAT_SECONDS", 0.02), mock.patch.object(jobs, "_saved_cuda_mask", return_value=None),
+                      mock.patch.object(lane, "readiness_problem", side_effect=lambda *_args: self.busy),
+                      mock.patch.object(index_job.cuda_device_policy, "inventory", side_effect=lambda: self.inventory()),
+                      mock.patch.dict(os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": str(self.work / "cache")})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+
+    def inventory(self):
+        if isinstance(self.cards, Exception):
+            raise self.cards
+        return self.cards
+
+    def once(self, hub, usable=None):
+        queue = jobs.Queue("http://127.0.0.1:1")
+        queue.call = hub.call
+        return jobs.work_once(queue, self.setups, self.work / "state", self.work / "cache", self.said.append, usable)
+
+    @property
+    def folder(self):
+        return self.work / "state" / "job-00000001"
+
+
+class StandInRun(Worker):
+    """The worker around an index run that is not run: `main` records its arguments and ends as the test says."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
+        self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS={"quick": {}, "standard": {}, "full": {}}, main=self.main,
+                                   VERSION="infergrade.capability_index_run.stand_in")
+        patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def main(self, words):
+        self.calls.append(list(words))
+        option = dict(zip(words[1::2], words[2::2]))
+        self.model_named = json.loads(Path(option["--model"]).read_text())
+        output = Path(option["--output"])
+        output.mkdir(parents=True, exist_ok=True)
+        print("capability index: %s, tier %s -> %s" % (self.model_named["label"], option["--tier"], output))  # the run's own first line, which is no refusal
+        ends, self.ends = self.ends, "finished"
+        if ends == "stopped":
+            print("stopped. The same command continues.", file=sys.stderr)
+            return 3
+        if ends.startswith("refused: "):
+            print("capability index: %s" % ends[len("refused: "):], file=sys.stderr)
+            return 2
+        (output / "index-report.json").write_text(json.dumps(made_up_report(self.rows, **({} if ends == "finished" else {"complete": False}))))
+        (output / "index-report.txt").write_text("stays here")
+        return 0 if ends == "finished" else 2
+
+    def sent(self, hub):
+        """Every body that went to the stand-in Hub as a result."""
+        bodies, act = [], hub.act
+
+        def keep(action, claim, payload):
+            if action == "result":
+                bodies.append(payload)
+            return act(action, claim, payload)
+        hub.act = keep
+        return bodies
+
+    def test_the_job_and_the_setup_become_the_runs_own_command(self):
+        hub = FakeHub(JOB)
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        self.assertEqual(self.calls, [["run", "--model", str(self.folder / "index-model.json"), "--tier", "quick", "--hours", "12.0",
+                                       "--output", str(self.folder / "index"), "--files", str(self.work / "state" / index_job.FILES)]])
+        # The model is the setup's file under the setup's label, to be checked against the setup's digest, with the sampler that the job quotes.
+        self.assertEqual(self.model_named, {**self.setups["small-q4"]["model"], "sampler": JOB["sampler"]})
+        # Only the tier's own benchmarks, with the index's own limits, on the server that the index pins.
+        for word in ("--components", "--reply-limit", "--tool-use-diagnostic", "--terminal-bench", "--terminal-bench-turns", "--server-binary", "--share-machine", "--seed", "--slots"):
+            self.assertNotIn(word, self.calls[0])
+        self.assertIn("capability index: some-model-q4, tier quick -> %s" % (self.folder / "index"), self.said)  # what the run prints is this worker's output
+
+    def test_a_job_for_the_current_index_is_a_job_like_any_other(self):
+        job = dict(JOB, index=CURRENT)
+        jobs.validate_job(job)
+        self.run.INDEX = CURRENT
+        for tier in index_job.known_tiers(CURRENT):
+            with self.subTest(tier), tempfile.TemporaryDirectory() as folder:
+                self.work, hub = Path(folder).resolve(), FakeHub(dict(job, tier=tier))
+                self.assertEqual((self.once(hub)["status"], hub.status, self.calls[-1][3:5]), ("completed", "completed", ["--tier", tier]))
+
+    def test_the_time_limit_becomes_hours_that_the_run_cuts_to_the_same_seconds(self):
+        self.assertEqual(index_job.hours_of(43200), 12.0)
+        for seconds in (1, 10, 115, 119, 3599, 3600, 3601, 86399, 604799, 604800, *range(100, 604800, 997)):
+            hours = float(repr(index_job.hours_of(seconds)))  # as the command line carries it
+            self.assertEqual(int(hours * 3600), seconds)  # the run's own `int(hours * 3600)`
+            self.assertLess(abs(3600 * hours - seconds), 1)  # what the Hub's reader allows
+        words, _ = index_job.arguments(dict(JOB, tier="full", limits={"component_wall_seconds": 115}), self.setups["small-q4"], self.folder, "0,1")
+        self.assertEqual((words[3:7], words[-2:]), (["--tier", "full", "--hours", repr(115.5 / 3600)], ["--cards", "0,1"]))
+
+    def test_the_cards_are_the_workers_choice_in_the_runs_words(self):
+        two = [CARD(uuid="GPU-aaaaaaaa-0000-0000-0000-000000000001", index=1), CARD(uuid="GPU-aaaaaaaa-0000-0000-0000-000000000000", index=0)]
+        self.assertIsNone(index_job.cards())  # no NVIDIA card: the run decides, and on a Mac it has nothing to decide
+        self.cards = two
+        self.assertEqual(index_job.cards(), "0,1")  # nothing chosen: all of them, as for the worker's other jobs
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": two[0].uuid}):  # the worker's saved selection
+            self.assertEqual(index_job.cards(), "1")
+            hub = FakeHub(JOB)
+            self.assertEqual(self.once(hub)["status"], "completed")
+            self.assertEqual(self.calls[0][-2:], ["--cards", "1"])
+            self.assertNotIn("GPU-", json.dumps(self.calls))  # a report names what the run was given, and a UUID stays here
+        for given, cards in (("1", "1"), ("1,0", "1,0"), ("GPU-AAAAAAAA-0000-0000-0000-000000000000", "0")):
+            with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": given}):
+                self.assertEqual(index_job.cards(), cards)
+        for given in ("", "GPU-bbbbbbbb-0000-0000-0000-000000000000", "0,GPU-aaaaaaaa-0000-0000-0000-000000000000"):
+            with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": given}), self.assertRaisesRegex(lane.HarnessError, "by its number or its full UUID"):
+                index_job.cards()
+        self.cards = RuntimeError("no NVIDIA card here")
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}):
+            self.assertIsNone(index_job.cards())
+
+    def test_a_job_that_cannot_run_here_is_refused_in_plain_words_before_the_run_is_called(self):
+        other = {"settings": {"temperature": 0.7}, "source": JOB["sampler"]["source"]}
+        for change, job, reason in (
+                (lambda: None, dict(JOB, setup="other"), "this Runner has no setup with that name"),
+                (lambda: self.setups["small-q4"].pop(index_job.SETUP_KEY), JOB, "this setup does not allow the capability index"),
+                (lambda: self.setups["small-q4"].update({index_job.SETUP_KEY: {"sampler": other}}), JOB, "the job's sampler is not the one this setup names"),
+                (lambda: setattr(self.run, "INDEX", CURRENT), JOB, "this Runner's index run asks %s under reference_v1, and no other index" % CURRENT),
+                (lambda: setattr(self.run, "TIERS", {"quick": {}}), dict(JOB, tier="full"), "this Runner's %s has no tier with that name" % JOB["index"])):
+            with self.subTest(reason), tempfile.TemporaryDirectory() as folder:
+                before, tiers = copy.deepcopy(self.setups), self.run.TIERS
+                self.work, hub = Path(folder), FakeHub(job)
+                change()
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome["reason"], hub.status, self.calls), ("failed", reason, "failed", []))
+                self.setups, self.run.INDEX, self.run.TIERS = before, JOB["index"], tiers
+
+    def test_a_setup_that_names_its_sampler_takes_a_job_that_quotes_the_same(self):
+        quoted = {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20.0}, "source": JOB["sampler"]["source"]}  # 20 and 20.0 are one setting
+        self.setups["small-q4"][index_job.SETUP_KEY] = {"sampler": quoted}
+        hub = FakeHub(JOB)
+        self.assertEqual(self.once(hub)["status"], "completed")
+        self.assertEqual(self.model_named["sampler"], JOB["sampler"])  # the report repeats the job's own, which the Hub compares
+
+    def test_a_copy_of_runner_without_the_run_refuses_and_does_not_offer(self):
+        for patch in (mock.patch.object(index_job, "index_run", REAL_RUN), mock.patch.object(index_job, "runner_root", return_value=self.work)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.assertEqual((index_job.not_carried(), index_job.known_tiers(CURRENT)), (index_job.NOT_CARRIED, ()))
+        with self.assertRaisesRegex(jobs.JobError, "does not know that index or tier"):  # an installed Runner has no definition either
+            jobs.validate_job(JOB)
+        self.assertNotIn(index_job.JOB_TYPE, jobs.offer_now(self.setups)[0])
+        with self.assertRaisesRegex(lane.HarnessError, index_job.NOT_CARRIED):
+            index_job.run(JOB, self.folder, self.setups, self.said.append)
+
+    def test_the_index_is_offered_only_where_a_setup_allows_it(self):
+        both = ["endpoint-performance", "public-benchmark"]
+        hub = FakeHub(dict(JOB, setup="nobody"))
+        self.once(hub)
+        self.assertEqual(hub.offer["types"], [*both, index_job.JOB_TYPE])
+        self.assertEqual(hub.offer["types"], list(jobs.TYPES))
+        del self.setups["small-q4"][index_job.SETUP_KEY]
+        self.once(hub)
+        self.assertEqual(hub.offer["types"], both)
+        self.assertEqual(index_job.offer_problem(self.setups), index_job.NOT_ALLOWED)
+
+    def test_a_claim_says_which_index_and_tiers_run_here_and_which_setups_allow_the_index(self):
+        quoted = {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20}, "source": JOB["sampler"]["source"]}
+        self.setups["named"] = {**copy.deepcopy(self.setups["small-q4"]), index_job.SETUP_KEY: {"sampler": quoted}}
+        self.setups["plain"] = {key: value for key, value in self.setups["small-q4"].items() if key != index_job.SETUP_KEY}
+        hub = FakeHub(dict(JOB, setup="nobody"))
+        self.once(hub)
+        self.assertEqual(set(hub.offer), {"claim_id", "types", "setups", "ready", "capability_index"})
+        self.assertEqual((hub.offer["setups"], hub.offer["ready"]), (["named", "plain", "small-q4"],) * 2)  # every setup by name, as before
+        self.assertEqual(hub.offer["capability_index"], {"report_format": self.run.VERSION,  # the format of the report this Runner's run would write
+                                                         "indexes": {CURRENT: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},  # the definition's own order
+                                                         "setups": {"named": {"sampler": quoted}, "small-q4": {}}})
+        self.assertEqual(index_job.runnable(), {index.INDEX: {"protocol": index.PROTOCOL, "tiers": list(index.TIERS)}})  # the index the run asks, and no other
+        self.assertNotIn(str(self.work), json.dumps(hub.offer))  # names, numbers and a link to a model card: no file and no folder
+        with mock.patch.object(index_job, "index_run", REAL_RUN):  # the real run names the format its reports carry
+            self.assertEqual(index_job.offer(hub.offer["types"], self.setups)["capability_index"]["report_format"], index.VERSION)
+        # A run that cannot be loaded writes no report. The claim then names no index, so no job fits, and no format.
+        with mock.patch.object(index_job, "index_run", side_effect=lane.HarnessError("the capability index run could not be loaded: a file is being edited")):
+            self.assertEqual(index_job.offer(hub.offer["types"], self.setups)["capability_index"], {"indexes": {}, "setups": hub.offer["capability_index"]["setups"]})
+        # Only what a worker started with --only-ready could use now.
+        self.model.rename(self.model.with_suffix(".away"))
+        gone = FakeHub(dict(JOB, setup="nobody"))
+        self.once(gone, experimental_setup.Usable(self.setups, self.work / "cache"))
+        self.assertEqual((gone.offer["setups"], index_job.JOB_TYPE in gone.offer["types"], "capability_index" in gone.offer), ([], False, False))
+        self.model.with_suffix(".away").rename(self.model)
+        # A machine without a setup for the index does not name the type, and its claim is word for word what it was before the field.
+        for name in ("named", "small-q4"):
+            del self.setups[name][index_job.SETUP_KEY]
+        self.once(hub)
+        self.assertEqual((set(hub.offer), hub.offer["types"]), ({"claim_id", "types", "setups", "ready"}, ["endpoint-performance", "public-benchmark"]))
+        self.assertEqual(index_job.offer(hub.offer["types"], self.setups), {})
+
+    def test_the_offer_stays_small_and_says_nothing_of_setups_that_are_not_offered(self):
+        longest = {"settings": {name: high for name, (_low, high) in lane.SAMPLER_RANGES.items()}, "source": JOB["sampler"]["source"] + "x" * (300 - len(JOB["sampler"]["source"]))}
+        self.assertIsNone(index_job.sampler_problem(longest))
+        many = {"setup-%02d-%s" % (number, "x" * 55): {**self.setups["small-q4"], index_job.SETUP_KEY: {"sampler": longest}} for number in range(jobs.MOST_SETUPS)}
+        types, offered, missing = jobs.offer_now(many)
+        field = index_job.offer(types, offered)["capability_index"]
+        self.assertEqual((len(field["setups"]), missing), (jobs.MOST_SETUPS, None))
+        self.assertLess(len(json.dumps(field)), 40_000)
+        # One setup more and the worker offers no setup at all. The type is still named, as before, and no setup is said to allow it.
+        many["one-more"] = self.setups["small-q4"]
+        types, offered, missing = jobs.offer_now(many)
+        self.assertEqual((index_job.JOB_TYPE in types, index_job.offer(types, offered)["capability_index"]["setups"], missing), (True, {}, jobs.TOO_MANY))
+
+    def test_the_examples_of_an_offer_are_what_this_runner_claims_and_what_it_then_runs(self):
+        """experimental_offer_v1.examples.json is for the Hub as well. Here: a machine with these setups makes this claim, every
+        job that fits it runs, and every job that does not fit fails before the run is called."""
+        claim, field = OFFER["claim"], OFFER["claim"]["capability_index"]
+        (named, one), = field["indexes"].items()
+        base = {key: value for key, value in self.setups["small-q4"].items() if key != index_job.SETUP_KEY}
+        setups = {name: {**base, **({index_job.SETUP_KEY: field["setups"][name]} if name in field["setups"] else {})} for name in claim["setups"]}
+
+        def fits(job):  # the rule of docs/experimental_worker.md, as a Hub applies it to the claim
+            index_named, allowed = field["indexes"].get(job["index"]), field["setups"].get(job["setup"])
+            return bool(index_named and job["tier"] in index_named["tiers"] and job["protocol"] == index_named["protocol"]
+                        and allowed is not None and allowed.get("sampler", job["sampler"]) == job["sampler"])
+
+        self.setups, self.run.INDEX, self.run.TIERS, self.run.VERSION = setups, named, dict.fromkeys(one["tiers"], {}), field["report_format"]
+        self.assertRegex(field["report_format"], r"^infergrade\.capability_index_run\.[a-z0-9_]+$")  # as the run names its formats
+        with mock.patch.object(index_job.definition, "CURRENT", named):  # the example's index is the current one for as long as the test runs
+            hub = FakeHub(dict(JOB, setup="nobody"))
+            self.once(hub)
+            self.assertEqual({key: value for key, value in hub.offer.items() if key != "claim_id"}, {key: value for key, value in claim.items() if key != "claim_id"})
+        self.assertTrue(OFFER["fits"] and OFFER["does_not_fit"])
+        for rows, expected in ((OFFER["fits"], True), (OFFER["does_not_fit"], False)):
+            for row in rows:
+                with self.subTest(row["why"]), tempfile.TemporaryDirectory() as folder:
+                    self.work, self.calls, job = Path(folder), [], row["job"]
+                    self.assertEqual(fits(job), expected)
+                    hub = FakeHub(job)
+                    act = hub.act  # a Hub that hands the job out whatever the claim says, as one from before the field does
+                    hub.act = lambda action, claim_id, payload: act(action, claim_id, dict(payload, ready=[job["setup"]]) if action == "claim" else payload)
+                    outcome = self.once(hub)
+                    self.assertEqual((outcome["status"], hub.status, len(self.calls)), ("completed", "completed", 1) if expected else ("failed", "failed", 0))
+
+    def test_a_worker_that_offers_only_what_can_run_offers_the_index_without_a_prepared_benchmark(self):
+        with mock.patch.object(experimental_setup, "_benchmark_problem", return_value="the harness is not prepared"):
+            usable = experimental_setup.Usable(self.setups, self.work / "cache")
+            self.assertEqual(usable.now(), ([index_job.JOB_TYPE], self.setups, None))  # its run prepares what it asks
+            hub = FakeHub(JOB)
+            self.assertEqual((self.once(hub, usable)["status"], hub.offer["types"], len(self.calls)), ("completed", [index_job.JOB_TYPE], 1))
+            del self.setups["small-q4"][index_job.SETUP_KEY]
+            self.assertEqual(experimental_setup.Usable(self.setups, self.work / "cache").now(), ([], self.setups, "the harness is not prepared"))
+
+    def test_an_interrupted_job_goes_back_and_the_same_job_continues_in_the_same_folder(self):
+        hub, self.ends = FakeHub(JOB), "stopped"
+        outcome = self.once(hub)
+        self.assertEqual((outcome["status"], outcome["stop"], hub.status, hub.calls[-1]), ("interrupted", True, "queued", "release"))
+        self.assertFalse((self.folder / "result.json").exists())
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[0], self.calls[1])  # the same folder, which is how the run continues by itself
+        self.assertEqual(self.calls[0][self.calls[0].index("--output") + 1], str(self.work / "state" / "job-00000001" / "index"))
+        self.assertEqual((self.once(hub), len(self.calls)), ({"claimed": False}, 2))
+
+    def test_a_finished_run_is_never_run_again_when_the_hub_did_not_hear_of_it(self):
+        hub = FakeHub(JOB)
+        act = hub.act
+
+        def deaf(action, claim, payload):
+            if action == "result":
+                raise jobs.Unreachable("the Hub is down")
+            return act(action, claim, payload)
+        hub.act = deaf
+        self.assertEqual((self.once(hub)["status"], hub.status), ("unconfirmed", "claimed"))
+        saved = json.loads((self.folder / "result.json").read_text())
+        hub.act = act
+        self.assertEqual((self.once(hub)["status"], hub.status, len(self.calls)), ("completed", "completed", 1))
+        self.assertEqual(hub.digest, lane._digest(saved))
+
+    def test_only_the_report_is_sent_with_its_digest_and_the_hub_confirms_it(self):
+        hub = FakeHub(JOB)
+        bodies = self.sent(hub)
+        self.assertEqual(self.once(hub), {"claimed": True, "job_id": "job-00000001", "status": "completed", "stop": False})
+        written = json.loads((self.folder / "index" / "index-report.json").read_text())
+        self.assertEqual(bodies, [{"claim_id": bodies[0]["claim_id"], "report_sha256": lane._digest(written), "report": written}])
+        self.assertEqual((hub.status, hub.digest), ("completed", lane._digest(written)))
+        self.assertEqual((written["experimental"], written["publishable"]), (True, False))  # without these two the Hub takes no report
+        self.assertEqual(json.loads((self.folder / "result.json").read_text()), written)
+
+    def test_a_run_without_a_whole_index_still_delivers_its_report(self):
+        hub, self.ends = FakeHub(JOB), "partial"
+        self.rows = [{"component": "ifbench", "answered": 30, "score": 0.5}, {"component": "mmlu_pro", "answered": 10, "score": None, "state": "incomplete"},
+                     {"component": "bbeh_mini", "state": "not_run", "problem": "could not be prepared: no network"}]
+        bodies = self.sent(hub)
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        self.assertEqual((bodies[0]["report"]["index"]["complete"], [row.get("answered") for row in bodies[0]["report"]["components"]]), (False, [30, 10, None]))
+
+    def test_a_run_that_could_not_start_fails_with_fixed_words_and_its_own_sentence_stays_here(self):
+        python = ("the benchmark tools (EvalScope) need Python 3.11 to 3.13 to be installed, and the Python that runs this command is 3.10. "
+                  "Install one and run this again, or give the path of one that is there: --python /path/to/python3.13")
+        for sentence, reason in ((python, "the benchmark tools need a newer Python than this machine has"),
+                                 ("there is no model file at /srv/models/secret.gguf", "the model file of the setup is not there"),
+                                 ("the model file is not the one its sha256 names", "the model file is not the one the setup names"),
+                                 ("could not fetch server.tar.gz: /srv/private timed out", "the capability index run could not start")):
+            with self.subTest(reason), tempfile.TemporaryDirectory() as folder:
+                self.work, hub, self.ends, self.said = Path(folder), FakeHub(JOB), "refused: " + sentence, []
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome["reason"], hub.status), ("failed", reason, "failed"))
+                self.assertIn("%s: %s" % (reason, sentence), self.said)
+                self.assertEqual(json.loads((self.folder / "failed.json").read_text()), {"reason": reason})
+                self.assertEqual((self.once(hub), len(self.calls)), ({"claimed": False}, 1))
+                self.calls = []
+
+    def test_a_run_that_asked_no_question_fails_and_sends_no_report(self):
+        for rows, reason in (([{"component": "ifbench", "state": "not_run", "problem": "the server exited while loading the model; see private/server.log"}] * 2,
+                              "the server exited while loading the model"),
+                             ([{"component": "ifbench", "state": "not_run", "problem": "could not be prepared: [Errno 28] No space left on device: '/srv/x'"}],
+                              "the capability index run could not ask a single question"),
+                             ([{"component": "ifbench", "state": "incomplete", "answered": 0}], "the capability index run could not ask a single question")):
+            with self.subTest(reason), tempfile.TemporaryDirectory() as folder:
+                self.work, hub, self.ends, self.rows = Path(folder), FakeHub(JOB), "partial", rows
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome["reason"], hub.status, "result" in hub.calls), ("failed", reason, "failed", False))
+
+    def test_a_run_that_gave_up_on_a_busy_machine_goes_back_without_using_an_attempt(self):
+        hub, self.ends = FakeHub(JOB), "partial"
+        self.rows = [{"component": "ifbench", "answered": 30, "score": 0.5}, {"component": "mmlu_pro", "state": "not_run", "problem": "gave up after 30 minutes: busy", "gave_up": True}]
+        outcome = self.once(hub)
+        self.assertEqual((outcome["status"], hub.status, hub.started, outcome["stop"]), ("released", "queued", False, False))
+        self.assertTrue(outcome["reason"].startswith("not started: "))
+        self.rows = [{"component": "ifbench", "answered": 30, "score": 0.5}, {"component": "mmlu_pro", "answered": 28, "score": 0.5}]
+        self.assertEqual((self.once(hub)["status"], self.calls[0], len(self.calls)), ("completed", self.calls[1], 2))
+
+    def test_a_fault_in_the_run_or_a_report_that_cannot_be_read_fails_the_job_and_the_worker_goes_on(self):
+        def breaks(_words):
+            raise AttributeError("'NoneType' object has no attribute 'get'")
+        for main, reason in ((breaks, "the capability index run broke off with an unexpected AttributeError"), (lambda _words: 0, "the capability index run left no report that can be read"),
+                             (lambda _words: sys.exit(2), "the capability index run did not take its arguments")):
+            with self.subTest(reason), tempfile.TemporaryDirectory() as folder:
+                self.work, hub, self.run.main = Path(folder), FakeHub(JOB), main
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome["reason"], hub.status), ("failed", reason, "failed"))
+
+    def test_no_folder_of_this_machine_leaves_it_inside_a_sentence(self):
+        home, state = str(Path.home()), str(self.work / "state")
+        why = "could not be prepared: Command '['%s/harness/bin/python', '-m', 'pip']' failed in %s/job-00000001/index and %s" % (home, state, self.model.parent)
+        hub, self.ends = FakeHub(JOB), "partial"
+        self.rows = [{"component": "ifbench", "answered": 30, "score": 0.5, "panel": "ifbench-30-v1"}, {"component": "mmlu_pro", "state": "not_run", "problem": why, "why_not_counted": why}]
+        bodies = self.sent(hub)
+        self.assertEqual(self.once(hub)["status"], "completed")
+        report, text = bodies[0]["report"], json.dumps(bodies[0]["report"])
+        for private in (home, state, str(self.model.parent), str(self.work)):
+            self.assertNotIn(private, text)
+        place = "<a folder of this machine>"
+        # A path goes whole, to the end of its word: what follows a folder says as much as the folder does.
+        self.assertEqual(report["components"][1]["problem"], "could not be prepared: Command '['%s', '-m', 'pip']' failed in %s and %s" % (place, place, place))
+        self.assertEqual(report["components"][0], self.rows[0])
+        # A folder's name is taken out only where it stands as a path. A link or a longer word that holds the same letters stays.
+        kept = {"source": "https://huggingface.co/root/model/blob/%s/README.md" % ("0" * 40), "label": "my-root-model", "n": 1.5, "rows": [None, True, "/rooted", "12/30", "and/or", "n/a", "tok/s"]}
+        self.assertEqual(index_job.without_local_folders(kept, [Path("/root"), Path("/")], ["root"]), kept)
+        self.assertEqual(index_job.without_local_folders({"why": "no room in /root/.cache, see (/root)."}, [Path("/root")]), {"why": "no room in %s, see (%s)." % (place, place)})
+
+    def test_a_path_goes_whole_however_it_is_spelled_or_cut_and_the_users_name_goes_with_it(self):
+        home = Path("/Users/brian")
+        folders = (home, Path("/Users/brian/.infergrade/experimental-jobs"), Path("/Users/brian/Desktop/Code/infergrade/infergrade-runner"),
+                   Path("/Users/brian/.cache/infergrade/harness"), Path("/Volumes/ModelsSSD/hub/models--acme--secret/snapshots/abc"), Path("/Volumes/ModelsSSD/hub/models--acme--secret/blobs"))
+        place, user = "<a folder of this machine>", "<the user of this machine>"
+        for text, wanted in (
+                ("No such file: '/Users/brian/.cache/infergrade/harness/x/bin/python'", "No such file: '%s'" % place),
+                # A listed folder inside a longer path: what stands before it is part of the path.
+                ("bind source path does not exist: /host_mnt/Users/brian/.cache/infergrade/harness/scicode", "bind source path does not exist: %s" % place),
+                ("open /System/Volumes/Data/Users/brian/.infergrade/experimental-jobs/j1/index/runs: permission denied", "open %s: permission denied" % place),
+                ("/proc/4242/root/Users/brian/x", place),
+                ("cc -I/Users/brian/include -L/Users/brian/lib", "cc %s %s" % (place, place)),
+                # Everything after the home folder: the name of a project is nobody's business either.
+                ("venv at /Users/brian/Projects/acme-merger-2027/venv/bin/python3.12", "venv at %s" % place),
+                # The file that a linked model file leads to, and a folder beside the model's.
+                ("cannot map /Volumes/ModelsSSD/hub/models--acme--secret/blobs/9f2c", "cannot map %s" % place),
+                ("/Volumes/ModelsSSD/hub/models--acme--secret/snapshots/abc.partial/m.gguf", place),
+                # Other spellings of the same folder.
+                ("/users/brian/x and /Users/Brian/x", "%s and %s" % (place, place)),
+                ("file:///Users/brian%2FDocuments and file:///Users/brian/Documents", "%s and %s" % (place, place)),
+                ("~brian/models and ~/models", "%s and %s" % (place, place)),
+                # A tail that the lane cut inside the path: inside the folder's name, inside the user's name, and under the home folder.
+                ("the harness could not regrade the saved replies: sers/brian/.cache/infergrade/harness/x", "the harness could not regrade the saved replies: %s" % place),
+                ("failed: an/.cache/infergrade/harness/y", "failed: %s" % place),
+                ("failed: ian/Projects/acme/z", "failed: %s" % place),
+                ("failed: fergrade/harness/venv/bin/python", "failed: %s" % place),
+                # The user's name alone, and with the machine's.
+                ("error: could not lock config file for user brian; brian@brians-mbp.local", "error: could not lock config file for user %s; %s" % (user, user))):
+            self.assertEqual(index_job.without_local_folders({"problem": text, "rows": [text]}, folders, ["brian", None, ""]), {"problem": wanted, "rows": [wanted]}, text)
+        # A home folder with a space in its name: as it is, quoted, with a backslash and as in a link.
+        for text, wanted in (("at /Users/John Smith/x", "at %s" % place), ("'/Users/John Smith/x y' z", "'%s' z" % place), ("/Users/John\\ Smith/x", place), ("/Users/John%20Smith/x", place)):
+            self.assertEqual(index_job.without_local_folders(text, [Path("/Users/John Smith")]), wanted, text)
+        # A link to the web stays whole also where it holds the user's name, and so does a word that only begins like a folder.
+        kept = ["see https://huggingface.co/brian/model/blob/%s/README.md" % ("0" * 40), "12 of 30 questions, 87.5%%, sha256 %s" % ("2" * 64), "/Users/brianna and brian-q4_k_m.gguf"]
+        self.assertEqual(index_job.without_local_folders(kept, folders, ["brian"]), kept)
+
+    def test_a_model_file_that_is_a_link_has_the_folder_it_leads_to_taken_out_too(self):
+        # As in Hugging Face's cache: the setup names snapshots/<revision>/model.gguf, and the run names the file under blobs/.
+        hub = self.work / "hub" / "models--acme--secret"
+        (hub / "blobs").mkdir(parents=True)
+        (hub / "snapshots" / "abc").mkdir(parents=True)
+        (hub / "blobs" / "9f2c").write_bytes(b"GGUF")
+        (hub / "snapshots" / "abc" / "model.gguf").symlink_to(hub / "blobs" / "9f2c")
+        folders = index_job.local_folders(self.work / "state" / "job-00000001", {"model": {"path": str(hub / "snapshots" / "abc" / "model.gguf")}})
+        self.assertIn((hub / "blobs").resolve(), folders)
+        self.assertEqual(index_job.without_local_folders("cannot map %s and %s" % ((hub / "blobs" / "9f2c").resolve(), hub / "snapshots" / "abc" / "model.gguf"), folders),
+                         "cannot map <a folder of this machine> and <a folder of this machine>")
+
+
+class VocabularyTests(unittest.TestCase):
+    """The Hub's rules for this job, which both sides must hold. The shared examples are checked in test_experimental_jobs."""
+
+    def test_the_shared_examples_hold_this_job(self):
+        ours = [example for example in EXAMPLES["invalid"] if isinstance(example["job"], dict) and example["job"].get("type") == index_job.JOB_TYPE]
+        self.assertGreaterEqual(len(ours), 14)
+        self.assertEqual(jobs.validate_job(copy.deepcopy(JOB)), JOB)
+        self.assertEqual(jobs.TYPES, ("endpoint-performance", "public-benchmark", "capability-index"))  # the Hub's, in the Hub's order
+
+    def test_reference_v1_can_be_queued_for_the_index_alone_and_only_with_a_quoted_sampler(self):
+        panel = EXAMPLES["valid"][0]
+        for refused in (dict(panel, protocol="reference_v1"), dict(panel, protocol="reference_v1", sampler=JOB["sampler"]), dict(panel, protocol="default_v1"),
+                        dict(JOB, protocol="paired_v1"), dict(JOB, protocol="default_v1"), {key: value for key, value in JOB.items() if key != "sampler"},
+                        dict(JOB, sampler={"settings": JOB["sampler"]["settings"]}), dict(JOB, sampler=dict(JOB["sampler"], source="")),
+                        dict(JOB, sampler=dict(JOB["sampler"], source=JOB["sampler"]["source"].replace("https://huggingface.co", "https://example.com"))),
+                        dict(JOB, sampler=dict(JOB["sampler"], source=JOB["sampler"]["source"] + "?x=" + "y" * 300)),
+                        dict(JOB, sampler=dict(JOB["sampler"], extra=1)), dict(JOB, sampler="temperature=0.6")):
+            with self.subTest(refused=refused), self.assertRaises(jobs.JobError):
+                jobs.validate_job(refused)
+
+    def test_the_sampler_rule_is_the_hubs_word_for_word(self):
+        """The same cases as the Hub's own test of `sampler_problem`. Whatever passes here also passes the lane's `_check_sampler`."""
+        source = JOB["sampler"]["source"]
+        for settings in ({"temperature": 0}, {"temperature": 2.0, "top_k": 1000, "min_p": 1.0, "repeat_penalty": 0.5, "presence_penalty": -2.0, "frequency_penalty": 2.0, "top_p": 0.123}):
+            self.assertIsNone(index_job.sampler_problem({"settings": settings, "source": source}))
+            lane._check_sampler({"settings": settings, "source": source})
+        for settings in ({}, {"top_p": 0.9}, {"temperature": 2.001}, {"temperature": -0.1}, {"temperature": 0.6, "top_k": 1001}, {"temperature": 0.6, "seed": 1},
+                         {"temperature": "0.6"}, {"temperature": True}, {"temperature": 0.12345}, {"temperature": float("nan")}, {"temperature": 0.6, "repeat_penalty": 0.4}):
+            self.assertIsNotNone(index_job.sampler_problem({"settings": settings, "source": source}), settings)
+        for bad in ("http://huggingface.co/a/b/blob/%s/README.md" % ("0" * 40), "https://huggingface.co/a/b/blob/main/README.md", "https://huggingface.co/a/b/resolve/%s/README.md" % ("0" * 40),
+                    "https://huggingface.co/a/b/blob/%s/" % ("0" * 40), "https://huggingface.co/a/b/blob/%s/README.md\n" % ("0" * 40), "https://huggingface.co/\u00e9/b/blob/%s/README.md" % ("0" * 40)):
+            self.assertIsNotNone(index_job.sampler_problem({"settings": {"temperature": 0.6}, "source": bad}), bad)
+        self.assertEqual(index_job.sampler_problem(["temperature"]), "sampler must have exactly settings and source")
+
+    def test_the_index_and_its_tier_must_be_ones_this_runner_has_a_definition_of(self):
+        self.assertEqual(CURRENT, "capability-index-v1.0-candidate.16")
+        for name in ("capability-index-v1.0-candidate.3", "capability-index-v1.0-candidate.4", "capability-index-v1.0-candidate.5", "capability-index-v1.0-candidate.6", CURRENT):  # every definition this Runner still has
+            self.assertEqual(index_job.known_tiers(name), ("quick", "standard", "full"))
+            for tier in index_job.known_tiers(name):
+                jobs.validate_job(dict(JOB, index=name, tier=tier))
+        for change in ({"index": "capability-index-v1.0-candidate.2"}, {"tier": "enormous"}, {"limits": {}}, {"limits": {"component_wall_seconds": 0}},
+                       {"limits": {"component_wall_seconds": 3600, "wall_seconds": 3600}}, {"panel": "ifbench-30-v1"}, {"seed": 1}, {"index": "../x"}):
+            with self.subTest(change=change), self.assertRaises(jobs.JobError):
+                jobs.validate_job({**JOB, **change})
+        jobs.validate_job(dict(JOB, limits={"component_wall_seconds": 604800}))
+
+
+class SetupFileTests(Worker):
+    """What a setups file must hold for this job: `capability_index` in a setup whose model Runner starts itself."""
+
+    def load(self, entry, **changed):
+        file = self.work / "setups.json"
+        file.write_text(json.dumps({"setups": {"small-q4": {**self.setups["small-q4"], **({} if entry is None else {index_job.SETUP_KEY: entry}), **changed}}}))
+        return jobs.load_setups(file)["small-q4"]
+
+    def test_a_setup_allows_the_index_with_one_entry_and_may_name_its_sampler(self):
+        del self.setups["small-q4"][index_job.SETUP_KEY]
+        self.assertNotIn(index_job.SETUP_KEY, self.load(None))
+        self.assertEqual(self.load({})[index_job.SETUP_KEY], {})
+        self.assertEqual(self.load({"sampler": JOB["sampler"]})[index_job.SETUP_KEY], {"sampler": JOB["sampler"]})
+        attached = {"model": {"label": "m"}, "server": {"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}}
+        for entry, changed, why in (({"cards": "0"}, {}, "a sampler and nothing else"), ("yes", {}, "a sampler and nothing else"), ({}, attached, "a server that somebody else runs"),
+                                    ({"sampler": {"settings": {"top_p": 0.9}, "source": JOB["sampler"]["source"]}}, {}, "needs temperature"),
+                                    ({"sampler": dict(JOB["sampler"], source="https://example.com/card")}, {}, "a Hugging Face file link"), ({}, {"notes": "mine"}, "unexpected shape")):
+            with self.subTest(why), self.assertRaisesRegex(RuntimeError, why):
+                self.load(entry, **changed)
+        # The lane never sees the entry: its requests take a model and a server and refuse everything else.
+        request = jobs.build_request(EXAMPLES["valid"][0], {"small-q4": self.load({"sampler": JOB["sampler"]})})
+        self.assertEqual(lane.validate_request(request)["model"], self.setups["small-q4"]["model"])
+
+    def test_the_setup_command_writes_the_entry(self):
+        file = self.work / "setups.json"
+
+        def write(*more):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                code = cli.main(["experimental-setup", "small-q4", "--setups", str(file), "--model-file", str(self.model), "--llama-server-path", str(self.server),
+                                 "--context-tokens", "8192", "--replace", *more])
+            return code, err.getvalue()
+        self.assertEqual(write()[0], 0)
+        self.assertNotIn(index_job.SETUP_KEY, jobs.load_setups(file)["small-q4"])
+        self.assertEqual(write("--capability-index")[0], 0)
+        self.assertEqual(jobs.load_setups(file)["small-q4"][index_job.SETUP_KEY], {})
+        source = JOB["sampler"]["source"]
+        self.assertEqual(write("--capability-index", "--sampler", "temperature=0.6, top_p=0.95,top_k=20", "--sampler-source", source)[0], 0)
+        found = jobs.load_setups(file)["small-q4"]
+        self.assertEqual(found[index_job.SETUP_KEY], {"sampler": JOB["sampler"]})
+        self.assertEqual(found["model"]["sha256"], self.setups["small-q4"]["model"]["sha256"])
+        before = file.read_bytes()
+        for more, why in ((("--sampler", "temperature=0.6", "--sampler-source", source), "go together"), (("--capability-index", "--sampler", "temperature=0.6"), "go together"),
+                          (("--capability-index", "--sampler", "temperature=hot", "--sampler-source", source), "--sampler takes settings"),
+                          (("--capability-index", "--sampler", "top_p=0.9", "--sampler-source", source), "needs temperature"),
+                          (("--capability-index", "--sampler", "temperature=0.6", "--sampler-source", "https://example.com"), "Hugging Face file link")):
+            code, err = write(*more)
+            self.assertEqual(code, 2, more)
+            self.assertIn(why, err)
+        self.assertEqual(file.read_bytes(), before)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["experimental-setup", "--check", "--capability-index", "--setups", str(file)]), 2)
+        self.assertIn("--check goes with --setups only", err.getvalue())
+
+    def test_the_check_names_the_index_only_for_a_file_that_asks_for_it(self):
+        file = self.work / "setups.json"
+        with mock.patch.object(experimental_setup, "_benchmark_problem", return_value=None):
+            file.write_text(json.dumps({"setups": self.setups}))
+            self.assertEqual(experimental_setup.check(file, self.work / "cache")["jobs"], {"endpoint-performance": None, "public-benchmark": None, "capability-index": None})
+            with mock.patch.object(index_job, "runner_root", return_value=self.work):
+                self.assertEqual(experimental_setup.check(file, self.work / "cache")["jobs"]["capability-index"], index_job.NOT_CARRIED)
+            del self.setups["small-q4"][index_job.SETUP_KEY]
+            file.write_text(json.dumps({"setups": self.setups}))
+            self.assertEqual(experimental_setup.check(file, self.work / "cache")["jobs"], {"endpoint-performance": None, "public-benchmark": None})
+
+
+
+def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished"):
+    """`lane.run` for the real index run: every panel of a tier answered by a made-up model, half of it right."""
+    def run(request, folder, cache, resume=False, say=None, beside_others=False):
+        component = next(name for name, spec in index.COMPONENTS.items() if any(panels.get(name) == request["panel"] for panels in index.TIERS.values()))
+        asked.append((component, resume, request))
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True}]}))
+        during(component)
+        ending = ends(component)
+        # Where a benchmark's programs ran is what the request said, as the lane records it: the index counts no run that names no sandbox.
+        report = report_of(component, request["panel"], 0.5, limit=request["limits"]["output_tokens_per_item"], state="complete" if ending == "finished" else "incomplete",
+                           outcome=ending, where=request.get("model_code"))
+        (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
+        report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
+        left_by_the_lane(folder, report, regrade=None)  # with the digest of its settings, which every report of the lane carries
+        return report
+    return run
+
+
+class RealRun(Worker):
+    """The worker around the real index run. This pins what the job relies on in a file that others change:
+    its options, its model file, its report, how it refuses and how it stops."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked, self.during, self.ends, self.fetched = [], lambda component: None, lambda component: "finished", []
+        self.no_sandbox = None  # why this stand-in machine cannot test a model's programs, in the lane's words, or None if it can
+
+        def rescore(folder, cache, model_code_on_this_machine=False):
+            return regraded(folder)  # as the lane's: the regrade names the report that it graded
+
+        def server_files(files, kind, binary, say):
+            self.fetched.append(binary)
+            return {"server": "/s", "server_sha256": "1" * 64, "runtime": "the pinned server"}
+
+        for target, name, value in (
+                (index, "accelerator", lambda: "metal"), (index, "docker_ready", lambda: False), (index, "commit", lambda: "abc"), (index, "memory_gb", lambda: 4.0),
+                (index, "sandbox_problem", lambda cache: self.no_sandbox),
+                (index, "prepare", lambda panels, say, cache=None, python=None: {}), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
+                (index, "server_files", server_files), (index, "fetch", mock.Mock(side_effect=AssertionError("a test fetches nothing"))),
+                (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
+                (lane, "run", lane_stand_in(self.asked, lambda component: self.during(component), lambda component: self.ends(component))), (lane, "rescore", rescore)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.job = dict(JOB, index=index.INDEX)
+
+    def sent(self, hub):
+        bodies, act = [], hub.act
+
+        def keep(action, claim, payload):
+            if action == "result":
+                bodies.append(payload["report"])
+            return act(action, claim, payload)
+        hub.act = keep
+        return bodies
+
+    def test_another_run_of_the_lane_gives_the_job_back_and_uses_no_attempt(self):
+        # The normal listener holds the lane's lock from download to upload, with no model server in the process list. The lane then
+        # raises a plain RuntimeError, which is none of its own refusals.
+        inner, held = lane.run, {"on": True}
+
+        def run(request, folder, cache, **more):
+            if held["on"] and self.asked:  # the lock is taken in the gap after the first benchmark
+                raise RuntimeError("Another public benchmark run is active.")
+            return inner(request, folder, cache, **more)
+
+        with mock.patch.object(lane, "run", run), mock.patch.object(index, "BUSY_MINUTES", 0):
+            hub = FakeHub(self.job)
+            bodies = self.sent(hub)
+            outcome = self.once(hub)
+            self.assertEqual((outcome["status"], outcome["reason"], hub.status, hub.started, (self.folder / "failed.json").exists(), len(self.asked)),
+                             ("released", "not started: this machine stayed busy with another benchmark or model server", "queued", False, False, 1))
+            # The lock is free at the next claim: the same folder continues, and the job is done.
+            held["on"] = False
+            self.assertEqual((self.once(hub)["status"], hub.status, len(bodies)), ("completed", "completed", 1))
+        # The same when the run cannot even prepare beside the other run, and when such an error comes out of the run itself.
+        for fault in (index.IndexError_("%s: Another harness preparation is running." % index.STAYED_BUSY), RuntimeError("Cannot replace a harness during a benchmark.")):
+            with mock.patch.object(index, "prepare", side_effect=fault):
+                shutil.rmtree(self.work / "state")
+                (self.work / "state").mkdir()
+                hub = FakeHub(self.job)
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome["reason"], hub.status, hub.started, (self.folder / "failed.json").exists()),
+                                 ("released", "not started: this machine stayed busy with another benchmark or model server", "queued", False, False), fault)
+        # A fault of another kind is still a failed job.
+        with mock.patch.object(index, "prepare", side_effect=RuntimeError("something else")):
+            shutil.rmtree(self.work / "state")
+            (self.work / "state").mkdir()
+            hub = FakeHub(self.job)
+            self.assertEqual((self.once(hub)["status"], hub.status), ("failed", "failed"))
+
+    def test_a_benchmark_that_gave_up_and_can_no_longer_be_asked_does_not_keep_the_job_going_round(self):
+        programs = next(name for name in index.TIERS["quick"] if index.COMPONENTS[name].get("model_code"))
+        order = [name for name in index.RUN_ORDER if name in index.TIERS["quick"] and not index.COMPONENTS[name].get("needs_customer")]
+        busy = {"on": True}
+
+        def wait(say, shared=False):  # the machine is busy when the benchmark of programs is due
+            return "another local model server or benchmark is running" if busy["on"] and len(self.asked) == order.index(programs) else None
+
+        with mock.patch.object(index, "wait_until_free", wait):
+            hub = FakeHub(self.job)
+            bodies = self.sent(hub)
+            first = self.once(hub)
+            self.assertEqual((first["status"], first["reason"], hub.status), ("released", "not started: this machine stayed busy with another benchmark or model server", "queued"))
+            # Before the next claim the sandbox is gone, so that benchmark is left out. Its note that the machine was busy goes with its row.
+            busy["on"], self.no_sandbox = False, "LiveCodeBench's sandbox is a container here, and it is not prepared. That needs Docker"
+            self.assertEqual((self.once(hub)["status"], hub.status, len(bodies)), ("completed", "completed", 1))
+        report = bodies[0]
+        self.assertEqual((programs in report["setup"]["left_out"], programs in report["setup"]["panels"], any(row.get("gave_up") for row in report["components"])), (True, False, False))
+
+    def test_this_checkout_carries_the_run_that_the_job_names(self):
+        self.assertIsNone(index_job.not_carried())
+        self.assertIs(index_job.index_run(), index)
+        self.assertEqual((index.INDEX, index.PROTOCOL, sorted(index.TIERS)), (CURRENT, index_job.PROTOCOL, sorted(index_job.known_tiers(CURRENT))))
+
+    def test_a_job_runs_its_tier_and_nothing_else_and_its_report_is_the_runs_own(self):
+        hub = FakeHub(self.job)
+        bodies = self.sent(hub)
+        plain = index_job.without_local_folders
+        # Without the user's name: on a machine whose user is called "runner", that word of the report's own sentences would go too.
+        with mock.patch.object(index_job, "without_local_folders", lambda report, folders, users=(): plain(report, folders)):
+            self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        report = bodies[0]
+        self.assertEqual(report, json.loads((self.folder / "index" / "index-report.json").read_text()))
+        self.assertEqual((report["version"], report["experimental"], report["publishable"]), (index.VERSION, True, False))
+        setup, tier = report["setup"], index.TIERS["quick"]
+        # It is the run that the job asked for, as the Hub's reader compares it: index, tier, protocol, sampler and time limit.
+        self.assertEqual((report["index"]["index"], setup["tier"], setup["protocol"], setup["model"]["sampler"], 3600 * setup["hours"]),
+                         (self.job["index"], "quick", "reference_v1", self.job["sampler"], self.job["limits"]["component_wall_seconds"]))
+        self.assertEqual((setup["model"]["label"], setup["model"]["sha256"]), ("some-model-q4", self.setups["small-q4"]["model"]["sha256"]))
+        # This stand-in machine has too little memory for a second model, so what needs a customer is left out, with its reason.
+        self.assertEqual(sorted(setup["left_out"]), sorted(name for name in tier if index.COMPONENTS[name].get("needs_customer")))
+        # A benchmark that is graded by running the model's programs is asked with a sandbox, and no other benchmark says where programs run.
+        self.assertEqual({component: request.get("model_code") for component, _, request in self.asked},
+                         {component: "runs_in_a_sandbox" if index.COMPONENTS[component].get("model_code") else None for component, _, _ in self.asked})
+        self.assertEqual(setup["panels"], {name: panel for name, panel in tier.items() if name not in setup["left_out"]})
+        self.assertEqual(setup["reply_limits"], {name: index.COMPONENTS[name]["reply"] for name in setup["panels"]})
+        self.assertFalse(set(setup["panels"]) & {*index.DEFINITION["on_request"]})  # no Terminal-Bench, no BFCL multi-turn
+        self.assertEqual([component for component, _, _ in self.asked], [name for name in index.RUN_ORDER if name in setup["panels"]])
+        self.assertEqual({request["limits"]["wall_seconds"] for _, _, request in self.asked}, {43200})
+        self.assertEqual((self.fetched, setup["runtime"], setup["seed"]), ([None], "the pinned server", 1))  # the server that the index pins, not the setup's
+        # An index that lacks what this machine could not ask is an estimate and says so. The queue admits that word for this job alone.
+        self.assertEqual((report["index"]["estimated"], bool(report["index"]["not_measured"]), report["index"]["value"] is None), (bool(setup["left_out"]) or bool(report["index"]["tier_leaves_out"]), True, False))
+        # Every score was regraded with the same grades, and the report that is sent says so: for each row and for the index.
+        self.assertEqual(({(row["measured"], row["verified"], row["regrade"]) for row in report["components"]}, report["index"]["verified"], report["index"]["not_verified"]),
+                         ({(True, True, "matches")}, True, []))
+        for name in ("index-report.txt", "index-report.html", "index-run.json"):
+            self.assertTrue((self.folder / "index" / name).is_file(), name)
+        self.assertTrue((self.work / "state" / index_job.FILES).is_dir())
+
+    def test_a_benchmark_that_ran_out_of_time_leaves_a_report_that_is_delivered(self):
+        late = next(name for name in index.RUN_ORDER if name in index.TIERS["quick"] and not index.COMPONENTS[name].get("diagnostic"))  # the first counted benchmark that is asked
+        hub, self.ends = FakeHub(self.job), lambda component: "wall_time" if component == late else "finished"
+        bodies = self.sent(hub)
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        row = next(one for one in bodies[0]["components"] if one["component"] == late)
+        self.assertEqual((row["state"], row["score"], bodies[0]["index"]["complete"], bodies[0]["index"]["components_missing"]), ("incomplete", None, False, [late]))
+
+    def test_a_machine_without_a_sandbox_delivers_a_report_that_says_why_a_benchmark_of_programs_is_not_in_it(self):
+        programs = [name for name in index.TIERS["quick"] if index.COMPONENTS[name].get("model_code")]
+        if not programs:
+            self.skipTest("the quick tier of %s tests no programs" % CURRENT)
+        self.no_sandbox = "LiveCodeBench's sandbox is a container here, and it is not prepared; run `infergrade public-benchmark prepare --harness evalscope --livecodebench`. That needs Docker"
+        hub = FakeHub(self.job)
+        bodies = self.sent(hub)
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        report = bodies[0]
+        self.assertFalse(set(programs) & {component for component, _, _ in self.asked})  # the model's programs ran nowhere
+        self.assertTrue(all("model_code" not in request for _, _, request in self.asked))
+        self.assertEqual({name: report["setup"]["left_out"][name] for name in programs}, dict.fromkeys(programs, "no sandbox for the model's programs: " + self.no_sandbox))
+        self.assertTrue(report["index"]["estimated"])
+        self.assertTrue(any("(no sandbox for the model's programs: %s)" % self.no_sandbox in line for line in report["index"]["not_measured"]), report["index"]["not_measured"])
+
+    def test_a_stop_reaches_the_run_between_two_questions_and_the_same_job_continues(self):
+        hub, waited = FakeHub(self.job), threading.Event()
+
+        def stop_at_the_second(component):
+            if component == index.RUN_ORDER[1] and not waited.is_set():
+                waited.set()
+                os.kill(os.getpid(), signal.SIGINT)  # Ctrl-C, where the lane is not listening: the worker hears it and tells the run
+                for _ in range(1000):
+                    threading.Event().wait(0.01)
+                self.fail("the run was not stopped")
+        self.during = stop_at_the_second
+        outcome = self.once(hub)
+        self.assertEqual((outcome["status"], outcome["stop"], hub.status), ("interrupted", True, "queued"))
+        self.assertIn("stopped. The same command continues.", self.said)
+        first = index.RUN_ORDER[0]
+        self.assertEqual([(component, resume) for component, resume, _ in self.asked], [(first, False), (index.RUN_ORDER[1], False)])
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        again = [(component, resume) for component, resume, _ in self.asked[2:]]
+        self.assertNotIn(first, [component for component, _ in again])  # what was finished is not asked again
+        self.assertEqual(again[0], (index.RUN_ORDER[1], True))  # and what was begun continues
+
+    def test_the_runs_own_refusals_are_known_by_their_words(self):
+        """The Hub gets fixed words for a few of the run's sentences. They are found by a part of the sentence, which must still be in it."""
+        self.model.unlink()
+        hub = FakeHub(self.job)
+        outcome = self.once(hub)
+        self.assertEqual((outcome["status"], outcome["reason"]), ("failed", "the model file of the setup is not there"))
+        self.assertIn("the model file of the setup is not there: there is no model file at %s" % self.model, self.said)  # its sentence, with the path, stays here
+        with tempfile.TemporaryDirectory() as folder:
+            self.model.write_bytes(b"GGUF, and not the file that the setup named")
+            self.work, hub = Path(folder), FakeHub(self.job)
+            self.assertEqual(self.once(hub)["reason"], "the model file is not the one the setup names")
+        self.assertEqual(index_job._fixed(index.NO_ROOM, ""), "the server exited while loading the model")
+        self.assertEqual(self.asked, [])
+
+
+class RealRunWords(unittest.TestCase):
+    def test_the_sentence_about_python_is_known(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "_python_for", side_effect=lane.HarnessError("no Python")), \
+                mock.patch.object(lane, "harness_home", return_value=Path(folder)):
+            sentence = index.harness_python_problem({"evalscope"}, None, Path(folder))
+        self.assertEqual(index_job._fixed(sentence, ""), "the benchmark tools need a newer Python than this machine has")
+
+
+if __name__ == "__main__":
+    unittest.main()
