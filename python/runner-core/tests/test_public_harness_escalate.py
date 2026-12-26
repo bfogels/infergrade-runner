@@ -777,7 +777,8 @@ class RealHarnessTests(unittest.TestCase):
     """The rungs with the real, pinned harnesses and the stand-in server, whose replies depend on the limit. No model runs.
 
     Opt-in, as test_public_harness_real.py is: `infergrade public-benchmark prepare --harness inspect --panel gpqa-diamond-198-v1`
-    (and `--harness evalscope` for the IFBench test), then INFERGRADE_TEST_PUBLIC_HARNESS=1.
+    (and `--harness evalscope` for the IFBench test), then INFERGRADE_TEST_PUBLIC_HARNESS=1. A test whose harness or data is
+    not prepared is skipped, or fails with INFERGRADE_TEST_PUBLIC_HARNESS_REQUIRED=1, as in the Linux job that prepares them.
     """
 
     # By a word of the question: one that never ends, one that ends within the third limit, one within the second, and the rest within the first.
@@ -801,7 +802,10 @@ class RealHarnessTests(unittest.TestCase):
             if panel["harness"] == "evalscope":
                 lane.read_rows(home, panel)
         except lane.HarnessError as error:
-            self.skipTest("the harness or this panel's data is not prepared (%s)" % error)
+            problem = "the harness or this panel's data is not prepared (%s)" % error
+            if os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS_REQUIRED") == "1":
+                self.fail(problem)
+            self.skipTest(problem)
 
     def request(self, panel, **behavior):
         return {**make_request(self.work, **{"needs": self.NEEDS, **behavior}), "panel": panel, "escalation": {"ceiling_tokens": 1024}}
@@ -948,6 +952,31 @@ class RealHarnessTests(unittest.TestCase):
         found = index.index_of(rows)
         self.assertEqual((found["value"], found["verified"], {name: one["value"] for name, one in found["categories"].items()}),
                          (7.0, True, {"reasoning_and_knowledge": 4.0, "context_and_instructions": 10.0}), rows)
+
+
+class RequiredHarnessTests(unittest.TestCase):
+    """The named control above with an empty cache: a skip by default, and a failure where the harness is required."""
+
+    def outcome(self, **required):
+        case = RealHarnessTests("test_named_right_and_wrong_replies_get_their_grades_from_the_pinned_scorers_and_reach_the_index")
+        result = unittest.TestResult()
+        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": empty}), \
+                mock.patch.object(RealHarnessTests, "__unittest_skip__", False, create=True):  # as if it was opted in to
+            os.environ.pop("INFERGRADE_TEST_PUBLIC_HARNESS_REQUIRED", None)
+            os.environ.update(required)
+            case.run(result)
+        self.assertEqual((result.testsRun, result.errors), (1, []))
+        return [why for _, why in result.skipped], [why for _, why in result.failures]
+
+    def test_an_unprepared_harness_skips_the_named_control(self):
+        skipped, failed = self.outcome()
+        self.assertEqual((len(skipped), failed), (1, []))
+        self.assertIn("not prepared", skipped[0])
+
+    def test_an_unprepared_harness_fails_the_named_control_where_it_is_required(self):
+        skipped, failed = self.outcome(INFERGRADE_TEST_PUBLIC_HARNESS_REQUIRED="1")
+        self.assertEqual((skipped, len(failed)), ([], 1))
+        self.assertIn("not prepared", failed[0])
 
 
 if __name__ == "__main__":
