@@ -55,6 +55,11 @@ def clock():
 ASKED_BEFORE = set()
 
 
+def names(text, prompt):
+    """Whether an entry of "replies" or "needs" means this question: by a text in it, or by the SHA-256 of all of it, for a question that is not to be written down."""
+    return text in prompt or text == hashlib.sha256(prompt.encode()).hexdigest()
+
+
 def reply_to(prompt):
     """Shuffled prompt words, the start of a right MRCR answer, or with "answers" a mix of letters, an unreadable reply and an empty one."""
     if BEHAVIOR.get("again"):  # what it says when this process hears the same question once more
@@ -62,7 +67,7 @@ def reply_to(prompt):
             return BEHAVIOR["again"]
         ASKED_BEFORE.add(prompt)
     if BEHAVIOR.get("replies"):  # [text to find in the question, reply], first match
-        return next((reply for text, reply, *_ in BEHAVIOR["replies"] if text in prompt), "")
+        return next((reply for text, reply, *_ in BEHAVIOR["replies"] if names(text, prompt)), "")
     if BEHAVIOR.get("answers") == "mrcr":
         return prompt.split("Prepend ")[1].split()[0] + "The morning light"
     if BEHAVIOR.get("answers"):
@@ -104,7 +109,7 @@ def needed(prompt, body):
     reply that is continued does. With "draws_again" it does not: each limit gets thinking of its own.
     """
     spread = BEHAVIOR.get("needs_spread")  # or a list of such needs, one of which each question gets by its own digest
-    found = next((entry for entry in BEHAVIOR.get("needs") or () if entry[0] in prompt), None)
+    found = next((entry for entry in BEHAVIOR.get("needs") or () if names(entry[0], prompt)), None)
     if found is None and not spread:
         return None
     limit = body.get("max_tokens") or body.get("max_completion_tokens") or 0
@@ -117,7 +122,7 @@ def needed(prompt, body):
 
 def own_ending(prompt):
     """A third part of a "replies" entry: how that one reply ends, {"finish": "length", "tokens": 256, "reasoning": "..."}."""
-    return next((entry[2] for entry in BEHAVIOR.get("replies") or () if len(entry) > 2 and entry[0] in prompt), {})
+    return next((entry[2] for entry in BEHAVIOR.get("replies") or () if len(entry) > 2 and names(entry[0], prompt)), {})
 
 
 def played(messages, calls=None):
