@@ -5,6 +5,11 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- Experimental worker: **a job that may have left a program of the model's running fails and puts the machine on hold.** It went back to the queue before,
+  and the next worker continued it. No worker takes a job until a person ends the hold with `experimental-worker --clear-hold`. See `docs/experimental_worker.md`.
+
 ## 0.4.1 (contract 0.3.43)
 
 - **Mac Capability Index.** Fixes the “different Team IDs” error that prevented benchmark tools from loading

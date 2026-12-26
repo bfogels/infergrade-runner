@@ -914,6 +914,7 @@ def look_at_memory(memory: List[Optional[Dict[str, float]]], request: Dict[str, 
 # In a component's note, and only there: its programs left something running that Runner could not end for certain, and its PIDs. The component has
 # no score as long as the note stands, and the call that wrote it ended there. The next call asks or regrades the component and writes a new note.
 UNSETTLED = "may_still_run"
+NOTHING_ELSE = "stopped. Nothing else was started."  # how the call that ended there says so. The experimental worker knows that stop by it and by the note
 
 
 def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False) -> Dict[str, Any]:
@@ -3120,7 +3121,7 @@ def run(args: argparse.Namespace) -> int:
                            else "no score (%s)" % (one.get("problem") or in_words(one))))
         if UNSETTLED in notes[component]:  # before anything else is started: what may still run takes the time and memory of whatever comes next
             pids = ", ".join(map(str, notes[component][UNSETTLED]))
-            say("stopped. Nothing else was started. %s, then the same command continues." % ("Check and end PID %s first" % pids if pids else "Check first that nothing of it still runs"))
+            say("%s %s, then the same command continues." % (NOTHING_ELSE, "Check and end PID %s first" % pids if pids else "Check first that nothing of it still runs"))
             return 3
         # The signal itself counts too, however the benchmark ended: it may have ended the harness or come after the last question.
         if notes[component].get("outcome") in ("interrupted", "killed") or lane._Stop.heard != heard:
