@@ -176,8 +176,8 @@ A batch run's report has the run's own format name.)
   cards, ports, time budgets, the model's label and the Runner's commit. None changes what a model is asked or
   what its replies are drawn from. `pool` names the ones that differ and pools all the same. What the sampling
   counts as is part of the setup since `candidate.11`: the card counts as the processor only for a plain sampler. Since
-  `candidate.13` the reply limit of a setup is the last one, however a run
-  [reached it](capability_index_run.md#matched-by-the-last-limit), and the context is the one there. Whether tau2 retail's model
+  `candidate.16` a setup again has [every reply limit in order](capability_index_run.md#matched-by-every-limit), and the
+  context at the last one. A server given by `--server-binary` is known by the digests of its file and the libraries beside it. Whether tau2 retail's model
   got its [earlier reasoning](capability_index_run.md#earlier-reasoning) back is part of the benchmark tools.
 - **Not tested:** that the same server build on another kind of machine (CUDA, Metal, a processor) gives the
   same distribution of answers. The way to test it is a repeat of one batch there.
@@ -279,7 +279,7 @@ A pooled index is compared only with a pooled index of the same batches.
   and in the text report. The page is unchanged.
 - `pool RUN...` prints one report over the folders and writes nothing into them; `--json` writes it to a file.
   The first folder says what the setup is. A benchmark's run with another setup is left out with the parts that
-  differ, for example `reply limit (16,384 and 32,768)`. So is one without a counted score. It ends with 0 when
+  differ, for example `reply limits (16,384; 32,768 tokens)`. So is one without a counted score. It ends with 0 when
   there is a pooled index and 2 when there is none.
 - `scripts/capability_index_panels.py --only gpqa-diamond-batch` writes and checks the three GPQA Diamond batch
   panels from the complete panel's file.

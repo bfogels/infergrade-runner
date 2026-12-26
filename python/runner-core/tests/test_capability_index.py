@@ -1566,7 +1566,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             with redirect_stdout(out):  # IFBench is left out for it, and these two share nothing else
                 self.assertEqual(index.main(["compare", str(strong), str(other)]), 0)
             self.assertIn(index.NOT_MATCHED + ".\n" + index.OWN_INDEX, out.getvalue())
-            self.assertIn("IFBench is left out of the differences: strong and m had other reply limits (16,384 and 8,192 tokens), which is another measurement.", out.getvalue())
+            self.assertIn("IFBench is left out of the differences: strong and m had other reply limits (16,384; 8,192 tokens), which is another measurement.", out.getvalue())
             # A run that lacks a component is still compared on the ones both have, and the missing one is shown as such.
             fewer = Path(temporary) / "fewer"
             self.write(fewer, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 20, [500] * 30, 16384))
@@ -1906,9 +1906,9 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 code, said, found, page = compared(*order)
                 self.assertEqual((code, found["components_used"], found["components_left_out"], len(found["pairs"])), (0, ["ifbench"], ["mmlu_pro"], 3), order)
                 self.assertEqual([(note["component"], note["what"], note["done"], sorted(note["runs"]), sorted(note["values"])) for note in found["notes"]],
-                                 [("mmlu_pro", "reply_limit", "left_out", ["both", "short"], [2048, 8192])], order)
-                self.assertRegex(said, r"MMLU-Pro is left out of the differences: (both and short had other reply limits \(8,192 and 2,048 tokens\)|"
-                                       r"short and both had other reply limits \(2,048 and 8,192 tokens\)), which is another measurement\.")
+                                 [("mmlu_pro", "reply_limit", "left_out", ["both", "short"], [[2048], [8192]])], order)
+                self.assertRegex(said, r"MMLU-Pro is left out of the differences: (both and short had other reply limits \(8,192; 2,048 tokens\)|"
+                                       r"short and both had other reply limits \(2,048; 8,192 tokens\)), which is another measurement\.")
                 self.assertEqual(found["notes"][0]["words"] + "." in said and found["notes"][0]["words"] in __import__("html").unescape(page), True, order)
                 self.assertEqual({tuple(pair["components"]) for pair in found["pairs"]}, {("ifbench",)}, order)
                 # The index column is each run's own index, and says so.
@@ -4556,7 +4556,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
 
 
 class DefinitionTests(MadeUpRuns):
-    """The current definition, capability-index-v1.0-candidate.15: what it counts and where it asks it, and what it says of itself."""
+    """The current definition, capability-index-v1.0-candidate.16: what it counts and where it asks it, and what it says of itself."""
 
     COUNTED = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "tau2_retail"]
     SHOWN = ["mrcr", "bbeh_mini", "scicode"]  # asked in a tier, shown and never counted
@@ -4613,8 +4613,8 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(batches.planned_limits({**before, "escalation": {"factor": 2, "by_the_lane": False}}, "gpqa_diamond"), [8192])  # a lane that did not escalate asked with the first alone
         one = {"model": {"label": "m", "sampler": {"settings": {"temperature": 1.0}}}, "protocol": "reference_v1", **before}
         self.assertTrue(batches.same_run_setup(one, {**one, "reply_ladders": {"gpqa_diamond": [8192, 16384, 32768, 65536]}}))
-        self.assertTrue(batches.same_run_setup(one, {**one, "reply_ladders": {"gpqa_diamond": [8192, 32768, 65536]}}))  # the last limit decides
-        self.assertTrue(batches.same_run_setup(one, {**one, "reply_limits": {"gpqa_diamond": 65536}, "reply_ceilings": {}}))
+        self.assertFalse(batches.same_run_setup(one, {**one, "reply_ladders": {"gpqa_diamond": [8192, 32768, 65536]}}))  # every limit decides
+        self.assertFalse(batches.same_run_setup(one, {**one, "reply_limits": {"gpqa_diamond": 65536}, "reply_ceilings": {}}))
         self.assertFalse(batches.same_run_setup(one, {**one, "reply_ceilings": {}}))  # a fixed first limit is not that
         self.assertFalse(batches.same_run_setup(one, {**one, "reply_ceilings": {"gpqa_diamond": 32768}}))
 
@@ -4638,7 +4638,7 @@ class DefinitionTests(MadeUpRuns):
 
     def test_the_run_asks_what_the_definition_says(self):
         found = definition.load()
-        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.15",) * 3 + ("reference_v1",))
+        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.16",) * 3 + ("reference_v1",))
         self.assertEqual(index.index_of([])["definition_sha256"], found["sha256"])
         sizes = {tier: {name: index.size_of(name, panel) for name, panel in panels.items()} for tier, panels in index.TIERS.items()}
         self.assertEqual(sizes, {
@@ -4704,8 +4704,8 @@ class DefinitionTests(MadeUpRuns):
                       "IFBench alone, in every tier", "Terminal-Bench leaves the index and becomes the extension", "So coding counts LiveCodeBench v6 alone",
                       "Corrected in place on the day it was written, 24 Dec 2026, before any run named it"):
             self.assertIn(words, found["changes"]["candidate.6"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12", "candidate.13", "candidate.14", "candidate.15")}, definition.load(CANDIDATE_5)["changes"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12", "candidate.13", "candidate.14", "candidate.15")}, definition.load(CANDIDATE_6)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12", "candidate.13", "candidate.14", "candidate.15", "candidate.16")}, definition.load(CANDIDATE_5)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12", "candidate.13", "candidate.14", "candidate.15", "candidate.16")}, definition.load(CANDIDATE_6)["changes"])
         self.assertTrue(any("Weights are equal by category" in limit and "30 to 60 models" in limit and "not built" in limit for limit in found["known_limits"]))
         self.assertTrue(any("A counted long-context benchmark is wanted and none qualifies today" in limit for limit in found["known_limits"]))
         self.assertEqual(found["customer"], definition.load(CANDIDATE_5)["customer"])
@@ -4806,7 +4806,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(code, 0)
         self.assertEqual(text.count("counted and not asked in this tier"), 1)
         self.assertNotIn("Terminal-Bench 2.1 counted", text)
-        for words in ("capability-index-v1.0-candidate.15 (candidate)", "; sampling on the card where that works, for a model whose sampler has no top-k and no penalty\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
+        for words in ("capability-index-v1.0-candidate.16 (candidate)", "; sampling on the card where that works, for a model whose sampler has no top-k and no penalty\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
                       "The extension: What can it do on long agent tasks in a terminal?\n", "  Terminal-Bench 2.1 terminal-bench-2.1, on sample_12 or sample_30. Pointless under about 8B:",
                       "  Terminal-Bench 4.1 terminal-bench-4.1, on sample_6 or sample_12. Pointless under about 25B:",
                       "  counted and not asked in this tier: tau2 retail\n", "Batches: A benchmark's questions are put in one fixed order",
@@ -4826,7 +4826,7 @@ class DefinitionTests(MadeUpRuns):
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
         lines = text.splitlines()
         # First what was measured, then the number with its interval and its questions, then at most two caveats.
-        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.15): measured on this model file, on this machine")
+        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.16): measured on this model file, on this machine")
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         self.assertRegex(lines[first], r"^INDEX     \d+\.\d\*  \(95% interval \d+\.\d to \d+\.\d\)   160 questions · all counted components of this tier$")
         self.assertEqual([line.strip() for line in lines[first + 1:first + 3]], [
@@ -4907,7 +4907,13 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["asked_under"]["recorded"]["index"], earlier)
 
     def test_the_definition_asks_and_counts_what_the_one_before_it_did(self):
-        now, before = definition.load(), definition.load("capability-index-v1.0-candidate.14")
+        now, before = definition.load(), definition.load("capability-index-v1.0-candidate.15")
+        self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "batches", "reply_limits", "sha256"})
+        self.assertEqual(({name for name in now["reply_limits"] if now["reply_limits"][name] != before["reply_limits"][name]}, {name for name in now["batches"] if now["batches"][name] != before["batches"][name]}),
+                         ({"tiers"}, {"pooled"}))
+        for words in ("by every reply limit it was asked with, in order", "An example, not an estimate", "Taking them as alike again needs a measurement"):
+            self.assertIn(words, now["changes"]["candidate.16"])
+        now, before = before, definition.load("capability-index-v1.0-candidate.14")
         self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "components", "sha256"})
         self.assertEqual({name for name in now["components"] if now["components"][name] != before["components"][name]}, {"tau2_retail"})
         self.assertEqual({name for name, value in now["components"]["tau2_retail"].items() if value != before["components"]["tau2_retail"][name]}, {"note"})
@@ -5033,26 +5039,26 @@ class DefinitionTests(MadeUpRuns):
         (folder / "index-run.json").write_text(json.dumps(record))
         code, said = self.said("compare", folder, fixed)
         self.assertEqual(code, 0, said)
-        self.assertIn("GPQA Diamond is left out of the differences: climbed and fixed had other last reply limits (32,768 and 8,192 tokens), which is another measurement.", said)
-        # One that asked every question once with the last limit is matched, and the line says how each reached it.
+        self.assertIn("GPQA Diamond is left out of the differences: climbed and fixed had other reply limits (8,192 then 16,384 then 32,768; 8,192 tokens), which is another measurement.", said)
+        # So is one that asked every question once with the last limit: both runs are shown, and none is named as higher.
         once = self.made("once", "quick", components=("gpqa_diamond",), reports={"gpqa_diamond": report_of("gpqa_diamond", index.TIERS["quick"]["gpqa_diamond"], 0.3, limit=32768)})[0]
         code, said = self.said("compare", folder, once, "--json", self.root / "once.json")
         found = json.loads((self.root / "once.json").read_text())
-        self.assertEqual((code, len(found["pairs"]), found["components_left_out"], [(note["what"], note["done"], note["values"]) for note in found["notes"]]),
-                         (0, 1, [], [("reply_limits_asked", "noted", [{"GPQA Diamond": [8192, 16384, 32768]}, {"GPQA Diamond": [32768]}])]), said)
+        self.assertEqual((code, found["pairs"], found["components_left_out"], [(note["what"], note["done"], note["values"]) for note in found["notes"]]),
+                         (0, [], ["gpqa_diamond"], [("reply_limit", "left_out", [[8192, 16384, 32768], [32768]])]), said)
         self.assertEqual([(run["scores"]["gpqa_diamond"]["reply_limits_asked"], run["scores"]["gpqa_diamond"]["reply_limits_count_as"]) for run in found["runs"]], [([8192, 16384, 32768], 32768), ([32768], 32768)])
-        self.assertIn("climbed and once reached the same last reply limit in other ways (8,192 then 16,384 then 32,768; 32,768 tokens). A reply that ran out at an earlier limit was asked again, and that leaves nothing out.", said)
+        self.assertIn("climbed and once had other reply limits (8,192 then 16,384 then 32,768; 32,768 tokens), which is another measurement.", said)
         # Three runs, one of which matches neither other: every index is shown, the pair that matches has its difference at 95%, and the cause is one line.
-        code, said = self.said("compare", folder, fixed, once, "--json", self.root / "three.json", "--html", self.root / "three.html")
+        code, said = self.said("compare", folder, once, second, "--json", self.root / "three.json", "--html", self.root / "three.html")
         found = json.loads((self.root / "three.json").read_text())
         self.assertEqual((code, [(pair["first"], pair["second"]) for pair in found["pairs"]], found["pairs_tested"], found["level_of_each_interval"], found["components_used"], len(found["pairs_not_compared"])),
-                         (0, [("climbed", "once")], 1, 0.95, [], 2), said)
+                         (0, [("climbed", "climbed-too")], 1, 0.95, [], 2), said)
         self.assertEqual(said.count("not compared between runs"), 1)
-        self.assertIn("GPQA Diamond: not compared between runs with other last reply limits, which is another measurement (32,768: climbed, once; 8,192: fixed).", said)
-        self.assertIn("No benchmark matches between climbed and fixed; fixed and once, so they have no difference below.", said)
-        self.assertEqual([run["index"]["value"] for run in found["runs"]], [json.loads((one / "index-report.json").read_text())["index"]["value"] for one in (folder, fixed, once)])
+        self.assertIn("GPQA Diamond: not compared between runs with other reply limits, which is another measurement (8,192 then 16,384 then 32,768: climbed, climbed-too; 32,768: once).", said)
+        self.assertIn("No benchmark matches between climbed and once; once and climbed-too, so they have no difference below.", said)
+        self.assertEqual([run["index"]["value"] for run in found["runs"]], [json.loads((one / "index-report.json").read_text())["index"]["value"] for one in (folder, once, second)])
         page = (self.root / "three.html").read_text()
-        self.assertEqual((page.count('<p class="result">'), "climbed − once" in page, "climbed − fixed" in page), (1, True, False))
+        self.assertEqual((page.count('<p class="result">'), "climbed − climbed-too" in page, "climbed − once" in page), (1, True, False))
 
     def test_the_extension_is_asked_only_on_request_and_only_where_it_can_run(self):
         model = index.MODELS["minicpm5-15b-a2.5b"]

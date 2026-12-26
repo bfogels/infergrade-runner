@@ -38,8 +38,8 @@ NOT_MADE = ("its panel for batch %d is not made yet: it needs figures from the b
             "this benchmark's harness prepared can take (scripts/capability_index_panels.py)")
 # What two runs may differ in and still be pooled: none of it changes what a model is asked or how its replies are drawn.
 POOLED_ALL_THE_SAME = ("machine", "seed", "at once", "where sampling ran", "Runner", "lane code")
-# Named beside a pool too, on a line of its own: a reply that ran out at an earlier limit was asked again on the way to the same last one.
-LIMITS_ASKED = "reply limits asked"
+# What a run's setup calls its server where it is no pinned build. Every such server has this name, so its files say which it is.
+CUSTOM_SERVER = "given by --server-binary"
 # What a row's sampling counts as when two runs are matched (`sampling.counts_as`). None, for partly on the card or unknown, matches nothing.
 AS_THE_PROCESSOR, CARD_NOT_PLAIN = "as_the_processor", "card_sampler_not_plain"
 # How a definition can order a benchmark's questions for its batches.
@@ -226,11 +226,10 @@ def planned_limits(setup: Mapping[str, Any], name: str) -> List[Any]:
 
 
 def limits_count_as(row: Optional[Mapping[str, Any]], planned: Sequence[Any]) -> Any:
-    """The last reply limit, which is what decides whether two runs are matched: asked once with 32,768 tokens, or with 8,192 and
-    then 32,768 for what ran out, every reply could run to 32,768. A row says it (`reply_limits_count_as`), and until there is one the setup.
+    """The last reply limit, which a reply could run to. A row says it (`reply_limits_count_as`), and until there is one the setup.
 
-    That the two paths measure the same is a judgement and not measured yet. Where a re-ask is another draw, a reply that ran out
-    gets one more chance to be short."""
+    It does not make two runs alike: they are matched by every limit they were asked with, in order (`reply_limits_asked`). Where only
+    what ran out at 8,192 tokens is drawn again, a reply gets one more chance to be short, and that can raise a score."""
     return (row or {}).get("reply_limits_count_as") or planned[-1]
 
 
@@ -241,13 +240,13 @@ def limits_words(steps: Sequence[Any]) -> str:
 
 def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     """Whether two run folders hold the same setup, as far as their own records say before anything is asked: the model by its
-    label, the sampler, the mode, what the sampling that they ask for counts as, and the last reply limit of each benchmark that both name. `pool` checks more, from what the lane recorded of each run."""
+    label, the sampler, the mode, what the sampling that they ask for counts as, and the reply limits of each benchmark that both name, in order. `pool` checks more, from what the lane recorded of each run."""
     limits = [name for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {})]
     def held(setup: Mapping[str, Any]) -> Tuple[Any, ...]:
         place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
         return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")))
     return held(one) == held(other) and all(
-        planned_limits(one, name)[-1] == planned_limits(other, name)[-1] for name in limits)
+        planned_limits(one, name) == planned_limits(other, name) for name in limits)
 
 
 def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mapping[str, str]], finished: Callable[[Path], Sequence[str]],
@@ -308,6 +307,26 @@ def build_of(runtime: Any) -> Any:
     return found.group(0) if found else runtime
 
 
+def server_of(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Any:
+    """The build of a pinned server, the same on two machines. For one given by --server-binary, its file and the libraries beside it."""
+    if setup.get("runtime") != CUSTOM_SERVER:
+        return build_of(setup.get("runtime"))
+    server = identity.get("server") or {}
+    return {"custom binary": server.get("binary_sha256"), "libraries": server.get("beside_binary_sha256")}
+
+
+def server_in_doubt(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Optional[str]:
+    """Why it is not known which server given by --server-binary a benchmark was asked with, or None."""
+    if setup.get("runtime") != CUSTOM_SERVER:
+        return None
+    held = server_of(identity, setup)
+    if None in held.values():
+        return "its server was %s, and its record does not hold the digests of that file and the libraries beside it" % CUSTOM_SERVER
+    if setup.get("server_sha256") not in (None, held["custom binary"]):
+        return "its records name two servers %s (%s and %s)" % (CUSTOM_SERVER, _short(setup["server_sha256"]), _short(held["custom binary"]))
+    return None
+
+
 def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mapping[str, Any], sampling: Optional[str] = None) -> Dict[str, Any]:
     """What one benchmark's run was asked with, as far as it decides how a reply comes out: two runs are pooled only if all of it is the same.
 
@@ -325,8 +344,8 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
         harness["generate"] = {tau2.HISTORY: tau2.RESOLVES_TO}
     model, runner, rungs = setup.get("model") or {}, identity.get("runner") or {}, identity.get("escalation") or {}
     scored = runner.get("scoring_version")
-    # A run with escalating limits asked again, with a larger limit and as much more context, what ran out. Two runs are matched by the last limit that a
-    # reply could run to and the context there, whether it was asked at once or reached by earlier ones. Which limits a run asked with is kept beside it.
+    # A run with escalating limits asked again, with a larger limit and as much more context, what ran out. Two runs are matched by every limit they were
+    # asked with, in order, and the context at the last one: a run that drew again only what ran out is another measurement than one that asked once.
     first, context = (identity.get("limits") or {}).get("output_tokens_per_item"), (identity.get("server") or {}).get("context_tokens")
     last = (rungs.get("ceiling_tokens") or (rungs.get("limits") or [None])[-1] or first) if rungs.get("escalates") else first
     return {"model file": (identity.get("model") or {}).get("sha256") or model.get("sha256"),
@@ -334,13 +353,13 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
             "sampler": ((identity.get("sampler") or model.get("sampler") or {}).get("settings")),
             "request settings": generation or None,
             "sampling counts": sampling,
-            "reply limit": last,
+            "reply limits": list(rungs.get("limits") or [first]) if rungs.get("escalates") else [first],
             "context": context + last - first if context and last and first else context,
             "benchmark tools": harness or None,
             "where the model's programs ran": identity.get("model_code"),
             "scoring version": scored,
             "lane code": None if scored is not None else runner.get("lane_sha256"),
-            "server build": build_of(setup.get("runtime")),
+            "server build": server_of(identity, setup),
             "customer": setup.get("customer") if spec.get("needs_customer") else None}
 
 
@@ -381,7 +400,9 @@ def differs_in(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
         mine, theirs = one[name], other.get(name)
         if mine == theirs:
             continue
-        if isinstance(mine, dict) and isinstance(theirs, dict):
+        if name == "reply limits":
+            found.append("%s (%s; %s tokens)" % (name, limits_words(mine), limits_words(theirs or [None])))
+        elif isinstance(mine, dict) and isinstance(theirs, dict):
             inside = sorted(key for key in {*mine, *theirs} if mine.get(key) != theirs.get(key))
             sent = [(part.get("generate") or {}).get("reasoning_history", "none") for part in (mine, theirs)]
             if name == "benchmark tools" and sent[0] != sent[1]:
@@ -449,6 +470,10 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             if members and None in ((one.get("sampling") or {}).get("counts_as") for one in (row, members[0]["row"])):
                 separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["sampling counts"],
                                   "why": "it is not known to have sampled as %s did (%s; %s)" % (members[0]["run"], place_words(members[0]["row"]), place_words(row))})
+                continue
+            doubt = server_in_doubt(report.get("identity") or {}, summary["setup"])
+            if doubt:
+                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["server build"], "why": doubt})
                 continue
             key = setup_of(report.get("identity") or {}, summary["setup"], spec, (row.get("sampling") or {}).get("counts_as"))
             if members and key != members[0]["setup"]:
@@ -523,12 +548,9 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     other_number = any(len({tuple(each["at_once"]) for each in one["runs"]}) > 1 for one in components) or len({tuple(sorted(set(map(tuple, found.values())))) for found in at_once.values()}) > 1
     places = {name: {one["name"]: str(each["sampling_ran_on"]) for one in components for each in one["runs"] if each["run"] == name} for name, _ in used}
     other_place = any(len({each["sampling_ran_on"] for each in one["runs"]}) > 1 for one in components)
-    limits = {name: {one["name"]: limits_words(each["reply_limits_asked"] or [None]) for one in components for each in one["runs"] if each["run"] == name} for name, _ in used}
-    other_limits = any(len({tuple(each["reply_limits_asked"] or ()) for each in one["runs"]}) > 1 for one in components)
     varies = {"machine": [", ".join(gpu["name"] for gpu in setup["machine"].get("gpus") or []) or setup["machine"].get("chip") or setup["machine"].get("system") for _, setup in used],
               "seed": [setup.get("seed") for _, setup in used], "at once": [int(words) if words.isdigit() else words for words in (at_once_words(at_once[name]) for name, _ in used)] if other_number else [],
               "where sampling ran": [by_benchmark(places[name]) for name, _ in used] if other_place else [],
-              LIMITS_ASKED: [by_benchmark(limits[name]) for name, _ in used] if other_limits else [],
               "Runner": [setup.get("commit") for _, setup in used],
               # For an audit: runs with one scoring version are pooled whatever the digest of the lane's code that asked them.
               "lane code": [sorted({each["lane_sha256"] for one in components for each in one["runs"] if each["run"] == name and each["lane_sha256"]}) for name, _ in used]}
@@ -598,13 +620,9 @@ def pooled_text(found: Mapping[str, Any]) -> str:
     if found["separated"]:
         lines += ["", "Left out of the pool:"]
         lines += ["  %s, %s: %s" % (one["run"], one["name"], one["why"]) for one in found["separated"]]
-    alike = {name: values for name, values in found["pooled_all_the_same"].items() if name != LIMITS_ASKED}
-    if alike:
+    if found["pooled_all_the_same"]:
         lines += ["", "These runs differ in %s, and are pooled all the same: none of it changes what a model is asked or what its replies are drawn from." % ", ".join(
-            "%s (%s)" % (name, "; ".join(dict.fromkeys(str(value) if name in ("at once", "where sampling ran") else _short(value) for value in values))) for name, values in alike.items())]
-    if LIMITS_ASKED in found["pooled_all_the_same"]:
-        lines += ["", "These runs reached the same last reply limit in other ways (%s tokens), and are pooled: a reply that ran out at an earlier limit was asked again." % "; ".join(
-            "%s: %s" % pair for pair in zip(found["pooled_runs"], found["pooled_all_the_same"][LIMITS_ASKED]))]
+            "%s (%s)" % (name, "; ".join(dict.fromkeys(str(value) if name in ("at once", "where sampling ran") else _short(value) for value in values))) for name, values in found["pooled_all_the_same"].items())]
     sampled = card_sampling.in_words(found["components"])
     if sampled:
         lines += ["", "Sampling ran %s." % sampled]

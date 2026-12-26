@@ -16,6 +16,11 @@ incremental changes only — see the git history.
     container from that log.
   - `prepare` tries a download five times over about a minute where the server is busy (429, 500, 502, 503, 504) or the connection
     broke, and waits up to 60 seconds where it says `Retry-After`. A run says before it asks anything which benchmarks it goes without.
+- Experimental, capability index: **`capability-index-v1.0-candidate.16`: runs are matched by every reply limit they were asked
+  with, in order.** One asked once with 32,768 tokens and one asked with 8,192 and then 32,768 are no longer pooled, and `compare`
+  names no winner between them on that benchmark. It still shows every run and compares what matches. It asks and counts what `candidate.15` does.
+  - `pool` tells servers given by `--server-binary` apart by the digests of the file and the libraries beside it. Two different
+    ones were pooled before. A run whose records lack the digests, or name two servers, is left out with the reason.
 - Experimental, capability index: **`capability-index-v1.0-candidate.15`: tau2 retail is asked with the harness's own default
   for earlier reasoning,** which sends all of it back, for every model. Runner passes no `--reasoning-history` and no longer reads
   the chat template for it. Our `none` had caused a fault on one model: 60 of 635 replies of one or two tokens, and 0 of 526 without
