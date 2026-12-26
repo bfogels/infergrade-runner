@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from infergrade import public_harness as lane
 from infergrade import public_harness_card_sampling as card_sampling
+from infergrade import public_harness_tau2 as tau2
 from infergrade.paths import runner_root
 
 # The name of a pooled report's format. candidate_1, after prototype_1: runs are pooled by each benchmark's scoring version where the
@@ -320,6 +321,8 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
     """
     generation = {name: value for name, value in (identity.get("generation") or {}).items() if name not in ("seed", "timeout")}
     harness = {name: value for name, value in (identity.get("harness") or {}).items() if name != "epochs"}
+    if harness.get("generate") == {}:  # tau2 retail with the harness's own default, which comes to the same as a run that passed "all"
+        harness["generate"] = {tau2.HISTORY: tau2.RESOLVES_TO}
     model, runner, rungs = setup.get("model") or {}, identity.get("runner") or {}, identity.get("escalation") or {}
     scored = runner.get("scoring_version")
     # A run with escalating limits asked again, with a larger limit and as much more context, what ran out. Two runs are matched by the last limit that a
@@ -350,6 +353,11 @@ def _short(value: Any) -> str:
     return "none" if value is None else text if len(text) <= 40 else text[:16] + "..."
 
 
+def history_sent(held: Mapping[str, Any]) -> Any:
+    """From a row's `reasoning_history`: "all" or "none". The harness's own default counts as what it comes to."""
+    return held.get("resolves_to") or held.get("sent")
+
+
 HISTORY_WORDS = {"all": "sent back", "none": "not sent back"}  # the model's own earlier reasoning, with each request of a conversation
 _HISTORY_BECAUSE = {"the_template_keeps_earlier_thinking": "the model's template keeps it", "the_template_does_not": "the model's template does not keep it",
                     "the_server_did_not_say": "the server did not say whether the model's template keeps it", "the_context_would_not_hold_it": "the context would not hold it"}
@@ -361,8 +369,8 @@ def reasoning_history_words(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
     for row in rows:
         held = row.get("reasoning_history")
         if held:
-            why = _HISTORY_BECAUSE.get(held["because"])
-            told.append("%s for %s%s" % (HISTORY_WORDS[held["sent"]], row["name"], " (%s)" % why if why else ""))
+            why = "the benchmark tool's own default" if held["sent"] == "harness_default" else _HISTORY_BECAUSE.get(held["because"])
+            told.append("%s for %s%s" % (HISTORY_WORDS[history_sent(held)], row["name"], " (%s)" % why if why else ""))
     return "; ".join(told) or None
 
 

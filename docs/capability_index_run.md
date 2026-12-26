@@ -153,8 +153,8 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.14`. Against `candidate.13` one thing is asked otherwise: tau2
-retail sends a model its own earlier reasoning back where the model's chat template keeps it
+The current definition is `capability-index-v1.0-candidate.15`. Against `candidate.14` one thing is asked otherwise: tau2
+retail is asked with the benchmark tool's own default, which sends every model its own earlier reasoning back
 ([Earlier reasoning](#earlier-reasoning)). Since `candidate.13` two
 runs are matched by a benchmark's last reply limit, whether they asked once with it or reached it by smaller ones
 ([Matched by the last limit](#matched-by-the-last-limit)). Since `candidate.12` the standard and full tiers ask as many
@@ -244,7 +244,7 @@ that was begun under one of them is still reported, compared and pooled, by toda
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
 `candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that had
-the same last limit. Start a run of `candidate.14` in a new folder: a folder keeps the setup it began with.
+the same last limit. Start a run of `candidate.15` in a new folder: a folder keeps the setup it began with.
 
 Such a report is no run of today's definition, and says so: `asked_under` names the definition the run was asked under,
 and one sentence stands in the text, on the page, in `compare` and in `pool`. A run records its definition since
@@ -494,27 +494,29 @@ between two limits, which are assumptions.
 
 #### Earlier reasoning
 
-In a tau2 retail conversation the model is asked dozens of times. Whether it gets its own earlier reasoning back depends
-on its chat template. The lane reads that from the loaded model's server (`/props`,
-`chat_template_caps.supports_preserve_reasoning`) before the first question, and the harness's own option does the rest.
+In a tau2 retail conversation the model is asked dozens of times. Whether it gets its own earlier reasoning back is
+the harness's option `--reasoning-history`. Runner does not pass it, so the harness's own default holds: in the pinned
+Inspect 0.3.298 that is `auto`, which for a local server comes to `all`.
 
-| The server says | Sent (`reasoning_history.sent`) | Why (`reasoning_history.because`) |
-|---|---|---|
-| The template keeps it | `all` | `the_template_keeps_earlier_thinking` |
-| The template does not | `none` | `the_template_does_not` |
-| Nothing, or cannot be read | `none` | `the_server_did_not_say` |
+| Run | `sent` | `resolves_to` | `because` |
+|---|---|---|---|
+| tau2 retail, since `candidate.15` | `harness_default` | `all` | null |
+| tau2 retail, `candidate.14`, the template keeps it | `all` | absent | `the_template_keeps_earlier_thinking` |
+| tau2 retail, `candidate.14`, otherwise | `none` | absent | `the_template_does_not` or `the_server_did_not_say` |
+| Before `candidate.14` | `none` | absent | null |
+| SciCode, since `candidate.14` | `none` | absent | `the_context_would_not_hold_it` |
 
-- **Why.** Nemotron-Labs Cascade 3 30B scored 33.3%, with 187 of 303 replies in mid-conversation garbled and 34 empty. Without
-  the reasoning its template writes an empty pair of thinking marks into every earlier reply. Three failing requests
-  were sent again five times each: with the reasoning none of the 15 replies was garbled or empty (three had no thinking), and
-  without it 8 of 15 were. No whole run has been made this way yet.
+- **A reader takes `resolves_to` where it stands, and `sent` otherwise.** The default and `all` are one setup.
+- **Why the default.** Passing `none` was Runner's own choice, to keep requests short, and it caused a fault on one model.
+  Nemotron-Labs Cascade 3 30B gave 60 of 635 replies of one or two tokens with `none`, and 0 of 526 with its reasoning
+  sent back; its score went from 33.3% to 47.2%. A model that behaved with `none` is being run with the default to confirm.
 - **The context holds it.** From that run's saved lengths, with 263 tokens for each reply that broke off: 35 of 36
   conversations need at most 33,841 of the 49,152 tokens for their longest request. The longest, of 114 replies, needs 43,670,
   so a reply of full length (8,192) would not fit after it. A conversation that outgrows the context counts as not passed.
 - **SciCode never sends it back** (`the_context_would_not_hold_it`). In a saved run a third step would have needed 35,491 tokens
   before a reply of up to 16,384, which is more than 49,152, and SciCode has problems with more steps.
 - **OpenAI MRCR cannot be helped.** Its earlier turns are the dataset's text and hold no reasoning.
-- A run from before `candidate.14` sent none; its row says `none` with `because` null.
+- A tau2 retail run that was begun under an earlier definition cannot be continued by this version. Start a new folder.
 
 #### Matched by the last limit
 
@@ -1169,7 +1171,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   the `index-report.json` in the folder, and each pair has `report_sha256` for both sides. And `batch` is part of this format: a run that asked a batch had a format name of
   its own in the prototype (`batches_prototype_1`) and has none now. Added after `candidate.13`: `empty_replies` on a row and on the index, the
   caveat `many_empty_replies`, and `many_empty_replies` for each run of a comparison and in a pooled report. Added with `candidate.14`:
-  `reasoning_history` on the rows of tau2 retail and SciCode ([Earlier reasoning](#earlier-reasoning)). Added after it: a row's `machine` and,
+  `reasoning_history` on the rows of tau2 retail and SciCode ([Earlier reasoning](#earlier-reasoning)), and with `candidate.15` its `resolves_to`. Added after it: a row's `machine` and,
   only where they apply, its `other_machines` and the setup's `machines`. Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
   of what the definition's extension holds (each with `tasks`, `passed` and an interval), which are not among
@@ -1409,7 +1411,7 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
 
 ## Not here yet
 
-- **A whole run of `candidate.14` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
+- **A whole run of `candidate.15` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
   counted benchmark beside GPQA Diamond in one index, and every batch after the first are not yet run.
 - **Re-asks with several at once, and one asking with the last limit, on real cards.** The tests ran them with a
   stand-in server; how many contexts a real card holds, and what a server does when it does not, is known from

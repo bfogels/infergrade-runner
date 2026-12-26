@@ -441,7 +441,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         finally:
             index.use(definition.load())
         self.assertEqual((code, looks, {(request.get("concurrency", 1), card_sampling.FIELD in request["server"]) for request in self.requests}), (0, [], {(4, False), (1, False)}), said)
-        self.assertEqual([self.read(name, "index-run.json")["setup"]["definition"]["index"][-2:] for name in ("old", "new")], ["11", "14"])
+        self.assertEqual([self.read(name, "index-run.json")["setup"]["definition"]["index"][-2:] for name in ("old", "new")], ["11", "15"])
         for order in (("old", "new"), ("new", "old")):
             code, said = self.said("pool", *(self.root / "runs" / name for name in order), "--json", self.root / "pool.json")
             found = json.loads((self.root / "pool.json").read_text())
@@ -781,6 +781,17 @@ class PoolTests(made.MadeUpRuns):
         self.assertEqual([(one["run"], one["differs_in"]) for one in found["separated"]], [("talks-2", ["the model's own earlier reasoning (not sent back and sent back)"])], said)
         self.assertIn("  talks-2, tau2 retail: another setup than talks-1: the model's own earlier reasoning (not sent back and sent back)", said)
         self.assertEqual([run["run"] for run in found["components"][0]["runs"]], ["talks-1", "talks-3"])
+
+    def test_the_harness_default_for_earlier_reasoning_is_one_setup_with_all_and_another_than_none(self):
+        folders = [self.batch("talks-%d" % number, number, 0.5, component="tau2_retail") for number in (1, 2, 3)]
+        for folder, generate in zip(folders, ({}, {"reasoning_history": "all"}, {"reasoning_history": "none"})):
+            saved = folder / "runs/tau2_retail"
+            report = json.loads((saved / "report.json").read_text())
+            report["identity"]["harness"] = {**(report["identity"].get("harness") or {}), "generate": generate}
+            made.left_by_the_lane(saved, report)
+        code, said, found = self.pool(*folders)
+        self.assertEqual([(one["run"], one["differs_in"]) for one in found["separated"]], [("talks-3", ["the model's own earlier reasoning (sent back and not sent back)"])], said)
+        self.assertEqual([run["run"] for run in found["components"][0]["runs"]], ["talks-1", "talks-2"])
 
     def test_three_batches_of_tau2_retail_are_the_standard_tiers_conversations_and_are_counted(self):
         folders = [self.batch("talks-%d" % number, number, 0.5, component="tau2_retail") for number in (1, 2, 3)]

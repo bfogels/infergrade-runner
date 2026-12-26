@@ -34,7 +34,7 @@ TASK_ARGS = {"provide_scientific_background": True, "timeout": 300}
 # step. A model that thinks 10,000 tokens a step then outgrows any context after a few steps, the server refuses the
 # request, and the problem has no grade. Inspect's own option leaves earlier thinking out, as chat templates and model
 # cards do for earlier turns. The model still gets every earlier question and its own earlier answers.
-# That holds for every model, also where the chat template would keep earlier thinking (tau2 sends it back there): in a measured
+# That holds for every model, also where the chat template would keep earlier thinking (tau2 sends it back): in a measured
 # run a problem's third step would have needed 35,000 tokens before its reply, and the context holds 49,152 with a reply of 16,384.
 GENERATE = {"reasoning_history": "none"}
 HISTORY = {"sent": "none", "because": "the_context_would_not_hold_it"}  # as a report says it

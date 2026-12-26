@@ -822,14 +822,15 @@ class RequestTests(unittest.TestCase):
         for change in ({"sha256": "1" * 64}, {"context_tokens": 8192}, {"threads": 4}):
             self.assertEqual(public_harness_compare.unfair(report(), report(**change)), "the runs also differ in: customer", change)
 
-    def test_the_harness_is_started_with_its_own_log_format_the_customer_and_the_lanes_three_options(self):
+    def test_the_harness_is_started_with_its_own_log_format_the_customer_and_the_lanes_two_options(self):
         logs = self.work / "harness"
         with mock.patch.object(tau2, "_python", [Path(sys.executable)]):
             words = lane.harness_command(self.work, self.request, lane.load_panel(PANELS[0]), "http://127.0.0.1:1/v1", self.work, logs)
             value = {name: words[place + 1] for place, name in enumerate(words[:-1]) if name.startswith("--")}
             self.assertEqual(words[1:7], ["-I", "-u", "-m", "inspect_ai", "eval", "inspect_evals/tau2_retail"])
-            self.assertEqual((value["--model"], value["--model-role"], value["--log-format"], value["--reasoning-history"], value["--turn-limit"]),
-                             ("openai-api/local/stand-in", "user=openai-api/customer/customer", "eval", "none", "200"))
+            self.assertEqual((value["--model"], value["--model-role"], value["--log-format"], value["--turn-limit"]),
+                             ("openai-api/local/stand-in", "user=openai-api/customer/customer", "eval", "200"))
+            self.assertNotIn("--reasoning-history", words)  # the harness's own default
             self.assertEqual((value["--max-samples"], value["--max-connections"], value["--sample-id"].split(","), words[words.index("-T") + 1]),
                              ("1", "1", lane.load_panel(PANELS[0])["item_ids"], "shuffle=false"))
             self.assertIn("--log-model-api", words)
@@ -873,7 +874,7 @@ class RequestTests(unittest.TestCase):
             self.assertEqual((len(panel["strata"]), len(panel["item_sha256"]), len(set(panel["item_sha256"])), set(panel["strata"]) <= set(tau2.STRATA)), (count, count, count, True))
             self.assertEqual((panel["strata"], panel["item_sha256"], panel["agent_sha256"]), (whole["strata"][:count], whole["item_sha256"][:count], whole["agent_sha256"]))
         self.assertNotIn("left_out", whole, "the harness passes every task's own solution")
-        self.assertEqual([tau2.report_fields(panel) for panel in (small, middle, whole)], [{"passes_when_nothing_is_done": floor} for floor in (0, 3, 7)], "a report says it beside the score")
+        self.assertEqual([tau2.report_fields(panel)["passes_when_nothing_is_done"] for panel in (small, middle, whole)], [0, 3, 7], "a report says it beside the score")
         self.assertEqual([(panel["strata"].count("database_stays"), panel["passes_when_nothing_is_done"]) for panel in (small, middle, whole)], [(1, 0), (5, 3), (11, 7)])
         self.assertEqual(whole["dataset"]["rows"], 114)
 
@@ -1002,53 +1003,55 @@ class LaneTests(unittest.TestCase):
         file.write_text(json.dumps({"tokens": 7, **behaviour}))
         return {**self.request, "model": {**self.request["model"], "path": str(file), "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}}
 
-    def sent_all(self):
-        return {"eval": {"model_generate_config": {**lane.generation_config(self.request), "reasoning_history": "all"}}}
-
-    def test_earlier_thinking_is_sent_back_where_the_server_says_that_the_template_keeps_it(self):
-        for name, behaviour, sent, because in (
-                ("keeps", {"caps": {"supports_preserve_reasoning": True}}, "all", "the_template_keeps_earlier_thinking"),
-                ("drops", {"caps": {"supports_preserve_reasoning": False}}, "none", "the_template_does_not"),
-                ("older", {"caps": {"supports_tools": True}}, "none", "the_server_did_not_say"),
-                ("odd", {"caps": {"supports_preserve_reasoning": "yes"}}, "none", "the_server_did_not_say"),
-                ("silent", {}, "none", "the_server_did_not_say")):
+    def test_the_harness_keeps_its_own_default_for_earlier_thinking_whatever_the_server_says(self):
+        for name, behaviour in (("keeps", {"caps": {"supports_preserve_reasoning": True}}), ("drops", {"caps": {"supports_preserve_reasoning": False}}), ("silent", {})):
             for path in (*self.bin.glob("*.eval"), self.bin / "starts.jsonl"):
                 path.unlink(missing_ok=True)
             self.out = self.work / name
-            change = self.sent_all() if sent == "all" else {}
-            self.plan(**change)
+            self.plan()
             report = self.run_lane(self.model_with(name, **behaviour))
-            argv = self.starts()[0]["argv"]
-            self.assertEqual((report["state"], argv[argv.index("--reasoning-history") + 1], report["reasoning_history"], report["identity"]["harness"]["generate"]),
-                             ("complete", sent, {"sent": sent, "because": because}, {"reasoning_history": sent}), name)
-            saved = lane._load(self.out / "run.json")
-            self.assertEqual((saved["identity"], saved["identity_sha256"], lane._digest(saved["identity"])), (report["identity"], report["identity_sha256"], report["identity_sha256"]), name)
-            # A regrade asks the harness in the same way, and finds a report that says otherwise.
-            self.plan({}, **change)
+            self.assertEqual((report["state"], report["reasoning_history"], report["identity"]["harness"]["generate"]),
+                             ("complete", {"sent": "harness_default", "resolves_to": "all", "because": None}, {}), name)
+            self.plan({})
             self.assertTrue(lane.rescore(self.out, self.cache)["harness_regrade_identical"], name)
-            argv = self.starts()[-1]["argv"]
-            self.assertEqual(argv[argv.index("--reasoning-history") + 1], sent, name)
-        lane.write_json_atomic(str(self.out / "report.json"), {**report, "reasoning_history": {"sent": "all", "because": "the_template_keeps_earlier_thinking"}})
+            self.assertEqual([start["argv"] for start in self.starts() if "--reasoning-history" in start["argv"]], [], name)
+        lane.write_json_atomic(str(self.out / "report.json"), {**report, "reasoning_history": {"sent": "all", "because": None}})
         with self.assertRaisesRegex(lane.HarnessError, "does not say what was sent of the model's earlier thinking"):
             lane.rescore(self.out, self.cache)
-        # Read from the server that was started, and none where it cannot be read.
-        self.assertIsNone(tau2.keeps_earlier_thinking("http://127.0.0.1:%d/v1" % lane._free_port()))
-        self.assertEqual(tau2.GENERATE, {"reasoning_history": "none"})
 
-    def test_a_log_that_was_not_made_with_what_the_run_sent_has_no_score(self):
-        self.plan()  # the harness says that it left earlier thinking out
-        report = self.run_lane(self.model_with("keeps", caps={"supports_preserve_reasoning": True}))
+    def earlier(self, sent):
+        """This run's folder as candidate.14 left it: the option passed, and named in the identity and the report."""
+        for name in ("run.json", "report.json"):
+            saved = lane._load(self.out / name)
+            saved["identity"]["harness"]["generate"] = {"reasoning_history": sent}
+            saved["identity_sha256"] = lane._digest(saved["identity"])
+            if name == "report.json":
+                saved["reasoning_history"] = {"sent": sent, "because": "the_template_keeps_earlier_thinking"}
+            lane.write_json_atomic(str(self.out / name), saved)
+
+    def test_a_finished_run_that_passed_the_option_is_regraded_with_it(self):
+        self.plan()
+        self.run_lane()
+        for starts, sent in enumerate(("all", "none"), 1):
+            self.earlier(sent)
+            self.plan(*[{}] * starts, eval={"model_generate_config": {**lane.generation_config(self.request), "reasoning_history": sent}})
+            self.assertTrue(lane.rescore(self.out, self.cache)["harness_regrade_identical"], sent)
+            argv = self.starts()[-1]["argv"]
+            self.assertEqual(argv[argv.index("--reasoning-history") + 1], sent)
+
+    def test_a_log_that_was_made_with_the_option_has_no_score(self):
+        self.plan(eval={"model_generate_config": {**lane.generation_config(self.request), "reasoning_history": "none"}})
+        report = self.run_lane()
         self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "harness_used_other_settings"))
 
-    def test_a_continued_run_keeps_what_it_sent_and_refuses_a_server_that_says_otherwise(self):
-        request = self.model_with("keeps", caps={"supports_preserve_reasoning": True})
-        first = self.plan(samples=self.good[:1], head=False)
-        self.plan({**first, "exit": 1}, **self.sent_all())
-        self.assertEqual(self.run_lane(request)["identity"]["harness"]["generate"], {"reasoning_history": "all"})
-        with mock.patch.object(tau2, "keeps_earlier_thinking", return_value=False), self.assertRaisesRegex(lane.HarnessError, "says something else of the model's earlier thinking"):
-            self.run_lane(request, resume=True)
-        done = self.run_lane(request, resume=True)
-        self.assertEqual((done["state"], done["reasoning_history"]["sent"]), ("complete", "all"))
+    def test_a_run_that_an_earlier_version_began_with_the_option_is_not_continued(self):
+        self.plan({**self.plan(samples=self.good[:1], head=False), "exit": 1})
+        self.assertEqual(self.run_lane()["state"], "incomplete")
+        self.earlier("all")
+        before, starts = (self.out / "run.json").read_bytes(), len(self.starts())
+        with self.assertRaisesRegex(lane.HarnessError, "the earlier run used a different harness; start a new folder"):
+            self.run_lane(resume=True)
+        self.assertEqual(((self.out / "run.json").read_bytes(), len(self.starts())), (before, starts))
 
     def test_a_server_with_less_context_than_the_panel_needs_is_refused_before_the_harness_starts(self):
         self.plan()
@@ -1301,13 +1304,12 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((observed["output_tokens_per_item_limit"], observed["output_tokens_per_reply_limit"]), (None, 256))
         self.assertEqual(public_harness_compare.load(self.work / "out"), report, "the comparison must accept a regraded run")
 
-        # What the lane adds changes nothing that a model is sent, except that earlier thinking is left out.
-        grades, direct, direct_customer = self.direct(self.panel["item_ids"], request, "--reasoning-history", "none")
+        # What the lane adds changes nothing that a model is sent, and the harness's default sends earlier thinking again.
+        grades, direct, direct_customer = self.direct(self.panel["item_ids"], request)
         self.assertEqual({value["value"] for value in grades.values()}, {"C"})
         self.assertEqual([json.dumps(body, sort_keys=True) for body in direct], [json.dumps(body, sort_keys=True) for body in ours])
         self.assertEqual([json.dumps(body, sort_keys=True) for body in direct_customer], [json.dumps(body, sort_keys=True) for body in theirs])
-        _grades, default, _customer = self.direct(self.panel["item_ids"][:2], request)
-        self.assertIn("hidden", {message.get("reasoning_content") for body in default for message in body["messages"]}, "the harness's default sends earlier thinking again")
+        self.assertIn("hidden", {message.get("reasoning_content") for body in ours for message in body["messages"]}, "the harness's default sends earlier thinking again")
 
     def test_wrong_and_stopped_conversations_keep_the_harness_grade_and_the_regrade_agrees(self):
         wrong, silent, idle, loop, clumsy = (self.panel["item_ids"][n] for n in (1, 4, 6, 9, 3))

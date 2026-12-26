@@ -83,11 +83,9 @@ with the prompt cache it reads only what is new, so processors are enough.
   defaults would apply, such as a repetition penalty. Runner names every sampler on the
   customer's command line, where it takes precedence, and checks the customer's server log: it
   must show a greedy generation for every reply of the customer, with no penalty.
-- **Earlier thinking of the agent is sent again only where its chat template keeps it.** Runner reads that
-  from the server's `/props` (`chat_template_caps.supports_preserve_reasoning`) and passes Inspect's own option
-  `--reasoning-history`, `all` or `none`. Where the server does not say, it is `none`. The setting is part of a run's
-  identity (`harness.generate`), and the report has `reasoning_history` with `sent` and `because`. The reason:
-  [a template that keeps it and does not get it](capability_index_run.md#earlier-reasoning) led to garbled replies.
+- **Earlier thinking of the agent is sent again,** which is the harness's own default. Runner passes no
+  `--reasoning-history`. The report says so in `reasoning_history`: `sent` is `harness_default` and `resolves_to` is `all`.
+  Earlier versions passed `none`, and that led to [broken replies from one model](capability_index_run.md#earlier-reasoning).
   The agent still gets every message, call and result. The customer never sees the agent's thinking.
 
 **The reply limit of the customer is Runner's choice.** A customer that never ended a reply would
