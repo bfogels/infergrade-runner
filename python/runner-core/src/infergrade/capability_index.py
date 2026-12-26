@@ -497,6 +497,42 @@ def machine(kind: str) -> Dict[str, Any]:
             "cpu_count": seen["cpu_count"], "python": seen["python"]}
 
 
+# The server names what it runs on each time it starts: `common_param:   - CUDA0   : NVIDIA GeForce RTX 5090 (32109 MiB, 31603 MiB free)`.
+_DEVICES = re.compile(r"[\d.]+ I cmn\s+common_param: device_info:")
+_DEVICE = re.compile(r"[\d.]+ I cmn\s+common_param:\s+- ([A-Za-z]+)\d*\s*: (.+) \((\d+) MiB, \d+ MiB free\)\s*$")
+
+
+def machines_of(folder: Path, report: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The machines that asked this benchmark, by its own server logs, each once and the first first. Empty where no log names one.
+
+    Two machines are one here when their cards, processor and system have the same names."""
+    system = next((seen["system"] for part in (*(report.get("attempts") or []), report) for seen in [part.get("machine_before") or {}] if seen.get("system")), None)
+    logs = [path for path in (folder / "private/server.log", *folder.glob(escalate.RUNGS + "/*/private/server.log")) if path.is_file()]
+    found: Dict[Any, Dict[str, Any]] = {}
+    for log in sorted(logs, key=lambda path: path.stat().st_mtime):
+        starts: List[Dict[str, Any]] = []
+        with log.open(encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                if _DEVICES.match(line):
+                    starts.append({"cards": [], "processor": None, "system": system})
+                device = _DEVICE.match(line) if starts else None
+                if device and device.group(1) == "CPU":
+                    starts[-1]["processor"] = device.group(2)
+                elif device and device.group(1) != "BLAS":  # a library on the processor, not a card
+                    starts[-1]["cards"].append({"name": device.group(2), "memory_mib": int(device.group(3))})
+        for one in starts:
+            if one["cards"] or one["processor"]:
+                found.setdefault(capability_index_html.machine_key(one), one)
+    return list(found.values())
+
+
+def another_machine(before: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
+    """Whether two setups' machines differ in what decides speed. A Python or a driver of another version is no other machine."""
+    def facts(seen: Mapping[str, Any]) -> Tuple[Any, ...]:
+        return ([gpu.get("name") for gpu in seen.get("gpus") or []], seen.get("chip"), seen.get("system"), seen.get("cpu_count"))
+    return facts(before) != facts(now)
+
+
 def commit() -> Optional[str]:
     """The version of this Runner, or None where it cannot be told: no git on the PATH, or a git that does not answer."""
     if not (ROOT / ".git").exists() or (ROOT / "python/runner-core/src/infergrade").resolve() != Path(__file__).resolve().parent:
@@ -1367,7 +1403,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                               "questions": size_of(component, panel), "state": "not_run", "score": None, "counted": False,
                               # Measured: the harness graded it and there is a score. Verified is more, see `unverified`.
                               "measured": False, "verified": False, "not_verified": [],
-                              "diagnostic": bool(spec.get("diagnostic")) or held is not None, "remarks": [], **note}
+                              "diagnostic": bool(spec.get("diagnostic")) or held is not None, "remarks": [], "machine": None, **note}
     noted = result.pop("regrade_differed", None)  # the run's own record of a regrade that differed, see `noted_difference`
     if spec.get("extension"):
         result.update(extension=True, benchmark=agent_benchmark(component), tasks=result["questions"], why_diagnostic="it is part of the extension, which is reported beside the index")
@@ -1396,6 +1432,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             if theirs and theirs != ours:
                 result["problem"] = "its saved run asked %s %s, and this run's setup names %s. It is not this run's score" % (what, str(theirs)[:16], str(ours)[:16])
                 return result
+    seen = machines_of(folder, report)
+    result.update(machine=seen[0] if seen else None, **({"other_machines": seen[1:]} if len(seen) > 1 else {}))
     if spec.get("agent"):
         return agent_result(result, report)
     # The lane writes the floor under a tau2 score into its report. The one used here is read from the panel, and the two have to agree.
@@ -2002,7 +2040,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     lines = ["InferGrade capability index, experimental candidate (%s): %s" % (index["index"], (summary.get("measured_on") or {}).get("words") or "measured on this model file, on this machine"), "",
              "Model     %s  (sha256 %s...)%s" % (setup["model"]["label"], setup["model"]["sha256"][:16], " · quant by %s (%s)" % (
                  setup["model"]["source"]["provider"], setup["model"]["source"]["repository"]) if (setup["model"].get("source") or {}).get("provider") else ""),
-             "Machine   %s" % (", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]),
+             "Machine%s" % ("s  %d: see each row" % len(setup["machines"]) if setup.get("machines") else "   %s" % (
+                 ", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"])),
              "Setup     tier %s · thinking on, the makers' sampler · seed %s · %s · cards %s · %s%s" % (
                  setup["tier"], setup["seed"], at_once_words(setup), setup["cards"] or "-", setup["runtime"],
                  " · customer %s" % setup["customer"]["label"] if setup.get("customer") else ""),
@@ -2059,6 +2098,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
             state = "refused: %s" % one["problem"]
         elif one["state"] == "incomplete":
             state = "no score: %s (%s of %d answered)" % (in_words(one), one.get("answered", 0), one["questions"])
+        if setup.get("machines") and one["machine"]:
+            state += " · on %s" % capability_index_html.row_machine(one, setup["machines"])
         budget = one.get("reply_budget") or {}
         lines.append("%-18s %8s %7s %15s %9d %7s  %-31s %9s %8s %8s  %s" % (
             one["name"], share(budget.get("reached_an_answer_share")), percent(one["score"]), interval, one["questions"],
@@ -2095,6 +2136,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
             lines.append("  %-16s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
                 one["name"], "  ".join("%s: %g" % (step, round(count, 1)) for step, count in one["passed_within"].items()),
                 format(one.get("reply_ceiling") or one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
+    if setup.get("machines"):
+        lines += ["", capability_index_html.SEVERAL_MACHINES + "."]
     if summary.get("projected_hours"):
         lines += ["", "At the speed and reply lengths seen here, the components of this run would need about: " +
                   ", ".join("%s %.1f h" % (name, hours) for name, hours in summary["projected_hours"].items())]
@@ -2127,11 +2170,18 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
     every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"], setup)
              for component in COMPONENTS if component in setup["panels"]]
+    # Each row names the machine that asked it, by its own record. A folder can be continued on another machine: then the setup lists them all.
+    machines = {capability_index_html.machine_key(seen): seen for one in every for seen in [one["machine"], *one.get("other_machines", [])] if seen}
+    if len(machines) > 1:
+        setup = {**setup, "machines": list(machines.values())}
+    for one in every:
+        if one.get("other_machines"):  # its tokens over its time would be an average of several machines' speeds
+            one["tokens_per_second"] = None
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
     # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
     summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "asked_under": asked_under(output, setup),
-               "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"]), "projection_lacks": projection_lacks(results)}
+               "index": index_of(results), "components": results, "projected_hours": {} if setup.get("machines") else projections(results, setup["tier"]), "projection_lacks": projection_lacks(results)}
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
     # Only counted components are parts of the index. Diagnostics are named apart, so that no count of the index holds one.
     tier = TIERS.get(setup["tier"], {})
@@ -2203,8 +2253,10 @@ def first_things(summary: Dict[str, Any]) -> None:
     """
     index, setup, results = summary["index"], summary["setup"], summary["components"]
     where = ", ".join(gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]
+    if setup.get("machines"):
+        where = "; ".join(capability_index_html.machine_words(seen, setup["machines"]) for seen in setup["machines"])
     summary["measured_on"] = {"model_file": setup["model"].get("file"), "model_sha256": setup["model"]["sha256"], "machine": where,
-                              "words": "measured on this model file, on this machine"}
+                              "words": "measured on this model file, on %s" % ("%d machines" % len(setup["machines"]) if setup.get("machines") else "this machine")}
     index["questions"] = sum(one["questions"] for one in results if one["counted"])
     # A reply that never reached an answer is graded as wrong, whatever the model would have said. Where the lane's rows cannot say
     # whether a reply reached one (conversations), the share with a reply that ran out stands in, from a quarter on as before.
@@ -2531,14 +2583,16 @@ def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
     alone, several = speed.get("one_at_a_time") or 500, speed.get("several_at_once") or 500
     earlier = earlier_runs(folders, label)
     # This model's own speed where an earlier run measured it, for each benchmark: every token of every limit over all the time.
-    own: Dict[str, List[float]] = {}
+    own: Dict[str, Dict[Any, List[float]]] = {}  # and for each machine: speeds of two machines are never averaged
     for _, summary in earlier:
         for one in summary["components"]:
             if one.get("tokens_per_second") and one.get("state") == "complete":
-                own.setdefault(one["component"], []).append(one["tokens_per_second"])
+                own.setdefault(one["component"], {}).setdefault(capability_index_html.machine_key(one["machine"]), []).append(one["tokens_per_second"])
+    slowest = {component: min(sum(speeds) / len(speeds) for speeds in found.values()) for component, found in own.items()}  # the hours are a ceiling
     lines = ["", "The most a tier can write, which is a ceiling and not the time to expect: every reply running to its limit, on every limit that the tier asks with.",
              "Hours are at %d tokens a second one at a time and %d with several at once%s, or at this model's own speed where an earlier run beside this one measured it (*)." % (
                  alone, several, " (%s)" % speed["measured_on"] if speed.get("measured_on") else ""),
+             *(["Earlier runs were on several machines: the slowest one's speed is used."] if any(len(found) > 1 for found in own.values()) else []),
              "%-9s %-18s %9s %-30s %13s %6s" % ("tier", "component", "questions", "reply limits", "tokens", "hours, at most")]
     for tier, panels in TIERS.items():
         tokens_in_all, hours_in_all, once_tokens, once_hours = 0, 0.0, 0, 0.0
@@ -2551,7 +2605,7 @@ def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
             if most is None:
                 continue
             steps = definition.ladder(DEFINITION, component, tier)
-            rate = sum(own[component]) / len(own[component]) if component in own else alone if slots < 2 or spec.get("one_at_a_time") else several
+            rate = slowest[component] if component in slowest else alone if slots < 2 or spec.get("one_at_a_time") else several
             once = most * steps[-1] // sum(steps) if len(steps) > 1 and asks_once_first(component, tier, "cuda", slots) else most
             if not spec.get("conversations"):  # a conversation's figure is its run's budget of replies, which no conversation comes near: shown, and not added
                 tokens_in_all, hours_in_all = tokens_in_all + most, hours_in_all + most / rate / 3600
@@ -2918,8 +2972,13 @@ def run(args: argparse.Namespace) -> int:
             del setup["definition"]
         if before.get("customer") and "customer" not in setup:
             setup["customer"] = before["customer"]
+        moved = before.get("machine") and another_machine(before["machine"], setup["machine"]) and any(
+            (output / "runs" / name / "report.json").is_file() or asked_before(output / "runs" / name) for name in before["panels"])
         if changed:
             raise IndexError_("%s holds a run with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
+        if moved:
+            say("this folder was begun on another machine (%s; this one is %s). Scores do not depend on it; each row names its own machine" % tuple(
+                capability_index_html.machine_of(seen) for seen in (before["machine"], setup["machine"])))
         setup["panels"] = {**before["panels"], **panels}
         # What this call leaves out and an earlier call began without finishing has no row any more: it would stand there without a
         # score, with that call's note, and keep the run from ever ending as done. Its saved replies stay, for a machine that can ask it.

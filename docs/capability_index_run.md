@@ -1169,7 +1169,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   the `index-report.json` in the folder, and each pair has `report_sha256` for both sides. And `batch` is part of this format: a run that asked a batch had a format name of
   its own in the prototype (`batches_prototype_1`) and has none now. Added after `candidate.13`: `empty_replies` on a row and on the index, the
   caveat `many_empty_replies`, and `many_empty_replies` for each run of a comparison and in a pooled report. Added with `candidate.14`:
-  `reasoning_history` on the rows of tau2 retail and SciCode ([Earlier reasoning](#earlier-reasoning)). Added to `candidate_7` on the day it was first
+  `reasoning_history` on the rows of tau2 retail and SciCode ([Earlier reasoning](#earlier-reasoning)). Added after it: a row's `machine` and,
+  only where they apply, its `other_machines` and the setup's `machines`. Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
   of what the definition's extension holds (each with `tasks`, `passed` and an interval), which are not among
   `components`; a row's `escalation.re_asks` with its words; and a comparison's `extension`. A pooled report is
@@ -1304,6 +1305,13 @@ finished keeps its score, also where this machine could not ask it today: no san
 the customer. The command says that it is finished and not asked again, and it is not listed as left out. What
 an earlier call only began, and this machine cannot ask, is left out with the reason and has no row in the
 report; its saved replies stay in the folder for a call that can ask it.
+
+The command says in one line that the folder was begun on another machine, and goes on: scores do not depend on
+it. Each row's `machine` (its cards, processor and system) is read from that benchmark's own server log, and is
+null where no log names one. Where the rows' machines differ, the header gives their number, each row names its
+own, the report's setup lists them as `machines`, and there is no estimate of hours for other tiers. Speeds of
+two machines are never averaged: a benchmark that was itself asked on two has `other_machines` and no tokens
+per second.
 
 **A download that brings nothing ends.** A pass that leaves no more of a file than there was counts as a failed
 try, whatever the server answered, with a longer pause before each next one, and after eight the command ends

@@ -93,6 +93,25 @@ def machine_of(seen: Mapping[str, Any]) -> str:
     return ", ".join(counted) or seen.get("chip") or seen["system"]
 
 
+SEVERAL_MACHINES = "Its benchmarks ran on different machines, so times and speeds are each row's own, and there is no estimate for other tiers"
+
+
+def machine_key(seen: Optional[Mapping[str, Any]]) -> Any:
+    """What tells a row's machine from another: the names of its cards, its processor and its system. None where it is not known."""
+    return (tuple(card["name"] for card in seen["cards"]), seen["processor"], seen["system"]) if seen else None
+
+
+def machine_words(seen: Mapping[str, Any], among: Sequence[Mapping[str, Any]]) -> str:
+    """A row's machine by its cards, with its processor where another machine of the run has the same cards."""
+    name = machine_of({"gpus": seen["cards"], "chip": seen["processor"], "system": seen["system"]})
+    alike = sum([card["name"] for card in one["cards"]] == [card["name"] for card in seen["cards"]] for one in among) > 1
+    return "%s with %s" % (name, seen["processor"]) if alike and seen["cards"] and seen["processor"] else name
+
+
+def row_machine(one: Mapping[str, Any], among: Sequence[Mapping[str, Any]]) -> str:
+    return " and ".join(machine_words(seen, among) for seen in [one["machine"], *one.get("other_machines", [])]) if one.get("machine") else MISSING
+
+
 def _percent(value: Optional[float]) -> str:
     return MISSING if value is None else "%.1f%%" % (100 * value)
 
@@ -337,6 +356,7 @@ def _setup(summary: Mapping[str, Any]) -> str:
             ("Its sha256", '<span class="mono">%s</span>' % escape(model["sha256"])),
             *([("Quant by", "%s <span class=\"meta\">%s at %s</span>" % (escape(model["source"]["provider"]), escape(model["source"].get("repository") or ""),
                                                                       escape(str(model["source"].get("revision") or "")[:12])))] if provider_of(model) else []),
+            ("Machines", escape("; ".join(machine_words(seen, setup["machines"]) for seen in setup["machines"]))) if setup.get("machines") else
             ("Machine", escape(machine_of(setup["machine"]) + (" · %s" % setup["machine"]["os"] if setup["machine"].get("os") else ""))),
             ("Tier", escape(str(setup["tier"]))),
             ("How it was asked", "Thinking on, the makers' sampler%s" % (escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
@@ -427,8 +447,8 @@ def page(summary: Mapping[str, Any]) -> str:
     index, setup, components = summary["index"], summary["setup"], summary["components"]
     label, maker = setup["model"]["label"], provider_of(setup["model"])
     out: List[str] = [head("Capability index: %s" % label, "InferGrade capability index · experimental candidate", label,
-                           "Measured on this model file, on this machine: %s · %s · %s tier%s" % (
-                               machine_of(setup["machine"]), day(summary["written"]), setup["tier"], " · quant by %s" % maker if maker else ""))]
+                           "Measured on this model file, on %s · %s · %s tier%s" % (
+                               "%d machines: see each row under All figures" % len(setup["machines"]) if setup.get("machines") else "this machine: %s" % machine_of(setup["machine"]), day(summary["written"]), setup["tier"], " · quant by %s" % maker if maker else ""))]
     # One block: the headline number, and beside it the categories it is the mean of, each with its interval and its number of questions.
     out.append('<section class="card"><div class="block">%s%s</div>' % (_headline(index, components), _categories(index, components)))
     # With the number: at most two short lines, the ones a reader needs before the number is used. How many replies hit the reply limit
@@ -465,22 +485,25 @@ def page(summary: Mapping[str, Any]) -> str:
                           "within that many tokens had counted. Still rising at the last point: the limit may be too small.</p>" % "".join(
                               "<div><h3>%s</h3>%s</div>" % (escape(one["name"]), _curve(one)) for one in curved)))
     # Every figure again, as a table, with the decimals that the headline leaves out.
-    table = ['<div class="scroll"><table><thead><tr><th>Component</th><th>Score</th><th>95% interval</th><th>Questions</th>'
-             '<th>Reached an answer</th><th>Ran out of tokens</th><th>Median tokens</th><th>Time</th><th>Tokens/s</th><th class="words">State</th></tr></thead><tbody>']
+    table = ['<div class="scroll"><table><thead><tr><th>Component</th><th>Score</th><th>95%% interval</th><th>Questions</th>'
+             '<th>Reached an answer</th><th>Ran out of tokens</th><th>Median tokens</th><th>Time</th><th>Tokens/s</th>%s<th class="words">State</th></tr></thead><tbody>' % ('<th class="words">Machine</th>' if setup.get("machines") else "")]
     if index["value"] is not None:
         table.append('<tr class="total"><td>Capability index</td><td>%.1f%s</td><td>%.1f to %.1f</td><td>%s</td>%s<td class="words">%s</td></tr>' % (
-            index["value"], "*" if index.get("estimated") else "", index["interval"][0], index["interval"][1], index.get("questions") or MISSING, "<td></td>" * 5,
+            index["value"], "*" if index.get("estimated") else "", index["interval"][0], index["interval"][1], index.get("questions") or MISSING, "<td></td>" * (6 if setup.get("machines") else 5),
             "Estimated" if index.get("estimated") else "All counted components" if index.get("complete") else "Partial"))
     for one in components:
-        table.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class="words">%s</td></tr>' % (
+        table.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>%s<td class="words">%s</td></tr>' % (
             escape(one["name"]), _percent(one["score"]),
             "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else MISSING, one["questions"],
             _budget(one, "reached_an_answer"), _budget(one, "ran_out_of_tokens") if one.get("reply_budget") else MISSING if one.get("cut_off") is None else one["cut_off"],
             one.get("median_tokens") or MISSING, _time(one.get("wall_seconds")),
-            one.get("tokens_per_second") or MISSING, escape(_state(one))))
+            one.get("tokens_per_second") or MISSING,
+            '<td class="words">%s</td>' % escape(row_machine(one, setup["machines"])) if setup.get("machines") else "", escape(_state(one))))
     table.append("</tbody></table></div>")
     under = ["No figure for %s" % "%s: %s" % (one["name"], one["reply_budget"]["no_reached_an_answer_because"]) for one in components
              if one.get("reply_budget") and one["reply_budget"].get("no_reached_an_answer_because")]
+    if setup.get("machines"):
+        under.append(SEVERAL_MACHINES)
     if summary.get("projected_hours"):
         lacks = {name: names for name, names in (summary.get("projection_lacks") or {}).items() if name in summary["projected_hours"]}
         under.append("At this speed a whole tier takes about: %s" % ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items()))
