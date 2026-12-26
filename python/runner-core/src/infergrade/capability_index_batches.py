@@ -452,7 +452,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             far = distance(per_group[member["run"]], others)
             each.append({"run": member["run"], "panel": member["panel"], "batches": member["batches"], "round": member["round"], "questions": member["row"]["questions"],
                          "at_once": at_once_of(member["row"]), "reply_limits_asked": member["row"].get("reply_limits_asked"), "sampling_ran_on": (member["row"].get("sampling") or {}).get("ran_on"),
-                         "score": member["row"]["score"], "interval": member["row"].get("interval"), "lane_sha256": member["lane_sha256"],
+                         "score": member["row"]["score"], "interval": member["row"].get("interval"), "empty_replies": member["row"].get("empty_replies"), "lane_sha256": member["lane_sha256"],
                          "standard_errors_from_the_others": None if far is None else round(far, 2), "far_from_the_others": far is not None and abs(far) >= FAR})
         whole = batches.get(component)
         held = sorted({number for member in members for number in member["batches"] or ()})
@@ -485,6 +485,9 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     found["not_measured"] = [index.COMPONENTS[name]["name"] for name in index.expected() if name not in asked_names or not any(
         one["component"] == name and one["counted"] for one in components)]
     found["estimated"] = bool(found["not_measured"]) and found["value"] is not None
+    # A run with many empty replies in a benchmark, by name: a pool of it with others would dilute the count and hide the run.
+    hollow = [{"component": one["component"], "name": one["name"], "run": each["run"], "counted": one["counted"], **each["empty_replies"]}
+              for one in components for each in one["runs"] if (each["empty_replies"] or {}).get("many")]
     used = [(name, summary["setup"]) for name, (_, summary) in zip(names, summaries) if any(each["run"] == name for one in components for each in one["runs"])]
     # How many at once each run really asked: one number for all its benchmarks here, or each benchmark's. The cards' memory can decide it.
     at_once = {name: {one["name"]: each["at_once"] for one in components for each in one["runs"] if each["run"] == name} for name, _ in used}
@@ -507,6 +510,9 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             "pooled_runs": [name for name, _ in used], "index": found, "components": components, "separated": separated,
             "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
             "pooled_all_the_same": {name: values for name, values in varies.items() if len({json.dumps(value, sort_keys=True) for value in values}) > 1},
+            "many_empty_replies": hollow, "many_empty_replies_words": {counted: index.empty_words([
+                "%s, %s %s" % (one["run"], one["name"], index.empty_count(one)) for one in hollow if one["counted"] is (counted == "counted")])
+                for counted in ("counted", "shown") if any(one["counted"] is (counted == "counted") for one in hollow)},
             "far_from_the_others": [{"component": one["component"], "name": one["name"], "run": each["run"], "standard_errors": each["standard_errors_from_the_others"]}
                                     for one in components for each in one["runs"] if each["far_from_the_others"]]}
 
@@ -535,6 +541,7 @@ def pooled_text(found: Mapping[str, Any]) -> str:
             index["value"], "*" if index.get("estimated") else " ", *index["interval"], sum(one["questions"] for one in found["components"] if one["counted"])))
         if index.get("estimated"):
             lines.append("          * Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
+        lines += ["          %s" % words for words in [(found.get("many_empty_replies_words") or {}).get("counted")] if words]
         lines.append("          %s" % found.get("not_to_nothing", NOT_TO_NOTHING))
     lines += ["", "%-16s %8s %7s %15s %9s %6s %-10s  %s" % ("component", "answered", "score", "95% interval", "questions", "of", "batches", "each run")]
     for one in found["components"]:
@@ -552,6 +559,8 @@ def pooled_text(found: Mapping[str, Any]) -> str:
         if one["asked_more_than_once"]:
             lines.append("  %s: %d of its %d questions were asked by more than one run. Each counts once, with the mean of its grades, and the interval is from %s." % (
                 one["name"], one["asked_more_than_once"], one["questions"], one["interval_from"]))
+    shown = (found.get("many_empty_replies_words") or {}).get("shown")
+    lines += ["", "Shown, not counted. %s." % shown] if shown else []
     if found["far_from_the_others"]:
         lines += ["", "Read before using a pooled score:"]
         lines += ["  %-16s %s lies %.1f standard errors from the other runs of this setup. Batches differ by chance, but rarely by this much: "

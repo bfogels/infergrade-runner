@@ -848,11 +848,20 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   quantization, another server build or another machine's setup is another measurement. `measured_on` holds it in
   the JSON, and the page says it under the model's name.
 - **With the number stand its interval, the number of questions it rests on, and at most three caveats.** In this
-  order of weight: the index is an estimate (with what is missing, by name), replies never reached an answer (a
+  order of weight: the index is an estimate (with what is missing, by name), many replies came back empty (see
+  below), replies never reached an answer (a
   counted benchmark with more than a tenth of its replies without one, with the counts), the scores are not
-  verified (by name). A third one is not dropped: everything that is true of the index is said in full under
+  verified (by name). A fourth one is not dropped: everything that is true of the index is said in full under
   "Read before using a score", in lines that begin with `The index`, with the reasons. The JSON has `says_first`,
   `says_below`, `read_before`, `never_answered` and `questions`. The page shows the same two lines under the number.
+- **Many empty replies are a mark on the score, never a reason to drop it.** `Many empty replies (21 of 48): this
+  score may measure a serving fault, not the model` stands on a row when more than a tenth of its replies have no
+  text outside their thinking and no tool call, or at most 2 tokens. For conversations it is the share that holds
+  such a reply. Replies that the reply limit or the context ended are left out of that share: they are said as cut
+  off. A counted benchmark's mark also stands under the index, in `compare` and in `pool`; a diagnostic's stands on
+  its row. Nothing is counted or verified differently. The counts are in each row's `empty_replies`, read from the
+  lane's report of the benchmark: `empty_answer`, `output_tokens` and, for conversations, `reply_tokens`. A row with
+  the mark has the caveat `many_empty_replies`, and the index lists such rows in `empty_replies`.
 - **Every score carries its interval and its number of questions,** in the table, on the page and in a pooled
   report. One run's report sets no two models in an order. Where two models' intervals overlap, their indexes
   decide nothing between them, and the report says where a conclusion comes from: `compare`.
@@ -1132,7 +1141,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   `lane_sha256`, `model_sha256`, `sampling.counts_as` and `disputed`; `sandbox` on SciCode's row and `sampling` on agent tasks; and the index's
   `regrade_once_differed`. A comparison has `runs`, each with its folder, `asked_under` and `report_sha256`, the digest of
   the `index-report.json` in the folder, and each pair has `report_sha256` for both sides. And `batch` is part of this format: a run that asked a batch had a format name of
-  its own in the prototype (`batches_prototype_1`) and has none now. Added to `candidate_7` on the day it was first
+  its own in the prototype (`batches_prototype_1`) and has none now. Added after `candidate.13`: `empty_replies` on a row and on the index, the
+  caveat `many_empty_replies`, and `many_empty_replies` for each run of a comparison and in a pooled report. Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
   of what the definition's extension holds (each with `tasks`, `passed` and an interval), which are not among
   `components`; a row's `escalation.re_asks` with its words; and a comparison's `extension`. A pooled report is
