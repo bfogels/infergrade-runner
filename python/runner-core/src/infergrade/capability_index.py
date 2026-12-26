@@ -125,6 +125,9 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # matched, beside the real `reply_limits_asked`. In a comparison's file each run has its own `index` and `scores`, a benchmark is left out only
 # for the pairs that do not match on it, `components_used` are those that every pair is compared on, `pairs_tested` counts the pairs that are
 # compared, `pairs_not_compared` names the others, and `index_column` says whether the table's indexes are each run's own.
+# Added in the same way, as new fields that change no number: a row's `empty_replies`, how many of its replies came back with nothing or
+# next to nothing, and with many of them the row's caveat `many_empty_replies`; the index's `empty_replies`, the counted benchmarks with
+# many, and the same caveat in `says_first`. In a comparison's file each run has `many_empty_replies`, for every score in the table.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -160,6 +163,10 @@ LONG_PROMPT_MARGIN = 1.2  # a panel that records its lengths counts them with o2
 REQUEST_SECONDS = 3600  # the longest silence of one request
 LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768, 65536)
 NEVER_ANSWERED_MUCH = 0.10  # above this share of a counted benchmark's replies without an answer, the report says so with the index itself
+EMPTY_MUCH = 0.10  # above this share of empty replies that no reply limit explains, a score carries a mark. In the runs of this index so far
+# one benchmark's share was 44% and another's 67%, both in one run, and no other was above 8.3%, which was one task of twelve
+NEXT_TO_NOTHING = 2  # tokens: a reply of so few is an end token, or one word before it
+MANY_EMPTY = "many_empty_replies"
 MOST_FIRST = 3  # how many caveats stand with the index number. The rest is under "Read before using a score"
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
@@ -1143,7 +1150,7 @@ def replies_of(report: Mapping[str, Any], spec: Mapping[str, Any]) -> List[Dict[
         # or messages ended the conversation, which is no cut-off reply and is said apart.
         cut_off = source["replies_cut_off"] > 0 if type(source.get("replies_cut_off")) is int else bool(source.get("hit_token_cap"))
         row.update(tokens=source.get("output_tokens") or 0, cut_off=cut_off, thinking_inside=bool(source.get("inline_think_tag")),
-                   note=source.get("grading_note"), graded=source.get("status") == "graded", **reached(source, spec, cut_off))
+                   note=source.get("grading_note"), graded=source.get("status") == "graded", **reached(source, spec, cut_off), **emptiness(source, spec, cut_off))
     return rows
 
 
@@ -1196,6 +1203,61 @@ def reply_budget(rows: Sequence[Mapping[str, Any]], spec: Mapping[str, Any]) -> 
             "ran_out_of_tokens": ran_out, "ran_out_of_tokens_share": ran_out / count if count else None,
             # Cut off with no answer at all: the reply was still thinking, or for programs held none.
             "ran_out_before_an_answer": sum(row["cut_off"] and row["nothing"] for row in rows) if known else None}
+
+
+def emptiness(source: Mapping[str, Any], spec: Mapping[str, Any], cut_off: bool) -> Dict[str, Any]:
+    """Whether a reply is empty or next to empty, from what the lane saved of it: `empty_answer` (no text outside its thinking and no
+    call), or at most NEXT_TO_NOTHING tokens. For a conversation, whether it holds such a reply. `empty` is None where that is not recorded.
+
+    `unexplained` is the same without the replies that a limit explains: one that was still thinking when its reply limit or the context
+    ended it is empty too, and that is the model's length and no fault. The lane marks a conversation once, not each reply in it. So there
+    `short` counts only the replies of few tokens, and one that holds only thinking is seen in the conversation's mark alone.
+    """
+    if type(source.get("empty_answer")) is not bool:
+        return {"empty": None, "unexplained": None, "short": None, "said": None}
+    if not spec.get("conversations"):
+        tokens = source.get("output_tokens")
+        empty = source["empty_answer"] or (type(tokens) is int and tokens <= NEXT_TO_NOTHING)
+        return {"empty": empty, "unexplained": empty and not cut_off, "short": None, "said": None}
+    lengths = source.get("reply_tokens")
+    known = isinstance(lengths, list) and all(type(count) is int for count in lengths)
+    short, crowded = sum(count <= NEXT_TO_NOTHING for count in lengths) if known else 0, source.get("replies_cut_by_the_context") or 0
+    return {"empty": source["empty_answer"] or short > 0, "unexplained": short > crowded or (source["empty_answer"] and not cut_off and not crowded),
+            "short": short if known else None, "said": len(lengths) if known else None}
+
+
+def empty_replies(rows: Sequence[Mapping[str, Any]], spec: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Of a benchmark's replies, or of its conversations, how many are empty, and whether that is so many that the score carries a mark.
+
+    A mark and nothing else: the score, its interval, whether it is counted and whether it is verified stay as they are.
+    """
+    if not rows or any(row["empty"] is None for row in rows):
+        return None
+    empty, unexplained = sum(row["empty"] for row in rows), sum(row["unexplained"] for row in rows)
+    found = {"unit": "conversation" if spec.get("conversations") else "reply", "of": len(rows), "empty": empty, "explained_by_a_limit": empty - unexplained,
+             "unexplained": unexplained, "unexplained_share": unexplained / len(rows), "many": unexplained > EMPTY_MUCH * len(rows), "many_above": EMPTY_MUCH}
+    if spec.get("conversations"):  # each reply in them, as far as its length says it
+        known = all(row["short"] is not None for row in rows)
+        found.update(replies=sum(row["said"] for row in rows) if known else None, replies_of_at_most_2_tokens=sum(row["short"] for row in rows) if known else None)
+    return found
+
+
+def empty_count(found: Mapping[str, Any]) -> str:
+    """"21 of 48", or "24 of 36 conversations"."""
+    return "%d of %d%s" % (found["unexplained"], found["of"], " conversations" if found["unit"] == "conversation" else "")
+
+
+def empty_words(counts: Sequence[str]) -> str:
+    return "Many empty replies (%s): %s may measure a serving fault, not the model" % (", ".join(counts), "this score" if len(counts) == 1 else "these scores")
+
+
+def empty_caveat(one: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The mark on a row with many empty replies, in the shape of its other caveats. Nothing for any other row."""
+    found = one.get("empty_replies") or {}
+    if not found.get("many"):
+        return []
+    short = ", at least %d of %d replies" % (found["replies_of_at_most_2_tokens"], found["replies"]) if found.get("replies_of_at_most_2_tokens") else ""
+    return [{"caveat": MANY_EMPTY, "items": found["unexplained"], "of": found["of"], "words": empty_words([empty_count(found) + short])}]
 
 
 def share(value: Optional[float]) -> str:
@@ -1269,7 +1331,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
         cut_off=None, cut_off_and_passed=0, output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
         generation_seconds=None, wall_seconds=round(wall, 1), slots=1,
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
-        passed_within={}, thinking_in_answers=0, empty_answers=None, replies_with_thinking=None, harness_notes={}, regrade="graded once",
+        passed_within={}, thinking_in_answers=0, empty_answers=None, empty_replies=None, replies_with_thinking=None, harness_notes={}, regrade="graded once",
         sampling={"asked": False, "ran_on": card_sampling.PROCESSOR, "because": card_sampling.NOT_ASKED, "counts_as": batches.AS_THE_PROCESSOR},  # that lane has no such option
         outcome=report.get("stopped_by") or result.get("outcome"),
         without_tests=sum(row["status"] != "graded" for row in rows), out_of_time=summary.get("out_of_time"), turns=summary.get("turns"))
@@ -1405,7 +1467,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         passed_within={} if spec.get("no_limit_curve") else {
             str(step): round(math.fsum(row["points"] for row in rows if row["tokens"] <= step and not row["cut_off"]), 9) for step in LIMIT_STEPS if step <= (ceiling or limit)},
         thinking_in_answers=sum(row["thinking_inside"] for row in rows), empty_answers=summary.get("empty_answers"), reply_budget=reply_budget(rows, spec),
-        replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes,
+        empty_replies=empty_replies(rows, spec), replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes,
         # BFCL: requests that the server answered with an error and that the harness then asked again.
         failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
     # Beside where it ran: which other runs it is matched with. `pool`, `compare` and a Hub go by this.
@@ -1488,7 +1550,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result["counted"] = error is not None
         # What the score counts as not right without a grade that says so. The score and its interval stay the harness's. The most that
         # the score could have been stands beside them and is not folded into the interval, which is about the choice of questions.
-        result["caveats"] = [dict(one) for one in report.get("caveats") or []]
+        result["caveats"] = empty_caveat(result) + [dict(one) for one in report.get("caveats") or []]
         if held and held.get("conversations"):
             result["caveats"].append({"caveat": "conversations_counted_as_not_passed", "items": held["conversations"], "of": result["questions"], "words": (
                 held.get("in_words") or "%d of %d conversations outgrew a context or came to nothing that can be trusted, and count as not passed" % (
@@ -1596,7 +1658,7 @@ def not_verified_words(entries: Iterable[Mapping[str, Any]]) -> str:
 
 def remarks(one: Mapping[str, Any]) -> List[str]:
     """What a reader has to know before trusting or comparing this score. Each line is a fact of this run."""
-    said, questions = [], one["questions"]
+    said, questions = [caveat["words"] for caveat in empty_caveat(one)], one["questions"]  # first: such a score may say nothing about the model
     unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))
     if one.get("too_few_to_count"):
         said.append("shown, not counted: %s" % one["why_diagnostic"])
@@ -1614,7 +1676,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("%s, %s. The score can be off by that many %ss" % (
             thinking_words(one), "so the server did not keep thinking apart from the reply" if COMPONENTS[one["component"]]["category"] == "tool_use"
             else "which the harness then grades as answer", unit_of(one["component"])))
-    said += [caveat["words"] for caveat in one.get("caveats") or []]
+    said += [caveat["words"] for caveat in one.get("caveats") or [] if caveat["caveat"] != MANY_EMPTY]
     if one.get("regrade") == "graded once":
         said.append("graded once, by each task's own tests in its container. There is no offline regrade for agent tasks")
         if one.get("without_tests"):
@@ -1893,6 +1955,9 @@ def about_the_index(summary: Mapping[str, Any]) -> List[str]:
         return lines
     if index.get("estimated"):
         lines.append("* Estimated from what was measured. Not measured: %s" % ", ".join(index["not_measured"]))
+    if index.get("empty_replies"):
+        lines.append("EMPTY REPLIES: %s. Such a reply has no text and no tool call, or at most %d tokens, and no reply limit explains it. It is graded as it is, "
+                     "and the score is part of this index" % (", ".join("%s %s" % (one["name"], empty_count(one)) for one in index["empty_replies"]), NEXT_TO_NOTHING))
     if index.get("cut_off_much"):
         lines.append("REPLY LIMIT: %s. %s" % ("; ".join(index["cut_off_much"]), CUT_OFF_WORDS))
     if index.get("thinking_much"):
@@ -1980,6 +2045,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
             state += " · " + one["escalation"]["re_asks_in_words"]
         if one["state"] == "complete" and not one["counted"]:
             state = "diagnostic, not counted" if one["diagnostic"] else "NOT COUNTED, see below"
+        if one["score"] is not None and (one.get("empty_replies") or {}).get("many"):
+            state += " · many empty replies"
         if one.get("problem"):
             state = "refused: %s" % one["problem"]
         elif one["state"] == "incomplete":
@@ -2121,8 +2188,8 @@ def first_things(summary: Dict[str, Any]) -> None:
     """What a reader is told with the number, and what waits under "Read before using a score".
 
     The first line of a report says what was measured: this model file, on this machine. With the index stand its interval, the number of
-    questions it rests on, and at most three caveats, in this order of weight: the number is an estimate, replies never reached an answer,
-    the scores are not verified. Whatever else is true of the index is said further down, in full.
+    questions it rests on, and at most three caveats, in this order of weight: the number is an estimate, many replies came back empty,
+    replies never reached an answer, the scores are not verified. Whatever else is true of the index is said further down, in full.
     """
     index, setup, results = summary["index"], summary["setup"], summary["components"]
     where = ", ".join(gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]
@@ -2148,6 +2215,11 @@ def first_things(summary: Dict[str, Any]) -> None:
         missing = [entry.split(" (")[0] for entry in index["not_measured"]]
         found.append({"caveat": "estimated", "words": "* Estimated: %s %s not measured" % (
             missing[0] if len(missing) == 1 else "%s and %s" % (", ".join(missing[:-1]), missing[-1]), "was" if len(missing) == 1 else "were")})
+    # Of counted benchmarks alone: a diagnostic with many empty replies carries the mark on its own row.
+    index["empty_replies"] = [{"component": one["component"], "name": one["name"], **one["empty_replies"]} for one in results
+                              if one["counted"] and (one.get("empty_replies") or {}).get("many")]
+    if index["empty_replies"] and index["value"] is not None:
+        found.append({"caveat": MANY_EMPTY, "words": empty_words(["%s %s" % (one["name"], empty_count(one)) for one in index["empty_replies"]])})
     if never and index["value"] is not None:
         found.append({"caveat": "never_answered", "words": "Never answered, graded wrong: %s" % ", ".join(
             "%s %d of %d replies" % (one["name"], one["never_answered"], one["replies"]) if one["never_answered"] is not None else
@@ -2551,7 +2623,8 @@ def plan(args: argparse.Namespace) -> int:
             guessed.append(component)
         limit = ", ".join(format(step, ",") for step in ladders[component]) if component in ladders else format(limits[component], ",")
         print("%-18s %-31s %9d %16s %s%s" % (spec["name"], panel, count, limit, format(guess, ","), "  (a guess)" if component in guessed else ""))
-    print("\nAbout %s tokens in all by these figures. A thinking model can write twice that or more." % format(total, ","))
+    # Measured on 2026-12-25 over the saved runs that finished: 20 of the quick tier and one of the standard tier, re-asked replies included.
+    print("\nAbout %s tokens in all by these figures, a rough guess: whole quick runs of thinking models wrote 0.3 to 2.1 times it, and a standard run of a 30B model 2.8 times." % format(total, ","))
     for component in panels:
         if COMPONENTS[component].get("diagnostic"):
             print("%s is a diagnostic: shown beside the index, never counted.%s" % (
@@ -3323,6 +3396,12 @@ def compare(args: argparse.Namespace) -> int:
     # Runs that are not verified are compared as any others, and it is said once, here.
     verified_note = None if not compared else capability_index_html.ALL_VERIFIED if not any(unsure) else "Not verified, and compared all the same: %s" % ". ".join(
         "%s: %s" % (summary["setup"]["model"]["label"], not_verified_words(found)) for summary, found in zip(summaries, unsure) if found)
+    # Every run's own scores as the table shows them, diagnostics too: such a number may be no measure of the model it stands beside.
+    hollow = [[{"component": name, "name": row["name"], **row["empty_replies"]} for name, row in found.items() if row["score"] is not None and (row.get("empty_replies") or {}).get("many")]
+              for found in rows]
+    marks = ["%s: %s" % (name, empty_words(["%s %s" % (one["name"], empty_count(one)) for one in found])) for name, found in zip(labels, hollow) if found]
+    if marks:
+        print("\n" + "\n".join("%s." % line for line in marks))
     if verified_note:
         print("\n%s" % verified_note)
     if about_index:
@@ -3349,7 +3428,7 @@ def compare(args: argparse.Namespace) -> int:
     beside = [[{"component": name, "name": COMPONENTS[name]["name"], **caveat} for name in used for caveat in part(summary, name).get("caveats") or []] for summary, used in zip(summaries, uses)]
     # A standing limit of a benchmark is the same for every run, so it is said once and not once for each model.
     told = list(dict.fromkeys(("%s: %s" % (caveat["name"], caveat["words"])) if caveat["caveat"] == NOT_PROTECTED else
-                              "%s, %s: %s" % (summary["setup"]["model"]["label"], caveat["name"], caveat["words"]) for summary, found in zip(summaries, beside) for caveat in found))
+                              "%s, %s: %s" % (summary["setup"]["model"]["label"], caveat["name"], caveat["words"]) for summary, found in zip(summaries, beside) for caveat in found if caveat["caveat"] != MANY_EMPTY))
     if told:
         print("\n" + "\n".join("%s." % line for line in told))
     # Each pair is a test of its own, and among many tests some come out "higher" by luck alone: with six equally good
@@ -3401,7 +3480,7 @@ def compare(args: argparse.Namespace) -> int:
         # Which report each run is, by the digest of its index-report.json as it lies in the folder: the one that a worker sends with a report, made
         # in the same way. None where the folder has none. The scores compared here are read from the run itself, whatever that file says.
         described = [{"run": folder.name, "label": summary["setup"]["model"]["label"], "model_sha256": summary["setup"]["model"]["sha256"], "report_sha256": saved_report_digest(folder),
-                      "asked_under": summary["asked_under"],
+                      "asked_under": summary["asked_under"], "many_empty_replies": hollow[at],
                       "index": {key: summary["index"].get(key) for key in ("value", "interval", "estimated", "components_counted")},  # as in the table, see `index_column`
                       "scores": {name: {key: row.get(key) for key in ("score", "interval", "questions", "counted", "reply_limits_asked", "reply_limits_count_as")}
                                  for name, row in rows[at].items() if row["score"] is not None}} for at, (folder, summary) in enumerate(zip(folders, summaries))]
@@ -3411,7 +3490,7 @@ def compare(args: argparse.Namespace) -> int:
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,
                                       "all_verified": not any(unsure) if compared else None, "pairs": result, "extension": {"results": beyond["results"], "pairs": beyond["pairs"]}})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, compared, widened, ". ".join(about_index), verified_note, said, told, beyond["lines"], sides), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, compared, widened, ". ".join(about_index), verified_note, said, told, beyond["lines"], sides, marks), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
     return 0
 

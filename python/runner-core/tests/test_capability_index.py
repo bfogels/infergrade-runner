@@ -990,6 +990,64 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             one = index.component_result("ifbench", "ifbench-30-v1", folder / "quick" / "runs" / "ifbench", {})
             self.assertEqual((one["counted"], one["verified"], one["remarks"][0].split(",")[0]), (True, False, "1 of 30 replies holds thinking text inside the answer (3.3%)"))
 
+    def test_many_empty_replies_are_a_mark_with_the_number_and_change_no_number(self):
+        def hollow(report, ended, cut=0):
+            """The last `ended` replies of a report ended by themselves with one token, and `cut` more were still thinking at the limit."""
+            for place, item in enumerate(reversed(report["items"])):
+                if place < ended:
+                    item.update(empty_answer=True, output_tokens=1)
+                elif place < ended + cut:
+                    item.update(empty_answer=True, hit_token_cap=True)
+            return report
+
+        words = "Many empty replies (%s): this score may measure a serving fault, not the model"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # 3 of 30 is a tenth and no mark, 4 is more. A reply that its limit ended is counted apart and never makes the mark.
+            for ended, cut, many in ((0, 0, False), (3, 9, False), (4, 2, True)):
+                folder = root / ("%d-%d" % (ended, cut))
+                tools = 9 if many else 0  # BFCL single-turn is a diagnostic: its mark stays on its own row
+                self.write(folder, "ifbench", hollow(lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384), ended, cut))
+                self.write(folder, "bfcl_single", hollow(lane_report("bfcl-single-turn-40-v1", "correct", 20, [700] * 40, 8192), tools))
+                summary = self.save(folder, {**self.setup(components=("ifbench", "bfcl_single")), "protocol": "reference_v1", "model": {"label": folder.name, "sha256": "2" * 64}})
+                (one, other), text = summary["components"], (folder / "index-report.txt").read_text()
+                self.assertEqual({key: one["empty_replies"][key] for key in ("unit", "of", "empty", "explained_by_a_limit", "unexplained", "many")},
+                                 {"unit": "reply", "of": 30, "empty": ended + cut, "explained_by_a_limit": cut, "unexplained": ended, "many": many})
+                self.assertEqual((one["score"], one["counted"], one["verified"], summary["index"]["value"]), (0.5, True, True, 50.0))
+                self.assertEqual(("many_empty_replies" in [caveat["caveat"] for caveat in one["caveats"]], one["remarks"][:1] == [words % "4 of 30"]), (many, many))
+                self.assertEqual((other["counted"], other["remarks"][0] == words % "9 of 40"), (False, many))
+                self.assertEqual([found["component"] for found in summary["index"]["empty_replies"]], ["ifbench"] if many else [])
+                self.assertEqual([found["caveat"] for found in summary["index"]["says_first"]][:2], ["estimated", "many_empty_replies"] if many else (["estimated", "never_answered"] if cut else ["estimated"]))
+                page = (folder / "index-report.html").read_text()
+                self.assertEqual(("          " + words % "IFBench 4 of 30" in text, text.count("· many empty replies"), '<p class="note said">%s.</p>' % (words % "IFBench 4 of 30") in page,
+                                  page.count('<span class="mark">Many empty replies: ')), (True, 2, True, 2) if many else (False, 0, False, 0))
+            code, said = self.compared(root / "0-0", root / "4-2", "--json", root / "both.json", "--html", root / "both.html")
+            line = "4-2: Many empty replies (IFBench 4 of 30, BFCL single-turn 9 of 40): these scores may measure a serving fault, not the model."
+            self.assertEqual((code, said.count("Many empty replies"), line in said, line in (root / "both.html").read_text()), (0, 1, True, True))
+            self.assertEqual([[found["component"] for found in run["many_empty_replies"]] for run in json.loads((root / "both.json").read_text())["runs"]], [[], ["ifbench", "bfcl_single"]])
+
+    def test_the_empty_replies_of_a_conversation_are_read_from_what_the_lane_saved_of_it(self):
+        spec = index.COMPONENTS["tau2_retail"]
+
+        def found(lengths, empty=False, cut=0, context=0):
+            told = index.emptiness({"empty_answer": empty, "reply_tokens": lengths, "replies_cut_by_the_context": context}, spec, cut > 0)
+            return told["empty"], told["unexplained"], told["short"], told["said"]
+
+        self.assertEqual(found([90, 40, 3]), (False, False, 0, 3))
+        self.assertEqual(found([90, 1, 2]), (True, True, 2, 3))
+        self.assertEqual(found([90, 40], empty=True), (True, True, 0, 2))  # one that holds only thinking: the lane marks the conversation
+        self.assertEqual(found([90, 8192], empty=True, cut=1), (True, False, 0, 2))  # still thinking at its limit
+        self.assertEqual((found([90, 1], empty=True, context=1), found([1, 1], empty=True, context=1)[1]), ((True, False, 1, 2), True))  # the context explains one
+        self.assertEqual(found([90, None], empty=True), (True, True, None, None))
+        rows = [index.emptiness({"empty_answer": place < 2, "reply_tokens": [50, 1 if place < 2 else 60]}, spec, False) for place in range(12)]
+        told = index.empty_replies(rows, spec)
+        self.assertEqual((told["unexplained"], told["of"], told["replies_of_at_most_2_tokens"], told["replies"], told["many"]), (2, 12, 2, 24, True))
+        self.assertEqual(index.empty_caveat({"empty_replies": told})[0]["words"],
+                         "Many empty replies (2 of 12 conversations, at least 2 of 24 replies): this score may measure a serving fault, not the model")
+        # What a run did not record is not known, which is no zero.
+        self.assertIsNone(index.empty_replies([index.emptiness({"output_tokens": 1}, {}, False)], {}))
+        self.assertEqual(index.empty_caveat({"empty_replies": None}), [])
+
     def test_a_floor_can_differ_by_panel(self):
         # MMLU-Pro's questions have 3 to 10 choices, and each panel its own mix. Since candidate.4 the definition names each panel's floor.
         self.assertEqual((index.floor_of("mmlu_pro", "mmlu-pro-28-v1"), index.floor_of("mmlu_pro", "mmlu-pro-compare-1000-v1")), (0.1289, 0.1125))
@@ -2977,7 +3035,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         for words in ("GPQA Diamond       gpqa-diamond-50-v1                     50           16,384 300,000  (a guess)\n",
                       "LiveCodeBench v6   livecodebench-v6-30-v1                 30           16,384 240,000  (a guess)\n",
                       "IFBench            ifbench-30-v1                          30           16,384 330,000  (a guess)\n", "tau2 retail        tau2-retail-12-v1                      12            8,192 120,000\n",
-                      "tokens in all by these figures. A thinking model can write twice that or more.\n",
+                      "tokens in all by these figures, a rough guess: whole quick runs of thinking models wrote 0.3 to 2.1 times it, and a standard run of a 30B model 2.8 times.\n",
                       "The quick tier does not ask MRCR, which the index counts: its index is an estimate and says so.",
                       "LiveCodeBench v6 is graded by running the programs that the model writes, one problem at a time, in a sandbox and nowhere else: here macOS's own sandbox.",
                       "Testing them is not in the tables above: about 4 minutes, by a guess from stand-in answers on another machine.",

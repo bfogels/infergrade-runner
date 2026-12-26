@@ -753,6 +753,23 @@ class PoolTests(made.MadeUpRuns):
         self.assertNotIn("Left out of the pool", said)
         self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*") if path.is_file() and path.name != "pool.json"}, before, "nothing is written into the folders")
 
+    def test_a_pool_names_the_run_whose_replies_came_back_empty(self):
+        first, second = self.batch("first", 1), self.batch("second", 2)
+        code, said, found = self.pool(first, second)
+        self.assertEqual((code, "Many empty replies" in said, found["many_empty_replies"], found["many_empty_replies_words"]), (0, False, [], {}))
+        score = found["components"][0]["score"]
+        folder = second / "runs/gpqa_diamond"
+        report = json.loads((folder / "report.json").read_text())
+        for item in report["items"][-6:]:
+            item.update(empty_answer=True, output_tokens=1)
+        (folder / "report.json").write_text(json.dumps(report))
+        made.regraded(folder)
+        code, said, found = self.pool(first, second)
+        words = "Many empty replies (second, GPQA Diamond 6 of 50): this score may measure a serving fault, not the model"
+        self.assertEqual((code, said.splitlines().count("          " + words), found["many_empty_replies_words"]), (0, 1, {"counted": words}))
+        self.assertEqual(([(one["run"], one["component"], one["unexplained"]) for one in found["many_empty_replies"]], found["components"][0]["score"], found["components"][0]["counted"]),
+                         ([("second", "gpqa_diamond", 6)], score, True))
+
     def test_three_batches_of_tau2_retail_are_the_standard_tiers_conversations_and_are_counted(self):
         folders = [self.batch("talks-%d" % number, number, 0.5, component="tau2_retail") for number in (1, 2, 3)]
         self.assertEqual([index.read_run(folder)["components"][0]["counted"] for folder in folders], [False] * 3)  # each run alone shows them

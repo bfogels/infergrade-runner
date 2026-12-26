@@ -143,6 +143,15 @@ def _ran_out(one: Mapping[str, Any]) -> Tuple[str, bool]:
     return "%d of %d hit the %sreply limit" % (count, whole, "last " if climbed.get("rungs") else ""), count > MUCH_RAN_OUT * whole
 
 
+def _beside(one: Mapping[str, Any]) -> Tuple[str, bool]:
+    """What stands beside a score on its row: many empty replies first, because the score may then say nothing about the model, and the replies that ran out."""
+    ran_out, much = _ran_out(one)
+    found = one.get("empty_replies") or {}
+    if one.get("score") is None or not found.get("many"):
+        return ran_out, much
+    return "Many empty replies: %d of %d%s" % (found["unexplained"], found["of"], " · " + ran_out if ran_out else ""), True
+
+
 def _bar(one: Mapping[str, Any], colour: str = "var(--series)") -> str:
     """One score from 0 to 100%: a bar from the baseline, its 95% interval as a line across its end, and the floor as a dashed tick.
     The interval and the tick have a rim in the colour of the card, so they can be seen on a bar of any colour. The Hub draws the same bar."""
@@ -183,7 +192,7 @@ def _component_row(one: Mapping[str, Any], name: Optional[str] = None, meta: Opt
     asked = _questions(one["questions"], _unit(one))
     role = "" if one["counted"] or one["score"] is None else " · diagnostic, not counted" if one.get("diagnostic") else " · not counted"
     return _row(name or one["name"], asked + role if meta is None else meta, _bar(one), _percent(one["score"]) if one["score"] is not None else "No score",
-                "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else _state(one) if one["score"] is None else "", _ran_out(one))
+                "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else _state(one) if one["score"] is None else "", _beside(one))
 
 
 def _curve(one: Mapping[str, Any]) -> str:
@@ -400,11 +409,11 @@ def _own_words(one: Mapping[str, Any]) -> List[str]:
 
 def _read_before(summary: Mapping[str, Any]) -> List[Tuple[str, List[str]]]:
     """What to read before using a score, as labelled lists: the index's own lines, what holds for several benchmarks said once, then each benchmark.
-    The index's lines that repeat a benchmark's own remark (many replies cut off, thinking text in answers, shown and not counted) are left to
+    The index's lines that repeat a benchmark's own remark (many replies empty or cut off, thinking text in answers, shown and not counted) are left to
     the benchmark, where the count already stands."""
     index, components = summary["index"], summary["components"]
     rows = [*components, *((summary.get("extension") or {}).get("components") or [])]
-    about = [line for line in index.get("read_before") or [] if not line.startswith(("REPLY LIMIT:", "THINKING TEXT:", "Shown and not counted in this run"))]
+    about = [line for line in index.get("read_before") or [] if not line.startswith(("EMPTY REPLIES:", "REPLY LIMIT:", "THINKING TEXT:", "Shown and not counted in this run"))]
     told = [(one["name"], _own_words(one) + ([_state(one)] if one["score"] is None and one in components else [])) for one in rows]
     shared = [line for line in dict.fromkeys(line for _, lines in told for line in lines) if sum(line in lines for _, lines in told) > 1]
     several = ["%s: %s" % (", ".join(name for name, lines in told if line in lines), line) for line in shared]
@@ -511,7 +520,7 @@ def _names(summaries: Sequence[Mapping[str, Any]]) -> List[str]:
 
 def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
                     about_index: str = "", verified_note: Optional[str] = None, said: Sequence[str] = (), told: Sequence[str] = (), extension: Sequence[str] = (),
-                    sides: Optional[Sequence[Tuple[int, int]]] = None) -> str:
+                    sides: Optional[Sequence[Tuple[int, int]]] = None, marks: Sequence[str] = ()) -> str:
     """Several runs on the same panels: what is established between them first, then their index and each component as rows on one scale.
     The runs keep the order they were given in: sorted by score they would read as a ranking, which overlapping intervals do not carry.
     `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
@@ -520,7 +529,8 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     `verified_note` is the one sentence about which runs are verified; runs that are not are drawn and compared as any others.
     `said` are the sentences about what the runs differ in beyond their model, and what the comparison did about each.
     `told` are the caveats beside the scores that are compared: what counts as not right without a grade that says so, and what grades are not protected against.
-    Open on the page are the verdicts, the bars and at most two short lines a card. What the runs differ in, the caveats and how to read the page are closed sections."""
+    `marks` name the runs with many empty replies, a line for each, and stand open under the indexes: such a number may be no measure of its model.
+    Open on the page are the verdicts, the bars, those marks and at most two short lines a card. What the runs differ in, the caveats and how to read the page are closed sections."""
     labels, names = [one["setup"]["model"]["label"] for one in summaries], _names(summaries)
     one_model = len(set(labels)) == 1 and len(labels) > 1
     colours = list(SERIES) if len(summaries) <= len(SERIES) else ["var(--series)"] * len(summaries)  # more than three colours would not stay apart
@@ -552,7 +562,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     out.append('<div class="scroll"><table><thead><tr><th>Run</th><th>Output tokens</th><th>Time of its benchmarks</th></tr></thead><tbody>%s</tbody></table></div>%s' % (
         "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (escape(name), MISSING if found[0] is None else format(found[0], ","), _time(found[1])) for name, found in zip(names, spent)),
         '<p class="note">Not recorded, and not in a sum: %s. A benchmark\'s own report.json in the run folder holds it.</p>' % escape(". ".join(lacking)) if lacking else ""))
-    lines = [other_providers([one["setup"]["model"] for one in summaries]), "* Estimated: not everything the index counts was measured." if estimated else ""]
+    lines = [*(_stop(line) for line in marks), other_providers([one["setup"]["model"] for one in summaries]), "* Estimated: not everything the index counts was measured." if estimated else ""]
     out += ['<p class="note said">%s</p>' % escape(line) for line in lines if line]
     out.append("</section>")
     out.append('<section class="card"><h2>By benchmark</h2><div class="rows">')
@@ -564,7 +574,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
             drawn = _bar({"name": run, "score": part["score"], "interval": part.get("interval"), "floor": part.get("floor") or floor}, colour)
             out.append(_row(run, "", drawn, _percent(part["score"]) if part["score"] is not None else "No score",
                             _state(part) if part["score"] is None or not part["counted"] else "%s to %s" % (_percent(part["interval"][0]), _percent(part["interval"][1])),
-                            _ran_out(part), title=one["setup"]["model"]["label"], swatch=colour))
+                            _beside(part), title=one["setup"]["model"]["label"], swatch=colour))
     out.append(AXIS_ROW + "</div></section>")
     drawn = _radar(list(CATEGORIES.items()), [(name, {category: found["value"] / 100 for category, found in (one["index"].get("categories") or {}).items()})
                                               for one, name in zip(summaries, names)]) if used else ""
