@@ -2298,6 +2298,75 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                                "--components", "ifbench,mmlu_pro,bbeh_mini", "--output", str(self.root / "run"), "--files", str(self.root / "files"), *extra])
         return code, out.getvalue() + err.getvalue()
 
+    CARDS = {"first": ("NVIDIA GeForce RTX 5090", 32109, "Core Ultra 9"), "second": ("NVIDIA RTX 5000 Ada Generation", 32228, "EPYC 7402P"), "third": ("NVIDIA GeForce RTX 5090", 32109, "EPYC 7402P")}
+
+    def logged(self, component, *machines, place="private"):
+        """A server log as llama.cpp writes it, with one start on each of these machines."""
+        log = self.root / "run/runs" / component / place / "server.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("".join("0.00.205.952 I cmn  common_param: device_info:\n0.00.333.824 I cmn  common_param:   - CUDA0   : %s (%d MiB, 31910 MiB free)\n"
+                               "0.00.333.836 I cmn  common_param:   - CPU     : %s (257590 MiB, 257590 MiB free)\n0.01 I srv  other line\n" % self.CARDS[name] for name in machines))
+
+    def again(self):
+        with redirect_stdout(io.StringIO()):
+            index.main(["report", "--output", str(self.root / "run")])
+        return json.loads((self.root / "run/index-report.json").read_text()), (self.root / "run/index-report.txt").read_text(), (self.root / "run/index-report.html").read_text()
+
+    def test_a_folder_continued_on_another_machine_says_so_and_each_row_names_its_own(self):
+        self.assertEqual(self.call()[0], 0)
+        plain, text, page = self.again()
+        # No log names a machine: null on every row, and the header names the setup's as before.
+        self.assertEqual([one["machine"] for one in plain["components"]], [None] * 3)
+        self.assertIn("\nMachine   test\n", text)
+        # One machine: each row has it, and the text and the page are as they were.
+        for component in ("ifbench", "mmlu_pro", "bbeh_mini"):
+            self.logged(component, "first")
+        one, same_text, same_page = self.again()
+        self.assertEqual(one["components"][0]["machine"], {"cards": [{"name": "NVIDIA GeForce RTX 5090", "memory_mib": 32109}], "processor": "Core Ultra 9", "system": None})
+        self.assertEqual((same_text, "machines" in one["setup"], one["projected_hours"]), (text, False, plain["projected_hours"]))
+        self.assertNotIn("<th class=\"words\">Machine</th>", same_page)
+        # Two machines, one of them known from the log of a reply limit.
+        (self.root / "run/runs/mmlu_pro/private/server.log").unlink()
+        self.logged("mmlu_pro", "second", place="rungs/8192/private")
+        two, text, page = self.again()
+        self.assertEqual([one["machine"]["processor"] for one in two["components"] if one["component"] == "mmlu_pro"], ["EPYC 7402P"])
+        self.assertEqual((len(two["setup"]["machines"]), two["projected_hours"], two["measured_on"]["words"]), (2, {}, "measured on this model file, on 2 machines"))
+        self.assertIn("\nMachines  2: see each row\n", text)
+        self.assertIn(" · on NVIDIA RTX 5000 Ada Generation\n", text)
+        self.assertIn("<th class=\"words\">Machine</th>", page)
+        self.assertIn("<td class=\"words\">NVIDIA RTX 5000 Ada Generation</td>", page)
+        figures = ("score", "interval", "tokens_per_second", "wall_seconds", "counted")
+        self.assertEqual([[one[key] for key in figures] for one in two["components"]], [[one[key] for key in figures] for one in plain["components"]])
+        self.assertEqual(two["index"], plain["index"])
+        # The same card in two machines: the processor tells them apart.
+        self.logged("mmlu_pro", "third", place="rungs/8192/private")
+        self.assertIn(" · on NVIDIA GeForce RTX 5090 with EPYC 7402P\n", self.again()[1])
+        # One benchmark that two machines asked has no speed of its own; its score stands.
+        self.logged("mmlu_pro", "first", "second", place="rungs/8192/private")
+        row = next(one for one in self.again()[0]["components"] if one["component"] == "mmlu_pro")
+        self.assertEqual((row["tokens_per_second"], len(row["other_machines"]), row["score"] is not None), (None, 1, True))
+
+    def test_a_continued_run_says_once_that_the_machine_is_another_and_goes_on(self):
+        said = "this folder was begun on another machine (test; this one is other)"
+        self.assertEqual(self.call()[0], 0)
+        self.assertNotIn("begun on another machine", self.call()[1])
+        with mock.patch.object(index, "machine", lambda kind: {"gpus": [], "chip": "other", "system": "Darwin"}):
+            code, words = self.call()
+        self.assertEqual((code, words.count(said)), (0, 1))
+
+    def test_a_plan_never_averages_the_speeds_of_two_machines(self):
+        def row(speed, card):
+            return {"component": "ifbench", "name": "IFBench", "state": "complete", "tokens_per_second": speed, "machine": card and {"cards": [{"name": card}], "processor": "p", "system": "Linux"}}
+
+        def hours(*rows):
+            with mock.patch.object(index, "earlier_runs", lambda folders, label: [("run", {"setup": {"tier": "quick"}, "components": [one]}) for one in rows]):
+                return index.cost_lines(4, self.root, "m")
+        note = "Earlier runs were on several machines: the slowest one's speed is used."
+        self.assertEqual(hours(row(100, "A"), row(300, "A"))[:12], hours(row(200, "A"))[:12])  # one machine: its mean
+        several = hours(row(100, "A"), row(300, "B"))
+        self.assertIn(note, several)
+        self.assertEqual([line for line in several if line != note], hours(row(100, "A")))
+
     def test_where_a_model_file_came_from_is_kept_when_its_address_says_so_and_is_no_part_of_the_setup(self):
         """Who made the quantization: the owner of the Hugging Face repository that the file was fetched from. Known only from such an address."""
         revision = "51c4cb98f8a6177c32de8b520625a9e566fa5cdd"
