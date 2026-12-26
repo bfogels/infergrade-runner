@@ -902,6 +902,7 @@ anything starts, and its folder stays as it is.
   harness's own option `--reasoning-history none`, so a step gets every earlier question and the model's earlier
   answers without the thinking, as chat templates do for earlier turns. It is part of a run's identity
   (`harness.generate`), and a log made without it is refused. It changes nothing for a model that does not think.
+  tau2 sends earlier thinking back where the model's template keeps it. SciCode does not, because its context would not hold it.
 - **Whole problems are resampled, never steps,** because steps build on each other. The report
   gives an interval from 10 problems with a passed step, so never for the 6. `compare` pairs the steps
   and follows the same rule. A passed step never counts as a solved problem.

@@ -350,6 +350,22 @@ def _short(value: Any) -> str:
     return "none" if value is None else text if len(text) <= 40 else text[:16] + "..."
 
 
+HISTORY_WORDS = {"all": "sent back", "none": "not sent back"}  # the model's own earlier reasoning, with each request of a conversation
+_HISTORY_BECAUSE = {"the_template_keeps_earlier_thinking": "the model's template keeps it", "the_template_does_not": "the model's template does not keep it",
+                    "the_server_did_not_say": "the server did not say whether the model's template keeps it", "the_context_would_not_hold_it": "the context would not hold it"}
+
+
+def reasoning_history_words(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """Whether the model got its earlier reasoning back, for each benchmark that has the choice, with the reason where it is recorded. None without any."""
+    told = []
+    for row in rows:
+        held = row.get("reasoning_history")
+        if held:
+            why = _HISTORY_BECAUSE.get(held["because"])
+            told.append("%s for %s%s" % (HISTORY_WORDS[held["sent"]], row["name"], " (%s)" % why if why else ""))
+    return "; ".join(told) or None
+
+
 def differs_in(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
     """In which parts two setups differ, each with both values. Inside a part that has parts of its own, the ones that differ are named."""
     found = []
@@ -359,7 +375,12 @@ def differs_in(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
             continue
         if isinstance(mine, dict) and isinstance(theirs, dict):
             inside = sorted(key for key in {*mine, *theirs} if mine.get(key) != theirs.get(key))
-            found.append("%s (%s)" % (name, "; ".join("%s: %s and %s" % (key, _short(mine.get(key)), _short(theirs.get(key))) for key in inside)))
+            sent = [(part.get("generate") or {}).get("reasoning_history", "none") for part in (mine, theirs)]
+            if name == "benchmark tools" and sent[0] != sent[1]:
+                found.append("the model's own earlier reasoning (%s and %s)" % tuple(HISTORY_WORDS.get(value, value) for value in sent))
+                inside.remove("generate")
+            if inside:
+                found.append("%s (%s)" % (name, "; ".join("%s: %s and %s" % (key, _short(mine.get(key)), _short(theirs.get(key))) for key in inside)))
         else:
             found.append("%s (%s and %s)" % (name, _short(mine), _short(theirs)))
     return found

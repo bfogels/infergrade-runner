@@ -153,8 +153,10 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.13`. Against `candidate.12` it asks and counts the same. Two
-runs are now matched by a benchmark's last reply limit, whether they asked once with it or reached it by smaller ones
+The current definition is `capability-index-v1.0-candidate.14`. Against `candidate.13` one thing is asked otherwise: tau2
+retail sends a model its own earlier reasoning back where the model's chat template keeps it
+([Earlier reasoning](#earlier-reasoning)). Since `candidate.13` two
+runs are matched by a benchmark's last reply limit, whether they asked once with it or reached it by smaller ones
 ([Matched by the last limit](#matched-by-the-last-limit)). Since `candidate.12` the standard and full tiers ask as many
 questions at once as the cards hold, and sample on the card for a plain sampler, as the quick tier does. The reason is
 the first standard run, a 4B model on one RTX 4090: 100 GPQA Diamond questions at the first limit took 51 minutes with
@@ -242,7 +244,7 @@ that was begun under one of them is still reported, compared and pooled, by toda
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
 `candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that had
-the same last limit. Start a run of `candidate.13` in a new folder: a folder keeps the setup it began with.
+the same last limit. Start a run of `candidate.14` in a new folder: a folder keeps the setup it began with.
 
 Such a report is no run of today's definition, and says so: `asked_under` names the definition the run was asked under,
 and one sentence stands in the text, on the page, in `compare` and in `pool`. A run records its definition since
@@ -489,6 +491,30 @@ Worked out for the 50 questions above, from that run's counts and speeds, and no
 Behind it: 185 tokens a second alone and 406 with four at once, both from that run; 12 replies running out at
 32,768, as with a fixed limit; 4,000 tokens for a reply that ended under 8,192 and the midpoint for one that ended
 between two limits, which are assumptions.
+
+#### Earlier reasoning
+
+In a tau2 retail conversation the model is asked dozens of times. Whether it gets its own earlier reasoning back depends
+on its chat template. The lane reads that from the loaded model's server (`/props`,
+`chat_template_caps.supports_preserve_reasoning`) before the first question, and the harness's own option does the rest.
+
+| The server says | Sent (`reasoning_history.sent`) | Why (`reasoning_history.because`) |
+|---|---|---|
+| The template keeps it | `all` | `the_template_keeps_earlier_thinking` |
+| The template does not | `none` | `the_template_does_not` |
+| Nothing, or cannot be read | `none` | `the_server_did_not_say` |
+
+- **Why.** Nemotron-Labs Cascade 3 30B scored 33.3%, with 187 of 303 replies in mid-conversation garbled and 34 empty. Without
+  the reasoning its template writes an empty pair of thinking marks into every earlier reply. Three failing requests
+  were sent again five times each: with the reasoning none of the 15 replies was garbled or empty (three had no thinking), and
+  without it 8 of 15 were. No whole run has been made this way yet.
+- **The context holds it.** From that run's saved lengths, with 263 tokens for each reply that broke off: 35 of 36
+  conversations need at most 33,841 of the 49,152 tokens for their longest request. The longest, of 114 replies, needs 43,670,
+  so a reply of full length (8,192) would not fit after it. A conversation that outgrows the context counts as not passed.
+- **SciCode never sends it back** (`the_context_would_not_hold_it`). In a saved run a third step would have needed 35,491 tokens
+  before a reply of up to 16,384, which is more than 49,152, and SciCode has problems with more steps.
+- **OpenAI MRCR cannot be helped.** Its earlier turns are the dataset's text and hold no reasoning.
+- A run from before `candidate.14` sent none; its row says `none` with `because` null.
 
 #### Matched by the last limit
 
@@ -1142,7 +1168,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   `regrade_once_differed`. A comparison has `runs`, each with its folder, `asked_under` and `report_sha256`, the digest of
   the `index-report.json` in the folder, and each pair has `report_sha256` for both sides. And `batch` is part of this format: a run that asked a batch had a format name of
   its own in the prototype (`batches_prototype_1`) and has none now. Added after `candidate.13`: `empty_replies` on a row and on the index, the
-  caveat `many_empty_replies`, and `many_empty_replies` for each run of a comparison and in a pooled report. Added to `candidate_7` on the day it was first
+  caveat `many_empty_replies`, and `many_empty_replies` for each run of a comparison and in a pooled report. Added with `candidate.14`:
+  `reasoning_history` on the rows of tau2 retail and SciCode ([Earlier reasoning](#earlier-reasoning)). Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
   of what the definition's extension holds (each with `tasks`, `passed` and an interval), which are not among
   `components`; a row's `escalation.re_asks` with its words; and a comparison's `extension`. A pooled report is
@@ -1212,6 +1239,8 @@ the compared scores, one item each) and "How to read this".
   - **Another number of questions at once** leaves nothing out. It is always said (`at_once`, `done` is `noted`), with
     each run's number by benchmark in `values`. So is another place of sampling that counts as the same
     (`sampling_place`), and the same last reply limit reached in other ways (`reply_limits_asked`).
+  - **tau2 retail with and without the model's own earlier reasoning** (`reasoning_history`): between two model files it
+    leaves nothing out and is said (`noted`). For one model file it is another measurement (`left_out`).
   - **Every run's index is always shown.** Where some benchmark does not match between all runs, the index column is
     each run's own index, in the order given, and a sentence says that it ranks none (`index_column` is
     `each_runs_own`). A pair without any benchmark that matches has no difference and is named
@@ -1350,7 +1379,7 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
   `--batch 1 --seed 2 --output ...` asks a repeat by hand.
 - **`pool RUN...`** reports the runs of one setup together, each question counted once, and writes nothing into the
   folders. Two runs are one setup when the model file, the mode, the sampler, what its sampling counts as, the last reply limit, the context there, the
-  benchmark's tools with the kind of sandbox, the server's build and the benchmark's scoring version are the same. The scoring version is a
+  benchmark's tools with the kind of sandbox, for tau2 retail whether the model got its earlier reasoning back, the server's build and the benchmark's scoring version are the same. The scoring version is a
   number that the lane keeps by hand for each benchmark and changes only when a change can move a score. The digest
   of the lane's code is in every report for an audit and decides only for a run from before the lane recorded a
   scoring version. A run with another setup is left out with the part that differs.
@@ -1372,7 +1401,7 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
 
 ## Not here yet
 
-- **A whole run of `candidate.13` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
+- **A whole run of `candidate.14` with a real model.** The reply lengths behind `plan`, MMLU-Pro as a
   counted benchmark beside GPQA Diamond in one index, and every batch after the first are not yet run.
 - **Re-asks with several at once, and one asking with the last limit, on real cards.** The tests ran them with a
   stand-in server; how many contexts a real card holds, and what a server does when it does not, is known from

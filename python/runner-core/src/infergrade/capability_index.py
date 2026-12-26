@@ -128,6 +128,8 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # Added in the same way, as new fields that change no number: a row's `empty_replies`, how many of its replies came back with nothing or
 # next to nothing, and with many of them the row's caveat `many_empty_replies`; the index's `empty_replies`, the counted benchmarks with
 # many, and the same caveat in `says_first`. In a comparison's file each run has `many_empty_replies`, for every score in the table.
+# Added with capability-index-v1.0-candidate.14, as a new field: `reasoning_history` on the rows of tau2 retail and SciCode, whether the model got
+# its own earlier reasoning back (`sent`: all or none) and why (`because`, null for a run from before the lane recorded it, which sent none).
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -1350,6 +1352,10 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     return result
 
 
+# The benchmarks of whole conversations that the lane tells whether to send the model's own earlier reasoning back.
+REASONING_HISTORY = ("tau2_retail", "scicode")
+
+
 def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any], on_card: Optional[Mapping[str, Any]] = None, tier: Optional[str] = None,
                      setup: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """One row of a report. With the run's `setup`, a saved run of another model file or in another mode has no score here."""
@@ -1472,6 +1478,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
     # Beside where it ran: which other runs it is matched with. `pool`, `compare` and a Hub go by this.
     result["sampling"] = {**result["sampling"], "counts_as": batches.counts_as(result["sampling"]["ran_on"], ((setup or {}).get("model") or {}).get("sampler_sent"))}
+    if component in REASONING_HISTORY:  # a run from before the lane recorded it sent none
+        result["reasoning_history"] = report.get("reasoning_history") or {"sent": "none", "because": None}
     if rising:  # what each limit gave, in the lane's own figures: the score had the run stopped there, and how many replies ran out
         told = report.get("escalation") or {}
         if told.get("wall_seconds") and told.get("output_tokens"):  # the time is all limits' together, so the speed is over every token generated in it
@@ -2103,6 +2111,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     sampled = card_sampling.in_words(summary["components"])
     if sampled:
         lines += ["", "Sampling ran %s." % sampled]
+    if batches.reasoning_history_words(summary["components"]):
+        lines += ["", "The model's own earlier reasoning was %s." % batches.reasoning_history_words(summary["components"])]
     if setup.get("shared_machine"):
         lines += ["", "This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence."]
     lines += ["", "A candidate. An interval covers the choice of questions and the luck of this one run. The index's interval comes from the rows' intervals alone.",
@@ -3159,11 +3169,16 @@ def note_words(note: Mapping[str, Any]) -> str:
     if note["what"] == "reply_limits_asked":
         return "%s reached the same last reply limit in other ways (%s; %s tokens). A reply that ran out at an earlier limit was asked again, and that leaves nothing out" % (
             runs, *(batches.by_benchmark({name: batches.limits_words(steps) for name, steps in held.items()}) for held in values))
+    if note["what"] == "reasoning_history" and note["done"] == "noted":
+        return "In %s, %s differ in whether the model got its own earlier reasoning back (%s; %s). Each model is asked the way its template expects, and that leaves nothing out" % (
+            name, runs, *(batches.HISTORY_WORDS[value] for value in values))
     if note["what"] == "sampling_place":
         return "%s sampled in other places (%s; %s). With these samplers both count as the processor, and that leaves nothing out" % (runs, *map(batches.by_benchmark, values))
     if note["what"] == "sampling":
         what = ("their replies sampled in ways that are not known to be alike (%s; %s)" if None in note["counts_as"] else
                 "their replies sampled in other ways (%s; %s), which can change a score") % tuple(note["shown"])
+    elif note["what"] == "reasoning_history":
+        what = "one model file asked in two ways (its own earlier reasoning %s, and %s), which is another measurement" % tuple(batches.HISTORY_WORDS[value] for value in values)
     elif note["what"] == "scoring_version":
         what = "other scoring versions (%s and %s)" % tuple("unknown" if value is None else str(value)[:16] for value in values)
     elif note["what"] == "sandbox":
@@ -3183,7 +3198,7 @@ def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], mad
     """What the runs of a comparison differ in, one line for each cause. With two runs that is each note's own sentence. With more, a
     sentence for each pair would say one thing many times, so a cause is said once, with the runs that each value holds for.
 
-    `names` are the runs, and `made` has for `at_once`, `reply_limits_asked` and `sampling_place` what each run did, by benchmark."""
+    `names` are the runs, and `made` has for `at_once`, `reply_limits_asked`, `reasoning_history` and `sampling_place` what each run did, by benchmark."""
     def who(held: Mapping[int, str]) -> str:
         """"32,768: a, b; 65,536: c", in the order of the runs."""
         return "; ".join("%s: %s" % (value, ", ".join(names[at] for at in sorted(held) if held[at] == value)) for value in dict.fromkeys(held[at] for at in sorted(held)))
@@ -3199,6 +3214,7 @@ def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], mad
                 who({at: batches.by_benchmark(found) for at, found in made[what].items() if found})
             lines.append({"at_once": "The runs asked other numbers of questions at once (%s). That leaves nothing out",
                           "reply_limits_asked": "Runs with the same last reply limit are compared however they reached it. These began with a smaller one and asked again what ran out: %s",
+                          "reasoning_history": "In tau2 retail, the runs differ in whether the model got its own earlier reasoning back (%s). Each model is asked the way its template expects, and that leaves nothing out",
                           "sampling_place": "The runs sampled in other places (%s). With these samplers both count as the processor, and that leaves nothing out"}[what] % told)
             continue
         values: Dict[str, Dict[int, str]] = {}  # for each benchmark, what each run that a note names had
@@ -3213,6 +3229,7 @@ def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], mad
             else:
                 lines.append("%s: not compared between runs %s (%s)" % (", ".join(benchmarks), {
                     "reply_limit": "with other last reply limits, which is another measurement", "scoring_version": "with other scoring versions",
+                    "reasoning_history": "of one model file asked with and without its own earlier reasoning, which is another measurement",
                     "sandbox": "that tested the model's programs in other sandboxes", "panel": "whose panels share no question",
                     "sampling": "whose replies were sampled in other ways, or in ways that are not known to be alike"}[what], told))
     return lines
@@ -3308,6 +3325,12 @@ def compare(args: argparse.Namespace) -> int:
             graded = [row.get("lane_sha256") if row.get("scoring_version") is None else row["scoring_version"] for row in pair]
             if graded[0] != graded[1]:
                 notes.append({**about, "what": "scoring_version", "values": graded, "done": "left_out", "shown": ["unknown" if value is None else str(value)[:16] for value in graded]})
+            # Whether the model got its earlier reasoning back follows from its own chat template, as its sampler does from its card. For one
+            # model file it is one or the other, so two such runs were made by different versions of Runner.
+            sent = [(row.get("reasoning_history") or {}).get("sent") for row in pair]
+            if name == "tau2_retail" and sent[0] != sent[1]:
+                files = [side["model"].get("sha256") for side in (one, other)]
+                notes.append({**about, "what": "reasoning_history", "values": sent, "done": "left_out" if files[0] == files[1] else "noted", "shown": [batches.HISTORY_WORDS[value] for value in sent]})
             kinds = [row.get("sandbox") for row in pair]
             if spec.get("model_code") and (None in kinds or kinds[0] != kinds[1]):  # another sandbox is another Python and another clock
                 notes.append({**about, "what": "sandbox", "values": kinds, "programs_out_of_time": [(row.get("programs") or {}).get("programs_out_of_time") for row in pair], "done": "left_out",
@@ -3332,6 +3355,7 @@ def compare(args: argparse.Namespace) -> int:
         "at_once": {at: {"": "%d" % min(numbers) if len(set(numbers)) == 1 else "%d to %d" % (min(numbers), max(numbers))}
                     for at, numbers in enumerate([number for row in rows.values() for number in batches.at_once_of(row)] for rows in scored) if numbers},
         "reply_limits_asked": {at: {name: batches.limits_words(row["reply_limits_asked"]) for name, row in rows.items() if row.get("reply_limits_asked")} for at, rows in enumerate(scored)},
+        "reasoning_history": {at: {name: batches.HISTORY_WORDS[row["reasoning_history"]["sent"]] for name, row in rows.items() if row["component"] == "tau2_retail"} for at, rows in enumerate(scored)},
         "sampling_place": {at: {name: str((row.get("sampling") or {}).get("ran_on")) for name, row in rows.items()} for at, rows in enumerate(scored)}})
     for note in notes:
         note.pop("at")  # these two only for the lines

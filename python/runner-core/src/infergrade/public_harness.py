@@ -1130,12 +1130,12 @@ def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, Any], base: str,
-                    dataset: Path, work: Path, *, reuse: bool = False, rescore: bool = False) -> List[str]:
-    """The harness's own command line. Only public options; nothing is patched."""
+                    dataset: Path, work: Path, *, reuse: bool = False, rescore: bool = False, generate: Optional[Mapping[str, str]] = None) -> List[str]:
+    """The harness's own command line. Only public options; nothing is patched. `generate` is what a tau2 run's identity says of earlier thinking."""
     name = request["server"].get("model_name") or request["model"]["label"]
     if panel["harness"] == "inspect":
         if panel["benchmark"] in _OWN:
-            return _OWN[panel["benchmark"]].command(home / "venv/bin/python", panel, name, generation_config(request), work)
+            return _OWN[panel["benchmark"]].command(home / "venv/bin/python", panel, name, generation_config(request), work, **({"generate": generate} if generate else {}))
         return inspect_log.command(home / "venv/bin/python", panel, name, generation_config(request), work, request.get("concurrency", 1))
     if panel["benchmark"] == automation.BENCHMARK:  # EvalScope too, but its tasks come from the benchmark's package and not from a file
         return automation.command(home / "venv/bin/python", panel, name, request["model"]["label"], generation_config(request), base, work, reuse)
@@ -1754,6 +1754,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         raise HarnessError("there is no earlier run to resume in this folder")
     if previous and previous["state"] == "complete":
         raise HarnessError("this run is already complete")
+    talks = panel["benchmark"] in tau2.BENCHMARKS
+    if previous and talks:  # what the first attempt sent of earlier thinking: only the server can say it, and it is not running yet
+        harness = {**harness, "generate": tau2.verified(home, {**request, "harness": previous["identity"]["harness"]})["generate"]}
     cards: List[Dict[str, Any]] = []
     if managed:
         check_files(request)
@@ -1891,6 +1894,10 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
                 raise HarnessError("the wall time limit was reached before the first question")
+            if talks:
+                seen["template_keeps_earlier_thinking"] = tau2.keeps_earlier_thinking(base)
+                tau2.settle_history(identity, seen["template_keeps_earlier_thinking"], attempts)
+                record["identity_sha256"] = _digest(identity)
             # On disk before the first question, so replies always have a recorded author.
             attempt.update(server=seen, asked=True, **({"server_log_start": log_start} if documents.load_of(request) else {}))
             write_json_atomic(str(record_path), record)
@@ -1904,7 +1911,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     url, server, stop, min(time.monotonic() + 600, deadline), tick)))
                 extra.update(customer.environment)
             child = stack.enter_context(leashed(
-                harness_command(home, request, panel, heard, private / "dataset", asking, reuse=previous is not None and _asked_before(asking, done_before)),
+                harness_command(home, request, panel, heard, private / "dataset", asking, reuse=previous is not None and _asked_before(asking, done_before),
+                                generate=identity["harness"]["generate"] if talks else None),
                 harness_env(home, private / "home", extra),
                 private / "harness.log", _harness_folder(private, panel)))
             own_check = panel["benchmark"] == documents.BENCHMARK or mrcr.applies(panel)
@@ -2007,7 +2015,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         reason = mrcr.run_problem(reply, panel, items) or lcb.run_problem(items) or reason
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
-        reason = _log_of(panel).settings_problem(_log_of(panel).latest_log(work), name, generation_config(request), getattr(own, "GENERATE", {})) or reason
+        reason = _log_of(panel).settings_problem(_log_of(panel).latest_log(work), name, generation_config(request), identity["harness"]["generate"] if talks else getattr(own, "GENERATE", {})) or reason
     if own and reason in ("finished", "harness_failed"):
         reason = own.log_problem(work, items, reason == "finished") or reason
     if reason == "finished" and not summary["scores"]:  # everything was asked, and still there is no score: say why, by name
@@ -2041,6 +2049,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     report.update({**diagnostic_mark(panel["benchmark"]), **lcb.where(identity), **lcb.integrity(identity)})  # adds nothing to other panels, whose reports keep their exact fields
     if panel["benchmark"] in tau2.BENCHMARKS:  # the floor under a tau2 score, beside it
         report.update(tau2.report_fields(panel))
+        report[tau2.HISTORY] = tau2.reasoning_history((seen or {}).get("template_keeps_earlier_thinking"))
+    if panel["benchmark"] == "scicode":
+        report[tau2.HISTORY] = dict(scicode.HISTORY)
     if panel["benchmark"] == automation.BENCHMARK:  # what its tasks score when nothing is done
         report.update(automation.report_fields(panel))
     if container:
@@ -2087,6 +2098,10 @@ def _record_problem(output: Path, report: Mapping[str, Any], panel: Mapping[str,
         return "run.json holds other attempts"
     if not attempts or attempts[-1]["outcome"] != "finished" or _digest(attempts[-1]["server"]) != _digest(report["reported_server"]):
         return "its last attempt did not finish, or on another server"
+    if panel["benchmark"] in tau2.BENCHMARKS and tau2.HISTORY in report and (
+            report[tau2.HISTORY] != tau2.reasoning_history(report["reported_server"].get("template_keeps_earlier_thinking"))
+            or report[tau2.HISTORY]["sent"] != identity["harness"]["generate"]["reasoning_history"]):
+        return "it does not say what was sent of the model's earlier thinking"
     if any(type(entry.get("started_unix")) is not int or entry["started_unix"] <= 0 for entry in attempts):
         return "an attempt does not say when it started"
     attached = server["mode"] == "attach"
@@ -2382,7 +2397,7 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
     # A tau2 conversation is dozens of replies, and the harness runs every tool call of it again. Its limit grows with what was saved.
     allowed = tau2.regrade_seconds(before) if panel["benchmark"] in tau2.BENCHMARKS else 900
     with _OWN[panel["benchmark"]].replay(saved) if panel["benchmark"] in _OWN else _replay(inspect_log.saved_replies(saved)) as base:
-        _offline(harness_command(home, request, panel, base, scratch, logs),
+        _offline(harness_command(home, request, panel, base, scratch, logs, generate=identity["harness"]["generate"] if panel["benchmark"] in tau2.BENCHMARKS else None),
                  harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies", allowed)
     items = ingest(logs, label, panel, [], cap)
     if [item.get("reply_sha256") for item in items] != [item.get("reply_sha256") for item in before]:

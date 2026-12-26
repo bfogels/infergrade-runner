@@ -1827,6 +1827,47 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertEqual((left["components_used"], left["components_left_out"], left["pairs"], [(note["component"], note["what"], note["done"], note["differs_in"]) for note in left["notes"]]),
                                  ([], ["tau2_retail"], [], [("tau2_retail", "customer", "left_out", list(change))]), other)
 
+    def test_earlier_reasoning_sent_or_not_is_said_between_models_and_apart_for_one_model_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, customer = Path(temporary), {"label": "spark-x2.6-4b-q4_k_m", "sha256": "3" * 64, "context_tokens": 16384, "threads": 4}
+
+            def made(name, passed, sent=None, digest="2" * 64):
+                report = lane_report("tau2-retail-36-v1", "correct", passed, [900] * 36, 8192)
+                report["identity"]["model"] = {"sha256": digest}
+                if sent:
+                    report["identity"]["harness"] = {"generate": {"reasoning_history": sent[0]}}
+                    report["reasoning_history"] = dict(zip(("sent", "because"), sent))
+                self.write(root / name, "tau2_retail", report)
+                self.save(root / name, {**self.setup(components=("tau2_retail",)), "panels": {"tau2_retail": "tau2-retail-36-v1"}, "protocol": "reference_v1",
+                                        "reply_limits": {"tau2_retail": 8192}, "model": {"label": name, "sha256": digest}, "customer": customer})
+                return root / name
+
+            old = made("old", 12)
+            new = made("new", 24, ("all", "the_template_keeps_earlier_thinking"))
+            other = made("other", 20, ("none", "the_template_does_not"), "5" * 64)
+            unsaid = made("unsaid", 20, ("none", "the_server_did_not_say"), "6" * 64)
+            row = json.loads((old / "index-report.json").read_text())["components"][0]
+            self.assertEqual(row["reasoning_history"], {"sent": "none", "because": None})  # from before it was recorded
+            for folder, words in ((old, "not sent back for tau2 retail"), (new, "sent back for tau2 retail (the model's template keeps it)"),
+                                  (other, "not sent back for tau2 retail (the model's template does not keep it)"),
+                                  (unsaid, "not sent back for tau2 retail (the server did not say whether the model's template keeps it)")):
+                self.assertIn("\nThe model's own earlier reasoning was %s.\n" % words, (folder / "index-report.txt").read_text())
+                self.assertIn(words, __import__("html").unescape((folder / "index-report.html").read_text()))
+            code, said = self.compared(new, other, "--json", root / "found.json")
+            found = json.loads((root / "found.json").read_text())
+            self.assertEqual((code, found["components_used"], [(note["what"], note["done"], note["values"]) for note in found["notes"]]),
+                             (0, ["tau2_retail"], [("reasoning_history", "noted", ["all", "none"])]))
+            self.assertIn("In tau2 retail, new and other differ in whether the model got its own earlier reasoning back (sent back; not sent back). "
+                          "Each model is asked the way its template expects, and that leaves nothing out.", said)
+            code, said = self.compared(new, other, unsaid)
+            self.assertIn("In tau2 retail, the runs differ in whether the model got its own earlier reasoning back (sent back: new; not sent back: other, unsaid).", said)
+            self.assertNotIn("earlier reasoning back", self.compared(other, unsaid)[1])
+            code, said = self.compared(old, new, "--json", root / "found.json")
+            found = json.loads((root / "found.json").read_text())
+            self.assertEqual((code, found["components_left_out"], [(note["what"], note["done"]) for note in found["notes"]]), (0, ["tau2_retail"], [("reasoning_history", "left_out")]))
+            self.assertIn("tau2 retail is left out of the differences: old and new had one model file asked in two ways "
+                          "(its own earlier reasoning not sent back, and sent back), which is another measurement.", said)
+
     def test_what_two_runs_differ_in_is_left_out_or_noted_and_only_another_mode_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             def made(name, components, passed=10, **changes):
@@ -4397,7 +4438,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
 
 
 class DefinitionTests(MadeUpRuns):
-    """The current definition, capability-index-v1.0-candidate.13: what it counts and where it asks it, and what it says of itself."""
+    """The current definition, capability-index-v1.0-candidate.14: what it counts and where it asks it, and what it says of itself."""
 
     COUNTED = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench", "tau2_retail"]
     SHOWN = ["mrcr", "bbeh_mini", "scicode"]  # asked in a tier, shown and never counted
@@ -4479,7 +4520,7 @@ class DefinitionTests(MadeUpRuns):
 
     def test_the_run_asks_what_the_definition_says(self):
         found = definition.load()
-        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.13",) * 3 + ("reference_v1",))
+        self.assertEqual((definition.CURRENT, found["index"], index.INDEX, index.PROTOCOL), ("capability-index-v1.0-candidate.14",) * 3 + ("reference_v1",))
         self.assertEqual(index.index_of([])["definition_sha256"], found["sha256"])
         sizes = {tier: {name: index.size_of(name, panel) for name, panel in panels.items()} for tier, panels in index.TIERS.items()}
         self.assertEqual(sizes, {
@@ -4545,8 +4586,8 @@ class DefinitionTests(MadeUpRuns):
                       "IFBench alone, in every tier", "Terminal-Bench leaves the index and becomes the extension", "So coding counts LiveCodeBench v6 alone",
                       "Corrected in place on the day it was written, 24 Dec 2026, before any run named it"):
             self.assertIn(words, found["changes"]["candidate.6"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12", "candidate.13")}, definition.load(CANDIDATE_5)["changes"])
-        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12", "candidate.13")}, definition.load(CANDIDATE_6)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.6", "candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12", "candidate.13", "candidate.14")}, definition.load(CANDIDATE_5)["changes"])
+        self.assertEqual({name: text for name, text in found["changes"].items() if name not in ("candidate.7", "candidate.8", "candidate.9", "candidate.10", "candidate.11", "candidate.12", "candidate.13", "candidate.14")}, definition.load(CANDIDATE_6)["changes"])
         self.assertTrue(any("Weights are equal by category" in limit and "30 to 60 models" in limit and "not built" in limit for limit in found["known_limits"]))
         self.assertTrue(any("A counted long-context benchmark is wanted and none qualifies today" in limit for limit in found["known_limits"]))
         self.assertEqual(found["customer"], definition.load(CANDIDATE_5)["customer"])
@@ -4647,7 +4688,7 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(code, 0)
         self.assertEqual(text.count("counted and not asked in this tier"), 1)
         self.assertNotIn("Terminal-Bench 2.1 counted", text)
-        for words in ("capability-index-v1.0-candidate.13 (candidate)", "; sampling on the card where that works, for a model whose sampler has no top-k and no penalty\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
+        for words in ("capability-index-v1.0-candidate.14 (candidate)", "; sampling on the card where that works, for a model whose sampler has no top-k and no penalty\n", "  MMLU-Pro           counted\n", "  OpenAI MRCR        diagnostic: by the retirement rule",
                       "The extension: What can it do on long agent tasks in a terminal?\n", "  Terminal-Bench 2.1 terminal-bench-2.1, on sample_12 or sample_30. Pointless under about 8B:",
                       "  Terminal-Bench 4.1 terminal-bench-4.1, on sample_6 or sample_12. Pointless under about 25B:",
                       "  counted and not asked in this tier: tau2 retail\n", "Batches: A benchmark's questions are put in one fixed order",
@@ -4667,7 +4708,7 @@ class DefinitionTests(MadeUpRuns):
         text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
         lines = text.splitlines()
         # First what was measured, then the number with its interval and its questions, then at most two caveats.
-        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.13): measured on this model file, on this machine")
+        self.assertEqual(lines[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.14): measured on this model file, on this machine")
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         self.assertRegex(lines[first], r"^INDEX     \d+\.\d\*  \(95% interval \d+\.\d to \d+\.\d\)   160 questions · all counted components of this tier$")
         self.assertEqual([line.strip() for line in lines[first + 1:first + 3]], [
@@ -4748,7 +4789,14 @@ class DefinitionTests(MadeUpRuns):
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["asked_under"]["recorded"]["index"], earlier)
 
     def test_the_definition_asks_and_counts_what_the_one_before_it_did(self):
-        now, before = definition.load(), definition.load("capability-index-v1.0-candidate.12")
+        now, before = definition.load(), definition.load("capability-index-v1.0-candidate.13")
+        self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "components", "batches", "sha256"})
+        self.assertEqual(({name for name in now["components"] if now["components"][name] != before["components"][name]}, {name for name in now["batches"] if now["batches"][name] != before["batches"][name]}),
+                         ({"tau2_retail"}, {"pooled"}))
+        self.assertEqual({name for name, value in now["components"]["tau2_retail"].items() if value != before["components"]["tau2_retail"][name]}, {"note"})
+        for words in ("187 of its 303 replies in mid-conversation were garbled and 34 empty", "none of the 15 replies was garbled or empty, and without it 8 of 15 were", "of replayed requests, not yet on whole conversations", "SciCode still never sends it back"):
+            self.assertIn(words, now["changes"]["candidate.14"])
+        now, before = before, definition.load("capability-index-v1.0-candidate.12")
         self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "batches", "reply_limits", "sha256"})
         self.assertEqual(({name for name in now["reply_limits"] if now["reply_limits"][name] != before["reply_limits"][name]}, {name for name in now["batches"] if now["batches"][name] != before["batches"][name]}),
                          ({"tiers", "escalating"}, {"pooled"}))  # words alone: every tier asks what it did, with the same limits
