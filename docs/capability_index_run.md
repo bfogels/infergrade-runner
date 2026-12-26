@@ -1308,6 +1308,11 @@ keeps every score from before. Check and end those processes, then give the same
 replies tested or regraded again and goes on. Nothing is tried again by itself. A batch starts no other model
 either. See [what a program leaves running](livecodebench.md#what-a-program-leaves-running-on-macos).
 
+After a stop in a regrade, the score is withheld in the report of the stopped call. The benchmark itself had
+finished, so the next `run` counts its score again: verified if the regrade ran and matched, and not verified if
+the regrade could not run, for example because LiveCodeBench could not be prepared. Not verified is a mark: the
+score counts, and the command can end with 0.
+
 **What an abrupt end leaves.** A benchmark's folder is removed and begun again only when its records show that nothing
 was asked: the model could not be loaded. The records of all its reply limits are read for that. Where the files do not
 say, the folder stays as it is, that benchmark has no score in this call, and one sentence says which file is the

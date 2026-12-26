@@ -4226,7 +4226,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
                     self.continues_to_the_end()
                 self.assertEqual(resumed, [("livecodebench", True), ("mrcr", False), ("tau2_retail", False)])
 
-    def test_what_may_still_run_after_a_regrade_ends_the_whole_run_too_and_takes_the_score_until_it_is_regraded(self):
+    def test_what_may_still_run_after_a_regrade_ends_the_whole_run_too_and_that_call_shows_no_score(self):
         plain = lane.rescore
 
         def leaves(folder, cache, model_code_on_this_machine=None):
@@ -4244,6 +4244,47 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.continues_to_the_end()
         self.assertEqual((self.asked[3:], report.read_bytes()), (["mrcr", "tau2_retail"], kept))  # graded again, and not asked again
         self.assertEqual([name for name, _ in self.regraded[3:]], ["livecodebench", "mrcr", "tau2_retail"])
+
+    def test_after_a_stop_in_a_regrade_a_later_call_counts_the_score_again_and_it_is_verified_only_if_the_regrade_ran(self):
+        """A review's case: the next call cannot regrade. The completed measurement counts again then, and "not verified" is a mark and no gate."""
+        plain, signals = lane.rescore, "this Mac does not let Runner end one exact process and no other"
+
+        def leaves(folder, cache, model_code_on_this_machine=None):
+            if folder.name == "livecodebench":
+                raise lane.CleanupUnconfirmed(self.LEFT, [500])
+            return plain(folder, cache, model_code_on_this_machine)
+
+        def refuses(folder, cache, model_code_on_this_machine=None):
+            if folder.name == "livecodebench":
+                raise lane.HarnessError(signals)
+            return plain(folder, cache, model_code_on_this_machine)
+
+        def call(output, rescore=plain):
+            with mock.patch.object(lane, "rescore", rescore):
+                code, said = self.run_tier("quick", output=output)
+            summary = json.loads((self.root / output / "index-report.json").read_text())
+            return code, said, summary["index"], next(one for one in summary["components"] if one["component"] == "livecodebench")
+
+        for case, rescore, unprepared, reason in (
+                ("the regrade runs", plain, {}, None),
+                ("no exact signals", refuses, {}, {"reason": "regrade_failed", "words": "the offline regrade failed: %s" % signals}),
+                ("not prepared", plain, {"livecodebench": "could not be prepared: no network"}, {"reason": "regrade_missing", "words": "the offline regrade has not run"})):
+            with self.subTest(case=case):
+                output = case.replace(" ", "-")
+                code, said, total, row = call(output, leaves)
+                self.assertEqual((code, row["score"], row["counted"], row["problem"], total["complete"]), (3, None, False, self.LEFT, False), said)
+                report = self.root / output / "runs/livecodebench/report.json"
+                kept, asked = report.read_bytes(), self.asked.count("livecodebench")
+                self.unprepared.update(unprepared)
+                code, said, total, row = call(output, rescore)
+                self.unprepared.clear()
+                self.assertEqual((code, total["complete"], row["score"], row["counted"]), (0, True, self.SHARES["livecodebench"], True), said)
+                self.assertEqual((row["verified"], total["verified"], row["not_verified"]), (reason is None, reason is None, [reason] if reason else []))
+                self.assertNotIn("may_still_run", (self.root / output / "index-run.json").read_text())
+                # Once a regrade can run and matches, the same score is verified.
+                code, said, total, row = call(output)
+                self.assertEqual((code, row["score"], row["verified"], total["verified"]), (0, self.SHARES["livecodebench"], True, True), said)
+                self.assertEqual((report.read_bytes(), self.asked.count("livecodebench")), (kept, asked))  # the first measurement throughout, never asked again
 
     def test_a_full_run_is_done_when_its_index_is_whatever_becomes_of_what_is_only_shown(self):
         # No Docker for SciCode, MMLU-Pro breaks off, and BBEH mini cannot be prepared: none of them is counted.
@@ -5362,6 +5403,7 @@ class TodaysStopTests(CandidateFiveRunTests):
     """What ends a whole run, for the current definition."""
 
     DEFINITION = definition.CURRENT
+    test_after_a_stop_in_a_regrade = CandidateFiveRunTests.test_after_a_stop_in_a_regrade_a_later_call_counts_the_score_again_and_it_is_verified_only_if_the_regrade_ran
 
     def test_nothing_is_started_after_programs_that_may_still_run(self):
         plain = lane.run
@@ -5384,7 +5426,7 @@ class TodaysStopTests(CandidateFiveRunTests):
                 self.assertTrue(all(one["score"] is not None for one in json.loads((self.root / step / "index-report.json").read_text())["components"]))
 
 
-for name in dir(CandidateFiveRunTests):  # only this class's own test
+for name in dir(CandidateFiveRunTests):  # only what this class names itself
     if name.startswith("test_") and name not in vars(TodaysStopTests):
         setattr(TodaysStopTests, name, None)
 
