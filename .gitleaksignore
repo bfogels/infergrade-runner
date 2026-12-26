@@ -1,6 +1,8 @@
 # Findings checked by hand and found to hold no secret. One line each: commit:file:rule:line.
 # A made-up key in a test of what an agent may send.
 b23e2b12f1922731ee1782eda3e727db46bdffbc:python/runner-core/tests/test_agent_model_gate.py:generic-api-key:17
-# Test code: "output_tokens": tau2.REPLY_LIMIT + 1
+# A line of test code that sets a reply's token count from a constant.
 d31f5ba702158789c52ee590b27077854511aa4b:python/runner-core/tests/test_public_harness_tau2.py:generic-api-key:250
 fff3fdfba6d6354406995578bcd818ce946dcef9:python/runner-core/tests/test_public_harness_tau2.py:generic-api-key:295
+# This file's own first version, whose comment quoted that line of test code.
+c246e54f763863afe272fc057af1137ab1914f0a:.gitleaksignore:generic-api-key:4
