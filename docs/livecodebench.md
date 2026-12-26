@@ -164,7 +164,7 @@ holds for a problem whose sandbox gave nothing that could be taken. Its `sandbox
 | `sandbox_problem` | |
 |---|---|
 | `the_grader_could_not_test_the_program` | The harness says that it could not test the program |
-| `program_left_a_process_running` | macOS only: a process outlived the problem's sandbox, so nothing was read from it |
+| `program_left_a_process_running` | macOS only: a process outlived the problem's sandbox. Runner ended it, and nothing was read from that sandbox |
 | `sandbox_folder_over_limit` | The program filled its sandbox's folder |
 | `grading_failed` | The harness ended with an error in the problem's sandbox |
 | `grading_left_no_plain_logs` | The sandbox left something else in place of a log |
@@ -281,7 +281,7 @@ on the 30-problem panel and 336 on all 168. See "Time besides the model's" above
 | **Limits** | None on memory, processors or processes | 512 processes, 1 GB of temporary files. None on memory or processors | 4 GB of memory for the harness and the programs together, 2 processors, 512 processes, 1 GB of temporary files |
 | **The writable folder's size** | Watched, not walled: see below | The same | The same |
 | **Other programs** | No signals to programs outside, also not to another problem's sandbox, and no word on what they are | Cannot be seen or signalled | None are there |
-| **What a problem's sandbox leaves running** | Looked for when it has ended. Nothing is read while any is alive, and that problem has no grade: see below | Nothing: the sandbox ends everything in it with its first process | Nothing: the container is removed before its logs are read |
+| **What a problem's sandbox leaves running** | Looked for when it has ended, and ended by Runner. That problem has no grade. If Runner cannot be sure that all of it ended, the run stops, and the benchmark has no score: see below | Nothing: the sandbox ends everything in it with its first process | Nothing: the container is removed before its logs are read |
 | **Python** | The one the harness was installed with, 3.11 to 3.13 | The same | 3.11.18 |
 
 A test's own program tried these in all three: it could write in its folder, and could not
@@ -303,24 +303,10 @@ no job, `security list-keychains` listed none, and `open` opened no application.
   other tools still use it. We tried the services listed above and no others.
 - **A program can pass its own problem without solving it,** in every sandbox and outside
   one. See [what a program can reach](#what-a-program-can-reach).
-- **macOS: a process can outlive its problem's sandbox, and then that problem has no
-  grade.** A sandbox ends by ending the harness's process group. A program can start a
-  process in a session of its own, which stays. It is still under that sandbox's rules, and
-  that is how Runner finds it: it asks macOS, for every process, whether it is in a sandbox
-  that allows writing in this problem's folder and not in the folder above. A new name,
-  session or environment does not hide a process from that. If one is alive five seconds
-  after the sandbox ended, **nothing is read from that problem's folder,** the problem has no
-  grade (`program_left_a_process_running`), and the message names the PIDs. The other
-  problems are tested and graded as usual: the process is under its own problem's rules,
-  cannot write in another problem's folder or signal its processes, and its own folder is
-  gone. Runner does not end it: that is yours to do, with `kill`. Three things remain. Such a
-  reply counts as not right on macOS, and a run with more of them than
-  [the rule](#problems-without-a-grade) allows has no score, however often it is continued. The search uses a function of macOS (`sandbox_check`) that Apple does
-  not document; a Mac without it is refused before the first question. And a process that
-  hid and ended before its sandbox did could have changed that problem's logs, which a
-  program can do to its own grade anyway. Such a problem is graded. While a
-  process holds on to the files that it inherited, the benchmark's runner waits for it, up to
-  7 seconds for each of the problem's tests, so one that ends in that time is never found.
+- **macOS: a process can outlive its problem's sandbox. Runner ends it, and that problem has
+  no grade.** A sandbox ends by ending the harness's process group. A program can start a
+  process in a session of its own, which stays. [What Runner does about it](#what-a-program-leaves-running-on-macos)
+  is below, with its limits.
 - **The one writable folder has no size limit of its own** in any of the three. Runner looks
   at it every two seconds while a problem's sandbox runs and ends that sandbox
   (`sandbox_folder_over_limit`, and no grade for that problem) above 4 GB or 200,000 files. A program that writes faster
@@ -341,11 +327,63 @@ no job, `security list-keychains` listed none, and `open` opened no application.
   A run's identity names the sandbox, so runs from two kinds are never compared.
 
 If Runner is killed during the second pass, a container or the pass's folder can stay
-behind, and on macOS processes of the problem that was being tested. The next start for that run, or its next
+behind, and on macOS processes that the problem being tested had put in a session of their own. The next start for that run, or its next
 `rescore`, removes the container and the folder, or use
 `docker rm -f $(docker ps -aq --filter label=infergrade.livecodebench)`. A folder that
 cannot be removed stays on record in the run's private folder (`grading.json`) and is
-tried again each time, with a warning that names it. Processes are never ended by Runner.
+tried again each time, with a warning that names it. It does not end such processes.
+
+### What a program leaves running, on macOS
+
+**Finding it.** What a program starts stays under its problem's sandbox rules. Runner asks macOS,
+for every process, whether it is in a sandbox that allows writing in this problem's folder and not
+in the folder above. A new name, session or environment does not hide a process from that. Processes
+on their way out get five seconds.
+
+**Ending it.** Anything still there is ended, also when the run is stopped, runs out of time or
+breaks off with an error in the middle of a problem, and in a regrade:
+
+1. Runner notes which process it is: its PID, and the version that the kernel counts beside the PID.
+2. It asks again whether that PID is under this problem's rules.
+3. It has the kernel end the process with that PID **and that version**, in one call
+   (`proc_signal_with_audittoken`). If the process has ended and its PID went to another one, even
+   after step 2, the kernel refuses and nothing is signalled. Runner never signals a leftover by its
+   PID alone and never a group of processes.
+4. It waits until macOS says that this process has ended, or that its PID belongs to another one. That a
+   look finds nothing more is not enough. A process that was seen and is no longer found is not signalled
+   again, and counts as running until macOS says otherwise.
+5. It looks again, for what the process may have started meanwhile. Only ten looks in a row that
+   find nothing count as nothing. There are at most 10 rounds and about 20 seconds.
+
+**What it costs.** The problem has no grade (`program_left_a_process_running`), also when everything
+was ended, and nothing is read from its folder. The other problems are tested as usual. Such a reply
+counts as not right on macOS, and a run with more of them than [the rule](#problems-without-a-grade)
+allows has no score, however often it is continued.
+
+**If Runner cannot be sure that all of it ended,** it stops: also where a look fails, or where Ctrl-C comes
+a second time before it knows. It tests no further problem. The benchmark has no score, and the message names
+the PIDs, which are then yours to check and end. The run's record has the same sentence. The replies are kept,
+and the same command tests them again. **An index run ends there as a whole,** also where it happens in a
+regrade: what is left takes processor time and memory from the benchmarks that would come next, and those have
+time limits. See [Stopping and continuing](capability_index_run.md#stopping-and-continuing).
+
+**What this rests on.** `proc_signal_with_audittoken` is in Apple's headers without documentation, and so
+is no promise for later versions of macOS. The search uses `sandbox_check`, which is in no header, and
+the version comes from a kind of `proc_pidinfo` that only the kernel's source names. So Runner tries
+the call on a process of its own before the first question, and again before each grading pass and each
+regrade: the kernel has to refuse a wrong version and take the right one. On a Mac where it does not, or
+that lacks the call, no program is started, and there is no weaker way. A Mac without `sandbox_check` is
+refused before the first question too. We checked this on macOS 27.2.
+
+**What it does not do:**
+
+- A process that hid and ended before its sandbox did is not noticed. It could have changed that
+  problem's logs, which a program can do to its own grade anyway.
+- A program can start a new process for each one that ends, faster than Runner can end them. In our
+  tests Runner saw such a chain in every one of 1,200 looks and stopped the benchmark. No number of looks proves
+  that a faster one could not be missed.
+- If Runner itself is killed with `kill -9`, nothing ends what a program had left running, and the
+  next start does not look for it.
 
 ## Never on the machine itself
 
@@ -446,7 +484,9 @@ No model ran in any of this, and no program here was written by one.
   each ending, and three token counts.
 - **macOS's rules,** with the system's own tools and programs that a test wrote
   (`test_public_harness_sandbox.py`): files, network, signals and the services named above;
-  a process put in a session of its own is found after its group is gone; a problem with such
+  a process put in a session of its own is found after its group is gone and ended, with one that it
+  started itself, also when the pass is interrupted, while an unrelated process beside it goes on;
+  a signal for the right PID with another version reaches nothing; a problem with such
   a process, with a link in place of a log, with a failed harness or with a folder that
   fills has no grade and leaves no folder, and the problems after it are graded.
 - **[Problems without a grade](#problems-without-a-grade) with the real harness,** in macOS's
@@ -461,6 +501,10 @@ No model ran in any of this, and no program here was written by one.
   the pass: on rented Ubuntu 22.04 machines (x86-64, kernel 6.8, as root, uv's Python 3.12)
   the two-pass test and all 168 stand-in answers in Linux's own sandbox, and the two-pass
   test in the container, built there in under two minutes.
+- **One [problem without a grade](#problems-without-a-grade) with the real harness**
+  (`test_a_program_that_leaves_a_process_running_costs_its_own_problem_the_grade_and_not_the_run_its_score`)
+  ran in macOS's sandbox: the process was ended in the run and in the regrade, 29 of 30
+  problems had a grade, and the run kept its score.
 - **Not verified:** any model's replies in this arrangement. One sandbox for each problem on
   a Linux machine itself or on x86-64. The guard on Linux. macOS versions other than 27.
   Whether a program can get out of a sandbox by a way that we did not try. And nobody

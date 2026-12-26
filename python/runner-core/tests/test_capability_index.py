@@ -4166,6 +4166,85 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual((code, self.asked[4:]), (0, ["gpqa_diamond", "ifbench", "livecodebench", "mrcr", "tau2_retail"]))
         self.assertIn("INDEX     50.0   (95% interval", said)
 
+    LEFT = "LiveCodeBench stopped here and has no score, because the program of problem a left 1 process(es) running that Runner could not end for certain, and they are yours to check and end: PID 500"
+
+    def ended_at_what_may_still_run(self, code, said):
+        """The call ended at LiveCodeBench: said with the PID, no score for it, every earlier score kept, and nothing later started."""
+        self.assertEqual((code, self.asked), (3, ["gpqa_diamond", "ifbench", "livecodebench"]), said)
+        self.assertIn("LiveCodeBench v6: no score (%s)" % self.LEFT, said)
+        self.assertEqual(said.strip().splitlines()[-1], "stopped. Nothing else was started. Check and end PID 500 first, then the same command continues.")
+        self.assertNotIn("continuing from the saved replies", said)
+        folder = self.root / "run"
+        summary = json.loads((folder / "index-report.json").read_text())
+        rows = {one["component"]: one for one in summary["components"]}
+        self.assertEqual([rows[name]["score"] is not None for name in ("gpqa_diamond", "ifbench", "livecodebench", "mrcr", "tau2_retail")], [True, True, False, False, False])
+        self.assertEqual((rows["livecodebench"]["problem"], rows["livecodebench"]["counted"], summary["index"]["complete"]), (self.LEFT, False, False))
+        self.assertIn("refused: %s" % self.LEFT, (folder / "index-report.txt").read_text())
+        self.assertTrue((folder / "index-report.html").read_text())
+        self.assertEqual(json.loads((folder / "index-run.json").read_text())["notes"]["livecodebench"]["may_still_run"], [500])
+        # Reading the folder again says the same.
+        self.assertIn(self.LEFT, self.said("report", "--output", folder)[1])
+        self.assertIsNone(next(one for one in json.loads((folder / "index-report.json").read_text())["components"] if one["component"] == "livecodebench")["score"])
+
+    def continues_to_the_end(self):
+        """The same command, given by a person, asks on as after any stop, and the note is gone."""
+        code, said = self.run_tier("standard")
+        self.assertEqual(code, 0, said)
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        self.assertEqual(([one["score"] is not None for one in summary["components"]], summary["index"]["complete"]), ([True] * 5, True))
+        self.assertNotIn("may_still_run", (self.root / "run/index-run.json").read_text())
+
+    def test_what_may_still_run_after_a_benchmark_ends_the_whole_run_and_the_same_command_continues(self):
+        """A review's case: the run went on to MRCR, whose time limit then ran beside a process that nobody had ended. Once from the pass, and once after a stop."""
+        import os
+        import shutil
+        import signal
+        plain, resumed = lane.run, []
+        for cancelled in (False, True):
+            def leaves(request, folder, cache, resume=False, cancelled=cancelled, **named):
+                if "livecodebench" not in request["panel"]:
+                    return plain(request, folder, cache, resume=resume, **named)
+                self.asked.append("livecodebench")
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True, "outcome": "refused: %s" % self.LEFT}]}))
+                if cancelled:
+                    with lane._Stop():
+                        os.kill(os.getpid(), signal.SIGINT)
+                raise lane.CleanupUnconfirmed(self.LEFT, [500])
+
+            def goes_on(request, folder, cache, resume=False, **named):
+                resumed.append((folder.name, resume))
+                return plain(request, folder, cache, resume=resume, **named)
+            with self.subTest(cancelled=cancelled):
+                shutil.rmtree(self.root / "run", ignore_errors=True)
+                del self.asked[:], self.regraded[:], resumed[:]
+                with mock.patch.object(lane, "run", leaves), mock.patch.object(index, "MOST_BREAKDOWNS", 3):
+                    code, said = self.run_tier("standard")
+                self.ended_at_what_may_still_run(code, said)
+                self.assertEqual([name for name, _ in self.regraded], ["gpqa_diamond", "ifbench"])
+                with mock.patch.object(lane, "run", goes_on):
+                    self.continues_to_the_end()
+                self.assertEqual(resumed, [("livecodebench", True), ("mrcr", False), ("tau2_retail", False)])
+
+    def test_what_may_still_run_after_a_regrade_ends_the_whole_run_too_and_takes_the_score_until_it_is_regraded(self):
+        plain = lane.rescore
+
+        def leaves(folder, cache, model_code_on_this_machine=None):
+            if folder.name != "livecodebench":
+                return plain(folder, cache, model_code_on_this_machine)
+            self.regraded.append((folder.name, model_code_on_this_machine))
+            raise lane.CleanupUnconfirmed(self.LEFT, [500])
+        with mock.patch.object(lane, "rescore", leaves):
+            code, said = self.run_tier("standard")
+        self.ended_at_what_may_still_run(code, said)
+        self.assertEqual([name for name, _ in self.regraded], ["gpqa_diamond", "ifbench", "livecodebench"])  # not tried again
+        report = self.root / "run/runs/livecodebench/report.json"
+        kept = report.read_bytes()
+        self.assertEqual(json.loads(kept)["state"], "complete")  # what the run found stays in its folder
+        self.continues_to_the_end()
+        self.assertEqual((self.asked[3:], report.read_bytes()), (["mrcr", "tau2_retail"], kept))  # graded again, and not asked again
+        self.assertEqual([name for name, _ in self.regraded[3:]], ["livecodebench", "mrcr", "tau2_retail"])
+
     def test_a_full_run_is_done_when_its_index_is_whatever_becomes_of_what_is_only_shown(self):
         # No Docker for SciCode, MMLU-Pro breaks off, and BBEH mini cannot be prepared: none of them is counted.
         self.docker, self.breaks, self.unprepared = False, {"mmlu_pro": "harness_failed"}, {"bbeh_mini": "could not be prepared: no network"}
@@ -5277,6 +5356,37 @@ class ExtensionRunTests(CandidateFiveRunTests):
 for name in dir(CandidateFiveRunTests):  # only this class's own tests
     if name.startswith("test_") and name not in vars(ExtensionRunTests):
         setattr(ExtensionRunTests, name, None)
+
+
+class TodaysStopTests(CandidateFiveRunTests):
+    """What ends a whole run, for the current definition."""
+
+    DEFINITION = definition.CURRENT
+
+    def test_nothing_is_started_after_programs_that_may_still_run(self):
+        plain = lane.run
+        for step in ("run", "regrade"):
+            with self.subTest(step=step):
+                del self.asked[:]
+
+                def stops(request, folder, cache, **named):
+                    if "livecodebench" in request["panel"]:
+                        self.asked.append("livecodebench")
+                        raise lane.CleanupUnconfirmed(self.LEFT, [500])
+                    return plain(request, folder, cache, **named)
+                target = {"run": stops} if step == "run" else {"rescore": mock.Mock(side_effect=lane.CleanupUnconfirmed(self.LEFT, [500]))}
+                with mock.patch.multiple(lane, **target):
+                    code, said = self.run_tier("standard", "--components", "livecodebench,mrcr", output=step)
+                self.assertEqual((code, self.asked), (3, ["livecodebench"]), said)
+                self.assertIn("Check and end PID 500 first", said)
+                code, said = self.run_tier("standard", "--components", "livecodebench,mrcr", output=step)
+                self.assertEqual((self.asked.count("livecodebench"), self.asked[-1]), (2 if step == "run" else 1, "mrcr"), said)
+                self.assertTrue(all(one["score"] is not None for one in json.loads((self.root / step / "index-report.json").read_text())["components"]))
+
+
+for name in dir(CandidateFiveRunTests):  # only this class's own test
+    if name.startswith("test_") and name not in vars(TodaysStopTests):
+        setattr(TodaysStopTests, name, None)
 
 
 class TodaysIndexTests(MadeUpRuns):

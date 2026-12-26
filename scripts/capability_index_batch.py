@@ -81,6 +81,12 @@ def how_it_ended(code: int, output: Path) -> str:
     return {2: "without a full index, see its report", 3: "stopped"}.get(code, "exit %d" % code)
 
 
+def may_still_run(output: Path) -> bool:
+    """Whether the last run in this folder ended because a program of the model's may still run. Then no other model is started."""
+    path = output / "index-run.json"
+    return path.is_file() and any(index.UNSETTLED in note for note in (json.loads(path.read_text(encoding="utf-8")).get("notes") or {}).values())
+
+
 def report_mark(output: Path) -> Optional[tuple]:
     """Which file the report in a run folder is, so that a later look can tell whether a run wrote it anew."""
     path = output / "index-report.json"
@@ -216,6 +222,9 @@ def _main(argv: Optional[List[str]] = None) -> int:
             done.append({**one, "code": code})
             minutes = (time.monotonic() - one["started"]) / 60
             print("%s ended after %.0f min: %s" % (one["model"]["label"], minutes, how_it_ended(code, one["output"])), flush=True)
+            if code == 3 and may_still_run(one["output"]):
+                stopping = True
+                print("%s left something running that Runner could not end for certain, so no other model is started. See %s" % (one["model"]["label"], one["log"]), flush=True)
     if stopping:
         print("stopped. The same command continues.", flush=True)
         return 3
