@@ -777,7 +777,8 @@ class RealHarnessTests(unittest.TestCase):
     """The rungs with the real, pinned harnesses and the stand-in server, whose replies depend on the limit. No model runs.
 
     Opt-in, as test_public_harness_real.py is: `infergrade public-benchmark prepare --harness inspect --panel gpqa-diamond-198-v1`
-    (and `--harness evalscope` for the IFBench test), then INFERGRADE_TEST_PUBLIC_HARNESS=1.
+    (and `--harness evalscope` for the IFBench test), then INFERGRADE_TEST_PUBLIC_HARNESS=1. A test whose harness or data is
+    not prepared is skipped, or fails with INFERGRADE_TEST_PUBLIC_HARNESS_REQUIRED=1, as in the Linux job that prepares them.
     """
 
     # By a word of the question: one that never ends, one that ends within the third limit, one within the second, and the rest within the first.
@@ -801,7 +802,10 @@ class RealHarnessTests(unittest.TestCase):
             if panel["harness"] == "evalscope":
                 lane.read_rows(home, panel)
         except lane.HarnessError as error:
-            self.skipTest("the harness or this panel's data is not prepared (%s)" % error)
+            problem = "the harness or this panel's data is not prepared (%s)" % error
+            if os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS_REQUIRED") == "1":
+                self.fail(problem)
+            self.skipTest(problem)
 
     def request(self, panel, **behavior):
         return {**make_request(self.work, **{"needs": self.NEEDS, **behavior}), "panel": panel, "escalation": {"ceiling_tokens": 1024}}
@@ -883,7 +887,7 @@ class RealHarnessTests(unittest.TestCase):
         report = lane.run(request, self.out, self.cache, poll_seconds=0.1)
         steps = report["escalation"]
         self.assertEqual((report["state"], steps["re_asks"], steps["re_asks_expected"], steps["re_asks_checked"]["began_with_the_earlier_reply"], [rung["at_once"] for rung in steps["rungs"]]),
-                         ("complete", "asked_again", "asked_again", 0, [2, 1]))
+                         ("complete", "asked_again", "asked_again", 0, [2, 2]))  # nothing is known of the memory, so as many as at first
         self.assertGreater(steps["re_asks_checked"]["replies_asked_again"], 0)
         self.assertTrue(lane.rescore(self.out, self.cache)["harness_regrade_identical"])
 
@@ -895,6 +899,84 @@ class RealHarnessTests(unittest.TestCase):
         self.check(panel, request, report)
         regraded = lane.rescore(self.out, self.cache)
         self.assertEqual((regraded["harness_regrade_identical"], regraded["authors_scorer_identical"], regraded["escalation"]), (True, True, {"rungs_regraded": [256, 512, 1024]}))
+
+    # Fixed replies to named questions, for the pinned scorers: [reply, tokens that it needs, its grades]. The letters are what
+    # models replied on 25 December 2026. Under limits of 256 and 512, one that needs 300 is asked again and one that never ends stays cut off.
+    CONTROLS = {
+        "gpqa_diamond": ("gpqa-diamond-50-v1", {
+            "recafnH3RRnMBXEb1": ["ANSWER: D", 100, {"correct": 1.0}], "recZdZxsN0AxDx0pB": ["ANSWER: D", 100, {"correct": 0.0}],
+            "reccVBrYdwsB84fGy": ["ANSWER: D", 300, {"correct": 1.0}], "recclFbsjbaiVVnnV": ["ANSWER: B", None, {"correct": 0.0}]}),
+        "mmlu_pro": ("mmlu-pro-compare-batch-1-v1", {
+            6065: ["ANSWER: B", 100, {"correct": 1.0}], 1305: ["ANSWER: E", 100, {"correct": 0.0}],
+            3566: ["ANSWER: F", 300, {"correct": 1.0}], 10278: ["ANSWER: E", None, {"correct": 0.0}]}),
+        "ifbench": ("ifbench-30-v1", {
+            # Five words, each a given number of times. Lines that each begin further in. Every 29th word in Japanese, which holds here only without the title.
+            "3": ["cloud" + " rhythm" * 2 + " fish" * 3 + " puzzle" * 5 + " dawn" * 7, 100, {"prompt_level_loose": 1.0, "prompt_level_strict": 1.0}],
+            "75": ["one\ntwo\nthree\nfour", 100, {"prompt_level_loose": 0.0, "prompt_level_strict": 0.0}],
+            "48": ["Title\n" + "word " * 28 + "\u5f7c", 100, {"prompt_level_loose": 1.0, "prompt_level_strict": 0.0}],
+            "35": ["Every mark: one, two; three. Four! Five? Six?!", 300, {"prompt_level_loose": 1.0, "prompt_level_strict": 1.0}],  # every punctuation mark
+            "169": ["One. Two. Six.", None, {"prompt_level_loose": 0.0, "prompt_level_strict": 0.0}]})}
+
+    def test_named_right_and_wrong_replies_get_their_grades_from_the_pinned_scorers_and_reach_the_index(self):
+        rows = []
+        for name, _ in self.CONTROLS.values():
+            self.prepared(lane.load_panel(name))
+        for component, (name, controls) in self.CONTROLS.items():
+            with self.subTest(component):
+                panel, metrics = lane.load_panel(name), lane.METRICS[lane.load_panel(name)["benchmark"]]
+                if panel["harness"] == "evalscope":
+                    home = lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache)
+                    sent = [hashlib.sha256(row["prompt"].encode()).hexdigest() for row in lane.read_rows(home, panel)]
+                else:
+                    sent = panel["sent_sha256"]
+                asked = {item: sent[panel["item_ids"].index(item)] for item in controls}
+                work = self.work / component
+                work.mkdir()
+                request = {**make_request(work, replies=[[asked[item], reply] for item, (reply, _, _) in controls.items()],
+                                          needs=[*([asked[item], tokens] for item, (_, tokens, _) in controls.items()), ["", 100]]), "panel": name, "escalation": {"ceiling_tokens": 512}}
+                report = lane.run(request, work / "out", self.cache, poll_seconds=0.1)
+                self.assertEqual((report["state"], [rung["asked"] for rung in report["escalation"]["rungs"]]), ("complete", [len(sent), 2]), report["attempts"])
+                items = {item["item_id"]: item for item in report["items"]}
+                self.assertEqual({item: items[item]["scores"] for item in controls}, {item: grades for item, (_, _, grades) in controls.items()})
+                self.assertEqual({item: (items[item]["reply_limit"], items[item]["hit_token_cap"]) for item in controls},
+                                 {item: (256 if tokens == 100 else 512, tokens is None) for item, (_, tokens, _) in controls.items()})
+                # Every other question got an empty reply. It is wrong and stays in the denominator.
+                self.assertEqual({tuple(item["scores"].values()) for item in report["items"] if item["item_id"] not in controls}, {(0.0,) * len(metrics)})
+                for metric in metrics:
+                    passed, score = int(sum(grades[metric] for _, _, grades in controls.values())), report["summary"]["scores"][metric]
+                    self.assertEqual((score["passed"], score["rate"], report["summary"]["graded"]), (passed, passed / len(sent), len(sent)))
+                regraded = lane.rescore(work / "out", self.cache)
+                self.assertEqual((regraded["harness_regrade_identical"], regraded["authors_scorer_identical"]), (True, True if component == "ifbench" else None))
+                rows.append(index.component_result(component, name, work / "out", {}))
+        # 2 of 50 and 2 of 50 in one category, 3 of 30 by the loose grade in the other: (4 + 10) / 2. By the strict grade it would be 5.3.
+        found = index.index_of(rows)
+        self.assertEqual((found["value"], found["verified"], {name: one["value"] for name, one in found["categories"].items()}),
+                         (7.0, True, {"reasoning_and_knowledge": 4.0, "context_and_instructions": 10.0}), rows)
+
+
+class RequiredHarnessTests(unittest.TestCase):
+    """The named control above with an empty cache: a skip by default, and a failure where the harness is required."""
+
+    def outcome(self, **required):
+        case = RealHarnessTests("test_named_right_and_wrong_replies_get_their_grades_from_the_pinned_scorers_and_reach_the_index")
+        result = unittest.TestResult()
+        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": empty}), \
+                mock.patch.object(RealHarnessTests, "__unittest_skip__", False, create=True):  # as if it was opted in to
+            os.environ.pop("INFERGRADE_TEST_PUBLIC_HARNESS_REQUIRED", None)
+            os.environ.update(required)
+            case.run(result)
+        self.assertEqual((result.testsRun, result.errors), (1, []))
+        return [why for _, why in result.skipped], [why for _, why in result.failures]
+
+    def test_an_unprepared_harness_skips_the_named_control(self):
+        skipped, failed = self.outcome()
+        self.assertEqual((len(skipped), failed), (1, []))
+        self.assertIn("not prepared", skipped[0])
+
+    def test_an_unprepared_harness_fails_the_named_control_where_it_is_required(self):
+        skipped, failed = self.outcome(INFERGRADE_TEST_PUBLIC_HARNESS_REQUIRED="1")
+        self.assertEqual((skipped, len(failed)), ([], 1))
+        self.assertIn("not prepared", failed[0])
 
 
 if __name__ == "__main__":

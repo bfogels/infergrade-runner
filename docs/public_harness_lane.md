@@ -348,9 +348,10 @@ and a listed ladder have run only in the tests. The tests use a stand-in server 
 model's do. With it, the real, pinned harnesses ran whole escalated runs (`test_public_harness_escalate.py`, opt-in):
 GPQA Diamond's 50 through Inspect, stopped inside the second rung, continued and regraded; MMLU-Pro's 28 with two at
 once and a stand-in that draws another reply each time; IFBench's 30 through EvalScope, with the authors' scorer on
-the final replies. BBEH mini, MRCR, BFCL single-turn and LiveCodeBench have not run a rung with their real harness,
-and LiveCodeBench not with a sandbox. What a real llama-server does with a re-ask on NVIDIA cards at a temperature
-above 0 is known from the ladder above, where every limit was a run of its own, and not yet from a run made this way.
+the final replies. LiveCodeBench ran two rungs with its real harness and its sandbox on 25 December 2026, with a 3B
+model on an RTX 4090. BBEH mini, MRCR and BFCL single-turn have not run a rung with their real harness. What a real
+llama-server does with a re-ask on NVIDIA cards at a temperature above 0 is known from the ladder above, where every
+limit was a run of its own, and not yet from a run made this way.
 
 ### Scoring versions
 

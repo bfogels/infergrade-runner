@@ -318,7 +318,9 @@ no job, `security list-keychains` listed none, and `open` opened no application.
   [the rule](#problems-without-a-grade) allows has no score, however often it is continued. The search uses a function of macOS (`sandbox_check`) that Apple does
   not document; a Mac without it is refused before the first question. And a process that
   hid and ended before its sandbox did could have changed that problem's logs, which a
-  program can do to its own grade anyway.
+  program can do to its own grade anyway. Such a problem is graded. While a
+  process holds on to the files that it inherited, the benchmark's runner waits for it, up to
+  7 seconds for each of the problem's tests, so one that ends in that time is never found.
 - **The one writable folder has no size limit of its own** in any of the three. Runner looks
   at it every two seconds while a problem's sandbox runs and ends that sandbox
   (`sandbox_folder_over_limit`, and no grade for that problem) above 4 GB or 200,000 files. A program that writes faster
@@ -447,6 +449,9 @@ No model ran in any of this, and no program here was written by one.
   a process put in a session of its own is found after its group is gone; a problem with such
   a process, with a link in place of a log, with a failed harness or with a folder that
   fills has no grade and leaves no folder, and the problems after it are graded.
+- **[Problems without a grade](#problems-without-a-grade) with the real harness,** in macOS's
+  sandbox: a program that left a process running cost its own problem the grade, the other
+  29 of 30 were graded, the run kept its score and its regrade confirmed it.
 - **One sandbox for each problem** ran these tests in macOS's sandbox, in the container
   under Docker Desktop on that Mac, and in Linux's own sandbox inside a Linux container on
   that Mac (kernel 7.0, arm64), which was started without Docker's system call filter,
@@ -456,11 +461,7 @@ No model ran in any of this, and no program here was written by one.
   the pass: on rented Ubuntu 22.04 machines (x86-64, kernel 6.8, as root, uv's Python 3.12)
   the two-pass test and all 168 stand-in answers in Linux's own sandbox, and the two-pass
   test in the container, built there in under two minutes.
-- **Not verified:** any model's replies in this arrangement. The rule for
-  [problems without a grade](#problems-without-a-grade) with the real harness: it is tested
-  with made-up logs, and the real test for it
-  (`test_a_program_that_leaves_a_process_running_costs_its_own_problem_the_grade_and_not_the_run_its_score`)
-  is written and has not run. One sandbox for each problem on
+- **Not verified:** any model's replies in this arrangement. One sandbox for each problem on
   a Linux machine itself or on x86-64. The guard on Linux. macOS versions other than 27.
   Whether a program can get out of a sandbox by a way that we did not try. And nobody
   independent has checked any of it.
