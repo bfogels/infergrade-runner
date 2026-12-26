@@ -93,6 +93,17 @@ def make_request(work, **behavior):
                        "wall_seconds": 120, "request_timeout_seconds": 30}}
 
 
+class LeashTests(unittest.TestCase):
+    def test_supervisor_ignores_the_environment_without_writing_into_the_signed_app(self):
+        probe = "import sys; print(sys.flags.isolated, int(sys.dont_write_bytecode))"
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(lane, "_LEASH", probe):
+            work = Path(directory)
+            log = work / "flags.log"
+            with lane.leashed([], os.environ, log, work) as process:
+                self.assertEqual(process.wait(timeout=10), 0)
+            self.assertEqual(log.read_text().strip(), "1 1")
+
+
 class RequestTests(unittest.TestCase):
     def setUp(self):
         self.request = {
