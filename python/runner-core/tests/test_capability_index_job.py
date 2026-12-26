@@ -693,7 +693,10 @@ class RealRun(Worker):
     def test_a_job_runs_its_tier_and_nothing_else_and_its_report_is_the_runs_own(self):
         hub = FakeHub(self.job)
         bodies = self.sent(hub)
-        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        plain = index_job.without_local_folders
+        # Without the user's name: on a machine whose user is called "runner", that word of the report's own sentences would go too.
+        with mock.patch.object(index_job, "without_local_folders", lambda report, folders, users=(): plain(report, folders)):
+            self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
         report = bodies[0]
         self.assertEqual(report, json.loads((self.folder / "index" / "index-report.json").read_text()))
         self.assertEqual((report["version"], report["experimental"], report["publishable"]), (index.VERSION, True, False))

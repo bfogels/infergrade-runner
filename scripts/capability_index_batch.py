@@ -16,6 +16,7 @@ import json
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -119,6 +120,17 @@ def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """The command, which leaves the signal handlers as it found them: it may be called from a longer-lived process."""
+    watched = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    before = {number: signal.getsignal(number) for number in watched} if threading.current_thread() is threading.main_thread() else {}
+    try:
+        return _main(argv)
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler if handler is not None else signal.SIG_DFL)
+
+
+def _main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--models", required=True, help="Comma-separated: listed models or model JSON files. In the order to run them.")
     parser.add_argument("--tier", choices=sorted(index.TIERS), default="quick")

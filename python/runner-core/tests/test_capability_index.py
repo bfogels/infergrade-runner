@@ -5062,9 +5062,10 @@ class DefinitionTests(MadeUpRuns):
 
     def test_the_extension_is_asked_only_on_request_and_only_where_it_can_run(self):
         model = index.MODELS["minicpm5-15b-a2.5b"]
-        # No tier asks it. This machine is a Mac in these tests, where a request for it is refused in a sentence.
+        # No tier asks it. On a Mac a request for it is refused in a sentence.
         for words in (("--extension", "terminal-bench-4.1:sample_6"), ("--terminal-bench", "sample_12")):
-            code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full", *words)
+            with mock.patch.object(index.platform, "system", return_value="Darwin"), mock.patch.object(index.platform, "machine", return_value="arm64"):
+                code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full", *words)
             self.assertEqual((code, text.splitlines()[-1]), (2, "capability index: Terminal-Bench needs Linux on x86_64: its task containers are built for it"))
         code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
         self.assertEqual((code, "Terminal-Bench" in text), (0, False))

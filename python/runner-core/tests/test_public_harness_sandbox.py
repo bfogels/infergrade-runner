@@ -602,7 +602,7 @@ class PlaceTests(unittest.TestCase):
             self.assertEqual(lane._verified(self.work, spec, panel, self.work), {"name": "evalscope", "sandbox": {"kind": "x"}})  # whoever asks, and whatever they say
             self.assertEqual(lane._verified(self.work, spec, lane.load_panel("ifbench-30-v1"), self.work, {}), {"name": "evalscope"})
             self.assertEqual(checked.call_count, 2)
-        with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"):
+        with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"), mock.patch.object(sandbox, "SANDBOX_EXEC", sys.executable):  # any program: a Linux machine has not the Mac's
             found = sandbox.verified(self.work, self.work)["sandbox"]
         self.assertEqual((found["kind"], found["profile_sha256"]), ("macos_sandbox_exec", lane._sha256_file(lane._resources() / "livecodebench/macos.sb")))
         # A changed profile, recipe or launcher is another sandbox, and so is another lock.
