@@ -2791,7 +2791,7 @@ def python_version(path: str) -> Optional[str]:
     if not found:
         return None
     try:
-        done = subprocess.run([found, "-I", "-c", "import sys;print('%d.%d' % sys.version_info[:2])"], capture_output=True, text=True, timeout=60)
+        done = subprocess.run([found, "-I", "-B", "-c", "import sys;print('%d.%d' % sys.version_info[:2])"], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
@@ -2825,7 +2825,7 @@ def harness_python_problem(harnesses: Iterable[str], requested: Optional[str], c
             return ("%s need %s to be installed, and %s. Any %s will do, and it need not be the system's python3. Install one and run this again, "
                     "or give the path of one that is there: --python /path/to/python%d.%d" % (tools, wanted, have, wanted, high[0], high[1]))
         # Without uv the environment is made by `python -m venv`, which Debian and Ubuntu ship in a package of its own.
-        if not shutil.which("uv") and subprocess.run([found, "-I", "-c", "import venv, ensurepip"], capture_output=True).returncode != 0:
+        if not shutil.which("uv") and subprocess.run([found, "-I", "-B", "-c", "import venv, ensurepip"], capture_output=True).returncode != 0:
             version = python_version(found) or "3.x"
             return ("%s would be installed with %s, but that Python cannot make an environment for them: it has no venv or ensurepip module. "
                     "On Debian and Ubuntu that is the package python%s-venv. Install it, or install uv, which this command uses when it is there" % (tools, found, version))
