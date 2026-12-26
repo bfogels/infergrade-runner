@@ -13,8 +13,10 @@ import unittest
 from unittest import mock
 import urllib.error
 import urllib.request
+import zipfile
 
 from infergrade import agent_tasks
+from infergrade import capability_index as index
 from infergrade import public_harness as lane
 from infergrade import public_harness_scicode as scicode
 
@@ -182,9 +184,188 @@ class DownloadTests(unittest.TestCase):
             ran.side_effect = [*(done(1, said) for said in busy), done(0)]
             lane._fetch_dataset(Path("/home"), "a/b", {"revision": "r", "splits": ["test"]}, {})
             self.assertEqual(self.pause.call_args_list, [mock.call(4), mock.call(8), mock.call(16)])
+            # The locked packages, which pip or uv fetches, and Git's copy of the tasks go by the same rule.
+            for said in ("error: HTTP status server error (503 Service Unavailable) for url (https://x/a.whl)", "ERROR: HTTP error 503 while getting https://x/a.whl",
+                         "(Caused by ResponseError('too many 503 error responses'))", "fatal: unable to access 'https://x/': The requested URL returned error: 503"):
+                with self.subTest(said):
+                    ran.reset_mock()
+                    ran.side_effect = [done(1, said), done(0)]
+                    self.assertEqual((lane.run_patiently(["x"]).returncode, ran.call_count), (0, 2))
             for said, tries in (("404 Client Error: Not Found for url: x/503", 1), (busy[0], 5)):
                 ran.reset_mock()
                 ran.side_effect = lambda *_, **__: done(1, said)  # noqa: B023 - called here and now
                 with self.assertRaisesRegex(lane.HarnessError, "could not fetch a/b"):
                     lane._fetch_dataset(Path("/home"), "a/b", {"revision": "r", "splits": ["test"]}, {})
                 self.assertEqual(ran.call_count, tries)
+
+
+class StandIn(http.server.BaseHTTPRequestHandler):
+    """Every pinned file, each with its own path as its content. `busy` is how often it first answers 503 for a path that holds that word."""
+    busy, asked = {}, []
+
+    @staticmethod
+    def content(path):
+        if not path.endswith(".zip"):
+            return path.encode()
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr(zipfile.ZipInfo(Path(path).stem + "/data.txt"), "words")
+        return packed.getvalue()
+
+    def do_GET(self):
+        self.asked.append(self.path)
+        ready = self.asked.count(self.path) > max([times for word, times in self.busy.items() if word in self.path], default=0)
+        body = self.content(self.path) if ready else b"busy"
+        self.send_response(200 if ready else 503)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+class PrepareTests(unittest.TestCase):
+    """What a preparation fetches, with the real pins' addresses and a stand-in server that has them all."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.cache = Path(temporary.name).resolve() / "cache"
+        StandIn.busy, StandIn.asked, self.datasets, self.builds = {}, [], [], 0
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        pins, pinned = lane.load_pins(), lane.load_panel
+
+        def digest(url):
+            content = StandIn.content(url.split("https:/", 1)[1])
+            return {"sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content), "max_bytes": len(content)}
+
+        for scorer in pins["scorers"].values():
+            scorer["files"] = {rel: digest(scorer["base_url"] + rel) for rel in scorer["files"]}
+        for spec in pins["harnesses"].values():
+            for item in (*spec.get("files", []), *spec.get("nltk_data", [])):
+                item.update(digest(item["url"]))
+            for pin in spec.get("datasets", {}).values():
+                pin["files"] = {}
+
+        def panel(name):
+            found = pinned(name)
+            own = found.get("dataset", {})
+            if "sha256" in own:
+                base = own.get("base_url") or pins["scorers"][found["benchmark"]]["base_url"]
+                found["dataset"] = {**own, **digest(base + own["file"])}
+            return found
+
+        def built(cache, spec, *_):
+            self.builds += 1
+            slot = lane._package_root(cache, spec) / "install-x"
+            (slot / "venv/bin").mkdir(parents=True, exist_ok=True)
+            (slot / "venv/bin/python").touch(mode=0o700)
+            lane.write_json_atomic(str(slot / "ready.json"), {"packages": slot.parent.name, "installed_python": lane._interpreter_identity(slot / "venv/bin/python")})
+            return slot
+
+        def dataset(home, repository, pin, env):
+            self.datasets.append(repository)
+            folder = home / "hf/datasets" / repository.replace("/", "___") / "default" / pin["revision"]
+            folder.mkdir(parents=True)
+            (folder / "test.arrow").touch()
+
+        for target, name, value in (
+                (lane, "load_pins", lambda: pins), (lane, "load_panel", panel), (lane, "_package_environment", built), (lane, "_verified_packages", lambda *_: []),
+                (lane, "_python_for", lambda *_: "python3"), (lane, "_fetch_dataset", dataset), (lane, "_PAUSES", (0.001,) * 4),
+                (lane.urllib.request, "urlopen", lambda url, timeout: direct.open(url.replace("https:/", "http://127.0.0.1:%d" % server.server_address[1]), timeout=timeout)),
+                (index.scicode, "prepare", lambda *_: None), (index.sandbox, "kind", lambda: index.sandbox.MACOS)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def prepared(self, panels):
+        """Problems, and which places were asked for files."""
+        StandIn.asked.clear()
+        said = []
+        problems = index.prepare(panels, said.append, self.cache)
+        words = {"gorilla": "BFCL", "IFBench": "IFBench", "nltk_data": "NLTK", "SuperGPQA": "SuperGPQA", "mrcr": "MRCR", "o200k": "tiktoken", "idavidrein": "GPQA",
+                 "livecodebench": "LiveCodeBench"}
+        places = {next((name for word, name in words.items() if word in path), path) for path in StandIn.asked}
+        return problems, places
+
+    def test_each_tier_fetches_what_it_asks_and_nothing_else(self):
+        quick = {"GPQA", "IFBench", "NLTK", "LiveCodeBench"}
+        for tier, places, datasets in (("quick", quick, ["TIGER-Lab/MMLU-Pro"]), ("standard", quick | {"MRCR", "tiktoken"}, ["TIGER-Lab/MMLU-Pro"]),
+                                       ("full", quick | {"MRCR", "tiktoken"}, ["TIGER-Lab/MMLU-Pro", "BBEH/bbeh"])):
+            with self.subTest(tier):
+                self.cache, self.datasets = self.cache.with_name(tier), []
+                self.assertEqual(self.prepared(index.TIERS[tier]), ({}, places))
+                self.assertEqual(self.datasets, datasets)
+                self.assertEqual(self.prepared(index.TIERS[tier]), ({}, set()))  # it is all there
+        for component, places, datasets in (("tau2_retail", set(), []), ("gpqa_diamond", {"GPQA"}, []), ("mmlu_pro", set(), ["TIGER-Lab/MMLU-Pro"]),
+                                            ("livecodebench", {"LiveCodeBench"}, [])):
+            with self.subTest(component):
+                self.cache, self.datasets = self.cache.with_name(component), []
+                self.assertEqual((self.prepared({component: index.TIERS["standard"][component]}), self.datasets), (({}, places), datasets))
+
+    def test_a_server_that_is_busy_twice_is_asked_again_and_one_that_stays_busy_costs_only_the_benchmark_that_needs_it(self):
+        bfcl = {name: index.ON_REQUEST[name] for name in ("bfcl_single", "bfcl")}
+        StandIn.busy = {"gorilla": 2, "dataset.zip": 2}
+        self.assertEqual(self.prepared({**index.TIERS["quick"], **bfcl})[0], {})
+        times = {StandIn.asked.count(path) for path in StandIn.asked if "gorilla" in path}
+        self.assertEqual(times, {3, 4})  # a file that both kinds of BFCL read is fetched for each, the second time from a server that is ready
+        self.cache = self.cache.with_name("stays-busy")
+        StandIn.busy = {"gorilla": 10 ** 6}
+        problems, places = self.prepared(index.TIERS["quick"])  # BFCL is not asked: nothing is noticed
+        self.assertEqual((problems, "BFCL" in places), ({}, False))
+        problems, _ = self.prepared({**index.TIERS["quick"], "bfcl": bfcl["bfcl"]})
+        self.assertEqual(list(problems), ["bfcl"])
+        self.assertRegex(problems["bfcl"], r"could not be prepared: could not download https://raw\.githubusercontent\.com/ShishirPatil/.*: HTTP Error 503: .* \(asked 5 times\)")
+
+    def test_what_was_fetched_stays_when_another_file_cannot_be_had_and_the_tools_are_installed_once(self):
+        StandIn.busy = {"multi_turn_miss_func": 10 ** 6}
+        with self.assertRaisesRegex(lane.HarnessError, "miss_func.*asked 5 times"):
+            lane.prepare(self.cache, name="inspect")
+        spec = lane.harness_pins(lane.load_pins(), "inspect")
+        home = lane.harness_home(spec, self.cache)
+        lane.verify_prepared(home, spec, ("tau2_retail",))  # can be asked, and so can every benchmark whose data is there
+        with self.assertRaisesRegex(lane.HarnessError, "a prepared file is missing: scorers/bfcl_multi_turn/.*; run prepare again"):
+            lane.verify_prepared(home, spec, ("bfcl_multi_turn",))
+        self.assertEqual(list(home.rglob("*.partial")), [])
+        there = {path.relative_to(home / "scorers").as_posix() for path in (home / "scorers").rglob("*") if path.is_file()}
+        StandIn.busy, StandIn.asked[:] = {}, []
+        with lane.file_lock(self.cache / "benchmark.lock"):  # what is missing is added beside a run; nothing that a run may read is replaced
+            self.assertEqual(lane.prepare(self.cache, name="inspect"), home)
+        everything = {place for place, *_ in lane._data_files(spec, None)}
+        self.assertEqual(len(StandIn.asked), len(everything) - len(there))  # only what was missing
+        self.assertTrue([path for path in StandIn.asked if "multi_turn_miss_func" in path])
+        self.assertEqual((self.builds, sorted(self.datasets)), (1, ["BBEH/bbeh", "TIGER-Lab/MMLU-Pro"]))
+        lane.verify_prepared(home, spec)  # the lane's own `prepare` still fetches everything
+        # A file that was changed afterwards is no missing one: the home is made again.
+        (home / "scorers/bfcl_single_turn/data/BFCL_v4_multiple.json").write_text("other")
+        with self.assertRaisesRegex(lane.HarnessError, "was modified"):
+            lane.verify_prepared(home, spec, ("bfcl_single_turn",))
+        lane.prepare(self.cache, name="inspect", benchmarks=("bfcl_single_turn",))
+        lane.verify_prepared(home, spec, ("bfcl_single_turn",))
+        self.assertEqual(self.builds, 2)
+
+    def test_the_names_of_data_that_one_benchmark_reads_are_in_the_pins(self):
+        pins = lane.load_pins()
+        for harness, part in lane._ONLY_FOR:
+            spec = pins["harnesses"][harness]
+            self.assertIn(part, [*spec.get("datasets", {}), *(item["path"] for item in (*spec.get("nltk_data", []), *spec.get("files", [])))])
+
+
+class TaskRepositoryTests(unittest.TestCase):
+    def test_a_repository_that_could_not_be_fetched_is_not_taken_for_the_tasks_later(self):
+        source = {"repository": "https://example.invalid/tasks", "commit": "c", "folder": "tasks"}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lane.time, "sleep") as pause, mock.patch.object(lane.subprocess, "run") as ran:
+            def git(command, **_options):
+                if "init" in command:
+                    (Path(folder) / "terminal-bench-2.1/.git").mkdir()
+                return subprocess.CompletedProcess(command, int("fetch" in command), "", "fatal: The requested URL returned error: 503")
+            ran.side_effect = git
+            with self.assertRaisesRegex(lane.HarnessError, "could not be fetched"):
+                agent_tasks.fetch_tasks(Path(folder), source)
+            self.assertEqual((sum("fetch" in call.args[0] for call in ran.call_args_list), pause.call_count), (5, 4))
+            self.assertFalse((Path(folder) / "terminal-bench-2.1/.git").exists())

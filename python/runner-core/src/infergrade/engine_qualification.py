@@ -96,7 +96,7 @@ def questions(cache: Path) -> Dict[str, List[Dict[str, str]]]:
     for name in (panel["harness"], "aiperf"):
         spec = lane.harness_pins(pins, name)
         homes[name] = lane.harness_home(spec, cache)
-        lane.verify_prepared(homes[name], spec)
+        lane.verify_prepared(homes[name], spec, (panel["benchmark"],) if name == panel["harness"] else None)
     asked = {"short-%d" % number: [{"role": "user", "content": row["prompt"]}]
              for number, row in enumerate(lane.read_rows(homes[panel["harness"]], panel)[:RULES["short_questions"]])}
     work = lane._load(lane._resources() / "workloads" / (perf.DOCUMENTS + ".json"))

@@ -722,16 +722,20 @@ def fetch_tasks(home: Path, source: Mapping[str, Any], tasks: Any = ()) -> Path:
     folder = home / "terminal-bench-2.1"
 
     def git(*arguments: str) -> str:
-        done = subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(folder), *arguments], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
+        done = lane.run_patiently(["git", "-c", "core.autocrlf=false", "-C", str(folder), *arguments], timeout=900)
         if done.returncode:
             raise lane.HarnessError("the task repository could not be fetched or checked")
         return done.stdout.strip()
 
     if not (folder / ".git").is_dir():
         folder.mkdir(parents=True, exist_ok=True)
-        git("init", "-q")
-        git("fetch", "-q", "--depth", "1", source["repository"], source["commit"])
-        git("checkout", "-q", "FETCH_HEAD")
+        try:
+            git("init", "-q")
+            git("fetch", "-q", "--depth", "1", source["repository"], source["commit"])
+            git("checkout", "-q", "FETCH_HEAD")
+        except (lane.HarnessError, subprocess.SubprocessError):  # an empty repository would be taken for the tasks at the next call
+            shutil.rmtree(folder / ".git", ignore_errors=True)
+            raise
     if git("rev-parse", "HEAD") != source["commit"] or git("status", "--porcelain", "--ignored"):
         raise lane.HarnessError("the task files are not the pinned ones; delete %s and prepare again" % folder.name)
     return folder / source["folder"]

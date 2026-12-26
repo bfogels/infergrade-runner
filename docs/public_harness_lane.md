@@ -55,6 +55,9 @@ New preparations can reuse a verified Python environment under `packages/` when
 the interpreter, package pins, lock and build settings match. Older standalone
 installs still work. Keep the shared package folders while any prepared harness
 links to them. An incomplete or damaged environment is never rebuilt in place.
+If a file cannot be had, what was fetched stays and the next `prepare` fetches the rest. A benchmark whose own data is
+there can be run meanwhile. The capability index fetches only the data of the benchmarks that it asks, so after an index
+run another benchmark may still need `prepare`.
 
 MRCR needs a 191 MB dataset that is fetched only on request:
 `infergrade public-benchmark prepare --data openai_mrcr`. Give the server at least

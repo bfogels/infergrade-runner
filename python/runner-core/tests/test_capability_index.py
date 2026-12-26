@@ -619,14 +619,16 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         with mock.patch.object(index.lane, "prepare", return_value=Path("/home")) as harness, \
                 mock.patch.object(index.scicode, "prepare", side_effect=lane.HarnessError("Docker has less than 8 GB")):
             self.assertEqual(index.prepare(panels, lambda line: None), {"scicode": "could not be prepared: Docker has less than 8 GB"})
-        # Both harnesses are installed first, then MRCR's own data file is fetched by its panel.
+        # Both harnesses' tools are installed first, then the data of each benchmark that is asked. MRCR's panel has a file of its own.
         self.assertEqual([call.kwargs for call in harness.call_args_list],
-                         [{"name": "evalscope"}, {"name": "inspect"}, {"name": "evalscope", "panels": ("mrcr-8needle-32k-24-v1",)}])
+                         [{"name": "evalscope", "benchmarks": ()}, {"name": "inspect", "benchmarks": ()},
+                          {"name": "evalscope", "panels": (), "benchmarks": ("ifbench",)},
+                          {"name": "evalscope", "panels": ("mrcr-8needle-32k-24-v1",), "benchmarks": ("openai_mrcr",)}])
         self.assertEqual({call.args[1] for call in harness.call_args_list}, {None})  # no Python was named, so the lane looks for one
         # A Python named with --python is the one every harness is built with.
         with mock.patch.object(index.lane, "prepare", return_value=Path("/home")) as harness:
             self.assertEqual(index.prepare({"ifbench": "ifbench-30-v1", "mrcr": "mrcr-8needle-32k-24-v1"}, lambda line: None, python="/opt/python3.12"), {})
-        self.assertEqual([call.args[1] for call in harness.call_args_list], ["/opt/python3.12"] * 2)
+        self.assertEqual([call.args[1] for call in harness.call_args_list], ["/opt/python3.12"] * 3)
 
     def test_without_git_or_with_a_git_that_does_not_answer_the_version_is_unknown(self):
         import subprocess
@@ -2875,9 +2877,13 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             with mock.patch.object(lane, "prepare", side_effect=RuntimeError(words)), mock.patch.object(index, "BUSY_MINUTES", 0), self.assertRaises(index.IndexError_) as refused:
                 PREPARE(panels, lambda line: None)
             self.assertEqual(str(refused.exception), "this machine stayed busy with another benchmark or its preparation: " + words)
-        answers = [RuntimeError("Another harness preparation is running.")] * 2 + [Path("/home")]
+        answers = [RuntimeError("Another harness preparation is running.")] * 2 + [Path("/home"), RuntimeError("Another harness preparation is running."), Path("/home")]
         with mock.patch.object(lane, "prepare", side_effect=answers), mock.patch.object(index.time, "sleep", naps.append):
-            self.assertEqual((PREPARE(panels, lambda line: None), naps), ({}, [index.BUSY_POLL] * 2))
+            self.assertEqual((PREPARE(panels, lambda line: None), naps), ({}, [index.BUSY_POLL] * 3))  # for the tools twice, and for IFBench's data once
+        with mock.patch.object(lane, "prepare", side_effect=[Path("/home"), RuntimeError("Another harness preparation is running.")]), \
+                mock.patch.object(index, "BUSY_MINUTES", 0), self.assertRaises(index.IndexError_) as refused:
+            PREPARE(panels, lambda line: None)
+        self.assertEqual(str(refused.exception), "this machine stayed busy with another benchmark or its preparation: Another harness preparation is running.")
         # The run's command line ends with that sentence and with 2, as for a busy machine, and writes no traceback.
         with mock.patch.object(index, "prepare", PREPARE), mock.patch.object(lane, "prepare", side_effect=RuntimeError("Another harness preparation is running.")), \
                 mock.patch.object(index, "BUSY_MINUTES", 0):
@@ -3353,11 +3359,14 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
                 problems = index.prepare(panels, said.append, Path("/cache"))
             return problems, [call.kwargs for call in harness.call_args_list], built.call_args_list
 
-        # Both harnesses, then the one file of each panel that pins its own data: GPQA Diamond's archive, LiveCodeBench's 124 MB and MRCR's conversations.
+        # Both harnesses' tools, then the data of each benchmark: GPQA Diamond's archive, IFBench's files, LiveCodeBench's 124 MB and MRCR's conversations.
         problems, fetched, built = prepared(sandbox.MACOS, True, True)
         self.assertEqual((problems, built), ({}, []))
-        self.assertEqual(fetched, [{"name": "evalscope"}, {"name": "inspect"}, {"name": "inspect", "panels": ("gpqa-diamond-100-v1",)},
-                                   {"name": "evalscope", "panels": ("livecodebench-v6-90-v1",)}, {"name": "evalscope", "panels": ("mrcr-8needle-32k-48-v1",)}])
+        self.assertEqual(fetched, [{"name": "evalscope", "benchmarks": ()}, {"name": "inspect", "benchmarks": ()},
+                                   {"name": "inspect", "panels": ("gpqa-diamond-100-v1",), "benchmarks": ("gpqa_diamond",)},
+                                   {"name": "evalscope", "panels": (), "benchmarks": ("ifbench",)},
+                                   {"name": "evalscope", "panels": ("livecodebench-v6-90-v1",), "benchmarks": ("live_code_bench",)},
+                                   {"name": "evalscope", "panels": ("mrcr-8needle-32k-48-v1",), "benchmarks": ("openai_mrcr",)}])
         self.assertIn("preparing the data of livecodebench-v6-90-v1", said)
         # A machine with a sandbox of its own builds nothing, whether Docker runs or not.
         for kind, docker in ((sandbox.MACOS, False), (sandbox.LINUX, True), (sandbox.LINUX, False)):
@@ -4181,10 +4190,10 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertTrue(need.startswith("the benchmark tools (AutomationBench) need Python 3.13 to be installed, and the Python that runs this command is 3.12 and there is no python3.13 on the PATH."), need)
         with mock.patch.object(lane, "prepare", return_value=Path("/home")) as harness, mock.patch.object(automation, "prepare") as built:
             self.assertEqual(index.prepare({"automation_bench": "automation-bench-12-v1"}, lambda line: None, self.root / "cache"), {})
-        self.assertEqual(([call.kwargs for call in harness.call_args_list], [call.args for call in built.call_args_list]), ([{"name": "automation"}], [(Path("/home"),)]))
+        self.assertEqual(([call.kwargs for call in harness.call_args_list], [call.args for call in built.call_args_list]), ([{"name": "automation", "benchmarks": ()}], [(Path("/home"),)]))
 
     def test_tools_that_only_a_benchmark_beside_the_index_needs_do_not_end_the_run_when_they_cannot_be_installed(self):
-        def harness(cache, python, name=None, panels=()):
+        def harness(cache, python, name=None, panels=(), benchmarks=None):
             if name == "automation":
                 raise lane.HarnessError("AutomationBench's environment could not be installed: no Python 3.13")
             return Path("/home")
@@ -4206,6 +4215,31 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         with mock.patch.object(index, "prepare", PREPARE), mock.patch.object(lane, "prepare", side_effect=lane.HarnessError("no network")):
             code, said = self.run_tier("quick", "--automation-bench", "12", output="none")
         self.assertEqual((code, said.strip().splitlines()[-1]), (2, "capability index: no network"))
+
+    def test_a_benchmark_whose_files_stay_unavailable_is_named_and_the_others_are_asked(self):
+        busy = "could not download https://x/BFCL_v4_multi_turn_miss_func.json: HTTP Error 503: Backend.max_conn reached (asked 5 times)"
+        wanted = []
+
+        def harness(cache, python, name=None, panels=(), benchmarks=None):
+            wanted.extend(benchmarks)
+            if "bfcl_single_turn" in benchmarks:
+                raise lane.HarnessError(busy)
+            return Path("/home")
+
+        with mock.patch.object(index, "prepare", PREPARE), mock.patch.object(lane, "prepare", harness):
+            code, said = self.run_tier("quick")
+            self.assertEqual((code, len(self.asked), "NOT ASKED" in said, [name for name in wanted if "bfcl" in name]), (0, 4, False, []))
+            code, said = self.run_tier("quick", "--bfcl-single-turn", output="with")
+            self.assertEqual((code, self.asked[4:]), (0, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"]))
+            before = said.split("[1 of ")[0]
+            self.assertIn("NOT ASKED in this run: BFCL single-turn", before)
+            self.assertIn("   BFCL single-turn could not be prepared: " + busy, before)
+            # Asked for alone, there is nothing to ask: the run ends before it fetches a server and a model.
+            with mock.patch.object(index, "server_files", side_effect=AssertionError("fetched for nothing")):
+                code, said = self.run_tier("quick", "--bfcl-single-turn", "--components", "bfcl_single", output="alone")
+            self.assertEqual((code, len(self.asked)), (2, 8))
+            self.assertIn("NOT ASKED in this run: BFCL single-turn", said)
+            self.assertEqual(said.strip().splitlines()[-1], "capability index: nothing that was asked for could be prepared: BFCL single-turn could not be prepared: " + busy)
 
     def test_what_is_finished_in_a_folder_is_never_left_out_and_what_was_only_begun_has_no_row_where_it_cannot_be_asked(self):
         code, said = self.run_tier("quick")
@@ -5136,7 +5170,7 @@ class ExtensionRunTests(CandidateFiveRunTests):
 
     def test_preparing_terminal_bench_4_1_fetches_its_task_files_against_the_pinned_digests(self):
         calls = []
-        with mock.patch.object(lane, "prepare", lambda cache, python, name=None, panels=(): Path("/home-of-%s" % name)), \
+        with mock.patch.object(lane, "prepare", lambda cache, python, name=None, panels=(), benchmarks=None: Path("/home-of-%s" % name)), \
                 mock.patch.object(index.agent_tasks, "fetch_tasks", lambda home, source, tasks=(): calls.append((str(home), source.get("release"), len(tasks)))), \
                 mock.patch.object(index.agent_tasks, "docker", lambda *words, **more: ""), mock.patch.object(index.agent_tasks, "guard_image", lambda: "guard"):
             problems = PREPARE({"terminal_bench": "terminal-bench-2.1:sample_12", "terminal_bench_4": "terminal-bench-4.1:sample_6"}, lambda line: None, cache=self.root)

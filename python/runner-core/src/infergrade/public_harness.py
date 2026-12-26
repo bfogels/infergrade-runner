@@ -36,7 +36,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -501,8 +501,17 @@ def harness_home(spec: Mapping[str, Any], cache: Path) -> Path:
 
 _LONGEST_RETRY_AFTER = 60  # seconds. `prepare` waits this long for a server that asks for it, and no longer
 _PAUSES = (4, 8, 16, 32)  # seconds between the five tries of a download, a minute in all. Longer where the server asks for it
-# What the datasets library says when the server was busy: "503 Server Error: ..." or "Server error '503 Service Unavailable' ..."
-_BUSY_WORDS = re.compile(r"(?i)\b(?:429|50[234]) (?:client|server) error\b|\b(?:client|server) error '?(?:429|50[234])\b")
+# What other programs say when the server was busy. The datasets library: "503 Server Error: ..." or "Server error '503 Service
+# Unavailable' ...". uv: "HTTP status server error (503 ...". pip: "HTTP error 503 while getting" or "too many 503 error responses".
+# Git: "The requested URL returned error: 503".
+_BUSY_WORDS = re.compile(r"(?i)\b(?:429|50[234]) (?:client|server) error\b|\b(?:client|server) error [('\"]?(?:429|50[234])\b"
+                         r"|\bhttp error (?:429|50[234])\b|\btoo many (?:429|50[234]) error responses\b|\breturned error: (?:429|50[234])\b")
+# Data that one benchmark alone reads, by harness and by its name in the pins. `scorers` name their benchmark themselves. What is in
+# neither list is fetched for every benchmark. Kept here and not in the pins, where it would rename every prepared harness.
+_ONLY_FOR = {("evalscope", "tokenizers/punkt_tab"): "ifbench", ("evalscope", "corpora/stopwords"): "ifbench",
+             ("evalscope", "taggers/averaged_perceptron_tagger_eng"): "ifbench",
+             ("evalscope", "tiktoken/fb374d419588a4632f3f557e76b4b70aebbca790"): "openai_mrcr",
+             ("inspect", "TIGER-Lab/MMLU-Pro"): "mmlu_pro", ("inspect", "BBEH/bbeh"): "bbeh_mini"}
 
 
 def _asked_wait(error: OSError) -> Optional[float]:
@@ -532,17 +541,27 @@ def _transient_download_error(error: OSError) -> bool:
 def patiently(url: str, get: Callable[[], Any], ended: Optional[threading.Event] = None) -> Any:
     """What `get` returns, which downloads `url` from its start. Tried again after a pause where the server is busy or the
     connection broke. `ended` is set when nobody waits for it any more."""
-    for pause in (*_PAUSES, None):
+    for tries, pause in enumerate((*_PAUSES, None), 1):
         try:
             return get()
         except OSError as error:
             if pause is None or not _transient_download_error(error):
-                raise HarnessError("could not download %s: %s" % (url, error)) from None
+                raise HarnessError("could not download %s: %s (asked %s)" % (url, error, "once" if tries == 1 else "%d times" % tries)) from None
             wait = max(pause, _asked_wait(error) or 0)
             if ended is None:
                 time.sleep(wait)
             elif ended.wait(wait):
                 raise HarnessError("could not download %s: %s" % (url, error)) from None
+
+
+def run_patiently(command: Sequence[str], **options: Any) -> "subprocess.CompletedProcess[str]":
+    """Run a program that downloads by itself. Run again after a pause, by the same rule, where it says that the server was busy."""
+    for pause in (*_PAUSES, None):
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, **options)
+        if not done.returncode or pause is None or not _BUSY_WORDS.search(done.stderr or ""):
+            break
+        time.sleep(pause)
+    return done
 
 
 def _download(url: str, sha256: str, limit: int, ended: Optional[threading.Event] = None) -> bytes:
@@ -574,15 +593,19 @@ def _python_for(spec: Mapping[str, Any], requested: Optional[str]) -> str:
     raise HarnessError("the harness needs Python %d.%d to %d.%d; pass one with --python" % (low + high))
 
 
-def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", data: Tuple[str, ...] = (), panels: Tuple[str, ...] = ()) -> Path:
-    """Install one harness, then fetch any large dataset that was asked for by name, or the one file that a named panel is drawn from."""
+def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", data: Tuple[str, ...] = (), panels: Tuple[str, ...] = (),
+            benchmarks: Optional[Sequence[str]] = None) -> Path:
+    """Install one harness, then fetch any large dataset that was asked for by name, or the one file that a named panel is drawn from.
+
+    `benchmarks` are the ones whose usual data is fetched. All of the harness's if it is not given, and with none the tools alone.
+    """
     spec = harness_pins(load_pins(), name)
     chosen = [load_panel(item) for item in panels]
     unknown = [item for item in data if not spec["scorers"].get(item, {}).get("on_request")]
     unknown += [panel["panel_id"] for panel in chosen if not _source(spec, panel)]
     if unknown:
         raise HarnessError("no separate dataset is called %s" % ", ".join(unknown))
-    home = _install(cache, python, name)
+    home = _install(cache, python, name, benchmarks)
     wanted = [(item, rel, pin, spec["scorers"][item]["base_url"]) for item in data for rel, pin in spec["scorers"][item]["files"].items()]
     wanted += [(panel["benchmark"], panel["dataset"]["file"], data_pin(panel), _source(spec, panel)) for panel in chosen]
     if wanted:
@@ -623,60 +646,100 @@ def _source(spec: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
     return scorer["base_url"] if scorer.get("on_request") else None
 
 
-def _install(cache: Path, python: Optional[str], name: str) -> Path:
-    """Install the locked harness, scorer and data once. Every download is digest-checked.
+def _data_files(spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]]) -> List[Tuple[str, str, str, int]]:
+    """The files that these benchmarks read, or all benchmarks: place in the prepared harness, address, digest, most bytes."""
+    found = [("scorers/%s/%s" % (name, rel), scorer["base_url"] + rel, pin["sha256"], pin["size_bytes"])
+             for name, scorer in spec["scorers"].items() if not scorer.get("on_request") and (benchmarks is None or name in benchmarks)
+             for rel, pin in scorer["files"].items()]
+    found += [("nltk_data/%s.zip" % item["path"], item["url"], item["sha256"], item["max_bytes"])
+              for item in spec.get("nltk_data", []) if _is_read(spec, item["path"], benchmarks)]
+    return found + [(item["path"], item["url"], item["sha256"], item["max_bytes"])
+                    for item in spec.get("files", []) if _is_read(spec, item["path"], benchmarks)]
 
+
+def _is_read(spec: Mapping[str, Any], part: str, benchmarks: Optional[Sequence[str]]) -> bool:
+    owner = _ONLY_FOR.get((spec["name"], part))
+    return benchmarks is None or owner is None or owner in benchmarks
+
+
+def _datasets(spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]]) -> Dict[str, Mapping[str, Any]]:
+    return {repository: pin for repository, pin in spec.get("datasets", {}).items() if _is_read(spec, repository, benchmarks)}
+
+
+def has_own_data(name: str, benchmark: str) -> bool:
+    """Whether `prepare` fetches anything for this benchmark beyond the harness's tools."""
+    spec = harness_pins(load_pins(), name)
+    return bool(set(_data_files(spec, (benchmark,))) - set(_data_files(spec, ())) or set(_datasets(spec, (benchmark,))) - set(_datasets(spec, ())))
+
+
+def _install(cache: Path, python: Optional[str], name: str, benchmarks: Optional[Sequence[str]] = None) -> Path:
+    """Install the locked harness once, and fetch the data of these benchmarks that is not there yet. Every download is digest-checked.
+
+    The tools come first and stay when some data cannot be had, so that a benchmark whose data is there can still be asked.
     A few locked packages exist only as source archives. They are built here with the
     hash-locked setuptools, never with a build tool chosen at install time.
     """
     spec = harness_pins(load_pins(), name)
     home = harness_home(spec, cache)
     if (home / "ready.json").is_file():
-        with contextlib.suppress(HarnessError):  # damaged since it was prepared: rebuild it
-            verify_prepared(home, spec)
+        with contextlib.suppress(HarnessError):  # incomplete, or damaged since it was prepared
+            verify_prepared(home, spec, benchmarks)
             _owner_alone_writes(home / "nltk_data")  # also one that was prepared before this was done
             return home
     lock = _resources() / spec["lock_file"]
     if _sha256_file(lock) != spec["lock_sha256"]:
         raise HarnessError("the harness lock file differs from its pin")
-    chosen = _python_for(spec, python)
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PIP_", "UV_", "PYTHON"))}
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(cache / "prepare.lock", blocking=False, busy_message="Another harness preparation is running."):
-        if home.exists():
-            # A competing preparation may have finished between the fast path and the lock.
-            if (home / "ready.json").is_file():
-                with contextlib.suppress(HarnessError):
-                    verify_prepared(home, spec)
-                    return home
-            with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Cannot replace a harness during a benchmark."):
-                shutil.rmtree(home)  # does not follow the shared venv link
-        home.mkdir(mode=0o700)
-        wanted = [(home / "scorers" / name / rel, scorer["base_url"] + rel, pin["sha256"], pin["size_bytes"])
-                  for name, scorer in spec["scorers"].items() if not scorer.get("on_request") for rel, pin in scorer["files"].items()]
-        wanted += [(home / "nltk_data" / (item["path"] + ".zip"), item["url"], item["sha256"], item["max_bytes"])
-                   for item in spec.get("nltk_data", [])]
-        wanted += [(home / item["path"], item["url"], item["sha256"], item["max_bytes"]) for item in spec.get("files", [])]
-        ended = threading.Event()  # a stop, or one file that cannot be had, ends the pauses of the others
-        with concurrent.futures.ThreadPoolExecutor(6) as pool:
-            try:
-                for (target, *_rest), data in zip(wanted, pool.map(lambda entry: _download(*entry[1:], ended), wanted)):
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(data)
-                    if target.suffix == ".zip":
-                        with zipfile.ZipFile(str(target)) as archive:
-                            archive.extractall(str(target.parent))
-            finally:
-                ended.set()
-        _owner_alone_writes(home / "nltk_data")
-        env = {key: value for key, value in os.environ.items() if not key.startswith(("PIP_", "UV_", "PYTHON"))}
-        slot = _package_environment(cache, spec, chosen, lock, env)
-        (home / "venv").symlink_to(os.path.relpath(slot / "venv", home), target_is_directory=True)
-        _verify_data(home, spec, datasets=False)  # the environment was verified under its own lock
-        for repository, pin in spec.get("datasets", {}).items():
-            _fetch_dataset(home, repository, pin, env)
-        ready = {"pins_sha256": _digest(spec), "environment": slot.name, "environment_sha256": _digest(_load(slot / "ready.json"))}
-        write_json_atomic(str(home / "ready.json"), ready)
+        if not _sound(home, spec, benchmarks):
+            chosen = _python_for(spec, python)
+            if home.exists():
+                with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Cannot replace a harness during a benchmark."):
+                    shutil.rmtree(home)  # does not follow the shared venv link
+            home.mkdir(mode=0o700)
+            slot = _package_environment(cache, spec, chosen, lock, env)
+            (home / "venv").symlink_to(os.path.relpath(slot / "venv", home), target_is_directory=True)
+            ready = {"pins_sha256": _digest(spec), "environment": slot.name, "environment_sha256": _digest(_load(slot / "ready.json"))}
+            write_json_atomic(str(home / "ready.json"), ready)
+        _fetch_data(home, spec, benchmarks, env)
     return home
+
+
+def _sound(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]]) -> bool:
+    """Whether the installed tools are right, and all of these benchmarks' data that is there. Data may be missing."""
+    if (home / "ready.json").is_file():
+        with contextlib.suppress(HarnessError):
+            verify_prepared(home, spec, benchmarks, True)
+            return True
+    return False
+
+
+def _fetch_data(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]], env: Mapping[str, str]) -> None:
+    """Fetch what is not there. A file gets its name when it is whole, so what was fetched stays when another file cannot be had."""
+    ended = threading.Event()  # a stop, or one file that cannot be had, ends the pauses of the others
+
+    def fetch(entry: Tuple[str, str, str, int]) -> None:
+        target = home / entry[0]
+        data = _download(*entry[1:], ended)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(target.name + ".partial")
+        partial.write_bytes(data)
+        if target.suffix == ".zip":
+            with zipfile.ZipFile(str(partial)) as archive:
+                archive.extractall(str(target.parent))
+        os.replace(partial, target)
+
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        try:
+            for _ in pool.map(fetch, [entry for entry in _data_files(spec, benchmarks) if not (home / entry[0]).is_file()]):
+                pass
+        finally:
+            ended.set()
+    _owner_alone_writes(home / "nltk_data")
+    for repository, pin in _datasets(spec, benchmarks).items():
+        if not _has_dataset(home, pin):
+            _fetch_dataset(home, repository, pin, env)
 
 
 def _package_root(cache: Path, spec: Mapping[str, Any]) -> Path:
@@ -737,7 +800,7 @@ def _build_environment(home: Path, spec: Mapping[str, Any], chosen: str, lock: P
     else:
         steps += [install + ["--only-binary", ":all:", "-r", str(lock)]]
     for step in steps:
-        done = subprocess.run(step, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        done = run_patiently(step, env=env)
         if done.returncode:
             raise HarnessError("installing the locked harness failed: %s" % done.stderr.strip()[-600:])
 
@@ -745,20 +808,19 @@ def _build_environment(home: Path, spec: Mapping[str, Any], chosen: str, lock: P
 def _fetch_dataset(home: Path, repository: str, pin: Mapping[str, Any], env: Mapping[str, str]) -> None:
     """Load a dataset once through the harness's own library, so later runs need no network."""
     code = "import sys; from datasets import load_dataset; [load_dataset(sys.argv[1], split=s, revision=sys.argv[2]) for s in sys.argv[3:]]"
-    for pause in (*_PAUSES, None):
-        done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", code, repository, pin["revision"], *pin["splits"]],
-                              env={**env, "HF_HOME": str(home / "hf"), "HF_HUB_DISABLE_TELEMETRY": "1"},
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
-        if not done.returncode or pause is None or not _BUSY_WORDS.search(done.stderr):
-            break
-        time.sleep(pause)
+    done = run_patiently([str(home / "venv/bin/python"), "-I", "-c", code, repository, pin["revision"], *pin["splits"]],
+                         env={**env, "HF_HOME": str(home / "hf"), "HF_HUB_DISABLE_TELEMETRY": "1"})
     if done.returncode:
         raise HarnessError("could not fetch %s: %s" % (repository, done.stderr.strip()[-400:]))
     _verify_dataset(home, repository, pin)
 
 
+def _has_dataset(home: Path, pin: Mapping[str, Any]) -> bool:
+    return any((home / "hf/datasets").glob("*/**/%s/*.arrow" % pin["revision"]))
+
+
 def _verify_dataset(home: Path, repository: str, pin: Mapping[str, Any]) -> None:
-    if not any((home / "hf/datasets").glob("*/**/%s/*.arrow" % pin["revision"])):
+    if not _has_dataset(home, pin):
         raise HarnessError("the prepared copy of %s is missing; run prepare again" % repository)
     snapshot = home / "hf/hub" / ("datasets--" + repository.replace("/", "--")) / "snapshots" / pin["revision"]
     for rel, sha256 in pin["files"].items():
@@ -779,7 +841,7 @@ def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cac
     `settings` is the run's request or a finished run's identity. tau2 reads its two context sizes from it, to tell a reply that the
     context cut short.
     """
-    return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {}),
+    return {**verify_prepared(home, spec, (panel["benchmark"],)), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {}),
             **(tau2.verified(home, settings) if panel["benchmark"] in tau2.BENCHMARKS else {}),
             **(gpqa.verified(home, panel) if panel["benchmark"] == gpqa.BENCHMARK else {}),
             **(automation.verified(home) if panel["benchmark"] == automation.BENCHMARK else {}),
@@ -800,7 +862,8 @@ def _site_packages(home: Path) -> Path:
     return found[0]
 
 
-def verify_prepared(home: Path, spec: Mapping[str, Any]) -> Dict[str, Any]:
+def verify_prepared(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]] = None, unfinished: bool = False) -> Dict[str, Any]:
+    """Check the installed tools and the data of these benchmarks, or of all. With `unfinished`, data may be missing but not wrong."""
     ready = home / "ready.json"
     if not ready.is_file():
         raise HarnessError("the harness is not prepared; run `infergrade public-benchmark prepare` first")
@@ -822,7 +885,7 @@ def verify_prepared(home: Path, spec: Mapping[str, Any]) -> Dict[str, Any]:
             if (_digest(built) != saved.get("environment_sha256") or built["packages"] != root.name
                     or built["installed_python"] != _interpreter_identity(venv / "bin/python")):
                 raise HarnessError("the package environment changed after preparation")
-        return _verify_files(home, spec)
+        return _verify_files(home, spec, benchmarks, unfinished)
     except (OSError, ValueError, TypeError, KeyError, csv.Error) as error:
         raise HarnessError("incomplete harness environment; run prepare again") from error
 
@@ -832,29 +895,27 @@ def _verified_packages(home: Path, spec: Mapping[str, Any]) -> List[Dict[str, An
     return [_verify_package(site, package) for package in spec["packages"]]
 
 
-def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) -> Dict[str, Any]:
+def _verify_files(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]] = None, unfinished: bool = False) -> Dict[str, Any]:
     """Prove the harness package and the authors' scorer are the published, unmodified files.
 
     Covers those two only. Their dependencies were digest-checked when downloaded.
     """
     packages = _verified_packages(home, spec)
-    _verify_data(home, spec, datasets)
+    _verify_data(home, spec, benchmarks, unfinished)
     return {"name": spec["name"], "packages": packages, "lock_sha256": spec["lock_sha256"]}
 
 
-def _verify_data(home: Path, spec: Mapping[str, Any], datasets: bool) -> None:
-    for name, scorer in spec["scorers"].items():
-        for rel, pin in scorer["files"].items():
-            path = home / "scorers" / name / rel
-            if scorer.get("on_request"):  # checked when its own panel reads it, so it cannot block the others
-                continue
-            if not path.is_file() or _sha256_file(path) != pin["sha256"]:
-                raise HarnessError("a pinned %s file was modified: %s" % (name, rel))
-    for item in spec.get("files", []):
-        if not (home / item["path"]).is_file() or _sha256_file(home / item["path"]) != item["sha256"]:
-            raise HarnessError("a prepared file is missing or was modified: %s; run prepare again" % item["path"])
-    for repository, pin in spec.get("datasets", {}).items():
-        if datasets:
+def _verify_data(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[str]], unfinished: bool) -> None:
+    """A dataset on request is not looked at: it is checked when its own panel reads it, so it cannot block the others."""
+    for place, _url, sha256, _limit in _data_files(spec, benchmarks):
+        path = home / place
+        if not path.is_file():
+            if not unfinished:
+                raise HarnessError("a prepared file is missing: %s; run prepare again" % place)
+        elif _sha256_file(path) != sha256:
+            raise HarnessError("a prepared file was modified: %s; run prepare again" % place)
+    for repository, pin in _datasets(spec, benchmarks).items():
+        if not unfinished or _has_dataset(home, pin):
             _verify_dataset(home, repository, pin)
 
 
