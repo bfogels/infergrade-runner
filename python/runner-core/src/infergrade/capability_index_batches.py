@@ -233,9 +233,25 @@ def limits_count_as(row: Optional[Mapping[str, Any]], planned: Sequence[Any]) ->
     return (row or {}).get("reply_limits_count_as") or planned[-1]
 
 
-def limits_words(steps: Sequence[Any]) -> str:
-    """"32,768", or "8,192 then 32,768" for a run that asked again what ran out."""
-    return " then ".join("none" if step is None else format(step, ",") for step in steps)
+def limits_words(steps: Optional[Sequence[Any]]) -> str:
+    """"32,768", or "8,192 then 32,768" for a run that asked again what ran out, or "not recorded"."""
+    return "not recorded" if steps is None else " then ".join("none" if step is None else format(step, ",") for step in steps)
+
+
+def limits_path(identity: Mapping[str, Any]) -> Optional[List[Any]]:
+    """Every reply limit a benchmark was asked with, in order, by its lane's record. One limit where nothing is asked again.
+
+    None where the lane asked again what ran out and its record does not say with which limits: no list, or one that does not begin at its
+    first limit, rise, and end at its ceiling. Such a run's own score stands, and it is matched with no other run, not even one like it."""
+    first, rungs = (identity.get("limits") or {}).get("output_tokens_per_item"), identity.get("escalation") or {}
+    if not rungs.get("escalates"):
+        return [first]
+    steps, ceiling = rungs.get("limits"), rungs.get("ceiling_tokens")
+    if not isinstance(steps, list) or not steps or not all(isinstance(step, int) and not isinstance(step, bool) for step in steps):
+        return None
+    if steps[0] != first or any(lower >= higher for lower, higher in zip(steps, steps[1:])) or ceiling not in (None, steps[-1]):
+        return None
+    return list(steps)
 
 
 def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
@@ -307,6 +323,9 @@ def build_of(runtime: Any) -> Any:
     return found.group(0) if found else runtime
 
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
 def server_of(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Any:
     """The build of a pinned server, the same on two machines. For one given by --server-binary, its file and the libraries beside it."""
     if setup.get("runtime") != CUSTOM_SERVER:
@@ -320,7 +339,7 @@ def server_in_doubt(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Op
     if setup.get("runtime") != CUSTOM_SERVER:
         return None
     held = server_of(identity, setup)
-    if None in held.values():
+    if not all(isinstance(digest, str) and _SHA256.fullmatch(digest) for digest in held.values()):
         return "its server was %s, and its record does not hold the digests of that file and the libraries beside it" % CUSTOM_SERVER
     if setup.get("server_sha256") not in (None, held["custom binary"]):
         return "its records name two servers %s (%s and %s)" % (CUSTOM_SERVER, _short(setup["server_sha256"]), _short(held["custom binary"]))
@@ -353,7 +372,7 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
             "sampler": ((identity.get("sampler") or model.get("sampler") or {}).get("settings")),
             "request settings": generation or None,
             "sampling counts": sampling,
-            "reply limits": list(rungs.get("limits") or [first]) if rungs.get("escalates") else [first],
+            "reply limits": limits_path(identity),
             "context": context + last - first if context and last and first else context,
             "benchmark tools": harness or None,
             "where the model's programs ran": identity.get("model_code"),
@@ -470,6 +489,10 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             if members and None in ((one.get("sampling") or {}).get("counts_as") for one in (row, members[0]["row"])):
                 separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["sampling counts"],
                                   "why": "it is not known to have sampled as %s did (%s; %s)" % (members[0]["run"], place_words(members[0]["row"]), place_words(row))})
+                continue
+            if limits_path(report.get("identity") or {}) is None:  # also the first run named: it is pooled with nothing
+                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["reply limits"],
+                                  "why": "it asked again what ran out, and its record does not say with which reply limits"})
                 continue
             doubt = server_in_doubt(report.get("identity") or {}, summary["setup"])
             if doubt:

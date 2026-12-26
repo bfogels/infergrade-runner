@@ -1499,7 +1499,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             notes[row["note"]] = notes.get(row["note"], 0) + 1
     result.update(
         state=report["state"], answered=len(rows), reply_limit=limit, reply_ceiling=ceiling,
-        reply_limits_asked=list(rising.get("limits") or [limit]) if rising else [limit],
+        reply_limits_asked=batches.limits_path(identity),  # null where the lane asked again and its record does not say with which limits
         reply_limits_count_as=ceiling or limit, thinking=(report.get("thinking") or {}).get("verdict"),
         cut_off=sum(row["cut_off"] for row in rows), cut_off_and_passed=round(sum(row["points"] for row in rows if row["cut_off"]), 1),
         ended=sum(not row["cut_off"] for row in rows), ended_points=round(sum(row["points"] for row in rows if not row["cut_off"]), 1),
@@ -3254,7 +3254,8 @@ def note_words(note: Mapping[str, Any]) -> str:
         what = "the model's programs tested in other sandboxes (%s and %s), which is another Python and another clock for the tests' time limit" % tuple(
             SANDBOXES.get(kind, kind or "one that is not recorded") for kind in values)
     elif note["what"] == "reply_limit":
-        what = "other reply limits (%s; %s tokens), which is another measurement" % tuple(map(batches.limits_words, values))
+        what = ("reply limits that are not all recorded (%s; %s), so they are not known to be the same" if None in values else
+                "other reply limits (%s; %s tokens), which is another measurement") % tuple(map(batches.limits_words, values))
     elif note["what"] == "terminal_bench_turns":
         what = "another most number of turns (%s and %s), which is another measurement" % tuple("the default" if value is None else value for value in values)
     else:
@@ -3359,8 +3360,10 @@ def compare(args: argparse.Namespace) -> int:
             # Matched by every limit, in order: a run that drew again only what ran out at an earlier one is another measurement than one that asked once.
             # A run that has not asked yet may still do either, so until then only the last limit is held against the other's.
             lasts = [batches.limits_count_as(next((row for row in rows if row["component"] == name), None), steps) for rows, steps in zip((mine, theirs), planned)]
-            if lasts[0] != lasts[1] or (all(asked) and asked[0] != asked[1]):
-                limits = [found or steps for found, steps in zip(asked, planned)]
+            # A run that asked again what ran out, and does not say with which limits, is matched with nothing, not even another like it.
+            unknown = [any(row["component"] == name and row.get("reply_ceiling") and (row.get("reply_limits_asked") or [None])[-1] != row["reply_ceiling"] for row in rows) for rows in (mine, theirs)]
+            if any(unknown) or lasts[0] != lasts[1] or (all(asked) and asked[0] != asked[1]):
+                limits = [None if lost else found or steps for lost, found, steps in zip(unknown, asked, planned)]
                 notes.append({**about, "what": "reply_limit", "values": limits, "done": "left_out", "shown": list(map(batches.limits_words, limits))})
             if spec.get("agent") and one.get("terminal_bench_turns") != other.get("terminal_bench_turns"):
                 notes.append({**about, "what": "terminal_bench_turns", "values": [one.get("terminal_bench_turns"), other.get("terminal_bench_turns")], "done": "left_out"})

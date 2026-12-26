@@ -400,6 +400,66 @@ class BatchRunTests(made.CandidateFiveRunTests):
         pooled = json.loads((self.root / "pool.json").read_text())
         self.assertEqual((code, pooled["pooled_runs"], [one["run"] for one in pooled["separated"]]), (0, ["once", "once-too"], ["climbed"] * 4), said)
 
+    def lose_limits(self, name, components=QUICK, limits=None):
+        """The lane records of a run that asked again what ran out, without the limits it asked with (or with these). Its flag and ceiling stay."""
+        for component in components:
+            path = self.root / "runs" / name / "runs" / component / "report.json"
+            report = json.loads(path.read_text())
+            self.assertTrue(report["identity"]["escalation"]["escalates"], component)
+            if limits is None:
+                del report["identity"]["escalation"]["limits"]
+            else:
+                report["identity"]["escalation"]["limits"] = limits
+            report["identity_sha256"] = lane._digest(report["identity"])
+            path.write_text(json.dumps(report))
+            made.regraded(path.parent)
+        self.said("report", "--output", self.root / "runs" / name)
+
+    def test_a_run_that_asked_again_and_does_not_say_with_which_limits_is_matched_with_nothing(self):
+        with mock.patch.object(index, "accelerator", lambda: "cuda"):
+            self.assertEqual(self.run_tier("quick", "--slots", "4", output="runs/once")[0], 0)  # a fixed control: one limit, known
+            self.assertEqual(self.run_tier("quick", "--slots", "4", "--seed", "2", output="runs/once-too")[0], 0)
+            self.no_room = set(QUICK)
+            for name, seed in (("known", "3"), ("lost", "4"), ("lost-too", "5"), ("partly", "6"), ("odd", "7")):
+                self.assertEqual(self.run_tier("quick", "--slots", "4", "--seed", seed, output="runs/" + name)[0], 0)
+        def folder(name):
+            return self.root / "runs" / name
+        # An old summary without the list is rebuilt from the lane's record, which has it.
+        saved = json.loads((folder("known") / "index-report.json").read_text())
+        for row in saved["components"]:
+            row.pop("reply_limits_asked", None), row.pop("reply_limits_count_as", None)
+        (folder("known") / "index-report.json").write_text(json.dumps(saved))
+        self.said("report", "--output", folder("known"))
+        self.assertEqual({one["component"]: one["reply_limits_asked"] for one in self.read("known")["components"]}, {name: [8192, 32768] for name in QUICK})
+        self.lose_limits("lost"), self.lose_limits("lost-too"), self.lose_limits("partly", ["mmlu_pro"])
+        self.lose_limits("odd", limits=[8192, 16384])  # a list that does not end at the ceiling says nothing either
+        for name in ("lost", "lost-too", "odd"):
+            rows = self.read(name)["components"]
+            self.assertEqual([(one["reply_limits_asked"], one["score"] is not None, one["reply_ceiling"]) for one in rows], [(None, True, 32768)] * 4, name)  # each score stands
+        # Two unknowns, in both orders, and one unknown beside a known, in both orders: no pair, and no pool of two.
+        for first, second in (("lost", "lost-too"), ("lost-too", "lost"), ("lost", "known"), ("known", "lost"), ("odd", "known")):
+            code, said = self.said("compare", folder(first), folder(second), "--json", self.root / "pair.json")
+            found = json.loads((self.root / "pair.json").read_text())
+            self.assertEqual((code, found["pairs"], found["components_left_out"], [run["index"]["value"] is not None for run in found["runs"]]), (0, [], QUICK, [True, True]), (first, second, said))
+            self.assertIn("reply limits that are not all recorded", said)
+            code, said = self.said("pool", folder(first), folder(second), "--json", self.root / "pool.json")
+            pooled = json.loads((self.root / "pool.json").read_text())
+            unknown = [name for name in (first, second) if name != "known"]
+            self.assertEqual(sorted(set(pooled["pooled_runs"])), [name for name in (first, second) if name == "known"], (first, second, said))
+            self.assertEqual(sorted({one["run"] for one in pooled["separated"] if one.get("differs_in") == ["reply limits"]}), sorted(unknown), (first, second, said))
+            self.assertIn("its record does not say with which reply limits", said)
+        # One benchmark unknown: the other three keep their pair and their pool, whichever run is named first.
+        for first, second in (("partly", "known"), ("known", "partly")):
+            code, said = self.said("compare", folder(first), folder(second), "--json", self.root / "pair.json")
+            found = json.loads((self.root / "pair.json").read_text())
+            self.assertEqual((code, [sorted(pair["components"]) for pair in found["pairs"]], found["components_left_out"]), (0, [sorted(set(QUICK) - {"mmlu_pro"})], ["mmlu_pro"]), said)
+            code, said = self.said("pool", folder(first), folder(second), "--json", self.root / "pool.json")
+            pooled = json.loads((self.root / "pool.json").read_text())
+            self.assertEqual((code, sorted(pooled["pooled_runs"]), [(one["run"], one["component"]) for one in pooled["separated"]]), (0, ["known", "partly"], [("partly", "mmlu_pro")]), said)
+        # The fixed control is as it was.
+        code, said = self.said("compare", folder("once"), folder("once-too"), "--json", self.root / "pair.json")
+        self.assertEqual([sorted(pair["components"]) for pair in json.loads((self.root / "pair.json").read_text())["pairs"]], [sorted(QUICK)], said)
+
     SPARK = {"cache_mib_per_token": 0.03, "other_mib": 3000.0}  # an invented small model: 1,229 MiB for a question of 40,960 tokens
 
     def on_cards(self, output, *extra, memory=SPARK, free=24564.0, room=99, tier="quick"):
@@ -964,6 +1024,9 @@ class PoolTests(made.MadeUpRuns):
         # A run whose own records disagree is no setup for others either, wherever it is named.
         code, said, found = self.pool(self.root / "two-names", ours)
         self.assertEqual((found["pooled_runs"], [one["run"] for one in found["separated"]]), (["ours"], ["two-names"]), said)
+        # Two records with the same blank where a digest belongs name no build, and neither is pooled.
+        code, said, found = self.pool(self.served("blank", 1, seven, libraries=""), self.served("blank-too", 2, seven, libraries=""))
+        self.assertEqual((found["pooled_runs"], sorted(one["run"] for one in found["separated"])), ([], ["blank", "blank-too"]), said)
         # A pinned build is one build on two machines, whatever its files are there.
         code, said, found = self.pool(self.served("cuda", 1, seven, cuda), self.served("metal", 2, eight, metal, libraries="b" * 64))
         self.assertEqual((code, found["separated"], found["components"][0]["questions"], found["components"][0]["setup"]["server build"]), (0, [], 100, "b13368"), said)

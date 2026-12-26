@@ -16,6 +16,7 @@ incremental changes only — see the git history.
     container from that log.
   - `prepare` tries a download five times over about a minute where the server is busy (429, 500, 502, 503, 504) or the connection
     broke, and waits up to 60 seconds where it says `Retry-After`. A run says before it asks anything which benchmarks it goes without.
+- Experimental, capability index: a run that asked again what ran out, and whose record does not say with which reply limits (no list, or one that does not begin at its first limit, rise and end at its ceiling), keeps its own score and is matched with no other run in `pool` or `compare`, also when named first. Its row's `reply_limits_asked` is null. A server given by `--server-binary` is pooled only where both its digests are SHA-256 strings.
 - Experimental, capability index: **`capability-index-v1.0-candidate.16`: runs are matched by every reply limit they were asked
   with, in order.** One asked once with 32,768 tokens and one asked with 8,192 and then 32,768 are no longer pooled, and `compare`
   names no winner between them on that benchmark. It still shows every run and compares what matches. It asks and counts what `candidate.15` does.
