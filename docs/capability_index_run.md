@@ -118,6 +118,10 @@ makes a folder or fetches anything, and says in one sentence what it found and w
 installed, later calls need no `--python`. `capability_index_batch.py` takes `--python` too and hands it to every
 run.
 
+When the Mac desktop app supplies Python, each new benchmark environment keeps a private copy of that
+runtime in the benchmark cache. This keeps Python cache files outside the signed app. A Python installation
+you select outside the app with `--python` stays in place.
+
 Start with `--tier quick`. Its report gives the hours that `standard` and `full` would take for this model
 on this machine, from the time per question it just measured. That figure covers the components that ran, and
 the report names what it lacks: the quick tier asks no MRCR and neither of the two benchmarks that only the full

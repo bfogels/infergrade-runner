@@ -93,6 +93,52 @@ def make_request(work, **behavior):
                        "wall_seconds": 120, "request_timeout_seconds": 30}}
 
 
+class DesktopPythonTests(unittest.TestCase):
+    def test_both_installers_build_from_a_private_copy_of_the_desktop_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            runtime = root / "Runner.app/Contents/Resources/python-runtime"
+            (runtime / "bin").mkdir(parents=True)
+            python = runtime / "bin/python3.12"
+            python.write_text("interpreter")
+            (runtime / "infergrade-python-runtime-receipt.json").write_text("{}")
+            (runtime / "lib").mkdir()
+            lock = root / "lock"
+            lock.write_text("")
+            for installer in ("uv", None):
+                slot = root / (installer or "stdlib")
+                slot.mkdir()
+                with mock.patch.object(lane.shutil, "which", return_value=installer), \
+                        mock.patch.object(lane, "run_patiently", return_value=subprocess.CompletedProcess([], 0)) as run:
+                    lane._build_environment(slot, {}, str(python), lock, {})
+                command = run.call_args_list[0].args[0]
+                selected = Path(command[command.index("--python") + 1] if installer else command[0])
+                self.assertIn(slot, selected.parents)
+                self.assertEqual(selected.read_bytes(), python.read_bytes())
+                (selected.parent.parent / "lib/cache").touch()
+                self.assertFalse((runtime / "lib/cache").exists())
+
+    def test_external_python_stays_in_place(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(lane.shutil, "which", return_value=None), \
+                mock.patch.object(lane, "run_patiently", return_value=subprocess.CompletedProcess([], 0)) as run:
+            home = Path(directory)
+            lock = home / "lock"
+            lock.touch()
+            python = str(home / "external/bin/python")
+            lane._build_environment(home, {}, python, lock, {})
+            self.assertEqual(run.call_args_list[0].args[0][0], python)
+            self.assertFalse((home / "python-runtime").exists())
+
+    def test_probes_do_not_write_bytecode_when_python_ignores_the_environment(self):
+        from infergrade import capability_index as index
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(lane.shutil, "which", side_effect=lambda name: None if name == "uv" else name), \
+                mock.patch.object(lane.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "3 12")) as run:
+            self.assertIsNone(index.harness_python_problem({"evalscope"}, None, Path(directory)))
+            self.assertEqual(run.call_count, 2)
+            for call in run.call_args_list:
+                self.assertIn("-B", call.args[0])
+
+
 class LeashTests(unittest.TestCase):
     def test_supervisor_ignores_the_environment_without_writing_into_the_signed_app(self):
         probe = "import sys; print(sys.flags.isolated, int(sys.dont_write_bytecode))"

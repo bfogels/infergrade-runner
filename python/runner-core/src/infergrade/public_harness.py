@@ -599,7 +599,7 @@ def _python_for(spec: Mapping[str, Any], requested: Optional[str]) -> str:
         path = shutil.which(name)
         if not path:
             continue
-        done = subprocess.run([path, "-I", "-c", "import sys;print(*sys.version_info[:2])"], capture_output=True, text=True)
+        done = subprocess.run([path, "-I", "-B", "-c", "import sys;print(*sys.version_info[:2])"], capture_output=True, text=True)
         if done.returncode == 0 and low <= tuple(map(int, done.stdout.split())) <= high:
             return path
     raise HarnessError("the harness needs Python %d.%d to %d.%d; pass one with --python" % (low + high))
@@ -796,6 +796,16 @@ def _package_environment(cache: Path, spec: Mapping[str, Any], chosen: str, lock
 
 
 def _build_environment(home: Path, spec: Mapping[str, Any], chosen: str, lock: Path, env: Mapping[str, str]) -> None:
+    # A venv still imports its base Python's stdlib. Isolated children (including
+    # pip) may cache modules beside it, invalidating the desktop app's signature.
+    # Keep that base with this immutable installation, even after an app update.
+    interpreter = Path(chosen).resolve()
+    runtime = interpreter.parent.parent
+    if (runtime.parts[-3:] == ("Contents", "Resources", "python-runtime")
+            and interpreter.parent.name == "bin" and (runtime / "infergrade-python-runtime-receipt.json").is_file()):
+        private = home / "python-runtime"
+        shutil.copytree(runtime, private, symlinks=True)
+        chosen = str(private / "bin" / interpreter.name)
     venv = home / "venv"
     uv = shutil.which("uv")
     locked = lock.read_text(encoding="utf-8")
