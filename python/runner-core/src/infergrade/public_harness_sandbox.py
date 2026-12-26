@@ -35,7 +35,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -568,10 +568,16 @@ def _under_rules(work: Path) -> Callable[[int], bool]:
     except (OSError, AttributeError) as error:
         raise lane.HarnessError("cannot tell whether programs of a pass are still running (%s)" % type(error).__name__) from None
     allowed.restype, allowed.argtypes = ctypes.c_int, [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+
+    def asked(*given: Any) -> int:
+        answer = allowed(*given)
+        if answer not in (0, 1):
+            raise lane.HarnessError("cannot tell whether programs of a pass are still running (sandbox_check)")
+        return int(answer)
     path, quiet = 1, 0x40000000  # SANDBOX_FILTER_PATH, SANDBOX_CHECK_NO_REPORT
     inside, above = (ctypes.c_char_p(str(place).encode()) for place in (work, work.parent))
-    return lambda pid: (pid != os.getpid() and allowed(pid, None, 0) == 1 and allowed(pid, b"file-write-data", path | quiet, inside) == 0
-                        and allowed(pid, b"file-write-data", path | quiet, above) == 1)
+    return lambda pid: (pid != os.getpid() and asked(pid, None, 0) == 1 and asked(pid, b"file-write-data", path | quiet, inside) == 0
+                        and asked(pid, b"file-write-data", path | quiet, above) == 1)
 
 
 def programs_left(work: Path) -> List[int]:
@@ -606,10 +612,14 @@ def _anything_left(work: Path) -> List[int]:
 
 
 def _outlived(work: Path, seconds: float = 5.0) -> List[int]:
-    """What is still running a few seconds after a pass ended. Processes on their way out get that long."""
+    """What is still running a few seconds after a pass ended. Processes on their way out get that long. One that was seen counts until it has ended."""
     until = time.monotonic() + seconds
+    held: Dict[int, Optional[_Process]] = {}
     while True:
-        left = _anything_left(work)
+        found = _anything_left(work)
+        _keep(held, found)
+        _drop_the_gone(held)
+        left = sorted({*found, *held})
         if not left or time.monotonic() > until:
             return left
         time.sleep(0.25)
@@ -704,68 +714,100 @@ def _end_exactly(process: _Process, owned: Callable[[int], bool]) -> bool:
     return process.pid > 1 and owned(process.pid) and _signal_exactly(process) == 0
 
 
-def _end_leftovers(work: Path, found: List[int]) -> Tuple[List[int], List[int]]:
-    """macOS: end what a problem's program left running, and what that started meanwhile. (every PID seen, those that may still run)."""
-    def gone(process: _Process) -> bool:
+def _keep(held: Dict[int, Optional[_Process]], pids: Iterable[int]) -> None:
+    """Note which process each of these PIDs is, until it is known to be gone. None: the system did not say which."""
+    for pid in pids:
         try:
-            now = _identity(process.pid)
+            now = _identity(pid)
         except OSError:
-            return False
-        return now is None or now.unique != process.unique
+            held.setdefault(pid, None)
+        else:
+            held.pop(pid, None)  # what was noted before has ended, or is this one
+            if now is not None:
+                held[pid] = now
 
-    if not _signals_are_exact():  # then nothing is signalled at all
-        return found, found
+
+def _drop_the_gone(held: Dict[int, Optional[_Process]]) -> None:
+    """Forget a process only when the system says that it has ended: nothing has its PID, or a process with another number of its own has it."""
+    for pid, process in list(held.items()):
+        try:
+            now = _identity(pid)
+        except OSError:
+            continue
+        if now is None or (process is not None and now.unique != process.unique):
+            del held[pid]
+
+
+def _end_leftovers(work: Path, found: List[int]) -> Tuple[List[int], List[int]]:
+    """macOS: end what a problem's program left running, and what that started meanwhile. (every PID seen, those that may still run).
+
+    Every process that was found is kept until the system says that it has ended. That a look finds nothing under the
+    problem's rules is no word on it: a look that fails is answered like one at a process that is not under them. One that is
+    no longer found is not signalled again, only waited for.
+    """
     owned, until = _under_rules(work), time.monotonic() + _TEARDOWN_SECONDS
     seen: List[int] = []
-    unknown: List[int] = []
+    held: Dict[int, Optional[_Process]] = {}
     for _ in range(_ROUNDS):
         seen += [pid for pid in found if pid not in seen]
-        ended = []
-        for pid in found:
-            try:
-                process = _identity(pid)
-                if process is not None and _end_exactly(process, owned):
-                    ended.append(process)
-            except OSError:
-                unknown.append(pid)
-        wait = min(until, time.monotonic() + _ROUND_SECONDS)
-        while not all(map(gone, ended)) and time.monotonic() < wait:
-            time.sleep(0.05)
         try:
+            _keep(held, found)
+            for pid in found:
+                process = held.get(pid)
+                if process is not None:
+                    with contextlib.suppress(OSError):  # not signalled, so it stays among those that may still run
+                        _end_exactly(process, owned)
+            wait = min(until, time.monotonic() + _ROUND_SECONDS)
+            _drop_the_gone(held)
+            while held and time.monotonic() < wait:
+                time.sleep(0.05)
+                _drop_the_gone(held)
             found = _anything_left(work)
         except lane.HarnessError:  # nobody can say any more what runs
             return seen, seen
-        if unknown or not found or time.monotonic() >= until:
+        if not (found or held) or time.monotonic() >= until:
             break
     seen += [pid for pid in found if pid not in seen]
-    return seen, [pid for pid in seen if pid in found or pid in unknown]
-
-
-class _StillRunning(Exception):
-    """What a program left running could not be ended for certain. No other program is tested after that: `grade` makes a HarnessError of it."""
+    return seen, [pid for pid in seen if pid in found or pid in held]
 
 
 def _clear(private: Path, work: Path, name: str) -> bool:
     """macOS: look for what the program of problem `name` left running when its sandbox had ended, and end it. True if there was anything.
 
-    _StillRunning, with the PIDs, if some of it may still run.
+    lane.CleanupUnconfirmed, with the PIDs, if some of it may still run or nobody can tell.
     """
-    left = _outlived(work)
-    if not left:
-        return False
-    seen, alive = _end_leftovers(work, left)
+    left: List[int] = []
+    why = None
+    try:
+        left = _outlived(work)
+        if not left:
+            return False
+        seen, alive = _end_leftovers(work, left)
+    except lane.HarnessError as error:
+        seen, alive, why = left, left, str(error)
     if alive:
         said = ("LiveCodeBench stopped here and has no score, because the program of problem %s left %d process(es) running that Runner could not end for certain, "
                 "and they are yours to check and end: PID %s" % (name, len(alive), ", ".join(map(str, alive))))
+    elif why:
+        said = "LiveCodeBench stopped here and has no score, because Runner %s after the program of problem %s was tested" % (why, name)
     else:
-        said = ("%d process(es) that the program of problem %s started outlived its test: PID %s. None of them runs any more: Runner ended what had not ended by itself. Nothing was read from that problem's folder, "
-                "so it has no grade." % (len(seen), name, ", ".join(map(str, seen))))
+        said = ("%d process(es) that the program of problem %s started outlived its test: PID %s. None of them runs any more: Runner ended what had not ended by itself. "
+                "Nothing was read from that problem's folder, so it has no grade." % (len(seen), name, ", ".join(map(str, seen))))
         print(said, file=sys.stderr, flush=True)
-    with (private / LOG).open("a", encoding="utf-8") as log:
-        log.write(said + "\n")
-    if alive:
-        raise _StillRunning(said)
+    try:
+        with (private / LOG).open("a", encoding="utf-8") as log:
+            log.write(said + "\n")
+    finally:  # a full disk does not take this stop's place
+        if alive or why:
+            raise lane.CleanupUnconfirmed(said, alive)
     return True
+
+
+def _need_exact_signals() -> None:
+    """macOS: refuse before any program starts if what one leaves running could not be ended safely."""
+    if not _signals_are_exact():
+        raise lane.HarnessError("this Mac does not let Runner end one exact process and no other (proc_signal_with_audittoken), so what a program leaves running could not be "
+                                "ended, and no program that a model wrote is started")
 
 
 def folder_problem(work: Path, most_bytes: int = _FOLDER_BYTES, most_entries: int = _FOLDER_ENTRIES) -> Optional[str]:
@@ -842,9 +884,12 @@ def ready(home: Path, private: Path) -> None:
     """Try the sandbox before the first question is asked, so that a machine on which no program could be tested costs no model time.
 
     The harness's own Python is started inside as in a pass. On macOS a process is also started under a pass's rules
-    and looked for, because a pass's grades are only read when that search can be trusted.
+    and looked for, because a pass's grades are only read when that search can be trusted. Before all that, Runner has to be able to end
+    what a program leaves running.
     """
     chosen = kind()
+    if chosen == MACOS:
+        _need_exact_signals()
     clean(private, chosen)
     scratch = _pass_folder(chosen, private)
     try:
@@ -928,7 +973,7 @@ def _test_one(chosen: str, private: Path, place: Mapping[str, Any], command: Lis
               watch: Callable[[Any], Optional[str]]) -> Any:
     """One problem's program in a sandbox of its own. (why the whole pass has to stop, why this problem has no grade): at most one of the two.
 
-    _StillRunning if something that the program started may still run (macOS): then no other program is tested.
+    lane.CleanupUnconfirmed if something that the program started may still run (macOS): then no other program is tested.
     """
     full: List[str] = []
     look = chosen == MACOS and work.is_dir()
@@ -959,14 +1004,17 @@ def _test_one(chosen: str, private: Path, place: Mapping[str, Any], command: Lis
             _remove_containers(_run_id(private))
         if look:
             left = _clear(private, work, name)
-    except _StillRunning:
+    except lane.CleanupUnconfirmed:
         raise
     except BaseException:  # Ctrl-C or an error, wherever it came, also in the middle of `_clear`: what the program left is ended before Runner goes on or exits
         if look:
             try:
-                _clear(private, work, name)
-            except (_StillRunning, lane.HarnessError) as error:
-                print(error, file=sys.stderr, flush=True)
+                _clear(private, work, name)  # what it cannot confirm takes the place of the Ctrl-C or the error: the caller has to stop for more than that
+            except lane.CleanupUnconfirmed:
+                raise
+            except BaseException as error:
+                raise lane.CleanupUnconfirmed("LiveCodeBench stopped here and has no score, because Runner was stopped again (%s) before it knew whether the program of "
+                                              "problem %s left anything running" % (type(error).__name__, name)) from None
         raise
     if reason:
         return reason, None
@@ -990,9 +1038,12 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
     `watch` waits for a process and returns why the pass had to stop, if it had to. A pass that did not finish leaves no
     logs. A problem whose sandbox gave nothing that could be taken has no grade, and `target` says why in a note; if that
     is so for every problem, it was not one program's doing and the pass has failed. If something that a program started may
-    still run, no further problem is tested and a HarnessError names its PID.
+    still run, no further problem is tested and lane.CleanupUnconfirmed names its PID. On a Mac where that could not be ended
+    safely, no program is started at all.
     """
     chosen = kind()
+    if chosen == MACOS:
+        _need_exact_signals()
     request = {name: value for name, value in request.items() if name != "concurrency"}  # how many were asked at once is no matter here: one problem, one sandbox
     clean(private, chosen)
     shutil.rmtree(str(target), ignore_errors=True)
@@ -1015,9 +1066,9 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
             command = lane.harness_command(inside["home"], request, lcb.part(panel, place), "http://127.0.0.1:%d/v1" % inside["port"], inside["dataset"], inside["work"] / "harness")
             try:
                 reason, problem = _test_one(chosen, private, inside, command, work, target / name, label, panel["item_ids"][place], watch)
-            except _StillRunning as error:
+            except lane.CleanupUnconfirmed:
                 shutil.rmtree(str(target), ignore_errors=True)
-                raise lane.HarnessError(str(error)) from None
+                raise
             if reason:
                 shutil.rmtree(str(target), ignore_errors=True)
                 return reason

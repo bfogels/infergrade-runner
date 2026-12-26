@@ -32,7 +32,7 @@ from infergrade import public_harness_sandbox as sandbox
 QUESTION = [{"role": "system", "content": "Write a program."}, {"role": "user", "content": "### Question:\nq0"}]
 ANSWER = {"id": "chatcmpl-1", "object": "chat.completion", "model": "m", "choices": [{"index": 0, "finish_reason": "stop", "message": {
     "role": "assistant", "content": "```python\nprint(1)\n```", "reasoning_content": "Let me think."}}], "usage": {"prompt_tokens": 9, "completion_tokens": 7, "total_tokens": 16}}
-REAL_IDENTITY, REAL_SIGNAL, REAL_CHECK = sandbox._identity, sandbox._signal_exactly, sandbox._signals_are_exact
+REAL_IDENTITY, REAL_SIGNAL, REAL_CHECK, REAL_OUTLIVED, REAL_RULES = sandbox._identity, sandbox._signal_exactly, sandbox._signals_are_exact, sandbox._outlived, sandbox._under_rules
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -1160,6 +1160,7 @@ class LeftoverTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.private = Path(temporary.name).resolve() / "private"
         self.private.mkdir()
+        self.waits = None  # what waiting for a regrade's test raises
         self.running, self.others, self.sent, self.dies = {}, set(), [], True  # PID -> version; PIDs that are not under the problem's rules
         real = tempfile.mkdtemp
         self.patch(_under_rules=lambda work: lambda pid: pid in self.running and pid not in self.others,
@@ -1192,8 +1193,8 @@ class LeftoverTests(unittest.TestCase):
             del self.running[target.pid]
         return 0
 
-    def grade(self, watch=lambda process: None, leaves=None):
-        """A pass of three problems with no harness. `leaves` runs when a problem's test begins, with its number."""
+    def grade(self, watch=lambda process: None, leaves=None, regrade=False):
+        """A pass of three problems with no harness. `leaves` runs when a problem's test begins, with its number. `regrade`: as `rescore` starts it."""
         panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a", "b", "c"], "sent_sha256": ["%064d" % number for number in range(3)]}
         (self.private / sandbox.REPLIES).write_text("".join(json.dumps({"sent_sha256": said, "seconds": 1, "response": {"id": said, "choices": [{"message": {"content": "x"}}]}}) + "\n" for said in panel["sent_sha256"]))
         self.tested = []
@@ -1202,11 +1203,14 @@ class LeftoverTests(unittest.TestCase):
         def leashed(*_given):
             self.tested.append(len(self.tested))
             (leaves or (lambda number: self.running.update({500: 1}) if not number else None))(self.tested[-1])
-            yield mock.Mock(returncode=0)
+            yield mock.Mock(returncode=0, wait=mock.Mock(side_effect=self.waits))
         inside = {"before": [], "env": {}, "cwd": self.private, "home": self.private, "dataset": self.private, "work": self.private, "replies": "r", "launcher": "l", "port": 1}
         with mock.patch.object(sandbox, "kind", return_value=sandbox.MACOS), mock.patch.object(sandbox, "_write_parts"), mock.patch.object(sandbox, "_confined", return_value=inside), \
                 mock.patch.object(sandbox, "_try"), mock.patch.object(lane, "harness_command", return_value=[]), mock.patch.object(lane, "leashed", side_effect=leashed), \
-                mock.patch.object(sandbox, "take", side_effect=lambda source, target, *_given: target.mkdir(parents=True)), mock.patch("builtins.print"):
+                mock.patch.object(sandbox, "take", side_effect=lambda source, target, *_given: target.mkdir(parents=True)), mock.patch("builtins.print"), \
+                mock.patch.object(lane, "read_rows", return_value=[]), mock.patch.object(lane, "_asked", return_value={}), mock.patch.object(lcb, "regrade_seconds", return_value=1):
+            if regrade:
+                return sandbox.regrade(self.private, self.private, self.private / "again", panel, "m", {"limits": {"output_tokens_per_item": 10}})
             return sandbox.grade(self.private, self.private, panel, "m", {}, self.private / "harness", watch)
 
     def test_a_process_that_is_the_one_that_was_found_is_ended_and_its_problem_has_no_grade(self):
@@ -1235,7 +1239,8 @@ class LeftoverTests(unittest.TestCase):
     def test_a_process_that_is_not_under_the_problems_rules_is_not_signalled(self):
         self.running, self.others = {500: 1}, {500}
         self.assertFalse(sandbox._end_exactly(process(500, 1), sandbox._under_rules(self.private)))
-        self.assertEqual((sandbox._end_leftovers(self.private, [500]), self.sent), (([500], []), []))
+        # It was found, it is still there, and no look finds it under the rules: it is not signalled, and nobody may say that it ended.
+        self.assertEqual((sandbox._end_leftovers(self.private, [500]), self.sent), (([500], [500]), []))
         for pid in (1, 0, -1, -500):  # what a signal would take for a group, for everything, or for launchd
             self.running[pid] = 1
             self.assertFalse(sandbox._end_exactly(process(pid, 1), lambda pid: True))
@@ -1252,11 +1257,12 @@ class LeftoverTests(unittest.TestCase):
         self.assertEqual((self.sent, self.running), ([500, 501], {}))
         self.assertIn("PID 500, 501.", (self.private / sandbox.LOG).read_text())
 
-    def stops(self, pid):
-        """The pass ends with a sentence that names the PID, tests nothing else and leaves no grades."""
-        with self.assertRaises(lane.HarnessError) as stopped:
-            self.grade()
+    def stops(self, pid, regrade=False):
+        """The pass ends with a sentence that names the PID, tests nothing else and leaves no grades. No caller takes it for a benchmark that cannot be asked."""
+        with self.assertRaises(lane.CleanupUnconfirmed) as stopped:
+            self.grade(regrade=regrade)
         said = str(stopped.exception)
+        self.assertEqual((stopped.exception.pids, isinstance(stopped.exception, lane.HarnessError)), ([pid], False))
         self.assertRegex(said, r"LiveCodeBench stopped here and has no score, because the program of problem a left 1 process\(es\) running .* PID %d$" % pid)
         self.assertEqual((self.tested, (self.private / "harness").exists()), ([0], False))
         self.assertIn(said, (self.private / sandbox.LOG).read_text())
@@ -1265,17 +1271,111 @@ class LeftoverTests(unittest.TestCase):
         self.patch(_identity=mock.Mock(side_effect=OSError("not said")))
         self.stops(500)
         self.assertEqual(self.sent, [])
-        # Also where it is gone at the next look: nobody can say that the one that was found is the one that ended.
+        self.stops(500, regrade=True)
+        # Also where the next look finds nothing: the system still does not say that it ended.
         self.running = {}
         self.assertEqual(sandbox._end_leftovers(self.private, [500]), ([500], [500]))
 
     def test_a_pass_that_has_to_stop_keeps_no_grade_of_the_problems_before(self):
         self.dies = False
-        with self.assertRaisesRegex(lane.HarnessError, "the program of problem b left"):
+        with self.assertRaisesRegex(lane.CleanupUnconfirmed, "the program of problem b left"):
             self.grade(leaves=lambda number: self.running.update({500: 1}) if number == 1 else None)
         self.assertEqual((self.tested, (self.private / "harness").exists()), ([0, 1], False))
 
-    def test_a_system_without_the_exact_signal_signals_nothing_and_stops_the_pass(self):
+    def test_a_process_that_was_signalled_counts_until_the_system_says_that_it_ended(self):
+        """A review's two cases: the signal was taken, and no look finds the process under the rules any more. That is no word on whether it ended."""
+        for case in ("the same process is still there", "the system does not say which process it is"):
+            with self.subTest(case=case):
+                self.running, self.others, self.sent = {}, set(), []
+
+                def signals(target):
+                    self.sent.append(target.pid)
+                    self.others.add(target.pid)  # no look finds it from here on
+                    return 0
+
+                def identity(pid, unread=case.startswith("the system")):
+                    if unread and pid in self.others:
+                        raise OSError("not said")
+                    return self.identity(pid)
+                self.patch(_signal_exactly=signals, _identity=identity)
+                self.stops(500)
+                self.assertEqual(self.sent, [500])  # once: a process that is not found any more is not signalled again
+                self.assertNotIn("None of them runs any more", (self.private / sandbox.LOG).read_text())
+        # When the system does say so, or gives the PID to another process, the pass goes on.
+        for later in ({}, {500: 2}):
+            with self.subTest(later=later):
+                self.running, self.others, self.sent = {}, set(), []
+
+                def ends(target, later=later):
+                    self.sent.append(target.pid)
+                    self.others.add(500)
+                    self.running = dict(later)
+                    return 0
+                self.patch(_signal_exactly=ends, _identity=self.identity)
+                self.assertIsNone(self.grade())
+                self.assertEqual((self.tested, self.sent, self.running), ([0, 1, 2], [500], later))
+
+    def test_a_process_that_is_not_found_again_before_it_ended_is_still_waited_for(self):
+        """Also in the seconds that a process on its way out gets: one look that finds nothing after one that found it says nothing."""
+        self.running, looks = {500: 1}, iter([[500], [], [], [], []])
+        self.patch(programs_left=lambda work: next(looks, []))
+        self.assertEqual(REAL_OUTLIVED(self.private, 0.3), [500])
+        looks = iter([[500]])
+        self.running = {}
+        self.assertEqual(REAL_OUTLIVED(self.private, 0.3), [])
+
+    def test_a_look_that_fails_stops_the_pass(self):
+        failing = mock.Mock(side_effect=lane.HarnessError("cannot tell whether programs of a pass are still running (OSError)"))
+        self.patch(_outlived=failing)
+        for regrade in (False, True):
+            with self.subTest(regrade=regrade), self.assertRaisesRegex(lane.CleanupUnconfirmed, "has no score, because Runner cannot tell whether .* after the program of problem a was tested") as stopped:
+                self.grade(regrade=regrade)
+            self.assertEqual((stopped.exception.pids, self.tested), ([], [0]))
+        # An answer that the system's own check does not have is a look that failed, and not a process outside the rules.
+        for answer in (-1, 2):
+            with mock.patch.object(sandbox.ctypes, "CDLL", return_value=mock.Mock(sandbox_check=mock.Mock(return_value=answer))), self.assertRaisesRegex(lane.HarnessError, "cannot tell"):
+                REAL_RULES(self.private / "work")(500)
+
+    def test_no_program_is_started_on_a_system_without_the_exact_signal(self):
+        """A review's case: the first program had run before Runner found out. On a run, on a continued one, in a regrade, and before the first question."""
+        self.patch(_signals_are_exact=lambda: False)
+        for regrade in (False, True):
+            with self.subTest(regrade=regrade), mock.patch.object(sandbox.subprocess, "run") as tried, self.assertRaisesRegex(lane.HarnessError, "no program that a model wrote is started"):
+                self.grade(regrade=regrade)
+            self.assertEqual((self.tested, self.running, tried.called), ([], {}, False))
+        with mock.patch.object(sandbox, "kind", return_value=sandbox.MACOS), mock.patch.object(sandbox, "_try") as tried, mock.patch.object(sandbox.subprocess, "Popen") as started, \
+                self.assertRaisesRegex(lane.HarnessError, "no program that a model wrote is started"):
+            sandbox.ready(self.private, self.private)
+        self.assertEqual((tried.called, started.called), (False, False))
+        # Linux's own sandbox and the container need no such signal.
+        for kind in (sandbox.LINUX, sandbox.DOCKER):
+            with mock.patch.object(sandbox, "kind", return_value=kind), mock.patch.object(sandbox, "_need_exact_signals") as needed, mock.patch.object(sandbox, "clean"), \
+                    mock.patch.object(sandbox, "_pass_folder", side_effect=lane.HarnessError("far enough")), self.assertRaisesRegex(lane.HarnessError, "far enough"):
+                sandbox.ready(self.private, self.private)
+            self.assertFalse(needed.called)
+
+    def test_a_run_and_a_continued_run_ask_nothing_on_a_system_without_the_exact_signal(self):
+        panel = lane.load_panel("livecodebench-v6-30-v1")
+        asked = {"request_version": lane.REQUEST_VERSION, "panel": panel["panel_id"], "protocol": "paired_v1", "model": {"label": "m"}, "model_code": "runs_in_a_sandbox",
+                 "server": {"mode": "attach", "url": "http://127.0.0.1:%d/v1" % lane._free_port(), "model_name": "m"},
+                 "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 600000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
+        out, unsettled = self.private / "out", lane.CleanupUnconfirmed("a program may still run: PID 500", [500])
+        with mock.patch.object(lane, "_verified", return_value={}), mock.patch.object(lane, "read_rows", return_value=[{"question_id": name} for name in panel["item_ids"]]), \
+                mock.patch.object(lane, "readiness_problem", return_value=None), mock.patch.object(lane, "competing_benchmark", return_value=False), \
+                mock.patch.object(lane, "_write_dataset"), mock.patch.object(sandbox, "kind", return_value=sandbox.MACOS), \
+                mock.patch.object(lane, "leashed") as started, mock.patch.object(sandbox, "relay") as heard, mock.patch.object(lane, "_wait_ready", side_effect=unsettled) as waited:
+            with mock.patch.object(sandbox, "ready"), self.assertRaises(lane.CleanupUnconfirmed):  # as if it had come from the pass
+                lane.run(asked, out, self.private / "cache")
+            # The record says why the run ended, and holds nothing that counts as an end for good.
+            record = lane._load(out / "run.json")
+            self.assertEqual((record["state"], record["attempts"][-1]["outcome"], (out / "report.json").exists()), ("incomplete", "refused: a program may still run: PID 500", False))
+            self.patch(_signals_are_exact=lambda: False)
+            for place, resume in ((out, True), (self.private / "new", False)):
+                with self.subTest(resume=resume), self.assertRaisesRegex(lane.HarnessError, "no program that a model wrote is started"):
+                    lane.run(asked, place, self.private / "cache", resume=resume)
+            self.assertEqual((waited.call_count, started.called, heard.called), (1, False, False))
+
+    def test_a_system_without_the_exact_signal_is_told_from_one_that_has_it(self):
         """Neither where the call is missing nor where it takes a wrong version for the right one is there a weaker way."""
         sleeping = mock.Mock(pid=500, poll=mock.Mock(return_value=None), wait=mock.Mock(return_value=-signal.SIGKILL))
         without = mock.Mock(spec=["proc_pidinfo"])
@@ -1283,7 +1383,8 @@ class LeftoverTests(unittest.TestCase):
             with self.subTest(exact=exact), mock.patch.object(sandbox, "_libproc", return_value=without), mock.patch.object(sandbox.subprocess, "Popen", return_value=sleeping), \
                     mock.patch.object(sandbox, "_signal_exactly", side_effect=signals), mock.patch.object(sandbox, "_identity", return_value=process(500, 1)):
                 self.assertEqual(REAL_CHECK(), exact)
-        self.patch(_signals_are_exact=lambda: False)
+        # Where the call fails after it was tried, nothing is signalled another way.
+        self.patch(_signal_exactly=mock.Mock(side_effect=OSError("this system has no proc_signal_with_audittoken")))
         self.stops(500)
         self.assertEqual((self.sent, self.running), ([], {500: 1}))
 
@@ -1323,11 +1424,18 @@ class LeftoverTests(unittest.TestCase):
         with mock.patch.object(sandbox, "_end_leftovers", side_effect=[KeyboardInterrupt, mock.DEFAULT], wraps=sandbox._end_leftovers), self.assertRaises(KeyboardInterrupt):
             self.grade()
         self.assertEqual((self.sent, self.running), ([500], {}))
-        # And where it cannot be ended, the Ctrl-C is not turned into something else, and the PID is on record.
-        self.dies, self.running = False, {}
-        with self.assertRaises(KeyboardInterrupt):
+        # And where it cannot be ended, that takes the place of the Ctrl-C or the stop: whoever called has to stop for more than this benchmark.
+        self.dies = False
+        for watch in (lambda process: "interrupted", mock.Mock(side_effect=KeyboardInterrupt), mock.Mock(side_effect=OSError)):
+            self.running = {}
+            with self.assertRaisesRegex(lane.CleanupUnconfirmed, "yours to check and end: PID 500"):
+                self.grade(watch)
+        self.running, self.waits = {}, KeyboardInterrupt
+        with self.assertRaisesRegex(lane.CleanupUnconfirmed, "PID 500"):
+            self.grade(regrade=True)
+        # So does a second Ctrl-C during that cleanup, which leaves nobody who knows.
+        with mock.patch.object(sandbox, "_outlived", side_effect=KeyboardInterrupt), self.assertRaisesRegex(lane.CleanupUnconfirmed, "stopped again .* problem a left anything running"):
             self.grade(mock.Mock(side_effect=KeyboardInterrupt))
-        self.assertIn("yours to check and end: PID 500", (self.private / sandbox.LOG).read_text())
 
     def test_a_system_that_does_not_answer_gives_no_identity(self):
         for size, number, expected in ((0, errno.ESRCH, None), (0, errno.EPERM, OSError), (136, 0, OSError), (192, 0, OSError)):  # the last one names no process

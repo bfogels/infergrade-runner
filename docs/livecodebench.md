@@ -281,7 +281,7 @@ on the 30-problem panel and 336 on all 168. See "Time besides the model's" above
 | **Limits** | None on memory, processors or processes | 512 processes, 1 GB of temporary files. None on memory or processors | 4 GB of memory for the harness and the programs together, 2 processors, 512 processes, 1 GB of temporary files |
 | **The writable folder's size** | Watched, not walled: see below | The same | The same |
 | **Other programs** | No signals to programs outside, also not to another problem's sandbox, and no word on what they are | Cannot be seen or signalled | None are there |
-| **What a problem's sandbox leaves running** | Looked for when it has ended, and ended by Runner. That problem has no grade. If Runner cannot be sure that all of it ended, the benchmark stops without a score: see below | Nothing: the sandbox ends everything in it with its first process | Nothing: the container is removed before its logs are read |
+| **What a problem's sandbox leaves running** | Looked for when it has ended, and ended by Runner. That problem has no grade. If Runner cannot be sure that all of it ended, the run stops, and the benchmark has no score: see below | Nothing: the sandbox ends everything in it with its first process | Nothing: the container is removed before its logs are read |
 | **Python** | The one the harness was installed with, 3.11 to 3.13 | The same | 3.11.18 |
 
 A test's own program tried these in all three: it could write in its folder, and could not
@@ -349,7 +349,10 @@ breaks off with an error in the middle of a problem, and in a regrade:
    (`proc_signal_with_audittoken`). If the process has ended and its PID went to another one, even
    after step 2, the kernel refuses and nothing is signalled. Runner never signals a leftover by its
    PID alone and never a group of processes.
-4. It looks again, for what the process may have started meanwhile. Only ten looks in a row that
+4. It waits until macOS says that this process has ended, or that its PID belongs to another one. That a
+   look finds nothing more is not enough. A process that was seen and is no longer found is not signalled
+   again, and counts as running until macOS says otherwise.
+5. It looks again, for what the process may have started meanwhile. Only ten looks in a row that
    find nothing count as nothing. There are at most 10 rounds and about 20 seconds.
 
 **What it costs.** The problem has no grade (`program_left_a_process_running`), also when everything
@@ -357,18 +360,20 @@ was ended, and nothing is read from its folder. The other problems are tested as
 counts as not right on macOS, and a run with more of them than [the rule](#problems-without-a-grade)
 allows has no score, however often it is continued.
 
-**If Runner cannot be sure that all of it ended,** it tests no further problem. The benchmark has no
-score, and the message names the PIDs, which are then yours to check and end. The run's record has the
-same sentence. The replies are kept, and the same command tests them again. The other benchmarks of an
-index run are not affected.
+**If Runner cannot be sure that all of it ended,** it stops: also where a look fails, or where Ctrl-C comes
+a second time before it knows. It tests no further problem. The benchmark has no score, and the message names
+the PIDs, which are then yours to check and end. The run's record has the same sentence. The replies are kept,
+and the same command tests them again. **An index run ends there as a whole,** also where it happens in a
+regrade: what is left takes processor time and memory from the benchmarks that would come next, and those have
+time limits. See [Stopping and continuing](capability_index_run.md#stopping-and-continuing).
 
 **What this rests on.** `proc_signal_with_audittoken` is in Apple's headers without documentation, and so
 is no promise for later versions of macOS. The search uses `sandbox_check`, which is in no header, and
-the version comes from a kind of `proc_pidinfo` that only the kernel's source names. So before Runner
-ends anything it tries the call on a process of its own: the kernel has to refuse a wrong version and
-take the right one. A Mac where it does not, or that lacks the call, gets no weaker way: nothing is
-signalled and the benchmark stops as above. A Mac without `sandbox_check` is refused before the first
-question. We checked this on macOS 27.2.
+the version comes from a kind of `proc_pidinfo` that only the kernel's source names. So Runner tries
+the call on a process of its own before the first question, and again before each grading pass and each
+regrade: the kernel has to refuse a wrong version and take the right one. On a Mac where it does not, or
+that lacks the call, no program is started, and there is no weaker way. A Mac without `sandbox_check` is
+refused before the first question too. We checked this on macOS 27.2.
 
 **What it does not do:**
 

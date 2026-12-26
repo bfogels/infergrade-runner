@@ -911,7 +911,20 @@ def look_at_memory(memory: List[Optional[Dict[str, float]]], request: Dict[str, 
     return None
 
 
+# In a component's note, and only there: its programs left something running that Runner could not end for certain, and its PIDs. The component has
+# no score as long as the note stands, and the call that wrote it ended there. The next call asks or regrades the component and writes a new note.
+UNSETTLED = "may_still_run"
+
+
 def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False) -> Dict[str, Any]:
+    """`_run_component`, and a note with UNSETTLED if a program's leftovers may still run, from the run or from the regrade. Nothing is tried again then."""
+    try:
+        return _run_component(folder, request, cards, say, cache, shared)
+    except lane.CleanupUnconfirmed as error:
+        return {"outcome": None, "regrade": None, "problem": str(error), UNSETTLED: error.pids}
+
+
+def _run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False) -> Dict[str, Any]:
     """Run or continue one panel, then grade its saved replies again offline. Returns what the report needs."""
     record_path, note = folder / "run.json", {"outcome": None, "regrade": None, "problem": None}
     ended = ended_for_good(folder)
@@ -1421,7 +1434,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                       why_diagnostic="this run asks %d %ss and it counts from %d on" % (result["questions"], unit_of(component), spec["counted_from"]),
                       why_from_there=spec.get("shown_below_that_because") or "fewer say too little")
     path = folder / "report.json"
-    if not path.is_file():
+    if not path.is_file() or UNSETTLED in note:  # what the folder holds stays there, and has no score until its programs could be tested to the end
         return result
     report = json.loads(path.read_text(encoding="utf-8"))
     # The saved run says what it asked. Under another panel's name it would be another measurement with this one's label.
@@ -3098,6 +3111,10 @@ def run(args: argparse.Namespace) -> int:
         one = next(item for item in (*summary["components"], *summary["extension"]["components"]) if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
                            else "no score (%s)" % (one.get("problem") or in_words(one))))
+        if UNSETTLED in notes[component]:  # before anything else is started: what may still run takes the time and memory of whatever comes next
+            pids = ", ".join(map(str, notes[component][UNSETTLED]))
+            say("stopped. Nothing else was started. %s, then the same command continues." % ("Check and end PID %s first" % pids if pids else "Check first that nothing of it still runs"))
+            return 3
         # The signal itself counts too, however the benchmark ended: it may have ended the harness or come after the last question.
         if notes[component].get("outcome") in ("interrupted", "killed") or lane._Stop.heard != heard:
             say("stopped. The same command continues.")
