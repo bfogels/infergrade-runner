@@ -3361,7 +3361,9 @@ def compare(args: argparse.Namespace) -> int:
             # A run that has not asked yet may still do either, so until then only the last limit is held against the other's.
             lasts = [batches.limits_count_as(next((row for row in rows if row["component"] == name), None), steps) for rows, steps in zip((mine, theirs), planned)]
             # A run that asked again what ran out, and does not say with which limits, is matched with nothing, not even another like it.
-            unknown = [any(row["component"] == name and row.get("reply_ceiling") and (row.get("reply_limits_asked") or [None])[-1] != row["reply_ceiling"] for row in rows) for rows in (mine, theirs)]
+            # A scored row always has its list, so one without it lost it, whether or not its ceiling is still recorded.
+            unknown = [any(row["component"] == name and ((row.get("score") is not None and not row.get("reply_limits_asked")) or (
+                row.get("reply_ceiling") and (row.get("reply_limits_asked") or [None])[-1] != row["reply_ceiling"])) for row in rows) for rows in (mine, theirs)]
             if any(unknown) or lasts[0] != lasts[1] or (all(asked) and asked[0] != asked[1]):
                 limits = [None if lost else found or steps for lost, found, steps in zip(unknown, asked, planned)]
                 notes.append({**about, "what": "reply_limit", "values": limits, "done": "left_out", "shown": list(map(batches.limits_words, limits))})

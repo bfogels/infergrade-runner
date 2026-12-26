@@ -400,7 +400,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         pooled = json.loads((self.root / "pool.json").read_text())
         self.assertEqual((code, pooled["pooled_runs"], [one["run"] for one in pooled["separated"]]), (0, ["once", "once-too"], ["climbed"] * 4), said)
 
-    def lose_limits(self, name, components=QUICK, limits=None):
+    def lose_limits(self, name, components=QUICK, limits=None, ceiling=True):
         """The lane records of a run that asked again what ran out, without the limits it asked with (or with these). Its flag and ceiling stay."""
         for component in components:
             path = self.root / "runs" / name / "runs" / component / "report.json"
@@ -410,6 +410,8 @@ class BatchRunTests(made.CandidateFiveRunTests):
                 del report["identity"]["escalation"]["limits"]
             else:
                 report["identity"]["escalation"]["limits"] = limits
+            if not ceiling:
+                del report["identity"]["escalation"]["ceiling_tokens"]
             report["identity_sha256"] = lane._digest(report["identity"])
             path.write_text(json.dumps(report))
             made.regraded(path.parent)
@@ -420,7 +422,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertEqual(self.run_tier("quick", "--slots", "4", output="runs/once")[0], 0)  # a fixed control: one limit, known
             self.assertEqual(self.run_tier("quick", "--slots", "4", "--seed", "2", output="runs/once-too")[0], 0)
             self.no_room = set(QUICK)
-            for name, seed in (("known", "3"), ("lost", "4"), ("lost-too", "5"), ("partly", "6"), ("odd", "7")):
+            for name, seed in (("known", "3"), ("lost", "4"), ("lost-too", "5"), ("partly", "6"), ("odd", "7"), ("bare", "8"), ("bare-too", "9")):
                 self.assertEqual(self.run_tier("quick", "--slots", "4", "--seed", seed, output="runs/" + name)[0], 0)
         def folder(name):
             return self.root / "runs" / name
@@ -436,16 +438,20 @@ class BatchRunTests(made.CandidateFiveRunTests):
         for name in ("lost", "lost-too", "odd"):
             rows = self.read(name)["components"]
             self.assertEqual([(one["reply_limits_asked"], one["score"] is not None, one["reply_ceiling"]) for one in rows], [(None, True, 32768)] * 4, name)  # each score stands
+        self.lose_limits("bare", ceiling=False), self.lose_limits("bare-too", ceiling=False)  # the ceiling lost too: only the flag says that it asked again
+        for name in ("bare", "bare-too"):
+            self.assertEqual([(one["reply_limits_asked"], one["score"] is not None, one["reply_ceiling"]) for one in self.read(name)["components"]], [(None, True, None)] * 4, name)
         # Two unknowns, in both orders, and one unknown beside a known, in both orders: no pair, and no pool of two.
-        for first, second in (("lost", "lost-too"), ("lost-too", "lost"), ("lost", "known"), ("known", "lost"), ("odd", "known")):
+        for first, second in (("lost", "lost-too"), ("lost-too", "lost"), ("lost", "known"), ("known", "lost"), ("odd", "known"),
+                              ("bare", "bare-too"), ("bare-too", "bare"), ("bare", "known"), ("bare", "once"), ("once", "bare"), ("lost", "bare")):
             code, said = self.said("compare", folder(first), folder(second), "--json", self.root / "pair.json")
             found = json.loads((self.root / "pair.json").read_text())
             self.assertEqual((code, found["pairs"], found["components_left_out"], [run["index"]["value"] is not None for run in found["runs"]]), (0, [], QUICK, [True, True]), (first, second, said))
             self.assertIn("reply limits that are not all recorded", said)
             code, said = self.said("pool", folder(first), folder(second), "--json", self.root / "pool.json")
             pooled = json.loads((self.root / "pool.json").read_text())
-            unknown = [name for name in (first, second) if name != "known"]
-            self.assertEqual(sorted(set(pooled["pooled_runs"])), [name for name in (first, second) if name == "known"], (first, second, said))
+            unknown = [name for name in (first, second) if name not in ("known", "once")]
+            self.assertEqual(sorted(set(pooled["pooled_runs"])), [name for name in (first, second) if name in ("known", "once")], (first, second, said))
             self.assertEqual(sorted({one["run"] for one in pooled["separated"] if one.get("differs_in") == ["reply limits"]}), sorted(unknown), (first, second, said))
             self.assertIn("its record does not say with which reply limits", said)
         # One benchmark unknown: the other three keep their pair and their pool, whichever run is named first.
