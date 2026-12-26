@@ -1042,7 +1042,7 @@ def competing_benchmark(servers: bool = True) -> Optional[bool]:
 def leashed(command: List[str], env: Mapping[str, str], log: Path, cwd: Path):
     with log.open("ab") as handle:
         # -I ignores PYTHONDONTWRITEBYTECODE. Keep stdlib caches out of the signed desktop bundle.
-        process = subprocess.Popen([sys.executable, "-I", "-B", "-c", _LEASH, *command], env=dict(env), cwd=str(cwd),
+        process = subprocess.Popen([sys.executable, "-B", "-I", "-c", _LEASH, *command], env=dict(env), cwd=str(cwd),
                                    stdin=subprocess.PIPE, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         yield process
