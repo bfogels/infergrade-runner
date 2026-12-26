@@ -176,6 +176,18 @@ class HarnessError(RuntimeError):
     """A run was refused or could not continue. The message is safe to show."""
 
 
+class CleanupUnconfirmed(RuntimeError):
+    """What a program that a model wrote left running may still run, and Runner could not end it for certain.
+
+    Not a HarnessError, on purpose. That one says that this benchmark cannot be asked or graded, and a caller goes on to the next.
+    After this one nothing else should be started on the machine: what is left takes its processors and memory. A person has to look first.
+    """
+
+    def __init__(self, message: str, pids: Sequence[int] = ()) -> None:
+        super().__init__(message)
+        self.pids = list(pids)
+
+
 class RescoreError(HarnessError):
     """A regrade that ended without grades. `kind` says which of two things happened.
 
@@ -2037,7 +2049,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 attempt["server_after"] = observe_server(base, request, None)
                 if reason == "finished" and _replaced(seen, attempt["server_after"]):
                     reason = "server_changed_during_the_run"
-    except HarnessError as error:
+    except (HarnessError, CleanupUnconfirmed) as error:
         reason = "refused: %s" % error
         raise
     finally:

@@ -88,6 +88,9 @@ if "minicpm5" in output.name and Path(sys.argv[0]).with_name("refuse-minicpm5").
     sys.exit(2)  # refused before anything was written, as `run` refuses a folder with another setup
 time.sleep(0.6)
 output.mkdir(parents=True, exist_ok=True)
+if "minicpm5" in output.name and Path(sys.argv[0]).with_name("minicpm5-may-still-run").exists():
+    (output / "index-run.json").write_text(json.dumps({"notes": {"ifbench": {}, "livecodebench": {"problem": "it may still run", "may_still_run": [500]}}}))
+    sys.exit(3)
 (output / "index-report.json").write_text(json.dumps({"index": {"value": None if "lfm3" in output.name and Path(sys.argv[0]).with_name("no-index-for-lfm3").exists() else 50.0}}))
 note(what="end", run=output.name)
 """
@@ -154,6 +157,13 @@ class LoopTests(unittest.TestCase):
         code, events = self.run_batch([], marker="no-index-for-lfm3")
         self.assertIn("not in the comparison: lfm3-1.7b-q4_k_m (it has no index)", "\n".join(self.said))
         self.assertEqual(batch.left_out_because({"output": Path("/no/such/folder"), "report_before": None, "code": 2}), "it left no report")
+
+    def test_no_other_model_is_started_after_a_run_whose_program_may_still_run(self):
+        code, events = self.run_batch([], marker="minicpm5-may-still-run")
+        self.assertEqual((code, [event["run"].split("-")[0] for event in events if event["what"] == "start"]), (3, ["spark", "minicpm5"]))
+        said = "\n".join(self.said)
+        self.assertIn("left something running that Runner could not end for certain, so no other model is started", said)
+        self.assertIn("stopped. The same command continues.", said)
 
     def test_one_at_a_time_when_asked_or_without_two_cards(self):
         for cards, extra in ((["0", "1"], ("--one-at-a-time",)), (["0"], ()), ([], ())):

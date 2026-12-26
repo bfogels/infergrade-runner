@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import hashlib
 import http.server
 import json
@@ -27,13 +28,14 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -60,6 +62,9 @@ _LABEL = "infergrade.livecodebench"
 _CPUS, _MEMORY, _PROCESSES = 2, 4 * 2**30, 512  # the benchmark's own text names 4 GB
 # The one folder a pass can write in holds the harness's logs and its cache of the panel's rows: some hundred megabytes.
 _FOLDER_BYTES, _FOLDER_ENTRIES, _LOOK_SECONDS = 4 * 2**30, 200_000, 2.0
+# macOS: how long Runner tries to end what a problem's program left running, for one round and in all.
+_ROUNDS, _ROUND_SECONDS, _TEARDOWN_SECONDS = 10, 5.0, 20.0
+_LOOKS = 10  # how many looks in a row have to find nothing
 _INSIDE = Path("/opt/evalscope")  # the harness's environment in the container
 _PORT = 8000  # in the container or in Linux's own sandbox, which have a network of their own with nothing on it
 # What the harness's runner does for every program: a process of its own and a channel to it. A sandbox that
@@ -552,37 +557,257 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path,
             "launcher": Path("/opt/infergrade/replay_and_grade.py"), "port": _PORT}
 
 
+def _under_rules(work: Path) -> Callable[[int], bool]:
+    """macOS: the question whether the process with some PID runs under the rules of the pass whose writable folder is `work`.
+
+    The system says of any process whether it is in a sandbox and what that sandbox allows. The rules of a pass are the
+    only ones that allow writing in this one folder and refuse it in the folder above.
+    """
+    try:
+        allowed = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
+    except (OSError, AttributeError) as error:
+        raise lane.HarnessError("cannot tell whether programs of a pass are still running (%s)" % type(error).__name__) from None
+    allowed.restype, allowed.argtypes = ctypes.c_int, [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+
+    def asked(*given: Any) -> int:
+        answer = allowed(*given)
+        if answer not in (0, 1):
+            raise lane.HarnessError("cannot tell whether programs of a pass are still running (sandbox_check)")
+        return int(answer)
+    path, quiet = 1, 0x40000000  # SANDBOX_FILTER_PATH, SANDBOX_CHECK_NO_REPORT
+    inside, above = (ctypes.c_char_p(str(place).encode()) for place in (work, work.parent))
+    return lambda pid: (pid != os.getpid() and asked(pid, None, 0) == 1 and asked(pid, b"file-write-data", path | quiet, inside) == 0
+                        and asked(pid, b"file-write-data", path | quiet, above) == 1)
+
+
 def programs_left(work: Path) -> List[int]:
     """macOS: the processes that still run under the rules of the pass whose writable folder is `work`. Only looks.
 
     The harness's process group is ended with the pass, but a program can start a process in a session of its own, and
-    that one stays. It cannot leave the sandbox, though, and the system says of any process whether it is in a sandbox
-    and what that sandbox allows. The rules of a pass are the only ones that allow writing in this one folder and
-    refuse it in the folder above. So this finds them whatever they did to their names, groups or environment.
+    that one stays. It cannot leave the sandbox, though. So this finds them whatever they did to their names, groups or
+    environment.
     """
+    owned = _under_rules(work)
     try:
-        library = ctypes.CDLL("/usr/lib/libsandbox.1.dylib")
-        allowed = library.sandbox_check
-        allowed.restype, allowed.argtypes = ctypes.c_int, [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
-        listed = subprocess.run(["/bin/ps", "-axo", "pid="], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
-        if listed.returncode or not listed.stdout.split():
-            raise OSError("ps")
-    except (OSError, AttributeError, subprocess.SubprocessError) as error:
+        # Asked here and not of `ps`, and each process is looked at right away, in the system's own order, which begins with the
+        # newest. A program whose processes each live for some milliseconds and start the next was never seen by way of `ps`.
+        room = 1 << 17  # more than there can be PIDs
+        listed = (ctypes.c_int * room)()
+        count = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listallpids(listed, ctypes.sizeof(listed))
+        if not 0 < count < room:
+            raise OSError("proc_listallpids")
+    except (OSError, AttributeError) as error:
         raise lane.HarnessError("cannot tell whether programs of a pass are still running (%s)" % type(error).__name__) from None
-    path, quiet = 1, 0x40000000  # SANDBOX_FILTER_PATH, SANDBOX_CHECK_NO_REPORT
-    inside, above = (ctypes.c_char_p(str(place).encode()) for place in (work, work.parent))
-    return [pid for pid in map(int, listed.stdout.split()) if pid != os.getpid() and allowed(pid, None, 0) == 1
-            and allowed(pid, b"file-write-data", path | quiet, inside) == 0 and allowed(pid, b"file-write-data", path | quiet, above) == 1]
+    return sorted({listed[place] for place in range(count) if owned(listed[place])})
+
+
+def _anything_left(work: Path) -> List[int]:
+    """What is left, where nothing counts only if several looks in a row found nothing: one look can miss a process that started while it listed them."""
+    for _ in range(_LOOKS):
+        left = programs_left(work)
+        if left:
+            return left
+        time.sleep(0.005)
+    return []
 
 
 def _outlived(work: Path, seconds: float = 5.0) -> List[int]:
-    """What is still running a few seconds after a pass ended. Processes on their way out get that long."""
+    """What is still running a few seconds after a pass ended. Processes on their way out get that long. One that was seen counts until it has ended."""
     until = time.monotonic() + seconds
+    held: Dict[int, Optional[_Process]] = {}
     while True:
-        left = programs_left(work)
+        found = _anything_left(work)
+        _keep(held, found)
+        _drop_the_gone(held)
+        left = sorted({*found, *held})
         if not left or time.monotonic() > until:
             return left
         time.sleep(0.25)
+
+
+class _ProcessInfo(ctypes.Structure):
+    """macOS's `struct proc_bsdinfo` (<sys/proc_info.h>, 136 bytes), and after it `struct proc_uniqidentifierinfo` (56 bytes, in XNU's source and not in the SDK)."""
+    _fields_ = [*((name, ctypes.c_uint32) for name in ("flags", "status", "xstatus", "pid", "ppid", "uid", "gid", "ruid", "rgid", "svuid", "svgid", "reserved")),
+                ("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32),
+                *((name, ctypes.c_uint32) for name in ("nfiles", "pgid", "pjobc", "tdev", "tpgid")), ("nice", ctypes.c_int32),
+                ("start_tvsec", ctypes.c_uint64), ("start_tvusec", ctypes.c_uint64),
+                ("uuid", ctypes.c_uint8 * 16), ("unique", ctypes.c_uint64), ("parent_unique", ctypes.c_uint64), ("version", ctypes.c_uint32), ("parent_version", ctypes.c_uint32),
+                ("reserved_2", ctypes.c_uint64), ("reserved_3", ctypes.c_uint64)]
+
+
+class _Process(NamedTuple):
+    """One process, and no other that has its PID later. `version` is the kernel's count beside the PID, new with every process and every program that one
+    starts to run in its place. `unique` is the kernel's number for the process, never given twice while the system runs."""
+    pid: int
+    version: int
+    unique: int
+    start: Tuple[int, int]
+
+
+def _libproc() -> Any:
+    return ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+
+
+def _identity(pid: int) -> Optional[_Process]:
+    """macOS: which process has this PID now. None if there is none, and one that has ended and was not collected by its parent yet runs nothing and is none
+    either. OSError if the system does not say, and then it is not signalled."""
+    try:
+        ask = _libproc().proc_pidinfo
+    except AttributeError:
+        raise OSError("this system has no proc_pidinfo") from None
+    ask.restype, ask.argtypes = ctypes.c_int, [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    found = _ProcessInfo()
+    ctypes.set_errno(0)
+    size = ask(pid, 18, 0, ctypes.byref(found), ctypes.sizeof(found))  # PROC_PIDT_BSDINFOWITHUNIQID
+    if size <= 0 and ctypes.get_errno() == errno.ESRCH:
+        return None
+    if size != ctypes.sizeof(found) or found.pid != pid or not (found.version and found.unique and found.start_tvsec):
+        raise OSError("the system does not say which process %d is" % pid)
+    return _Process(pid, found.version, found.unique, (found.start_tvsec, found.start_tvusec))
+
+
+def _signal_exactly(process: _Process) -> int:
+    """macOS: SIGKILL to this process and no other. 0 if it was sent, ESRCH if no process has this PID with this version, or another error number.
+
+    There is no look first and signal then: the kernel finds the process by PID and version in the call that signals it, so a
+    PID that went to another process is refused there, however late that happened. It reads only these two fields of the token.
+    OSError where the system has no such call.
+    """
+    try:
+        send = _libproc().proc_signal_with_audittoken
+    except AttributeError:
+        raise OSError("this system has no proc_signal_with_audittoken") from None
+    send.restype, send.argtypes = ctypes.c_int, [ctypes.c_void_p, ctypes.c_int]
+    token = (ctypes.c_uint32 * 8)(0, 0, 0, 0, 0, process.pid, 0, process.version)  # audit_token_t: the sixth is the PID, the last its version
+    return int(send(ctypes.byref(token), int(signal.SIGKILL)))
+
+
+def _signals_are_exact() -> bool:
+    """Whether this Mac's kernel really refuses a wrong version and takes the right one, tried on a process of Runner's own.
+
+    The call is in Apple's headers without documentation, so it is not relied on before it was seen to do this here. The process ends by itself in any case.
+    """
+    try:
+        mine = subprocess.Popen(["/bin/sleep", "3"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False
+    try:
+        found = _identity(mine.pid)
+        if found is None or _signal_exactly(found._replace(version=found.version ^ 1)) != errno.ESRCH:
+            return False
+        time.sleep(0.05)
+        return mine.poll() is None and _signal_exactly(found) == 0 and mine.wait(2) == -signal.SIGKILL
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        mine.wait()
+
+
+def _end_exactly(process: _Process, owned: Callable[[int], bool]) -> bool:
+    """End this one process if it is under the problem's rules. False if it was not signalled.
+
+    Why this can reach no other process. `process` was identified before this. Then the system is asked whether its PID is under
+    the problem's rules. Then the kernel signals the PID only if it still has the version from before. If it has, the same
+    process held the PID throughout, so the answer was about it. If not, nothing is signalled. Never a group, and there is no
+    other way in which a leftover is signalled.
+    """
+    return process.pid > 1 and owned(process.pid) and _signal_exactly(process) == 0
+
+
+def _keep(held: Dict[int, Optional[_Process]], pids: Iterable[int]) -> None:
+    """Note which process each of these PIDs is, until it is known to be gone. None: the system did not say which."""
+    for pid in pids:
+        try:
+            now = _identity(pid)
+        except OSError:
+            held.setdefault(pid, None)
+        else:
+            held.pop(pid, None)  # what was noted before has ended, or is this one
+            if now is not None:
+                held[pid] = now
+
+
+def _drop_the_gone(held: Dict[int, Optional[_Process]]) -> None:
+    """Forget a process only when the system says that it has ended: nothing has its PID, or a process with another number of its own has it."""
+    for pid, process in list(held.items()):
+        try:
+            now = _identity(pid)
+        except OSError:
+            continue
+        if now is None or (process is not None and now.unique != process.unique):
+            del held[pid]
+
+
+def _end_leftovers(work: Path, found: List[int]) -> Tuple[List[int], List[int]]:
+    """macOS: end what a problem's program left running, and what that started meanwhile. (every PID seen, those that may still run).
+
+    Every process that was found is kept until the system says that it has ended. That a look finds nothing under the
+    problem's rules is no word on it: a look that fails is answered like one at a process that is not under them. One that is
+    no longer found is not signalled again, only waited for.
+    """
+    owned, until = _under_rules(work), time.monotonic() + _TEARDOWN_SECONDS
+    seen: List[int] = []
+    held: Dict[int, Optional[_Process]] = {}
+    for _ in range(_ROUNDS):
+        seen += [pid for pid in found if pid not in seen]
+        try:
+            _keep(held, found)
+            for pid in found:
+                process = held.get(pid)
+                if process is not None:
+                    with contextlib.suppress(OSError):  # not signalled, so it stays among those that may still run
+                        _end_exactly(process, owned)
+            wait = min(until, time.monotonic() + _ROUND_SECONDS)
+            _drop_the_gone(held)
+            while held and time.monotonic() < wait:
+                time.sleep(0.05)
+                _drop_the_gone(held)
+            found = _anything_left(work)
+        except lane.HarnessError:  # nobody can say any more what runs
+            return seen, seen
+        if not (found or held) or time.monotonic() >= until:
+            break
+    seen += [pid for pid in found if pid not in seen]
+    return seen, [pid for pid in seen if pid in found or pid in held]
+
+
+def _clear(private: Path, work: Path, name: str) -> bool:
+    """macOS: look for what the program of problem `name` left running when its sandbox had ended, and end it. True if there was anything.
+
+    lane.CleanupUnconfirmed, with the PIDs, if some of it may still run or nobody can tell.
+    """
+    left: List[int] = []
+    why = None
+    try:
+        left = _outlived(work)
+        if not left:
+            return False
+        seen, alive = _end_leftovers(work, left)
+    except lane.HarnessError as error:
+        seen, alive, why = left, left, str(error)
+    if alive:
+        said = ("LiveCodeBench stopped here and has no score, because the program of problem %s left %d process(es) running that Runner could not end for certain, "
+                "and they are yours to check and end: PID %s" % (name, len(alive), ", ".join(map(str, alive))))
+    elif why:
+        said = "LiveCodeBench stopped here and has no score, because Runner %s after the program of problem %s was tested" % (why, name)
+    else:
+        said = ("%d process(es) that the program of problem %s started outlived its test: PID %s. None of them runs any more: Runner ended what had not ended by itself. "
+                "Nothing was read from that problem's folder, so it has no grade." % (len(seen), name, ", ".join(map(str, seen))))
+        print(said, file=sys.stderr, flush=True)
+    try:
+        with (private / LOG).open("a", encoding="utf-8") as log:
+            log.write(said + "\n")
+    finally:  # a full disk does not take this stop's place
+        if alive or why:
+            raise lane.CleanupUnconfirmed(said, alive)
+    return True
+
+
+def _need_exact_signals() -> None:
+    """macOS: refuse before any program starts if what one leaves running could not be ended safely."""
+    if not _signals_are_exact():
+        raise lane.HarnessError("this Mac does not let Runner end one exact process and no other (proc_signal_with_audittoken), so what a program leaves running could not be "
+                                "ended, and no program that a model wrote is started")
 
 
 def folder_problem(work: Path, most_bytes: int = _FOLDER_BYTES, most_entries: int = _FOLDER_ENTRIES) -> Optional[str]:
@@ -659,9 +884,12 @@ def ready(home: Path, private: Path) -> None:
     """Try the sandbox before the first question is asked, so that a machine on which no program could be tested costs no model time.
 
     The harness's own Python is started inside as in a pass. On macOS a process is also started under a pass's rules
-    and looked for, because a pass's grades are only read when that search can be trusted.
+    and looked for, because a pass's grades are only read when that search can be trusted. Before all that, Runner has to be able to end
+    what a program leaves running.
     """
     chosen = kind()
+    if chosen == MACOS:
+        _need_exact_signals()
     clean(private, chosen)
     scratch = _pass_folder(chosen, private)
     try:
@@ -743,37 +971,51 @@ def _most(private: Path) -> int:
 
 def _test_one(chosen: str, private: Path, place: Mapping[str, Any], command: List[str], work: Path, target: Path, label: str, name: str,
               watch: Callable[[Any], Optional[str]]) -> Any:
-    """One problem's program in a sandbox of its own. (why the whole pass has to stop, why this problem has no grade): at most one of the two."""
-    full: List[str] = []
-    with lane.leashed([*place["before"], str(place["home"] / "venv/bin/python"), "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command],
-                      place["env"], private / LOG, place["cwd"]) as process:
-        ended = threading.Event()
+    """One problem's program in a sandbox of its own. (why the whole pass has to stop, why this problem has no grade): at most one of the two.
 
-        def guard() -> None:
-            while not ended.wait(_LOOK_SECONDS):
-                if folder_problem(work):
-                    full.append("sandbox_folder_over_limit")
-                    with contextlib.suppress(OSError):
-                        process.stdin.close()  # the leash ends this sandbox
-                    return
-        looking = threading.Thread(target=guard, daemon=True)
-        looking.start()
-        try:
-            reason = watch(process)
-        finally:
-            ended.set()
-            looking.join()
-    # Nothing is read from a sandbox's folder while a process that was started in it may still be alive. A container is
-    # removed with all of them, and Linux's own sandbox ends them with its first process. On macOS they are looked for.
-    if chosen == DOCKER:
-        _remove_containers(_run_id(private))
-    left = _outlived(work) if chosen == MACOS and work.is_dir() else []
-    if left:
-        said = ("%d process(es) that the program of problem %s started outlived its test: PID %s. Nothing was read from that problem's folder, so it has no grade. "
-                "They cannot write anywhere or reach the network any more, and they are yours to end." % (len(left), name, ", ".join(map(str, left))))
-        print(said, file=sys.stderr, flush=True)
-        with (private / LOG).open("a", encoding="utf-8") as log:
-            log.write(said + "\n")
+    lane.CleanupUnconfirmed if something that the program started may still run (macOS): then no other program is tested.
+    """
+    full: List[str] = []
+    look = chosen == MACOS and work.is_dir()
+    left = False
+    try:
+        with lane.leashed([*place["before"], str(place["home"] / "venv/bin/python"), "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command],
+                          place["env"], private / LOG, place["cwd"]) as process:
+            ended = threading.Event()
+
+            def guard() -> None:
+                while not ended.wait(_LOOK_SECONDS):
+                    if folder_problem(work):
+                        full.append("sandbox_folder_over_limit")
+                        with contextlib.suppress(OSError):
+                            process.stdin.close()  # the leash ends this sandbox
+                        return
+            looking = threading.Thread(target=guard, daemon=True)
+            looking.start()
+            try:
+                reason = watch(process)
+            finally:
+                ended.set()
+                looking.join()
+        # Nothing is read from a sandbox's folder while a process that was started in it may still be alive. A container is
+        # removed with all of them, and Linux's own sandbox ends them with its first process. On macOS they are looked for and ended,
+        # also when the pass has to stop.
+        if chosen == DOCKER:
+            _remove_containers(_run_id(private))
+        if look:
+            left = _clear(private, work, name)
+    except lane.CleanupUnconfirmed:
+        raise
+    except BaseException:  # Ctrl-C or an error, wherever it came, also in the middle of `_clear`: what the program left is ended before Runner goes on or exits
+        if look:
+            try:
+                _clear(private, work, name)  # what it cannot confirm takes the place of the Ctrl-C or the error: the caller has to stop for more than that
+            except lane.CleanupUnconfirmed:
+                raise
+            except BaseException as error:
+                raise lane.CleanupUnconfirmed("LiveCodeBench stopped here and has no score, because Runner was stopped again (%s) before it knew whether the program of "
+                                              "problem %s left anything running" % (type(error).__name__, name)) from None
+        raise
     if reason:
         return reason, None
     if left:
@@ -795,9 +1037,13 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
 
     `watch` waits for a process and returns why the pass had to stop, if it had to. A pass that did not finish leaves no
     logs. A problem whose sandbox gave nothing that could be taken has no grade, and `target` says why in a note; if that
-    is so for every problem, it was not one program's doing and the pass has failed.
+    is so for every problem, it was not one program's doing and the pass has failed. If something that a program started may
+    still run, no further problem is tested and lane.CleanupUnconfirmed names its PID. On a Mac where that could not be ended
+    safely, no program is started at all.
     """
     chosen = kind()
+    if chosen == MACOS:
+        _need_exact_signals()
     request = {name: value for name, value in request.items() if name != "concurrency"}  # how many were asked at once is no matter here: one problem, one sandbox
     clean(private, chosen)
     shutil.rmtree(str(target), ignore_errors=True)
@@ -818,7 +1064,11 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
             if not count:
                 _try(inside)
             command = lane.harness_command(inside["home"], request, lcb.part(panel, place), "http://127.0.0.1:%d/v1" % inside["port"], inside["dataset"], inside["work"] / "harness")
-            reason, problem = _test_one(chosen, private, inside, command, work, target / name, label, panel["item_ids"][place], watch)
+            try:
+                reason, problem = _test_one(chosen, private, inside, command, work, target / name, label, panel["item_ids"][place], watch)
+            except lane.CleanupUnconfirmed:
+                shutil.rmtree(str(target), ignore_errors=True)
+                raise
             if reason:
                 shutil.rmtree(str(target), ignore_errors=True)
                 return reason
@@ -836,6 +1086,22 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
         clean(private, chosen)
 
 
+@contextlib.contextmanager
+def _sigterm_unwinds() -> Iterator[None]:
+    """Let SIGTERM end Runner by way of its own cleanup, where it would end it on the spot. A caller that takes the signal itself keeps it."""
+    def stop(*_args: Any) -> None:
+        raise SystemExit(128 + signal.SIGTERM)
+
+    mine = threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    if mine:
+        signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        if mine:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
 def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str, identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """The second pass again, on the kept answers. No model. What comes back is the grade of every item, or why its own sandbox gave none this time."""
     cap, rows = identity["limits"]["output_tokens_per_item"], lane.read_rows(home, panel)
@@ -848,7 +1114,7 @@ def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], 
         return None
 
     # One at a time: a second regrade of this run would take the first one's sandbox for a forgotten one.
-    with file_lock(private / "grading.lock", blocking=False, busy_message="This run is being regraded already."):
+    with file_lock(private / "grading.lock", blocking=False, busy_message="This run is being regraded already."), _sigterm_unwinds():
         reason = grade(home, private, panel, label, lane._asked(identity), scratch / "harness", watch)
     if reason:
         raise lane.HarnessError("the harness could not regrade the kept replies (%s); see private/%s" % (reason, LOG))

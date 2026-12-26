@@ -1301,6 +1301,13 @@ run of the public benchmark lane has the machine without a model server to show 
 does while it downloads or uploads: the command waits for the lane's lock, and ends as on a busy machine, with 2
 and the sentence that it stayed busy, never with a fault.
 
+**A program that may still run ends the call.** On macOS a program that a model wrote can leave a process
+running. Runner ends it, and the run goes on. If Runner cannot be sure that it ended, in a run or in a regrade,
+nothing else is started: the command names the PIDs and ends with 3, LiveCodeBench has no score, and the report
+keeps every score from before. Check and end those processes, then give the same command again. It has the saved
+replies tested or regraded again and goes on. Nothing is tried again by itself. A batch starts no other model
+either. See [what a program leaves running](livecodebench.md#what-a-program-leaves-running-on-macos).
+
 **What an abrupt end leaves.** A benchmark's folder is removed and begun again only when its records show that nothing
 was asked: the model could not be loaded. The records of all its reply limits are read for that. Where the files do not
 say, the folder stays as it is, that benchmark has no score in this call, and one sentence says which file is the
@@ -1335,7 +1342,7 @@ customer model is another one, and a saved run that asked another panel than the
 of that component, with no score. A tau2 retail run with too many conversations that came to nothing [cannot be continued](#tool-use).
 
 The command ends with 0 when the index is complete, with 2 when it is not or when the command refuses, and with 3
-when it was stopped. Complete means that every counted benchmark this run asked has a counted score. An estimate
+when it was stopped, or stopped itself because a program may still run. Complete means that every counted benchmark this run asked has a counted score. An estimate
 can be complete: a quick run, and a run that left a benchmark out because the machine cannot ask it, end with 0.
 A diagnostic beside a complete index does not change that: if it did not finish, the last line says "complete; a
 diagnostic did not finish" and names it. Whether the index is verified changes no exit code. The report's text
