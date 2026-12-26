@@ -16,6 +16,11 @@ incremental changes only — see the git history.
     container from that log.
   - `prepare` tries a download five times over about a minute where the server is busy (429, 500, 502, 503, 504) or the connection
     broke, and waits up to 60 seconds where it says `Retry-After`. A run says before it asks anything which benchmarks it goes without.
+  - An index run fetches only the data of the benchmarks that it asks. It fetched every benchmark's before, so a busy server
+    for BFCL's files ended runs that ask no BFCL. A benchmark whose data cannot be had is left out and named, the others are
+    asked, and a run with nothing left to ask ends before it fetches a server and a model.
+  - `public-benchmark prepare` still fetches everything. The tools and files that it got stay when one file cannot be had, and
+    the next call fetches what is missing. The installation of the tools and Git's copy of the task files are tried again too.
 - Experimental, capability index: **`compare` always shows every run's index, and gives a difference for each pair that
   matches.** One model that was asked otherwise no longer empties the table. With three or more runs each cause is one line.
   - `capability-index-v1.0-candidate.13`: a run asked once with 32,768 tokens and one asked with 8,192 and then 32,768 are

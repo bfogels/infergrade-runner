@@ -2750,7 +2750,7 @@ def harness_python_problem(harnesses: Iterable[str], requested: Optional[str], c
 
 
 def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Optional[Path] = None, python: Optional[str] = None) -> Dict[str, str]:
-    """Install the harnesses, which every component needs, then what single components need on top.
+    """Install the harnesses, which every component needs, then what single components need on top: only the data of what is asked.
 
     Returns why a component could not be prepared. Such a component is left without a score, and the others still run.
     `python` is the Python to build the harnesses' environment with, when the lane is not to look for one itself.
@@ -2760,7 +2760,7 @@ def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Option
         say("preparing %s" % harness)
         mine = [name for name in panels if COMPONENTS[name]["harness"] == harness]
         try:
-            homes[harness], held = when_the_lane_is_free(lambda: lane.prepare(cache, python, name=harness), say)  # noqa: B023 - called here and now
+            homes[harness], held = when_the_lane_is_free(lambda: lane.prepare(cache, python, name=harness, benchmarks=()), say)  # noqa: B023 - called here and now
             if held:  # another run is preparing or asking: this one ends as on a busy machine, and the same command continues it
                 raise IndexError_("%s: %s" % (STAYED_BUSY, held))
             if harness == automation.HARNESS:  # as the lane's own `prepare --harness automation`: the benchmark's search index, written once
@@ -2778,9 +2778,14 @@ def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Option
         if name in problems:
             continue
         try:
-            if not COMPONENTS[name].get("agent") and "sha256" in lane.load_panel(panel).get("dataset", {}):  # a panel that pins its own data file: MRCR's is about 200 MB
-                say("preparing the data of %s" % panel)
-                lane.prepare(cache, python, name=COMPONENTS[name]["harness"], panels=(panel,))
+            if not COMPONENTS[name].get("agent"):
+                harness, asked = COMPONENTS[name]["harness"], lane.load_panel(panel)
+                own = (panel,) if "sha256" in asked.get("dataset", {}) else ()  # a panel that pins its own data file: MRCR's is about 200 MB
+                if own or lane.has_own_data(harness, asked["benchmark"]):
+                    say("preparing the data of %s" % panel)
+                    _, held = when_the_lane_is_free(lambda: lane.prepare(cache, python, name=harness, panels=own, benchmarks=(asked["benchmark"],)), say)  # noqa: B023 - called here and now
+                    if held:
+                        raise RuntimeError(held)  # worded below
             if COMPONENTS[name].get("model_code") and sandbox.kind() == sandbox.DOCKER and docker_ready():
                 try:  # the container is built once: only where Docker is running and the machine's own sandbox is not to be had
                     sandbox.verified(cache, homes[COMPONENTS[name]["harness"]])
@@ -2845,6 +2850,8 @@ def run(args: argparse.Namespace) -> int:
         say("NOT ASKED in this run: %s. %s" % (left_out_words(missing, panels), "The same command asks what is missing once it can be prepared"))
         for name in missing:
             say("   %s %s" % (COMPONENTS[name]["name"], unprepared[name]))
+        if len(missing) == len(panels):  # before the server and the model are fetched for nothing
+            raise IndexError_("nothing that was asked for could be prepared: %s" % "; ".join("%s %s" % (COMPONENTS[name]["name"], unprepared[name]) for name in missing))
     files.mkdir(parents=True, exist_ok=True)
     with file_lock(files / ".fetch.lock", blocking=True):  # two runs started together must not unpack the same server at once
         found = server_files(files, kind, args.server_binary, say)

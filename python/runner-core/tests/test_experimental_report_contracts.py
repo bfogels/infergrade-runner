@@ -78,7 +78,7 @@ class ReportContracts(unittest.TestCase):
             mock.patch.object(lane, "_free_port", return_value=9001), mock.patch.object(lane, "_wait_ready"),
             mock.patch.object(lane, "machine_sample", return_value={"system": "Linux", "pressure_level": 1, "swap_used_mb": 0}),
             mock.patch.object(lane, "competing_benchmark", return_value=False),
-            mock.patch.object(lane, "verify_prepared", side_effect=lambda home, spec: {  # as the lane describes the files that it checked
+            mock.patch.object(lane, "verify_prepared", side_effect=lambda home, spec, *_: {  # as the lane describes the files that it checked
                 "name": spec["name"], "packages": [{"name": one["name"], "version": one["version"], "files_verified": 3} for one in spec["packages"]], "lock_sha256": spec["lock_sha256"]}),
             mock.patch.object(lane, "read_rows", return_value=rows),
             mock.patch.object(lane, "ingest", side_effect=ingest),

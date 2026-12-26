@@ -247,7 +247,7 @@ class FetchTests(Work):
                 self.assertEqual(list(self.work.iterdir()), [])
 
     def test_the_older_benchmark_still_comes_from_its_repository(self):
-        with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")) as git:
+        with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr="")) as git:
             with self.assertRaisesRegex(lane.HarnessError, "task repository could not be fetched"):
                 agents.fetch_tasks(self.work, agents.load_tasks()["source"])
         self.assertEqual(git.call_args.args[0][:1], ["git"])

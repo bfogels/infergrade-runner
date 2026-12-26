@@ -572,7 +572,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
     else:
         panel = lane.load_panel(WORKLOADS[request["workload"]])
         source = lane.harness_pins(pins, panel["harness"])
-        lane.verify_prepared(lane.harness_home(source, cache), source)
+        lane.verify_prepared(lane.harness_home(source, cache), source, (panel["benchmark"],))
     managed, container = request["server"]["mode"] != "attach", request["server"]["mode"] == vllm.MODE
     slots = request["server"]["max_sessions"] if container else max(request["load"]["concurrency"])
     if managed and not container:
