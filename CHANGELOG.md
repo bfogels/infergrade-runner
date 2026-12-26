@@ -16,6 +16,10 @@ incremental changes only — see the git history.
     container from that log.
   - `prepare` tries a download five times over about a minute where the server is busy (429, 500, 502, 503, 504) or the connection
     broke, and waits up to 60 seconds where it says `Retry-After`. A run says before it asks anything which benchmarks it goes without.
+- Experimental, capability index: **`capability-index-v1.0-candidate.15`: tau2 retail is asked with the harness's own default
+  for earlier reasoning,** which sends all of it back, for every model. Runner passes no `--reasoning-history` and no longer reads
+  the chat template for it. Our `none` had caused a fault on one model: 60 of 635 replies of one or two tokens, and 0 of 526 without
+  it (33.3% and 47.2%). A tau2 retail run begun by an earlier version cannot be continued.
 - Experimental, capability index: **`capability-index-v1.0-candidate.14`: tau2 retail sends a model its own earlier reasoning
   back where the model's chat template keeps it,** as the server says. Without it, one such model gave 187 of 303 garbled replies in
   mid-conversation. Three failing requests, sent again five times each with it, gave no garbled or empty reply. Reports have `reasoning_history`. Two runs of one model

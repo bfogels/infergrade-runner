@@ -28,13 +28,12 @@ from infergrade import public_harness_inspect as inspect_log
 BENCHMARK = "tau2_retail"
 # For each benchmark: the harness's name for its agent, which is how it files the agent's side of a conversation, and its scorer.
 BENCHMARKS = {BENCHMARK: ("RetailAgent", "retail_scorer")}
-# Whether the agent gets its own earlier thinking back with every request: Inspect's option `reasoning_history`, "all" or "none". The
-# agent gets every message and tool result either way. The model's chat template decides, and the server says what it does with earlier
-# thinking (`keeps_earlier_thinking`). A template that keeps it writes an empty pair of thinking marks into every earlier reply that came
-# without it, and after several of those a model answers with garbled or empty replies: in one run, 187 of 303 replies in mid-conversation.
-GENERATE = {"reasoning_history": "none"}  # unless the server says that the template keeps it
-HISTORY = "reasoning_history"  # in a report: what was sent, and why
-KEEPS, DOES_NOT, NOT_SAID = "the_template_keeps_earlier_thinking", "the_template_does_not", "the_server_did_not_say"
+# Whether the agent gets its own earlier thinking back with every request is Inspect's option `reasoning_history`. It is not passed, so the
+# harness's own default holds. In the pinned Inspect that is "auto", which goes by the provider, and the provider `openai-api` keeps the
+# general answer, "all". Runs from before candidate.15 passed "none" or "all", which stands in their identity.
+GENERATE: Dict[str, str] = {}
+HISTORY = "reasoning_history"  # in a report: what was sent
+DEFAULT, RESOLVES_TO = "harness_default", "all"
 # Replies of both sides together. The harness itself only stops after 100 rounds, and a round has no limit on the agent's
 # tool calls. A conversation that asks more often ends there, and the harness grades it as it stands.
 TURN_LIMIT = 200
@@ -185,9 +184,9 @@ def verified(home: Path, asked: Mapping[str, Any] = {}) -> Dict[str, Any]:
     _python[:] = [home / "venv/bin/python"]
     _contexts.clear()
     _contexts.update(agent=(asked.get("server") or {}).get("context_tokens"), customer=(asked.get("customer") or {}).get("context_tokens"))
-    # What a run sent is in its identity, which a regrade and a continued run bring with them. A request does not have it.
+    # An earlier run may have passed the option. It stands in that run's identity, which a regrade brings with it, and a new request has none.
     sent = ((asked.get("harness") or {}).get("generate") or {}).get("reasoning_history")
-    return {"generate": {"reasoning_history": sent} if sent in ("all", "none") else GENERATE, "turn_limit": TURN_LIMIT, "customer_reply_limit": REPLY_LIMIT}
+    return {"generate": {"reasoning_history": sent} if sent in ("all", "none") else dict(GENERATE), "turn_limit": TURN_LIMIT, "customer_reply_limit": REPLY_LIMIT}
 
 
 def environment(base: str, folder: Path) -> Dict[str, str]:
@@ -201,33 +200,10 @@ def environment(base: str, folder: Path) -> Dict[str, str]:
     return {"%s_BASE_URL" % PROVIDER.upper(): base, "%s_API_KEY" % PROVIDER.upper(): "none", "TMPDIR": str(folder / "tmp")}
 
 
-def keeps_earlier_thinking(base: str) -> Optional[bool]:
-    """What llama-server's /props says of the loaded model's chat template. None where it cannot be read or does not say."""
-    with contextlib.suppress(Exception):
-        said = lane._http_json(base[:-3] + "/props")["chat_template_caps"]["supports_preserve_reasoning"]
-        return said if type(said) is bool else None
-    return None
-
-
-def reasoning_history(keeps: Optional[bool]) -> Dict[str, str]:
-    """Whether earlier thinking is sent back, and why."""
-    return {"sent": "all" if keeps else "none", "because": NOT_SAID if keeps is None else KEEPS if keeps else DOES_NOT}
-
-
-def settle_history(identity: Dict[str, Any], keeps: Optional[bool], attempts: Sequence[Mapping[str, Any]]) -> None:
-    """Write what is sent into a run's identity, before the first question. Only the loaded model's server can say it, so the identity
-    made before the start holds the default, or what an earlier attempt sent. Replies asked in two ways never join."""
-    sent = {HISTORY: reasoning_history(keeps)["sent"]}
-    if sent == identity["harness"]["generate"]:
-        return
-    if any(attempt.get("asked") for attempt in attempts):
-        raise lane.HarnessError("the server now says something else of the model's earlier thinking than in the earlier attempt; start a new folder")
-    identity["harness"] = {**identity["harness"], "generate": sent}
-
-
 def report_fields(panel: Mapping[str, Any]) -> Dict[str, Any]:
-    """What a report says beside its score: how many of the panel's tasks the harness passes when nothing is done at all."""
-    return {"passes_when_nothing_is_done": panel["passes_when_nothing_is_done"]}
+    """What a report says beside its score: how many of the panel's tasks the harness passes when nothing is done at all, and whether
+    the model got its earlier thinking back."""
+    return {"passes_when_nothing_is_done": panel["passes_when_nothing_is_done"], HISTORY: {"sent": DEFAULT, "resolves_to": RESOLVES_TO, "because": None}}
 
 
 def server_problem(panel: Mapping[str, Any], seen: Mapping[str, Any]) -> Optional[str]:
@@ -306,7 +282,7 @@ def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapp
     """Inspect's command with its own log format, the customer as a second model, and the raw requests logged.
 
     As JSON one conversation is 25 MB, most of it the shop's database, and Inspect writes the whole file again after
-    each. A resume takes the customer, the turn limit and the thinking option from the earlier log. `generate` is that option.
+    each. A resume takes the customer and the turn limit from the earlier log. `generate` is for the regrade of a run that passed the thinking option.
     """
     earlier = latest_log(logs)
     if earlier:
@@ -315,8 +291,8 @@ def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapp
     built = inspect_log.command(python, panel, model, generation, logs)
     built[built.index("--log-format") + 1] = "eval"
     built.insert(2, "-u")  # the harness reports an error inside a conversation with a printed line and nothing else. Unbuffered, a stopped run keeps it
-    return built + ["--model-role", "%s=openai-api/%s/%s" % (ROLE, PROVIDER, ALIAS), "--reasoning-history", generate["reasoning_history"],
-                    "--turn-limit", str(TURN_LIMIT), "--log-model-api"]
+    return built + ["--model-role", "%s=openai-api/%s/%s" % (ROLE, PROVIDER, ALIAS), "--turn-limit", str(TURN_LIMIT), "--log-model-api",
+                    *(["--reasoning-history", generate["reasoning_history"]] if generate else [])]
 
 
 def _server_failed(found: Mapping[str, Any]) -> List[bool]:
