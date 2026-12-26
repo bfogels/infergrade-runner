@@ -332,7 +332,12 @@ class RealSandboxTests(unittest.TestCase):
         self.assertEqual(self.left_behind(out), ([], [], [], False))
 
     def test_a_program_that_leaves_a_process_running_costs_its_own_problem_the_grade_and_not_the_run_its_score(self):
-        leaves = "import os\nos.posix_spawn('/bin/sleep', ['sleep', '45'], {}, setsid=True)\nprint(0)"  # it ends by itself
+        """The process lets go of the files that it would inherit. One of them is the pipe by which the benchmark's runner sees that a
+        program has ended: while a process holds it, the runner waits, up to 7 seconds for each test. A sleep that held it was over
+        before its sandbox was, so nothing was left and the problem had its grade.
+        """
+        leaves = ("import os\nfor fd in range(3, 256):\n    try:\n        os.set_inheritable(fd, False)\n    except OSError:\n        pass\n"
+                  "os.posix_spawn('/bin/sleep', ['sleep', '45'], {}, setsid=True)\nprint(0)")  # it ends by itself
         out = self.work / "out"
         report = lane.run(self.request([["four types of oysters", open_machine.fenced(leaves)], ["400 number", open_machine.fenced(TAKES_THE_EXPECTED_OUTPUT)]]), out, self.cache, poll_seconds=0.1)
         lost = 1 if self.kind == sandbox.MACOS else 0  # Linux's two sandboxes end such a process with them, so there the program is a wrong one like any other

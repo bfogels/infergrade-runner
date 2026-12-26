@@ -153,6 +153,7 @@ class RealLiveCodeBenchTests(unittest.TestCase):
     def request(self, **extra):
         request = dict(make_request(self.work, replies=[]), panel=PANEL, model_code="runs_in_a_sandbox", **extra)
         request["server"]["context_tokens"] = 4096
+        request["limits"]["wall_seconds"] = 7200  # each of the 30 problems is graded by a start of the harness of its own, about 4 seconds each
         return request
 
     def asked(self, request):
