@@ -508,7 +508,9 @@ def machines_of(folder: Path, report: Mapping[str, Any]) -> List[Dict[str, Any]]
     """The machines that asked this benchmark, by its own server logs, each once and the first first. Empty where no log names one.
 
     Two machines are one here when their cards, processor and system have the same names."""
-    system = next((seen["system"] for part in (*(report.get("attempts") or []), report) for seen in [part.get("machine_before") or {}] if seen.get("system")), None)
+    attempts = report.get("attempts")  # a list of attempts for most benchmarks, a count for agent tasks
+    parts = (*(attempts if isinstance(attempts, list) else []), report)
+    system = next((seen["system"] for part in parts for seen in (part.get("machine_before") or {}, part.get("machine") or {}) if seen.get("system")), None)
     logs = [path for path in (folder / "private/server.log", *folder.glob(escalate.RUNGS + "/*/private/server.log")) if path.is_file()]
     found: Dict[Any, Dict[str, Any]] = {}
     for log in sorted(logs, key=lambda path: path.stat().st_mtime):

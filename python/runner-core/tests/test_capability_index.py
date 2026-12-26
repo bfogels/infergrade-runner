@@ -2320,6 +2320,13 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             index.main(["report", "--output", str(self.root / "run")])
         return json.loads((self.root / "run/index-report.json").read_text()), (self.root / "run/index-report.txt").read_text(), (self.root / "run/index-report.html").read_text()
 
+    def test_an_agent_task_report_counts_its_attempts_and_still_names_its_machine(self):
+        # Terminal-Bench's report has a count under "attempts", not a list, and its system under "machine".
+        self.logged("terminal_bench", "first")
+        seen = index.machines_of(self.root / "run/runs/terminal_bench", {"attempts": 2, "machine": {"system": "Linux"}})
+        self.assertEqual(seen, [{"cards": [{"name": "NVIDIA GeForce RTX 5090", "memory_mib": 32109}], "processor": "Core Ultra 9", "system": "Linux"}])
+        self.assertEqual(index.machines_of(self.root / "run/runs/terminal_bench", {"attempts": 1, "machine": None})[0]["system"], None)
+
     def test_a_folder_continued_on_another_machine_says_so_and_each_row_names_its_own(self):
         self.assertEqual(self.call()[0], 0)
         plain, text, page = self.again()
