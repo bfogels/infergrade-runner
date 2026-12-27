@@ -365,7 +365,10 @@ a second time before it knows. It tests no further problem. The benchmark has no
 the PIDs, which are then yours to check and end. The run's record has the same sentence. The replies are kept,
 and the same command tests them again. **An index run ends there as a whole,** also where it happens in a
 regrade: what is left takes processor time and memory from the benchmarks that would come next, and those have
-time limits. See [Stopping and continuing](capability_index_run.md#stopping-and-continuing).
+time limits. After a stop in a regrade, the finished benchmark's score is withheld in the report of that call.
+In the next index run in the folder it counts again: verified if the regrade ran and matched, and not verified,
+which is a mark and keeps nothing out, if the regrade could not run.
+See [Stopping and continuing](capability_index_run.md#stopping-and-continuing).
 
 **What this rests on.** `proc_signal_with_audittoken` is in Apple's headers without documentation, and so
 is no promise for later versions of macOS. The search uses `sandbox_check`, which is in no header, and
