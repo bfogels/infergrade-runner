@@ -254,6 +254,39 @@ fn listener_start_arguments(plan: &Value, api_url: &str) -> Result<Vec<String>, 
     Ok(args)
 }
 
+/// What a listener starts with: its plan, the saved profile and the token for it.
+/// A typed token goes where it is pointed. The saved one opens for its own Hub.
+pub(crate) fn listener_connection(
+    api_url: &str,
+    typed_token: &str,
+) -> Result<(Value, Option<Value>, Option<String>), String> {
+    let profile = load_runner_profile()?;
+    let typed_token_present = !typed_token.is_empty();
+    let stored_token = if typed_token_present {
+        None
+    } else {
+        load_runner_token_value()?
+    };
+    let plan = build_listener_start_plan(
+        api_url,
+        typed_token_present,
+        profile.as_ref(),
+        stored_token.is_some() || typed_token_present && runner_token_available()?,
+    )?;
+    if plan["can_start"] != true {
+        return Err("Pair this machine before starting the local Runner listener.".to_string());
+    }
+    let token = if typed_token_present {
+        Some(typed_token.to_string())
+    } else {
+        stored_token
+            .map(|token| token.for_hub(api_url).map(str::to_string))
+            .transpose()
+            .map_err(|error| error.message().to_string())?
+    };
+    Ok((plan, profile, token))
+}
+
 #[tauri::command]
 pub(crate) fn start_runner_listener(
     app: AppHandle,
@@ -285,31 +318,12 @@ pub(crate) fn start_runner_listener(
         .lock()
         .map_err(|_| "listener lifecycle is unavailable".to_string())?;
     let typed_token = typed_token.unwrap_or_default().trim().to_string();
-    let typed_token_present = !typed_token.is_empty();
-    let profile = load_runner_profile()?;
-    let stored_token = load_runner_token_value()?;
-    let plan = build_listener_start_plan(
-        &api_url,
-        typed_token_present,
-        profile.as_ref(),
-        stored_token.is_some(),
-    )?;
-    if plan["can_start"] != true {
-        return Err("Pair this machine before starting the local Runner listener.".to_string());
-    }
+    let (plan, profile, token_for_child) = listener_connection(&api_url, &typed_token)?;
     let normalized_api_url = plan
         .get("api_url")
         .and_then(Value::as_str)
         .ok_or_else(|| "listener start plan did not include a Hub API URL".to_string())?
         .to_string();
-    let token_for_child = if typed_token_present {
-        Some(typed_token)
-    } else {
-        stored_token
-            .map(|token| token.for_hub(&api_url).map(str::to_string))
-            .transpose()
-            .map_err(|error| error.message().to_string())?
-    };
     let (hf_token, hf_warning) = hf_credentials::listener_token();
     let mut sensitive_values = token_for_child
         .as_ref()

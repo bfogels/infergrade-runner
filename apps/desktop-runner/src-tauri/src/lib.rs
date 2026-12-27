@@ -23,9 +23,10 @@ use infergrade_runner_engine::{
     complete_pairing_response, desktop_environment, execute_hub_json_request, hostname,
     install_active_runtime_catalog_target as engine_install_active_runtime_catalog_target,
     install_managed_llama_cpp_runtime as engine_install_managed_llama_cpp_runtime,
-    llama_cpp_runtime_status as engine_llama_cpp_runtime_status, native_first_run_bundle_payload,
-    normalize_api_url, pairing_error_detail, pairing_status_payload, preferred_execution_mode,
-    profile_string, refresh_default_runtime_catalog as engine_refresh_default_runtime_catalog,
+    llama_cpp_runtime_status as engine_llama_cpp_runtime_status, load_paired_token,
+    native_first_run_bundle_payload, normalize_api_url, pairing_error_detail,
+    pairing_status_payload, preferred_execution_mode, profile_string,
+    refresh_default_runtime_catalog as engine_refresh_default_runtime_catalog,
     remove_selected_llama_cpp_runtime as engine_remove_selected_llama_cpp_runtime,
     reset_pairing_state,
     run_native_first_run_with_events as engine_run_native_first_run_with_events,
@@ -109,18 +110,19 @@ impl ProfileStore for DesktopProfileStore {
 struct DesktopTokenStore;
 
 impl TokenStore for DesktopTokenStore {
-    fn save_runner_token(&self, token: &str) -> Result<(), RunnerError> {
+    fn save_runner_token(&self, token: &PairedToken) -> Result<(), RunnerError> {
         save_runner_token_value(token).map_err(|error| RunnerError::new("token_save_failed", error))
     }
 
-    fn load_runner_token(&self) -> Result<Option<String>, RunnerError> {
-        read_runner_token_entry().map_err(|error| RunnerError::new("token_load_failed", error))
+    fn load_runner_token(&self) -> Result<Option<PairedToken>, RunnerError> {
+        let stored = read_runner_token_entry()
+            .map_err(|error| RunnerError::new("token_load_failed", error))?;
+        PairedToken::from_stored(&stored.unwrap_or_default())
     }
 
     fn clear_runner_token(&self) -> Result<bool, RunnerError> {
-        let had_token = read_runner_token_entry()
-            .map_err(|error| RunnerError::new("token_load_failed", error))?
-            .is_some();
+        let had_token = runner_token_available()
+            .map_err(|error| RunnerError::new("token_load_failed", error))?;
         clear_runner_token_value()
             .map(|_| had_token)
             .map_err(|error| RunnerError::new("token_clear_failed", error))
@@ -274,53 +276,40 @@ fn clear_runner_profile() -> Result<Value, String> {
     }))
 }
 
-fn save_runner_token_value(token: &str) -> Result<(), String> {
-    let token = token.trim();
-    if token.is_empty() {
-        return Err("runner token cannot be empty".to_string());
-    }
-
+/// The one place that writes the token, always with the Hub that issued it.
+fn save_runner_token_value(token: &PairedToken) -> Result<(), String> {
+    let record = token
+        .to_stored()
+        .map_err(|error| error.message().to_string())?;
     let entry = runner_token_entry()?;
-    match entry.set_password(token) {
+    match entry.set_password(&record) {
         Ok(()) => Ok(()),
         Err(first_error) if is_user_canceled(&first_error) => {
             Err(format!("credential storage was canceled: {first_error}"))
         }
         Err(first_error) => {
             let _ = entry.delete_credential();
-            entry.set_password(token).map_err(|second_error| {
+            entry.set_password(&record).map_err(|second_error| {
                 format!("could not replace runner token after {first_error}: {second_error}")
             })
         }
     }
 }
 
-#[tauri::command]
-async fn save_runner_token(token: String) -> Result<(), String> {
-    let _pairing_guard = PAIRING_STATE_LOCK.write().await;
-    device_pairing::invalidate();
-    save_runner_token_value(&token)
-}
-
 fn runner_token_available() -> Result<bool, String> {
     Ok(read_runner_token_entry()?.is_some())
 }
 
-/// The saved pairing's token with the Hub it belongs to. Every request and every
+/// The saved pairing's token with the Hub that issued it. Every request and every
 /// child process that needs the token gets it from here, and it opens only for
-/// that Hub.
+/// that Hub. Refused where the saved profile names another Hub.
 fn load_runner_token_value() -> Result<Option<PairedToken>, String> {
-    let Some(secret) = read_runner_token_entry()? else {
-        return Ok(None);
-    };
     let profile = load_runner_profile()?;
-    Ok(PairedToken::new(
-        &secret,
-        profile_string(profile.as_ref(), "api_url").as_deref(),
-    ))
+    load_paired_token(profile.as_ref(), &DesktopTokenStore)
+        .map_err(|error| error.message().to_string())
 }
 
-/// The bare text in the credential store. To send it, use `load_runner_token_value`.
+/// The text in the credential store. To send the token, use `load_runner_token_value`.
 fn read_runner_token_entry() -> Result<Option<String>, String> {
     match runner_token_entry()?.get_password() {
         Ok(token) => {
@@ -2347,7 +2336,6 @@ pub fn run() {
             startup::set_desktop_startup,
             background::desktop_background_status,
             background::set_desktop_keep_running,
-            save_runner_token,
             clear_runner_token,
             runner_pairing_status,
             listener::listener_start_plan,
@@ -3373,6 +3361,237 @@ mod tests {
             .all(|request| request.contains("authorization: Bearer qbhr_secret_token")));
         assert!(heard[2].starts_with("GET /v1/runs/run_1 "));
         assert!(heard[3].starts_with("POST /v1/runs/run_1/resume "));
+    }
+
+    /// A credential store in memory. No test reads or writes the real one.
+    #[derive(Debug)]
+    struct TestCredential(String);
+    type TestCredentials = TestMutex<std::collections::HashMap<String, Vec<u8>>>;
+
+    fn test_credentials() -> &'static TestCredentials {
+        static ITEMS: OnceLock<TestCredentials> = OnceLock::new();
+        ITEMS.get_or_init(Default::default)
+    }
+
+    impl keyring::credential::CredentialApi for TestCredential {
+        fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+            let mut items = test_credentials().lock().unwrap();
+            items.insert(self.0.clone(), secret.to_vec());
+            Ok(())
+        }
+        fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+            let items = test_credentials().lock().unwrap();
+            items.get(&self.0).cloned().ok_or(KeyringError::NoEntry)
+        }
+        fn delete_credential(&self) -> keyring::Result<()> {
+            let mut items = test_credentials().lock().unwrap();
+            let removed = items.remove(&self.0);
+            removed.map(|_| ()).ok_or(KeyringError::NoEntry)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct TestCredentialBuilder;
+
+    impl keyring::credential::CredentialBuilderApi for TestCredentialBuilder {
+        fn build(
+            &self,
+            _target: Option<&str>,
+            service: &str,
+            user: &str,
+        ) -> keyring::Result<Box<keyring::Credential>> {
+            Ok(Box::new(TestCredential(format!("{service}/{user}"))))
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Runs a test of the saved pairing with a profile folder and a credential store of its own.
+    fn with_a_pairing_of_its_own<F: std::future::Future<Output = ()>>(test: impl FnOnce() -> F) {
+        let _guard = env_test_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        keyring::set_default_credential_builder(Box::new(TestCredentialBuilder));
+        test_credentials().lock().unwrap().clear();
+        let folder = env::temp_dir().join(format!("infergrade-pairing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        env::set_var("INFERGRADE_CONFIG_DIR", &folder);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let outcome =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(test())));
+        env::remove_var("INFERGRADE_CONFIG_DIR");
+        let _ = fs::remove_dir_all(&folder);
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    /// A Hub that nobody should speak to.
+    fn silent_hub() -> (std::net::TcpListener, String) {
+        let hub = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        hub.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", hub.local_addr().unwrap());
+        (hub, address)
+    }
+
+    fn pair_with(api_url: &str) {
+        let body = json!({"runner_profile": {
+            "api_url": api_url, "access_token": "qbhr_token_of_a", "runner_id": "runner_a"
+        }});
+        complete_pairing_response(body, &DesktopProfileStore, &DesktopTokenStore, "profile")
+            .expect("paired");
+    }
+
+    /// What `infergrade pair` writes to the same file.
+    fn command_line_pairs_with(api_url: &str) {
+        save_runner_profile(&json!({
+            "api_url": api_url, "access_token": "qbhr_token_of_b", "runner_id": "runner_b"
+        }))
+        .expect("profile written");
+    }
+
+    /// The outcome of every path that takes the saved token, by name.
+    async fn every_path_with_the_saved_token(
+        api_url: &str,
+    ) -> Vec<(&'static str, Result<(), String>)> {
+        let folder = runner_config_dir().unwrap();
+        let run = || "run_1".to_string();
+        let page = || api_url.to_string();
+        let mut payload = json!({"result": {}});
+        let mut other = payload.clone();
+        vec![
+            ("ping", worker_protocol_ping(page()).await.map(drop)),
+            (
+                "reconcile",
+                reconcile_hub_run_handoff(page(), run()).await.map(drop),
+            ),
+            ("resume", resume_hub_run(page(), run()).await.map(drop)),
+            (
+                "activity",
+                desktop_activity::desktop_machine_activity().await.map(drop),
+            ),
+            (
+                "name",
+                machine_settings::desktop_machine_name().await.map(drop),
+            ),
+            (
+                "set name",
+                machine_settings::set_desktop_machine_name("Study Mac".into())
+                    .await
+                    .map(drop),
+            ),
+            (
+                "results",
+                run_results::desktop_run_results(run()).await.map(drop),
+            ),
+            (
+                "first run",
+                upload_desktop_native_first_run(&mut payload, &folder, "run_1", None).await,
+            ),
+            (
+                "first run again",
+                upload_desktop_native_first_run_bundle_payload(
+                    &mut other,
+                    json!({"manifest": {}, "results": []}),
+                    &folder,
+                    "run_1",
+                    None,
+                )
+                .await,
+            ),
+            ("observed run", load_runner_token_value().map(drop)),
+            (
+                "listener",
+                listener::listener_connection(api_url, "").map(drop),
+            ),
+            (
+                "private experiments",
+                experiments::worker_connection().map(drop),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_profile_that_another_program_rewrote_moves_no_token() {
+        with_a_pairing_of_its_own(|| async {
+            let ((hub_a, a), (hub_b, b)) = (silent_hub(), silent_hub());
+            pair_with(&a);
+            let stored = read_runner_token_entry().unwrap().expect("a record");
+            assert!(stored.contains(&a), "the record names its Hub");
+            assert!(listener::listener_connection(&a, "").is_ok());
+            assert!(listener::listener_connection(&b, "").is_err());
+
+            command_line_pairs_with(&b);
+            for page in [&a, &b] {
+                for (path, outcome) in every_path_with_the_saved_token(page).await {
+                    let error = outcome.expect_err(path);
+                    assert!(error.contains("Pair this Runner again"), "{path}: {error}");
+                    assert!(!error.contains("qbhr_"), "{path}: {error}");
+                }
+            }
+            // `infergrade unpair` takes the profile away and leaves the app's token.
+            clear_runner_profile().unwrap();
+            for (path, outcome) in every_path_with_the_saved_token(&b).await {
+                outcome.expect_err(path);
+            }
+            for hub in [&hub_a, &hub_b] {
+                let nobody = hub.accept().expect_err("nothing was sent");
+                assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
+            }
+            assert_eq!(read_runner_token_entry().unwrap(), Some(stored));
+            // A typed token is for the Hub that the person names.
+            let (_, _, typed) = listener::listener_connection(&b, "typed").unwrap();
+            assert_eq!(typed.as_deref(), Some("typed"));
+
+            pair_with(&a);
+            assert!(listener::listener_connection(&a, "").is_ok());
+        });
+    }
+
+    #[test]
+    fn an_old_token_is_bound_once_and_disconnecting_clears_both() {
+        with_a_pairing_of_its_own(|| async {
+            let ((_hub_a, a), (hub_b, b)) = (silent_hub(), silent_hub());
+            pair_with(&a);
+            let old_item = || runner_token_entry().unwrap();
+            old_item().set_password("qbhr_token_of_a").unwrap();
+
+            let (api_url, token) = experiments::worker_connection().expect("bound");
+            assert_eq!((api_url.as_str(), token.as_str()), (&*a, "qbhr_token_of_a"));
+            let stored = read_runner_token_entry().unwrap().expect("a record");
+            assert!(stored.contains(&a) && stored.contains("qbhr_token_of_a"));
+
+            // Bound now: a later address without a token of its own changes nothing.
+            save_runner_profile(&json!({"api_url": b, "runner_id": "runner_b"})).unwrap();
+            for (path, outcome) in every_path_with_the_saved_token(&b).await {
+                outcome.expect_err(path);
+            }
+            assert_eq!(read_runner_token_entry().unwrap(), Some(stored));
+
+            // An old item beside the command line's pairing is not bound to that Hub.
+            old_item().set_password("qbhr_token_of_a").unwrap();
+            command_line_pairs_with(&b);
+            for (path, outcome) in every_path_with_the_saved_token(&b).await {
+                outcome.expect_err(path);
+            }
+            assert_eq!(
+                read_runner_token_entry().unwrap().as_deref(),
+                Some("qbhr_token_of_a")
+            );
+            assert!(hub_b.accept().is_err(), "nothing was sent");
+
+            let reset = reset_runner_pairing().await.expect("reset");
+            assert_eq!(reset["token_cleared"], true);
+            assert_eq!(reset["profile"]["removed"], true);
+            assert!(!runner_token_available().unwrap());
+            assert!(load_runner_profile().unwrap().is_none());
+        });
     }
 
     #[test]

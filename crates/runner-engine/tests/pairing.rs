@@ -1,6 +1,6 @@
 use infergrade_runner_engine::{
     build_pairing_redeem_request, complete_pairing_response, MemoryProfileStore, MemoryTokenStore,
-    PairingInput, ProfileStore, TokenStore,
+    PairedToken, PairingInput, ProfileStore, TokenStore,
 };
 use serde_json::{json, Value};
 
@@ -8,15 +8,23 @@ use serde_json::{json, Value};
 struct FailingTokenStore;
 
 impl TokenStore for FailingTokenStore {
-    fn save_runner_token(&self, _token: &str) -> Result<(), infergrade_runner_engine::RunnerError> {
+    fn save_runner_token(
+        &self,
+        _token: &PairedToken,
+    ) -> Result<(), infergrade_runner_engine::RunnerError> {
         Err(infergrade_runner_engine::RunnerError::new(
             "token_save_failed",
             "injected failure",
         ))
     }
 
-    fn load_runner_token(&self) -> Result<Option<String>, infergrade_runner_engine::RunnerError> {
-        Ok(Some("old_hub_token".to_string()))
+    fn load_runner_token(
+        &self,
+    ) -> Result<Option<PairedToken>, infergrade_runner_engine::RunnerError> {
+        Ok(PairedToken::new(
+            "old_hub_token",
+            Some("https://old.example"),
+        ))
     }
 
     fn clear_runner_token(&self) -> Result<bool, infergrade_runner_engine::RunnerError> {
@@ -84,7 +92,7 @@ fn pairing_completion_saves_profile_and_token_without_returning_secret_to_ui() {
 
     assert_eq!(
         tokens.load_runner_token().unwrap(),
-        Some("qbhr_secret".to_string())
+        PairedToken::new("qbhr_secret", Some("https://api.infergrade.com"))
     );
     assert_eq!(
         profiles.load_profile().unwrap().unwrap().runner_id,
@@ -120,6 +128,22 @@ fn pairing_completion_rejects_profile_without_token() {
     assert_eq!(error.code(), "pairing_token_missing");
     assert!(profiles.load_profile().unwrap().is_none());
     assert!(tokens.load_runner_token().unwrap().is_none());
+}
+
+#[test]
+fn pairing_completion_without_a_usable_hub_address_saves_nothing() {
+    for address in ["", "http://api.infergrade.com", "https://user@hub.example"] {
+        let profiles = MemoryProfileStore::default();
+        let tokens = MemoryTokenStore::default();
+        let body = json!({"runner_profile": {
+            "api_url": address, "access_token": "qbhr_secret", "runner_id": "runner_123"
+        }});
+        let error = complete_pairing_response(body, &profiles, &tokens, "/tmp/profile.json")
+            .expect_err("address required");
+        assert_eq!(error.code(), "pairing_hub_missing");
+        assert!(profiles.load_profile().unwrap().is_none());
+        assert!(tokens.load_runner_token().unwrap().is_none());
+    }
 }
 
 #[test]

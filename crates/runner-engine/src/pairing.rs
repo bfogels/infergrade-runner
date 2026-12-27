@@ -1,4 +1,4 @@
-use crate::{ProfileStore, RunnerError, RunnerProfile, TokenStore};
+use crate::{PairedToken, ProfileStore, RunnerError, RunnerProfile, TokenStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -76,8 +76,7 @@ where
     let access_token = profile
         .access_token
         .as_deref()
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
+        .and_then(|token| PairedToken::new(token, Some(&profile.api_url)))
         .ok_or_else(|| {
             RunnerError::new(
                 "pairing_token_missing",
@@ -88,7 +87,7 @@ where
     // Persist the secret first so a keyring failure cannot leave a new Hub
     // destination paired with an older Hub's token. If profile persistence
     // then fails, clear the new token and leave pairing fail-closed.
-    token_store.save_runner_token(access_token)?;
+    token_store.save_runner_token(&access_token)?;
     if let Err(error) = profile_store.save_profile(&profile) {
         let _ = token_store.clear_runner_token();
         return Err(error);

@@ -9,7 +9,7 @@ use crate::{
     private_benchmark::{child_environment, interrupt},
     runner_config_dir, SIDECAR_BINARY_NAME,
 };
-use infergrade_runner_engine::build_listener_start_plan;
+use infergrade_runner_engine::profile_string;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -519,6 +519,21 @@ pub(crate) async fn check_desktop_experiments(
         .ok_or_else(|| "The setup file cannot be read.".into())
 }
 
+/// The paired Hub and the token for it, for the worker alone.
+pub(crate) fn worker_connection() -> Result<(String, String), String> {
+    let profile = load_runner_profile()?;
+    let stored = load_runner_token_value()?;
+    let (Some(api_url), Some(stored)) = (profile_string(profile.as_ref(), "api_url"), stored)
+    else {
+        return Err("Pair this machine first.".into());
+    };
+    let token = stored
+        .for_hub(&api_url)
+        .map_err(|error| error.message().to_string())?
+        .to_string();
+    Ok((api_url, token))
+}
+
 #[tauri::command]
 pub(crate) fn start_desktop_experiment(
     app: AppHandle,
@@ -530,27 +545,12 @@ pub(crate) fn start_desktop_experiment(
     if process.child.is_some() {
         return Err("Another step of private experiments is still active.".into());
     }
-    let (mut api_url, mut token) = (String::new(), None);
-    if matches!(action, Action::Work {}) {
-        let profile = load_runner_profile()?;
-        let stored = load_runner_token_value()?;
-        api_url = profile
-            .as_ref()
-            .and_then(|profile| profile["api_url"].as_str())
-            .unwrap_or_default()
-            .to_string();
-        if api_url.is_empty()
-            || build_listener_start_plan(&api_url, false, profile.as_ref(), stored.is_some())?
-                ["can_start"]
-                != true
-        {
-            return Err("Pair this machine first.".into());
-        }
-        token = stored
-            .map(|token| token.for_hub(&api_url).map(str::to_string))
-            .transpose()
-            .map_err(|error| error.message().to_string())?;
-    }
+    let (api_url, token) = if matches!(action, Action::Work {}) {
+        let (api_url, token) = worker_connection()?;
+        (api_url, Some(token))
+    } else {
+        (String::new(), None)
+    };
     let runtime = infergrade_runner_engine::load_selected_llama_cpp_runtime();
     let words = arguments(&action, &setups_file()?, &runtime, &api_url)?;
     let (events, child) = spawn(&app, words, token)?;

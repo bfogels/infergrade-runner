@@ -1,6 +1,6 @@
 use infergrade_runner_engine::{
-    MemoryProfileStore, MemoryTokenStore, ProfileStore, RunnerError, RunnerEvent, RunnerProfile,
-    TokenStore,
+    MemoryProfileStore, MemoryTokenStore, PairedToken, ProfileStore, RunnerError, RunnerEvent,
+    RunnerProfile, TokenStore,
 };
 
 #[test]
@@ -62,12 +62,16 @@ fn token_and_profile_store_traits_define_frontend_storage_boundary() {
         user: None,
     };
 
-    tokens.save_runner_token("qbhr_secret").unwrap();
+    tokens
+        .save_runner_token(
+            &PairedToken::new("qbhr_secret", Some("https://api.infergrade.com")).unwrap(),
+        )
+        .unwrap();
     profiles.save_profile(&profile).unwrap();
 
     assert_eq!(
         tokens.load_runner_token().unwrap(),
-        Some("qbhr_secret".to_string())
+        PairedToken::new("qbhr_secret", Some("https://api.infergrade.com"))
     );
     assert_eq!(
         profiles.load_profile().unwrap().unwrap().runner_id,

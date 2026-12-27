@@ -39,7 +39,8 @@ incremental changes only — see the git history.
 - **Desktop app: the pairing's token stays with its Hub.** The app sends it only to the scheme, host and port that it was paired with.
   The connection check, the check of an assigned run and its retry took the address from the window and did not compare it. With another
   address they now stop with one sentence before anything is sent. No request with a token follows a redirect, also in the Rust command line.
-  A saved pairing that does not name its Hub uploads nothing until you pair again.
+  A saved pairing that does not name its Hub uploads nothing until you pair again. The app now keeps the Hub's address with the token in the system's
+  credential store. If `infergrade pair` or another program has since saved a connection to another Hub, the app sends nothing and asks you to pair again.
 
 ## 0.4.1 (contract 0.3.43)
 
