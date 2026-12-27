@@ -3,10 +3,16 @@
 The index run is `capability_index`, in this package, and what it reads beside the package is listed by
 `capability_index_files`. This module loads the run when a job needs it, calls it through its command line (`main`)
 and hands back the report it wrote. It asks no question, reads no answer and adds nothing up. A job runs the
-benchmarks of its tier and nothing else: none that runs only on request, and no other reply limit.
+benchmarks of its tier, or of one batch of the quick tier, and nothing else: none that runs only on request, and no
+other reply limit.
+
+The model is that of a setup of this machine, or one that the job names itself (`model`): a built-in model of the run,
+or one GGUF file on Hugging Face at a fixed revision with its SHA-256. Such a file is fetched and checked by the run's
+own code, and only where the worker's owner allowed it (`Machine.model_fetch`).
 
 It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers, the setups that allow
-the index and the format of the report, so that the Hub does not hand out a job that would fail here.
+the index, the format of the report and the options a job may use here, so that the Hub does not hand out a job that
+would fail here.
 
 Every refusal is a `HarnessError`. As with the lane's own, the words before the first ": " go to the Hub and the
 rest stays in this worker's output, because a sentence of another program can name a folder of this machine.
@@ -20,12 +26,13 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import sys
 import urllib.parse
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_definition as definition, capability_index_files as files, cuda_device_policy, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cuda_device_policy, public_harness as lane
 from .atomic_json import write_json_atomic
 from .paths import runner_root
 
@@ -37,6 +44,13 @@ NOT_CARRIED = "this copy of Runner does not carry the capability index run"
 NOT_ALLOWED = "no setup allows the capability index"
 _REFUSAL = "capability index: "  # how the run's command line begins the sentence it ends with
 _SOURCE = re.compile(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+", re.ASCII)
+MOST_AT_ONCE = 16  # the run's own `--slots 1-16`
+MOST_MODEL_BYTES = 1_000_000_000_000
+_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+_SHA = re.compile(r"[0-9a-f]{64}")
+# One GGUF file at a fixed revision. Narrower than the run's own `_HF_FILE`, which also takes a branch and any file.
+_MODEL_URL = re.compile(r"https://huggingface\.co/[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*/resolve/[0-9a-f]{40}/(?:[\w+-][\w.+-]*/)*[\w+-][\w.+-]*\.gguf", re.ASCII)
+_ONE_OF_SEVERAL = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.ASCII)
 # The run's own sentences for what is known here, by a part of them, and the fixed words the Hub gets instead.
 _KNOWN = (("need Python", "the benchmark tools need a newer Python than this machine has"),
           ("cannot make an environment", "the Python on this machine cannot make an environment for the benchmark tools"),
@@ -44,6 +58,12 @@ _KNOWN = (("need Python", "the benchmark tools need a newer Python than this mac
           ("there is no model file", "the model file of the setup is not there"),
           ("the server exited while loading the model", "the server exited while loading the model"),
           ("holds a run with another setup", "the folder of this job holds a run with another setup"))
+
+
+class Machine(NamedTuple):
+    """What this worker was started with, beside its setups."""
+    files: Optional[Path] = None  # where the run keeps the models and servers it fetches. None: beside the job folders
+    model_fetch: bool = False  # whether a job may name a model that this machine then fetches
 
 
 # What a Hub may ask for ---------------------------------------------------------------------------
@@ -76,13 +96,45 @@ def known_tiers(index: str) -> Tuple[str, ...]:
         return ()
 
 
+def model_problem(value: Any, sampler: Any) -> Optional[str]:
+    """Why a job may not name this model, or None. Word for word the Hub's rule for a job.
+
+    The job's own `sampler` is what the run samples with. A model may repeat it, and then it must be the same.
+    """
+    if isinstance(value, dict) and set(value) == {"builtin"}:
+        return None if isinstance(value["builtin"], str) and _NAME.fullmatch(value["builtin"]) else "model.builtin must be the plain name of a built-in model"
+    if not isinstance(value, dict) or not {"label", "url", "sha256", "size_bytes"} <= set(value) <= {"label", "url", "sha256", "size_bytes", "sampler"}:
+        return "model must have builtin alone, or label, url, sha256 and size_bytes, with or without a sampler"
+    if not isinstance(value["label"], str) or not _NAME.fullmatch(value["label"]):
+        return "model.label is not a plain name"
+    if not isinstance(value["url"], str) or len(value["url"]) > 400 or not _MODEL_URL.fullmatch(value["url"]):
+        return "model.url must be a Hugging Face link to one GGUF file at a fixed revision: https://huggingface.co/ORG/MODEL/resolve/<40-digit commit>/FILE.gguf"
+    if _ONE_OF_SEVERAL.search(value["url"]):
+        return "model.url names one part of a model that is split into several files, and only a model in one file can be fetched"
+    if not isinstance(value["sha256"], str) or not _SHA.fullmatch(value["sha256"]):
+        return "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"
+    if type(value["size_bytes"]) is not int or not 1 <= value["size_bytes"] <= MOST_MODEL_BYTES:
+        return "model.size_bytes must be the file's size in bytes"
+    if "sampler" in value:
+        problem = sampler_problem(value["sampler"])
+        if problem:
+            return "model.%s" % problem
+        if value["sampler"] != sampler:
+            return "model.sampler is not the job's own sampler"
+    return None
+
+
 def job_problem(job: Mapping[str, Any]) -> Optional[str]:
     """Why a capability-index job of the right shape is refused, or None. The Hub's rule, with this Runner's definitions."""
+    if ("setup" in job) == ("model" in job):
+        return "the job must name either a setup or a model"
     if job["protocol"] != PROTOCOL:
         return "the capability index runs under the reference_v1 protocol only"
     if job["tier"] not in known_tiers(job["index"]):
         return "this Runner does not know that index or tier"
-    return sampler_problem(job["sampler"])
+    if "batch" in job and job["tier"] != batches.FIRST:
+        return "a batch goes with the quick tier only"
+    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None)
 
 
 # What this machine offers -------------------------------------------------------------------------
@@ -108,9 +160,9 @@ def not_carried() -> Optional[str]:
     return NOT_CARRIED if files.missing(on_request=False, root=runner_root()) else None
 
 
-def offer_problem(setups: Mapping[str, Mapping[str, Any]]) -> Optional[str]:
+def offer_problem(setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine()) -> Optional[str]:
     """Why a worker with these setups does not offer the capability index, or None."""
-    return not_carried() or (None if any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
+    return not_carried() or (None if machine.model_fetch or any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
 
 
 def runnable() -> Dict[str, Dict[str, Any]]:
@@ -127,7 +179,34 @@ def runnable() -> Dict[str, Dict[str, Any]]:
         return {}
 
 
-def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+def most_batches(run: Any) -> int:
+    """The highest batch of the quick tier that this copy of Runner can ask. Some benchmarks have fewer than others."""
+    made = batches.plan(run.TIERS, run.DEFINITION.get("batches"))
+    return max((number for name in run.TIERS[batches.FIRST] if name in made
+                for number in range(1, len(made[name]["batches"]) + 1) if batches.is_made(batches.panel_of(made[name], number))), default=0)
+
+
+def _free_bytes(folder: Path) -> Optional[int]:
+    """Free disk where this folder is, or will be made."""
+    try:
+        return shutil.disk_usage(next(place for place in (folder, *folder.parents) if place.is_dir())).free
+    except (OSError, StopIteration):
+        return None
+
+
+def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
+    """What a job may ask of this worker beside an index, a tier and a setup, and what helps to choose a model for it.
+
+    `ready` is for jobs that name their model what the claim's list `ready` is for setups: whether one could start now.
+    """
+    memory, free = run.memory_gb(), _free_bytes(machine.files) if machine.files else None
+    return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
+            "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
+                               for name, model in sorted(run.MODELS.items())},
+            **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)})}
+
+
+def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine(), ready: bool = False) -> Dict[str, Any]:
     """What a claim tells the Hub beside the job type's name, as the claim's `capability_index`. Nothing where the type is not offered.
 
     The Hub's queue knows a job by its type and its setup's name. With this it also knows which index and tiers this
@@ -137,12 +216,16 @@ def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]]) -> Dict
     `report_format` is the name of the format this Runner's run writes its report in. A Hub that cannot read that format
     can keep the job, where otherwise the run would take its hours and the report be refused when it is sent. A run
     that cannot be loaded writes no report: then no index is named, and no job fits.
+
+    `options` says which of the newer fields of a job this worker takes. A Runner from before them sends none, and a Hub
+    must hand it no job that has one: it would refuse the job as one outside its vocabulary.
     """
     if JOB_TYPE not in types:
         return {}
     allowed = {name: dict(setup[SETUP_KEY]) for name, setup in sorted(setups.items()) if SETUP_KEY in setup}
     try:
-        return {"capability_index": {"report_format": str(index_run().VERSION), "indexes": runnable(), "setups": allowed}}
+        run = index_run()
+        return {"capability_index": {"report_format": str(run.VERSION), "indexes": runnable(), "setups": allowed, "options": options(run, machine, ready)}}
     except lane.HarnessError:
         return {"capability_index": {"indexes": {}, "setups": allowed}}
 
@@ -192,17 +275,59 @@ def cards() -> Optional[str]:
     return ",".join(chosen)
 
 
-def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, chosen_cards: Optional[str]) -> Tuple[List[str], Dict[str, Any]]:
-    """The index run's command line for this job, and the model file it names: the setup's file, label and digest with the job's sampler.
+def files_folder(state: Path, machine: Machine) -> Path:
+    """Where the run keeps what it fetches, once for all jobs of this worker."""
+    return machine.files or state / FILES
+
+
+def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, chosen_cards: Optional[str], machine: Machine = Machine()) -> Tuple[List[str], Dict[str, Any]]:
+    """The index run's command line for this job, and the model file it names: the setup's model with the job's sampler.
 
     The run's folder is `index` in the job's folder, so a second claim of the same job continues it. The server, the
     customer model and anything else the run fetches go to one folder for all jobs. Of the setup's server nothing is
-    used: the run starts the llama-server that the index pins, with the context each benchmark needs.
+    used: the run starts the llama-server that the index pins, with the context each benchmark needs. For a job that
+    names its model, `setup` is what `fetched_setup` made of it.
     """
-    model = {"label": setup["model"]["label"], "path": setup["model"]["path"], "sha256": setup["model"]["sha256"], "sampler": job["sampler"]}
+    model = {**setup["model"], "sampler": job["sampler"]}
     words = ["run", "--model", str(folder / "index-model.json"), "--tier", job["tier"], "--hours", repr(hours_of(job["limits"]["component_wall_seconds"])),
-             "--output", str(folder / "index"), "--files", str(folder.parent / FILES)]
+             "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
+    for option in ("batch", "slots"):
+        words += ["--" + option, str(job[option])] if option in job else []
     return words + (["--cards", chosen_cards] if chosen_cards else []), model
+
+
+def fetched_setup(job: Mapping[str, Any], index: Any, place: Path) -> Dict[str, Any]:
+    """The model that a job names, in the words of the run's own model file: a link, its size and SHA-256, and the file's name in `place`.
+
+    The run fetches it and checks it by its SHA-256, or finds it there already. A file that is there under another name is
+    used as it is. A linked file gets part of its SHA-256 into its name, because many repositories name their files alike.
+    """
+    named = job["model"]
+
+    def by_digest(name: str) -> str:
+        return "%s-%s.gguf" % (name[:-len(".gguf")][:150], model["sha256"][:12])
+
+    if "builtin" in named:
+        if named["builtin"] not in index.MODELS:
+            raise lane.HarnessError("this Runner has no built-in model with that name")
+        model = dict(index.MODELS[named["builtin"]])
+        if model.pop("sampler") != job["sampler"]:
+            raise lane.HarnessError("the job's sampler is not the one this Runner's built-in model names")
+    else:
+        model = {"label": named["label"], "url": named["url"], "sha256": named["sha256"], "bytes": named["size_bytes"]}
+        model["file"] = by_digest(named["url"].rsplit("/", 1)[1])
+    own = place / model["file"]
+    here = next((path for path in (own, *sorted(place.glob("*.gguf"))) if path.is_file() and path.stat().st_size == model["bytes"]
+                 and lane._sha256_file(path) == model["sha256"]), None)
+    if here:
+        model["file"] = here.name
+        return {"model": model}
+    if own.exists():  # another file of a built-in model's name is somebody's own, and the run would write over it
+        model["file"] = by_digest(model["file"])
+    begun, free = place / (model["file"] + ".partial"), _free_bytes(place)  # the run continues what was begun
+    if free is not None and free < model["bytes"] - (begun.stat().st_size if begun.is_file() else 0):
+        raise lane.HarnessError("there is not enough free disk for the model file")
+    return {"model": model}
 
 
 class _Lines(io.TextIOBase):
@@ -233,8 +358,8 @@ class _Lines(io.TextIOBase):
         self.rest = ""
 
 
-def _fixed(sentence: str, otherwise: str) -> str:
-    return next((words for part, words in _KNOWN if part in sentence), otherwise)
+def _fixed(sentence: str, otherwise: str, known: Iterable[Tuple[str, str]] = ()) -> str:
+    return next((words for part, words in (*known, *_KNOWN) if part in sentence), otherwise)
 
 
 _GONE, _USER = "<a folder of this machine>", "<the user of this machine>"
@@ -300,32 +425,45 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
     return clean(value)
 
 
-def local_folders(folder: Path, setup: Mapping[str, Any]) -> List[Path]:
-    """The folders of this machine that a report's sentences can name: the home folder, the jobs, this checkout, the harnesses,
-    and where the model file is. A model file can be a link, as in Hugging Face's cache, and the run names the file it leads to."""
-    model = Path(setup["model"]["path"]).expanduser()
-    return [Path.home(), folder.parent, runner_root(), lane.default_cache(), model.parent, model.resolve().parent]
+def local_folders(folder: Path, setup: Mapping[str, Any], machine: Machine = Machine()) -> List[Path]:
+    """The folders of this machine that a report's sentences can name: the home folder, the jobs, what the run fetches, this checkout,
+    the harnesses, and where the model file is. A model file can be a link, as in Hugging Face's cache, and the run names the file it leads to."""
+    place = files_folder(folder.parent, machine)
+    model = Path(setup["model"]["path"]).expanduser() if "path" in setup["model"] else place / setup["model"]["file"]
+    return [Path.home(), folder.parent, place, runner_root(), lane.default_cache(), model.parent, model.resolve().parent]
 
 
-def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], say: Callable[[str], None]) -> Dict[str, Any]:
+def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], say: Callable[[str], None], machine: Machine = Machine()) -> Dict[str, Any]:
     """Run the index for this job, or continue it, and return the report to send.
 
     InterruptedError when it was stopped: the same job continues later in the same folder. A run that ended without
     a whole index still has a report, which is returned. One that asked no question at all is refused.
     """
-    setup = setups.get(job["setup"])
-    if setup is None:
-        raise lane.HarnessError("this Runner has no setup with that name")
-    if SETUP_KEY not in setup:
-        raise lane.HarnessError("this setup does not allow the capability index")
-    if setup[SETUP_KEY].get("sampler", job["sampler"]) != job["sampler"]:
-        raise lane.HarnessError("the job's sampler is not the one this setup names")
+    if "model" in job:
+        if not machine.model_fetch:
+            raise lane.HarnessError("this worker was not started with --capability-index, so it fetches no model that a job names")
+        setup = None
+    else:
+        setup = setups.get(job["setup"])
+        if setup is None:
+            raise lane.HarnessError("this Runner has no setup with that name")
+        if SETUP_KEY not in setup:
+            raise lane.HarnessError("this setup does not allow the capability index")
+        if setup[SETUP_KEY].get("sampler", job["sampler"]) != job["sampler"]:
+            raise lane.HarnessError("the job's sampler is not the one this setup names")
     index = index_run()
     if (job["index"], job["protocol"]) != (index.INDEX, index.PROTOCOL):
         raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (index.INDEX, index.PROTOCOL))
     if job["tier"] not in index.TIERS:
         raise lane.HarnessError("this Runner's %s has no tier with that name" % index.INDEX)
-    words, model = arguments(job, setup, folder, cards())
+    if "batch" in job and job["batch"] > most_batches(index):
+        raise lane.HarnessError("this Runner's %s has batches 1 to %d and no other" % (index.INDEX, most_batches(index)))
+    known: List[Tuple[str, str]] = []
+    if setup is None:
+        setup = fetched_setup(job, index, files_folder(folder.parent, machine))
+        known = [("could not fetch %s:" % setup["model"]["file"], "the model file could not be fetched"),
+                 ("%s is not the pinned file" % setup["model"]["file"], "the fetched model file is not the one its sha256 names")]
+    words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
     out, err = _Lines(say), _Lines(say, refusals=True)
     try:
@@ -347,7 +485,7 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     if err.refusal is not None and err.refusal.startswith(getattr(index, "STAYED_BUSY", "\0")):  # it could not even prepare beside another run
         raise lane.HarnessError("not started: this machine stayed busy with another benchmark or model server")
     if err.refusal is not None:
-        raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start"), err.refusal))
+        raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start", known), err.refusal))
     try:
         report = lane._load(folder / "index" / "index-report.json")
         rows = [row for row in report["components"] if isinstance(row, dict)]
@@ -358,4 +496,4 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     if not any(row.get("answered") for row in rows):
         why = next((str(row["problem"]) for row in rows if row.get("problem")), "its report gives no reason")
         raise lane.HarnessError("%s: %s" % (_fixed(why, "the capability index run could not ask a single question"), why))
-    return without_local_folders(report, local_folders(folder, setup), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))
+    return without_local_folders(report, local_folders(folder, setup, machine), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))

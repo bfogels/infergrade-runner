@@ -1458,6 +1458,6 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
   its own, which the lane does not handle.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
   component then has no score, which the index does not need.
-- A batch as a job of the experimental worker, and a Hub that hands out batches.
+- A Hub that hands out batches by itself. A job of the experimental worker can name one (`batch`).
 - More than one seed in one run.
 - Sending the report to the Hub from a run started by hand.

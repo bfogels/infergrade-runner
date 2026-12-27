@@ -1,8 +1,9 @@
 """Experimental: run typed benchmark jobs that a Hub queues for this machine.
 
-Off unless the owner starts it with a setup file. The Hub sends only a job type, the name
-of a setup and numbers. Which model file, server program or address a setup name means is
-decided here, in a file that never leaves this machine.
+Off unless the owner starts it, with a setup file or with --capability-index. The Hub sends
+only a job type, the name of a setup and numbers. Which model file, server program or address
+a setup name means is decided here, in a file that never leaves this machine. With
+--capability-index a capability index job may name its model instead, by a pinned link.
 
 A job runs at most once. Its result is saved before it is reported, so after a crash or a
 lost connection the saved result is sent again and nothing is run twice.
@@ -32,7 +33,8 @@ JOB_VERSION = 1
 TYPES = ("endpoint-performance", "public-benchmark", index_job.JOB_TYPE)
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _WHOLE = {"output_tokens_per_item": 65536, "total_output_tokens": 50_000_000, "wall_seconds": 604800, "request_timeout_seconds": 7200,
-          "requests_per_level": 1000, "max_tokens": 65536, "first_answer_target_ms": 600_000, "component_wall_seconds": 604800}
+          "requests_per_level": 1000, "max_tokens": 65536, "first_answer_target_ms": 600_000, "component_wall_seconds": 604800,
+          "batch": 1000, "slots": index_job.MOST_AT_ONCE}
 HEARTBEAT_SECONDS = 15.0
 MOST_SETUPS = 64  # the Hub refuses an offer with more names
 TOO_MANY = "more than 64 setups could be offered, and the Hub takes no more at once, so none is offered; remove some from the setup file"
@@ -67,7 +69,7 @@ def _closed(value: Any, where: str, required: Mapping[str, type], optional: Mapp
 
 
 def validate_job(job: Any) -> Dict[str, Any]:
-    """The whole vocabulary. No path, address, command or free text fits in it, but for the link to a model card."""
+    """The whole vocabulary. No path, address, command or free text fits in it, but for the links to a model card and to a model file on Hugging Face."""
     common = {"job_version": int, "type": str, "setup": str, "limits": dict}
     if not isinstance(job, dict) or job.get("type") not in TYPES or type(job.get("job_version")) is not int or job["job_version"] != JOB_VERSION:
         raise JobError("this Runner does not support that kind of job")
@@ -79,7 +81,9 @@ def validate_job(job: Any) -> Dict[str, Any]:
         return job
     if job["type"] == index_job.JOB_TYPE:
         # The one job under reference_v1. It quotes the sampler with its source, a citation that neither side opens.
-        _closed(job, "job", {**common, "index": str, "tier": str, "protocol": str, "sampler": dict})
+        # The model is that of a setup or one that the job names: `job_problem` holds it to exactly one of the two.
+        _closed(job, "job", {"job_version": int, "type": str, "limits": dict, "index": str, "tier": str, "protocol": str, "sampler": dict},
+                {"setup": str, "model": dict, "batch": int, "slots": int})
         _closed(job["limits"], "limits", {"component_wall_seconds": int})
         problem = index_job.job_problem(job)
         if problem:
@@ -201,14 +205,15 @@ def _worker_devices(mask: Optional[str]):
             os.environ["CUDA_DEVICE_ORDER"] = order
 
 
-def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
+def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, say: Callable[[str], None],
+            machine: index_job.Machine = index_job.Machine()) -> Dict[str, Any]:
     """The finished report. Uses a saved one if there is one, and continues a panel or an index run where it stopped."""
     saved = folder / "result.json"
     if saved.is_file():
         say("already finished here; sending the saved result")
         return lane._load(saved)
     if job["type"] == index_job.JOB_TYPE:  # the index run continues by itself in the job's folder, and stops with InterruptedError
-        report = index_job.run(job, folder, setups, say)
+        report = index_job.run(job, folder, setups, say, machine)
         write_json_atomic(str(saved), report, durable=True)
         return report
     request = build_request(job, setups)
@@ -230,12 +235,18 @@ def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[s
     return report
 
 
-def offer_now(setups: Mapping[str, Mapping[str, Any]], usable: Any = None) -> Tuple[List[str], Mapping[str, Mapping[str, Any]], Optional[str]]:
+def offer_now(setups: Mapping[str, Mapping[str, Any]], usable: Any = None,
+              machine: index_job.Machine = index_job.Machine()) -> Tuple[List[str], Mapping[str, Mapping[str, Any]], Optional[str]]:
     """The job types and setups to name to the Hub, and why something is missing. Runner never chooses which setups to leave out.
 
-    The capability index is named only if this copy of Runner carries what its run reads and a setup allows it.
+    The capability index is named only if this copy of Runner carries what its run reads, and a setup allows it or the
+    worker was started with --capability-index. The other types need a setup, so a worker without any names the index alone.
     """
-    types, offered, missing = usable.now() if usable else ([name for name in TYPES if name != index_job.JOB_TYPE or not index_job.offer_problem(setups)], setups, None)
+    if machine.model_fetch and not setups:
+        problem = index_job.offer_problem(setups, machine)
+        return ([] if problem else [index_job.JOB_TYPE]), {}, problem
+    types, offered, missing = usable.now() if usable else (
+        [name for name in TYPES if name != index_job.JOB_TYPE or not index_job.offer_problem(setups, machine)], setups, None)
     return (types, {}, TOO_MANY) if len(offered) > MOST_SETUPS else (types, offered, missing)
 
 
@@ -371,7 +382,8 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
             signal.signal(number, handler)
 
 
-def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path, cache: Path, say: Callable[[str], None], usable: Any = None) -> Dict[str, Any]:
+def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path, cache: Path, say: Callable[[str], None], usable: Any = None,
+              machine: index_job.Machine = index_job.Machine()) -> Dict[str, Any]:
     """Claim and finish at most one job. Returns what happened to it.
 
     With `usable` (--only-ready) the Hub hears only of work that could really run here now.
@@ -386,18 +398,22 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
             record = lane._load(pending)
             claim_id = record["claim_id"]
             offered_devices = record.get("devices")
-        types, offered, missing = offer_now(setups, usable)
-        ready, problem = sorted(offered), None  # an earlier claim has to be finished first
+        machine = machine._replace(files=index_job.files_folder(state, machine))
+        types, offered, missing = offer_now(setups, usable, machine)
+        # A job that names its model needs what a managed setup needs of this moment. "" is no setup's name, and stands for such jobs here.
+        startable = {**offered, "": {"server": {"mode": "managed"}}} if machine.model_fetch and index_job.JOB_TYPE in types else offered
+        ready, problem = sorted(startable), None  # an earlier claim has to be finished first
         if not re.fullmatch(r"[0-9a-f]{32}", str(claim_id)):
-            if any(setup["server"].get("mode") == "managed" for setup in offered.values()):
+            if any(setup["server"].get("mode") == "managed" for setup in startable.values()):
                 offered_devices = _device_key(_saved_cuda_mask())
-            ready, problem = ready_now(offered)
+            ready, problem = ready_now(startable)
             claim_id = uuid.uuid4().hex
             write_json_atomic(str(pending), {"claim_id": claim_id, "devices": offered_devices}, durable=True)  # kept until this claim is settled
         elif usable:
             ready = []  # the Hub continues an earlier claim anyway, and gives nothing new to one that it does not know
         # Beside the names, what a capability index job has to fit here. A Hub that does not read it works as before.
-        claimed = queue.claim(claim_id, {"types": types, "setups": sorted(offered), "ready": ready, **index_job.offer(types, offered)})
+        claimed = queue.claim(claim_id, {"types": types, "setups": sorted(offered), "ready": [name for name in ready if name],
+                                         **index_job.offer(types, offered, machine, "" in ready)})
         if claimed is None:
             pending.unlink()
             problem = missing or (None if ready else problem)
@@ -406,14 +422,15 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
         say("job %s" % job_id)
-        status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable)
+        status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable, machine)
         if status != "unconfirmed":
             pending.unlink()
         return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt}
 
 
 def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, stop: Stop,
-            say: Callable[[str], None], offered_devices: Optional[str], usable: Any = None) -> Tuple[str, Optional[str]]:
+            say: Callable[[str], None], offered_devices: Optional[str], usable: Any = None,
+            machine: index_job.Machine = index_job.Machine()) -> Tuple[str, Optional[str]]:
     """Run the job, or finish what an earlier attempt left, and tell the Hub. Returns (status, reason)."""
     job_id, failed = claimed["job_id"], folder / "failed.json"
     try:
@@ -426,9 +443,9 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         write_json_atomic(str(folder / "job.json"), job, durable=True)
         if usable and not (folder / "result.json").is_file():  # a claim from before, and something is gone since
             types, offered, _missing = usable.now()
-            if job["type"] not in types or job["setup"] not in offered:
+            if job["type"] not in types or ("setup" in job and job["setup"] not in offered):
                 raise lane.HarnessError("not started: this machine is not ready for this job")
-        managed = setups.get(job["setup"], {}).get("server", {}).get("mode") == "managed"
+        managed = "model" in job or setups.get(job["setup"], {}).get("server", {}).get("mode") == "managed"
         mask = None
         if managed and not (folder / "result.json").is_file():
             mask = _saved_cuda_mask()
@@ -441,7 +458,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
                     raise JobError("The earlier panel has no saved GPU selection. Queue it again.")
                 write_json_atomic(str(saved), key, durable=True)
         with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop):
-            report = run_job(job, folder, setups, cache, say)
+            report = run_job(job, folder, setups, cache, say, machine)
         if stop.reason == "denied":
             return "unconfirmed", "worker access refused"
         if stop.reason == "lost":
@@ -472,7 +489,11 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
 # Command line -----------------------------------------------------------------------------------
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--setups", required=True, help="JSON file that says which model and server each setup name means. It stays on this machine.")
+    parser.add_argument("--setups", help="JSON file that says which model and server each setup name means. It stays on this machine. Needed unless --capability-index is given.")
+    parser.add_argument("--capability-index", action="store_true", help="Also run capability index jobs that name their own model: a built-in one, or a GGUF file on Hugging Face "
+                                                                        "at a fixed revision with its SHA-256. This machine fetches the file.")
+    parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that the capability index run fetches. A model that is already there is used. "
+                                                       "Default: capability_index_files in the --state folder.")
     parser.add_argument("--state", help="Folder for jobs and results. Default: ~/.infergrade/experimental-jobs")
     parser.add_argument("--api-url", help="Defaults to the paired Hub.")
     parser.add_argument("--only-ready", action="store_true", help="Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job.")
@@ -483,6 +504,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def command(args: argparse.Namespace, api_url: str) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
     state = Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
+    files = getattr(args, "files", None)
+    machine = index_job.Machine(Path(files).expanduser().resolve() if files else None, bool(getattr(args, "capability_index", False)))
     try:
         # This CLI runs in its own process. Keep transport precedence, but
         # consume all three variables before any helper inherits the environment.
@@ -490,18 +513,20 @@ def command(args: argparse.Namespace, api_url: str) -> int:
         hub_token = os.environ.pop("INFERGRADE_HUB_TOKEN", "")
         api_token = os.environ.pop("INFERGRADE_API_TOKEN", "")
         queue = Queue(api_url, run_token or hub_token or api_token)
-        setups = load_setups(Path(args.setups))
+        if not args.setups and not machine.model_fetch:
+            raise JobError("give --setups, or --capability-index to run the capability index jobs that name their own model")
+        setups = load_setups(Path(args.setups)) if args.setups else {}
         usable = None
         if getattr(args, "only_ready", False):
             from .experimental_setup import Usable  # it imports this module
 
-            usable = Usable(setups, lane.default_cache())
-        problem = offer_now(setups, usable)[2]
+            usable = Usable(setups, lane.default_cache(), machine)
+        problem = offer_now(setups, usable, machine)[2]
         if problem and not (state / "claim.json").is_file():  # an earlier claim may have a result to send
             raise JobError(problem)
         while True:
             try:
-                outcome = work_once(queue, setups, state, lane.default_cache(), say, usable)
+                outcome = work_once(queue, setups, state, lane.default_cache(), say, usable, machine)
             except Unreachable as error:
                 if args.once:
                     raise

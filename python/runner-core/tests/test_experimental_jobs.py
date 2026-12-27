@@ -37,7 +37,8 @@ class FakeHub:
     def act(self, action, claim, payload):
         if action == "claim":
             self.offer = payload
-            if (self.status == "queued" and self.job.get("setup", "small-q4") in payload["ready"] + ["other"]) or (self.status == "claimed" and claim == self.claim_id):
+            ready = payload.get("capability_index", {}).get("options", {}).get("ready") if "model" in self.job else self.job.get("setup", "small-q4") in payload["ready"] + ["other"]
+            if (self.status == "queued" and ready) or (self.status == "claimed" and claim == self.claim_id):
                 self.status, self.claim_id = "claimed", claim
                 return 200, {"job": {"job_id": "job-00000001", "job": self.job}}
             return 200, {"job": None}
@@ -413,7 +414,7 @@ class ExperimentalJobTests(unittest.TestCase):
     def test_worker_keeps_queue_credentials_out_of_children(self):
         path = self.work / "setups.json"
         path.write_text(json.dumps({"setups": self.setups}))
-        args = argparse.Namespace(state=str(self.work), setups=str(path), once=True)
+        args = argparse.Namespace(state=str(self.work), setups=str(path), once=True)  # as a caller from before --files and --capability-index makes it
         keys = ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN")
 
         def check(queue, *_):

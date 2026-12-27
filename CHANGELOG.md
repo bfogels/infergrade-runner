@@ -5,6 +5,14 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- **Capability index jobs from a Hub.** A job can ask one batch of the quick tier, say how many questions are asked at once,
+  and name its model itself: a built-in one, or a GGUF file on Hugging Face at a fixed revision with its SHA-256.
+  `infergrade experimental-worker --capability-index --files DIR` runs such jobs without a setup file and tells the Hub
+  which options, built-in models, memory and free disk the machine has. Jobs without the new fields run as before.
+  See [the experimental worker](docs/experimental_worker.md#a-model-that-the-job-names).
+
 ## 0.4.1 (contract 0.3.43)
 
 - **Mac Capability Index.** Fixes the “different Team IDs” error that prevented benchmark tools from loading

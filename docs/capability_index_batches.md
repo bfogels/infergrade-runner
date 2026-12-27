@@ -57,7 +57,7 @@ and `pool` keeps it apart. Batches of the quick tier pool with each other as bef
   pooled report is `infergrade.capability_index_pool.candidate_1`.
 - **The desktop app's bundle list** names the batch panels.
 
-**Still not built:** a ledger of batches in a Hub, and a batch as a job of the worker; a pooled comparison of two
+**Still not built:** a ledger of batches in a Hub (a job of the worker can ask batch N of the quick tier, and whoever queues it names N); a pooled comparison of two
 models over several folders each (`compare` takes one folder for each model); a correction of the interval for
 covering most of a benchmark; batches for the extension's tasks, BBEH mini and SciCode. AutomationBench cannot be batched
 without a change to how its harness is asked. **Not verified:** no model has been asked a batch after the first.

@@ -28,9 +28,11 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[3] / "scripts")]
 import capability_index as index  # noqa: E402 - the real run, for the last classes
 from test_capability_index import left_by_the_lane, regraded, report_of  # noqa: E402 - a report and its regrade as the lane writes them, for any component of the index
 
-REAL_RUN = index_job.index_run
+REAL_RUN, REAL_FETCH = index_job.index_run, index.fetch
 OFFER = json.loads((Path(__file__).parent / "experimental_offer_v1.examples.json").read_text())  # what a claim says of the index, and the jobs that fit it
 JOB = next(job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE)
+OPTIONED = [job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE and {"batch", "slots", "model"} & set(job)]
+LINK = next(job["model"] for job in OPTIONED if set(job.get("model", {})) == {"label", "url", "sha256", "size_bytes"})
 CURRENT = index.definition.CURRENT  # the index this Runner runs: whatever its current definition is
 CARD = SimpleNamespace
 
@@ -72,10 +74,18 @@ class Worker(unittest.TestCase):
             raise self.cards
         return self.cards
 
-    def once(self, hub, usable=None):
+    def once(self, hub, usable=None, machine=index_job.Machine()):
         queue = jobs.Queue("http://127.0.0.1:1")
         queue.call = hub.call
-        return jobs.work_once(queue, self.setups, self.work / "state", self.work / "cache", self.said.append, usable)
+        return jobs.work_once(queue, self.setups, self.work / "state", self.work / "cache", self.said.append, usable, machine)
+
+    def linked(self, content=b"GGUF, a file that a job names", name="Example-Model-Q4_K_M.gguf", **more):
+        """A model by its link: made-up content with its true size and SHA-256."""
+        return {**LINK, "url": LINK["url"].rsplit("/", 1)[0] + "/" + name, "sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content), **more}
+
+    def by_model(self, model, index_name=None, **more):
+        """JOB with a model in the place of its setup."""
+        return {**{key: value for key, value in JOB.items() if key != "setup"}, "model": model, **({"index": index_name} if index_name else {}), **more}
 
     @property
     def folder(self):
@@ -88,8 +98,8 @@ class StandInRun(Worker):
     def setUp(self):
         super().setUp()
         self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
-        self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS={"quick": {}, "standard": {}, "full": {}}, main=self.main,
-                                   VERSION="infergrade.capability_index_run.stand_in")
+        self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS=index.TIERS, main=self.main,
+                                   VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0)
         patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
         patch.start()
         self.addCleanup(patch.stop)
@@ -229,7 +239,8 @@ class StandInRun(Worker):
         self.assertEqual((hub.offer["setups"], hub.offer["ready"]), (["named", "plain", "small-q4"],) * 2)  # every setup by name, as before
         self.assertEqual(hub.offer["capability_index"], {"report_format": self.run.VERSION,  # the format of the report this Runner's run would write
                                                          "indexes": {CURRENT: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},  # the definition's own order
-                                                         "setups": {"named": {"sampler": quoted}, "small-q4": {}}})
+                                                         "setups": {"named": {"sampler": quoted}, "small-q4": {}},
+                                                         "options": hub.offer["capability_index"]["options"]})  # see the test of the options
         self.assertEqual(index_job.runnable(), {index.INDEX: {"protocol": index.PROTOCOL, "tiers": list(index.TIERS)}})  # the index the run asks, and no other
         self.assertNotIn(str(self.work), json.dumps(hub.offer))  # names, numbers and a link to a model card: no file and no folder
         with mock.patch.object(index_job, "index_run", REAL_RUN):  # the real run names the format its reports carry
@@ -272,15 +283,25 @@ class StandInRun(Worker):
         setups = {name: {**base, **({index_job.SETUP_KEY: field["setups"][name]} if name in field["setups"] else {})} for name in claim["setups"]}
 
         def fits(job):  # the rule of docs/experimental_worker.md, as a Hub applies it to the claim
-            index_named, allowed = field["indexes"].get(job["index"]), field["setups"].get(job["setup"])
+            index_named, model = field["indexes"].get(job["index"]), job.get("model", {})
+            allowed = field["setups"].get(job["setup"]) if "setup" in job else (options["builtin_models"].get(model["builtin"]) if "builtin" in model else {}) if options["model_fetch"] else None
             return bool(index_named and job["tier"] in index_named["tiers"] and job["protocol"] == index_named["protocol"]
-                        and allowed is not None and allowed.get("sampler", job["sampler"]) == job["sampler"])
+                        and allowed is not None and allowed.get("sampler", job["sampler"]) == job["sampler"]
+                        and job.get("batch", 0) <= options["batch"] and job.get("slots", 0) <= options["slots"])
 
-        self.setups, self.run.INDEX, self.run.TIERS, self.run.VERSION = setups, named, dict.fromkeys(one["tiers"], {}), field["report_format"]
+        options = field["options"]
+        self.setups, self.run.INDEX, self.run.VERSION, self.run.memory_gb = setups, named, field["report_format"], lambda: options["memory_bytes"] / 2**30
+        self.run.MODELS = {name: {"label": model["label"], "sha256": model["sha256"], "bytes": model["size_bytes"], "sampler": model["sampler"], "file": name + ".gguf",
+                                  "url": LINK["url"]} for name, model in options["builtin_models"].items()}
+        self.assertEqual(list(self.run.TIERS), one["tiers"])
+        machine = index_job.Machine(model_fetch=options["model_fetch"])
+        free = mock.patch.object(index_job, "_free_bytes", return_value=options["free_disk_bytes"])
+        free.start()
+        self.addCleanup(free.stop)
         self.assertRegex(field["report_format"], r"^infergrade\.capability_index_run\.[a-z0-9_]+$")  # as the run names its formats
         with mock.patch.object(index_job.definition, "CURRENT", named):  # the example's index is the current one for as long as the test runs
             hub = FakeHub(dict(JOB, setup="nobody"))
-            self.once(hub)
+            self.once(hub, machine=machine)
             self.assertEqual({key: value for key, value in hub.offer.items() if key != "claim_id"}, {key: value for key, value in claim.items() if key != "claim_id"})
         self.assertTrue(OFFER["fits"] and OFFER["does_not_fit"])
         for rows, expected in ((OFFER["fits"], True), (OFFER["does_not_fit"], False)):
@@ -290,9 +311,147 @@ class StandInRun(Worker):
                     self.assertEqual(fits(job), expected)
                     hub = FakeHub(job)
                     act = hub.act  # a Hub that hands the job out whatever the claim says, as one from before the field does
-                    hub.act = lambda action, claim_id, payload: act(action, claim_id, dict(payload, ready=[job["setup"]]) if action == "claim" else payload)
-                    outcome = self.once(hub)
+                    hub.act = lambda action, claim_id, payload: act(action, claim_id, dict(payload, ready=[job.get("setup")]) if action == "claim" else payload)
+                    outcome = self.once(hub, machine=machine)
                     self.assertEqual((outcome["status"], hub.status, len(self.calls)), ("completed", "completed", 1) if expected else ("failed", "failed", 0))
+
+    def test_a_batch_and_a_number_at_once_become_the_runs_own_options(self):
+        plain = index_job.arguments(JOB, self.setups["small-q4"], self.folder, "0")[0]
+        job = dict(JOB, batch=3, slots=4)
+        words = index_job.arguments(job, self.setups["small-q4"], self.folder, "0")[0]
+        self.assertEqual(words, plain[:-2] + ["--batch", "3", "--slots", "4"] + plain[-2:])
+        self.assertEqual(index_job.arguments(dict(JOB, slots=16), self.setups["small-q4"], self.folder, None)[0], plain[:-2] + ["--slots", "16"])
+        hub = FakeHub(job)
+        self.assertEqual((self.once(hub)["status"], self.calls[0][-4:]), ("completed", ["--batch", "3", "--slots", "4"]))
+        # Every batch that some benchmark of the quick tier has, and none beyond.
+        most = index_job.most_batches(index)
+        self.assertEqual(most, 10)
+        for batch, wanted in ((most, ("completed", None)), (most + 1, ("failed", "this Runner's %s has batches 1 to 10 and no other" % JOB["index"]))):
+            with self.subTest(batch), tempfile.TemporaryDirectory() as folder:
+                self.work, self.calls = Path(folder), []
+                outcome = self.once(FakeHub(dict(JOB, batch=batch)))
+                self.assertEqual((outcome["status"], outcome.get("reason"), len(self.calls)), (*wanted, int(batch == most)))
+
+    def test_a_claim_says_what_a_job_may_ask_beside_a_tier_and_a_setup(self):
+        hub = FakeHub(dict(JOB, setup="nobody"))
+        with mock.patch.object(index_job, "_free_bytes", side_effect=lambda place: {self.work / "state" / index_job.FILES: 5, self.work / "big": 7}[place]):
+            self.once(hub)
+            said = hub.offer["capability_index"]["options"]
+            self.assertEqual(said, {"batch": 10, "slots": 16, "model_fetch": False, "ready": False, "free_disk_bytes": 5, "memory_bytes": 36 * 2**30, "builtin_models": {
+                name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]} for name, model in index.MODELS.items()}})
+            self.once(hub, machine=index_job.Machine(self.work / "big", True))
+            self.assertEqual(hub.offer["capability_index"]["options"], {**said, "model_fetch": True, "ready": True, "free_disk_bytes": 7})
+            # A busy machine starts no model of either kind now, and the claim still says what it has.
+            self.busy = "another local model server is running"
+            self.assertEqual(self.once(hub, machine=index_job.Machine(self.work / "big", True)), {"claimed": False, "status": "busy", "reason": self.busy})
+            self.assertEqual((hub.offer["ready"], hub.offer["setups"], hub.offer["capability_index"]["options"]["ready"]), ([], ["small-q4"], False))
+        self.assertNotIn(str(self.work), json.dumps(hub.offer))
+        self.run.memory_gb = lambda: None  # not known, so not said
+        with mock.patch.object(index_job.shutil, "disk_usage", side_effect=OSError):
+            self.once(hub)
+        self.assertEqual(set(hub.offer["capability_index"]["options"]), {"batch", "slots", "model_fetch", "ready", "builtin_models"})
+        self.assertGreater(index_job._free_bytes(self.work / "not" / "made" / "yet"), 0)  # the disk it will be on
+
+    def test_a_worker_without_setups_offers_the_index_alone_and_runs_a_job_that_names_its_model(self):
+        self.setups, machine = {}, index_job.Machine(self.work / "files", True)
+        self.assertEqual(jobs.offer_now({}, None, machine), ([index_job.JOB_TYPE], {}, None))
+        self.assertEqual(experimental_setup.Usable({}, self.work / "cache", machine).now()[1:], ({}, None))
+        for usable in (None, experimental_setup.Usable({}, self.work / "cache", machine)):
+            with tempfile.TemporaryDirectory() as folder:
+                self.work, hub, self.calls = Path(folder), FakeHub(self.by_model(self.linked())), []
+                self.assertEqual((self.once(hub, usable, machine)["status"], hub.status, len(self.calls)), ("completed", "completed", 1))
+                self.assertEqual((hub.offer["types"], hub.offer["setups"], hub.offer["ready"], hub.offer["capability_index"]["setups"]), ([index_job.JOB_TYPE], [], [], {}))
+                self.assertEqual(self.once(hub, usable, machine), {"claimed": False})
+        with mock.patch.object(index_job, "not_carried", return_value=index_job.NOT_CARRIED):
+            self.assertEqual(jobs.offer_now({}, None, machine), ([], {}, index_job.NOT_CARRIED))
+
+    def test_a_worker_with_setups_and_none_that_can_run_still_takes_a_job_that_names_its_model(self):
+        self.model.unlink()
+        machine = index_job.Machine(None, True)
+        with mock.patch.object(experimental_setup, "_benchmark_problem", return_value="the harness is not prepared"):
+            usable, hub = experimental_setup.Usable(self.setups, self.work / "cache", machine), FakeHub(self.by_model(self.linked()))
+            self.assertEqual(usable.now(), ([index_job.JOB_TYPE], {}, None))
+            self.assertEqual((self.once(hub, usable, machine)["status"], hub.offer["types"], hub.offer["setups"]), ("completed", [index_job.JOB_TYPE], []))
+
+    def test_a_job_that_names_its_model_uses_the_cards_that_the_worker_chose(self):
+        machine, seen = index_job.Machine(None, True), []
+        self.cards = [CARD(uuid="GPU-aaaaaaaa-0000-0000-0000-000000000000", index=0), CARD(uuid="GPU-aaaaaaaa-0000-0000-0000-000000000001", index=1)]
+        main = self.run.main
+        self.run.main = lambda words: seen.append(os.environ.get("CUDA_VISIBLE_DEVICES")) or main(words)
+        with mock.patch.object(jobs, "_saved_cuda_mask", return_value=self.cards[1].uuid):
+            self.assertEqual(self.once(FakeHub(self.by_model(self.linked())), machine=machine)["status"], "completed")
+        self.assertEqual((seen, self.calls[0][-2:], os.environ.get("CUDA_VISIBLE_DEVICES")), ([self.cards[1].uuid], ["--cards", "1"], None))
+
+    def test_a_job_that_names_its_model_becomes_the_runs_own_model_file(self):
+        place, model, listed = self.work / "files", self.linked(), index.MODELS["spark-x2.6-4b"]
+        with mock.patch.object(index_job, "_free_bytes", return_value=10**12):
+            self.assertEqual(self.once(FakeHub(self.by_model(model)), machine=index_job.Machine(place, True))["status"], "completed")
+            self.assertEqual(self.calls[0][self.calls[0].index("--files") + 1], str(place))
+            self.assertEqual(self.model_named, {"label": model["label"], "url": model["url"], "sha256": model["sha256"], "bytes": model["size_bytes"], "sampler": JOB["sampler"],
+                                                "file": "Example-Model-Q4_K_M-%s.gguf" % model["sha256"][:12]})
+            self.assertEqual(index.load_model(str(self.folder / "index-model.json")), {**self.model_named, "cards": "0"})  # the run takes it as it is
+            # A built-in model is the run's own entry, with nothing changed.
+            job = self.by_model({"builtin": "spark-x2.6-4b"}, sampler=listed["sampler"])
+            shutil.rmtree(self.work / "state")
+            self.assertEqual(self.once(FakeHub(job), machine=index_job.Machine(place, True))["status"], "completed")
+            self.assertEqual(self.model_named, listed)
+            # A file that is there already is used, whatever its name is. One with its name, and other content, is not written over.
+            place.mkdir()
+            small = {**listed, "bytes": 5, "sha256": hashlib.sha256(b"right").hexdigest()}
+            self.run.MODELS["spark-x2.6-4b"] = small
+            (place / listed["file"]).write_bytes(b"wrong")
+            named = index_job.fetched_setup(job, self.run, place)["model"]
+            self.assertEqual(named["file"], "%s-%s.gguf" % (listed["file"][:-5], small["sha256"][:12]))
+            (place / "mine.gguf").write_bytes(b"right")
+            self.assertEqual(index_job.fetched_setup(job, self.run, place)["model"]["file"], "mine.gguf")
+            (place / listed["file"]).write_bytes(b"right")
+            self.assertEqual(index_job.fetched_setup(job, self.run, place)["model"]["file"], listed["file"])
+        # What the run could not hold is refused before it begins, and what it has of the file already counts.
+        job = self.by_model(model)
+        with mock.patch.object(index_job, "_free_bytes", return_value=model["size_bytes"] - 1):
+            with self.assertRaisesRegex(lane.HarnessError, "not enough free disk"):
+                index_job.fetched_setup(job, self.run, place)
+            (place / ("Example-Model-Q4_K_M-%s.gguf.partial" % model["sha256"][:12])).write_bytes(b"G")
+            self.assertEqual(index_job.fetched_setup(job, self.run, place)["model"]["sha256"], model["sha256"])
+
+    def test_a_job_that_names_its_model_is_refused_in_plain_words_where_it_cannot_run(self):
+        on, off, other = index_job.Machine(None, True), index_job.Machine(), {"settings": {"temperature": 0.9}, "source": JOB["sampler"]["source"]}
+        for machine, model, sampler, reason in (
+                (off, self.linked(), JOB["sampler"], "this worker was not started with --capability-index, so it fetches no model that a job names"),
+                (on, {"builtin": "nobody-4b"}, JOB["sampler"], "this Runner has no built-in model with that name"),
+                (on, {"builtin": "spark-x2.6-4b"}, other, "the job's sampler is not the one this Runner's built-in model names"),
+                (on, self.linked(size_bytes=10**12), JOB["sampler"], "there is not enough free disk for the model file")):
+            with self.subTest(reason), tempfile.TemporaryDirectory() as folder, mock.patch.object(index_job, "_free_bytes", return_value=10**9):
+                self.work, hub = Path(folder), FakeHub(self.by_model(model, sampler=sampler))
+                act = hub.act
+                hub.act = lambda action, claim_id, payload: act(action, claim_id, {**payload, "capability_index": {"options": {"ready": True}}} if action == "claim" else payload)  # noqa: B023
+                outcome = self.once(hub, machine=machine)
+                self.assertEqual((outcome["status"], outcome["reason"], hub.status, self.calls), ("failed", reason, "failed", []))
+
+    def test_the_command_starts_without_a_setup_file_only_with_capability_index(self):
+        started = []
+
+        def start(*words):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(jobs, "work_once", side_effect=lambda *given: started.append(given) or {"claimed": False}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                return cli.main(["experimental-worker", "--once", "--state", str(self.work / "state"), "--api-url", "https://hub.invalid", *words]), err.getvalue()
+        code, err = start()
+        self.assertEqual((code, started), (2, []))
+        self.assertIn("give --setups, or --capability-index to run the capability index jobs that name their own model", err)
+        self.assertEqual(start("--capability-index")[0], 0)
+        self.assertEqual((started[-1][1], started[-1][-1]), ({}, index_job.Machine(None, True)))
+        self.assertEqual(start("--capability-index", "--only-ready", "--files", str(self.work / "big"))[0], 0)
+        self.assertEqual(started[-1][-1], index_job.Machine(self.work / "big", True))
+        file = self.work / "setups.json"
+        file.write_text(json.dumps({"setups": self.setups}))
+        self.assertEqual(start("--setups", str(file))[0], 0)  # as before
+        self.assertEqual((started[-1][1], started[-1][-1]), (self.setups, index_job.Machine()))
+        with mock.patch.object(index_job, "not_carried", return_value=index_job.NOT_CARRIED):
+            before = len(started)
+            code, err = start("--capability-index")
+            self.assertEqual((code, len(started)), (2, before))
+            self.assertIn(index_job.NOT_CARRIED, err)
 
     def test_a_worker_that_offers_only_what_can_run_offers_the_index_without_a_prepared_benchmark(self):
         with mock.patch.object(experimental_setup, "_benchmark_problem", return_value="the harness is not prepared"):
@@ -466,7 +625,10 @@ class VocabularyTests(unittest.TestCase):
 
     def test_the_shared_examples_hold_this_job(self):
         ours = [example for example in EXAMPLES["invalid"] if isinstance(example["job"], dict) and example["job"].get("type") == index_job.JOB_TYPE]
-        self.assertGreaterEqual(len(ours), 14)
+        self.assertGreaterEqual(len(ours), 40)
+        for job in OPTIONED:
+            self.assertEqual(jobs.validate_job(copy.deepcopy(job)), job)
+        self.assertEqual({name for job in OPTIONED for name in ("setup", "model", "batch", "slots") if name in job}, {"setup", "model", "batch", "slots"})
         self.assertEqual(jobs.validate_job(copy.deepcopy(JOB)), JOB)
         self.assertEqual(jobs.TYPES, ("endpoint-performance", "public-benchmark", "capability-index"))  # the Hub's, in the Hub's order
 
@@ -494,6 +656,40 @@ class VocabularyTests(unittest.TestCase):
                     "https://huggingface.co/a/b/blob/%s/" % ("0" * 40), "https://huggingface.co/a/b/blob/%s/README.md\n" % ("0" * 40), "https://huggingface.co/\u00e9/b/blob/%s/README.md" % ("0" * 40)):
             self.assertIsNotNone(index_job.sampler_problem({"settings": {"temperature": 0.6}, "source": bad}), bad)
         self.assertEqual(index_job.sampler_problem(["temperature"]), "sampler must have exactly settings and source")
+
+    def test_each_new_field_is_refused_in_a_sentence_that_says_which(self):
+        by_setup, by_link = dict(JOB, index=CURRENT), {**{key: value for key, value in JOB.items() if key != "setup"}, "index": CURRENT, "model": LINK}
+        url = "model.url must be a Hugging Face link to one GGUF file at a fixed revision: https://huggingface.co/ORG/MODEL/resolve/<40-digit commit>/FILE.gguf"
+        revision = LINK["url"].split("/")[6]
+        for job, why in (
+                (dict(by_setup, batch=0), "job.batch is out of range"), (dict(by_setup, batch="next"), "job.batch has the wrong kind of value"),
+                (dict(by_setup, batch=2, tier="full"), "a batch goes with the quick tier only"), (dict(by_setup, slots=17), "job.slots is out of range"),
+                (dict(by_setup, slots=True), "job.slots has the wrong kind of value"), (dict(by_link, setup="small-q4"), "the job must name either a setup or a model"),
+                ({key: value for key, value in by_link.items() if key != "model"}, "the job must name either a setup or a model"),
+                (dict(by_link, model="spark-x2.6-4b"), "job.model has the wrong kind of value"),
+                (dict(by_link, model={"builtin": "../x"}), "model.builtin must be the plain name of a built-in model"),
+                (dict(by_link, model={"label": "m", "path": "/x.gguf"}), "model must have builtin alone, or label, url, sha256 and size_bytes, with or without a sampler"),
+                (dict(by_link, model={**LINK, "label": "a b"}), "model.label is not a plain name"),
+                *((dict(by_link, model={**LINK, "url": wrong}), url) for wrong in (
+                    5, "/models/x.gguf", "file:///models/x.gguf", LINK["url"].replace("huggingface.co", "huggingface.co.example.com"), LINK["url"].replace("huggingface.co", "user@huggingface.co"),
+                    LINK["url"].replace(revision, "main"), LINK["url"].replace(revision, revision.upper()), LINK["url"] + "\n", LINK["url"] + "#x", LINK["url"].replace(revision, revision + "/.."),
+                    LINK["url"].replace(revision, revision + "/%2e%2e"), LINK["url"].replace(revision, revision + "/" + "x" * 400))),
+                (dict(by_link, model={**LINK, "url": LINK["url"].replace(".gguf", "-00002-of-00003.gguf")}),
+                 "model.url names one part of a model that is split into several files, and only a model in one file can be fetched"),
+                (dict(by_link, model={**LINK, "sha256": LINK["sha256"].upper()}), "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"),
+                (dict(by_link, model={**LINK, "size_bytes": 0}), "model.size_bytes must be the file's size in bytes"),
+                (dict(by_link, model={**LINK, "sampler": {"settings": {}, "source": JOB["sampler"]["source"]}}), "model.sampler.settings needs temperature"),
+                (dict(by_link, model={**LINK, "sampler": dict(JOB["sampler"], settings={"temperature": 0.7})}), "model.sampler is not the job's own sampler")):
+            with self.subTest(why=why, job=job), self.assertRaises(jobs.JobError) as refused:
+                jobs.validate_job(job)
+            self.assertTrue(str(refused.exception).startswith(why), str(refused.exception))
+        # What passes is a link that the run itself takes as one, in a folder of the repository too. 20 and 20.0 are one setting.
+        for good in (LINK["url"], LINK["url"].replace(revision, revision + "/quants/Q4"), index.MODELS["spark-x2.6-4b"]["url"], index.MODELS["ornith-1.5-35b-a3b"]["url"]):
+            jobs.validate_job(dict(by_link, model={**LINK, "url": good}))
+            self.assertEqual(len(index.model_source(good)["revision"]), 40)
+        jobs.validate_job(dict(by_link, model={**LINK, "sampler": dict(JOB["sampler"], settings={"top_k": 20.0, "top_p": 0.95, "temperature": 0.6})}))
+        for one in index.MODELS.values():  # every built-in model has a link and a sampler that a job could name
+            self.assertIsNone(index_job.model_problem({"label": one["label"], "url": one["url"], "sha256": one["sha256"], "size_bytes": one["bytes"], "sampler": one["sampler"]}, one["sampler"]))
 
     def test_the_index_and_its_tier_must_be_ones_this_runner_has_a_definition_of(self):
         self.assertEqual(CURRENT, "capability-index-v1.0-candidate.16")
@@ -577,7 +773,9 @@ class SetupFileTests(Worker):
 def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished"):
     """`lane.run` for the real index run: every panel of a tier answered by a made-up model, half of it right."""
     def run(request, folder, cache, resume=False, say=None, beside_others=False):
-        component = next(name for name, spec in index.COMPONENTS.items() if any(panels.get(name) == request["panel"] for panels in index.TIERS.values()))
+        made = index.batches.plan(index.TIERS, index.DEFINITION["batches"])
+        component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in index.TIERS.values())
+                         or (name in made and request["panel"] in [index.batches.panel_of(made[name], number) for number in range(1, len(made[name]["batches"]) + 1)]))
         asked.append((component, resume, request))
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True}]}))
@@ -724,6 +922,54 @@ class RealRun(Worker):
         for name in ("index-report.txt", "index-report.html", "index-run.json"):
             self.assertTrue((self.folder / "index" / name).is_file(), name)
         self.assertTrue((self.work / "state" / index_job.FILES).is_dir())
+
+    def test_a_batch_and_a_number_at_once_are_in_the_runs_own_report(self):
+        hub = FakeHub(dict(self.job, batch=2, slots=3))
+        bodies = self.sent(hub)
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        setup, second = bodies[0]["setup"], index.batches.asked(index.TIERS, 2, None, index.DEFINITION["batches"])[0]
+        self.assertEqual((setup["tier"], setup["batch"], setup["slots"], setup["panels"]), ("quick", 2, 3, second))
+        self.assertEqual((bodies[0]["batch"]["number"], {row["panel"] for row in bodies[0]["components"]}), (2, set(second.values())))
+        self.assertEqual({request["concurrency"] for _, _, request in self.asked}, {3})
+
+    def test_a_model_that_a_job_names_is_fetched_once_checked_by_its_sha256_and_used_again(self):
+        content, place, asked_for = b"GGUF, a file that a job names", self.work / "models here", []
+        model, machine, serves = self.linked(content), index_job.Machine(place, True), [content]
+
+        def urlopen(request, timeout=None):
+            asked_for.append(request.full_url)
+            answer = io.BytesIO(serves[0])
+            answer.status = 200
+            return answer
+
+        def run(job):
+            shutil.rmtree(self.work / "state", ignore_errors=True)
+            hub, self.said = FakeHub(job), []
+            bodies = self.sent(hub)
+            return self.once(hub, machine=machine), hub, bodies
+
+        with mock.patch.object(index, "fetch", REAL_FETCH), mock.patch.object(index.urllib.request, "urlopen", urlopen), mock.patch.object(index.time, "sleep"):
+            outcome, hub, bodies = run(self.by_model(model, index.INDEX))
+            self.assertEqual((outcome["status"], hub.status, asked_for), ("completed", "completed", [model["url"]]))
+            kept = place / ("Example-Model-Q4_K_M-%s.gguf" % model["sha256"][:12])
+            self.assertEqual((kept.read_bytes(), sorted(path.name for path in place.glob("*.gguf*"))), (content, [kept.name]))
+            named = bodies[0]["setup"]["model"]
+            self.assertEqual((named["label"], named["sha256"], named["sampler"], named["source"]),
+                             (model["label"], model["sha256"], JOB["sampler"], {"repository": "example-org/example-model-GGUF", "revision": model["url"].split("/")[6], "provider": "example-org"}))
+            self.assertEqual({request["model"]["path"] for _, _, request in self.asked}, {str(kept)})
+            self.assertNotIn(str(place), json.dumps(bodies[0]))
+            # The same file again, under the name that somebody else gave it: nothing is fetched.
+            kept.rename(place / "somebody's.gguf")
+            self.assertEqual((run(self.by_model(model, index.INDEX))[0]["status"], len(asked_for)), ("completed", 1))
+            # Another file than the one the SHA-256 names is removed, nothing is asked, and the Hub gets fixed words.
+            self.asked.clear()
+            other = self.linked(b"GGUF, the file it should be..")
+            outcome, hub, bodies = run(self.by_model(other, index.INDEX))
+            self.assertEqual((outcome["status"], outcome["reason"], hub.status, bodies, self.asked),
+                             ("failed", "the fetched model file is not the one its sha256 names", "failed", [], []))
+            self.assertEqual(sorted(path.name for path in place.glob("*.gguf*")), ["somebody's.gguf"])
+        with mock.patch.object(index, "fetch", REAL_FETCH), mock.patch.object(index.urllib.request, "urlopen", side_effect=OSError("no network")), mock.patch.object(index.time, "sleep"):
+            self.assertEqual(run(self.by_model(other, index.INDEX))[0]["reason"], "the model file could not be fetched")
 
     def test_a_benchmark_that_ran_out_of_time_leaves_a_report_that_is_delivered(self):
         late = next(name for name in index.RUN_ORDER if name in index.TIERS["quick"] and not index.COMPONENTS[name].get("diagnostic"))  # the first counted benchmark that is asked

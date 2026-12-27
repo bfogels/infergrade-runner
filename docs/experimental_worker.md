@@ -50,6 +50,20 @@ names one; see [What the worker tells the Hub](#what-the-worker-tells-the-hub). 
 [What is sent back](#what-is-sent-back).
 `--once` runs at most one job and then stops.
 
+**Without a setup file.** To run the capability index for models that nobody prepared on this machine, start the
+worker with `--capability-index`:
+
+```bash
+infergrade experimental-worker --capability-index --files /Volumes/E/infergrade/files
+```
+
+A capability index job may then name its model itself, and this machine fetches it; see
+[A model that the job names](#a-model-that-the-job-names). `--files` is the folder for the models and servers that
+the index run fetches, by default `capability_index_files` in the state folder. Files that are there already are used,
+also those of an `infergrade capability-index run --files` by hand. Give `--setups` as well to take the
+other kinds of job too. A worker needs one of the two. With `--setups` alone nothing changes: no job can make it
+fetch a model.
+
 **In the desktop app** the same three steps exist as commands for its window, which does not show them
 yet: write a setup, prepare a benchmark, run the worker. The setup file is `experimental-setups.json` in
 Runner's settings folder. Only one step runs at a time, and the app stays open until it has ended. Stop ends
@@ -85,7 +99,8 @@ whether a server actually ran on each selected card.
 ## What the Hub can ask for
 
 A job is a type, a setup name, and names and numbers from a closed list. A path, an
-address, a command or an unknown field is refused by the Hub and again by this Runner.
+address, a command or an unknown field is refused by the Hub and again by this Runner. The one exception is
+a capability index job, which may name [a model file on Hugging Face](#a-model-that-the-job-names) in the place of a setup.
 The SciCode panels run code that the model wrote, in a closed container on this machine. The Hub
 can ask for them only if you prepared them here with `--scicode`; see
 [SciCode](public_harness_lane.md#scicode).
@@ -93,7 +108,7 @@ For a panel or a timed load the worker never installs anything. If a benchmark i
 says so. The capability index is the exception, and only for a setup that allows it: its run fetches and
 installs what it asks. Examples that both sides must accept and refuse:
 `python/runner-core/tests/experimental_jobs_v1.examples.json`. The Hub keeps a copy, and the two must be the same
-byte for byte. Its capability index jobs name an older index, `candidate.3`: they are valid jobs, and no current
+byte for byte. Two of its capability index jobs name an older index, `candidate.3`: they are valid jobs, and no current
 Runner says it runs that index.
 
 A panel can be queued under the `paired_v1` protocol only. `reference_v1` and `default_v1` need a sampler
@@ -165,15 +180,53 @@ a setup whose server Runner starts itself may have it, because the run needs the
 `capability-index` to the Hub only if some setup has the entry. `experimental-setup --check` then lists the job
 type too.
 
+**Options.** A job may hold three fields more. Each is optional, and a job without them is what it was before.
+
+| Field | Means |
+|---|---|
+| `batch` | A whole number from 1 on, with tier `quick` only: ask [batch N](capability_index_batches.md) of each benchmark, as `run --batch N` does. The word `next` is not taken: the Hub names the number. |
+| `slots` | 1 to 16: how many questions are asked at once, as `run --slots` does. Without it the run chooses. |
+| `model` | In the place of `setup`: the model itself. |
+
+### A model that the job names
+
+Either a built-in model of the index run, by its name, or one GGUF file by its link:
+
+```json
+{"job_version": 1, "type": "capability-index", "model": {"builtin": "spark-x2.6-4b"}, "batch": 2, "slots": 4,
+ "index": "capability-index-v1.0-candidate.16", "tier": "quick", "protocol": "reference_v1",
+ "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0},
+             "source": "https://huggingface.co/XHToken/Spark-X2.6-4B/blob/12ccdad6047e5a42fc84915b73ec854b50b6cba5/README.md"},
+ "limits": {"component_wall_seconds": 43200}}
+```
+
+```json
+"model": {"label": "my-model-q4_k_m", "sha256": "<64 hexadecimal digits>", "size_bytes": 2600225280,
+          "url": "https://huggingface.co/ORG/MODEL-GGUF/resolve/<40-digit commit>/My-Model-Q4_K_M.gguf"}
+```
+
+- **The job's own `sampler` decides.** It is in every index job, it is what the run samples with, and the report
+  repeats it. A built-in model names its sampler, and a job for it must quote the same one, as for a setup that
+  names one. A linked model may hold a `sampler` of its own, and then it must be the job's.
+- **What is refused:** another host, a branch or a short revision in place of the full commit, a file that is no
+  GGUF or one part of several, a link with a query, a path, a `file://` link, and a model without its SHA-256 or size.
+- **Fetching** is the index run's own: a broken download continues, and the SHA-256 decides. A file with another
+  SHA-256 is removed and the job fails. A linked file is stored under its name with the first 12 digits of
+  its SHA-256, because many repositories name their files alike. A GGUF file in the folder with the right
+  size and SHA-256 is used under whatever name it has, and a file with other content is never written over.
+  A job whose model does not fit on the disk fails before anything is fetched. Nothing deletes a fetched model.
+- Hugging Face is asked without an account, so a model behind a licence gate cannot be fetched.
+- A label, a link and a sampler source are all that a job can say about the model. The server is the pinned one, as for a setup.
+
 **What a setup means for this job.** The model file, its label and its SHA-256, which the run checks before it
 asks anything. The server is not the setup's: the run starts the llama-server that the index pins, which it
 fetches once, with the context each benchmark needs. The setup's server program, context size and GPU layers are
 not used. The cards are the worker's, as [above](#which-gpus-the-worker-uses), handed to the run by their
 numbers: the saved selection, or the cards an explicit `CUDA_VISIBLE_DEVICES` names by number or full UUID, or
-all cards without either. The run's own default of one card does not apply. The seed is 1 and the number of
-questions at once is the run's own choice.
+all cards without either. The run's own default of one card does not apply. The seed is 1, and the number of
+questions at once is the job's `slots` or the run's own choice.
 
-**What runs.** The benchmarks of the job's tier in the index's own order, with the index's own reply limits, and
+**What runs.** The benchmarks of the job's tier, or of its batch, in the index's own order, with the index's own reply limits, and
 `component_wall_seconds` as the most time for one benchmark (the run's `--hours`). Nothing that runs only on
 request: no Terminal-Bench, no AutomationBench, no BFCL. As in a run started by hand, LiveCodeBench is left out where the machine has
 no sandbox for the model's programs, tau2 retail where memory is too little for the second model, and in the full
@@ -189,9 +242,9 @@ runs only on request, so it never asks the extension, whose agent tasks run in c
 **Which index.** The run asks the index that this copy of Runner defines as its current one, today
 `capability-index-v1.0-candidate.16`. A job that names another index is accepted as a job if Runner still has
 that index's definition file, and then fails with the reason that the run asks no other index. A job for an
-index or a tier without a definition here is refused like any job outside the vocabulary. A job names a tier, not
-a batch: `run --batch` is for a run started by hand until a Hub keeps a ledger of batches
-([batches](capability_index_batches.md)).
+index or a tier without a definition here is refused like any job outside the vocabulary. A batch that no benchmark
+of the quick tier has fails with the number of batches there are. Some benchmarks have fewer than others: the
+report of batch 5 holds IFBench and LiveCodeBench and says that every GPQA Diamond question is in batches 1 to 4.
 
 **Which copies of Runner can run it.** The run is part of Runner's Python package. Beside it, it reads files:
 the index's definition, the panels of its tiers, the lock files of the benchmark tools, the sandbox and container
@@ -206,7 +259,7 @@ cache, with a Python 3.11 to 3.13 found on the PATH) and fetches the questions o
 (124 MB), from the standard tier on MRCR's conversations, in the full tier SciCode's test data and container, the
 pinned server (0.8 GB) and the model that plays the customer in tau2 retail (2.6 GB). Where the machine's own
 sandbox cannot be used and Docker is running, it also builds LiveCodeBench's container (about 1.5 GB). The server
-and the customer model go to `capability_index_files` in the worker's state folder, once for all jobs. Each job's
+and the customer model go to `capability_index_files` in the worker's state folder, or the folder given with `--files`, once for all jobs. Each job's
 run is in `<job id>/index` in the state folder, with its questions, replies and logs, the text report and the
 page. They stay there.
 
@@ -215,7 +268,7 @@ page. They stay there.
 | The run is stopped, or the job is cancelled in the Hub | As for a panel. The same job, claimed again, continues in its folder, and no finished benchmark is asked again. |
 | The machine stays busy with another benchmark or model server for 30 minutes, or another run holds the benchmark lock, as the normal listener does from download to upload | The job goes back to the queue with what it has measured. This does not count as an attempt. |
 | A benchmark gave up on a busy machine, and by the next claim this machine can no longer ask it | It is left out with that reason and the job is done with what it has: it does not go round as "busy". |
-| The run cannot start: no Python for the benchmark tools, the model file is gone or is not the one the setup names, the pinned server cannot be fetched | The job fails. The Hub gets a short fixed reason, and the run's own sentence is in this worker's output. |
+| The run cannot start: no Python for the benchmark tools, the model file is gone or is not the one the setup names, the pinned server or the job's model cannot be fetched | The job fails. The Hub gets a short fixed reason, and the run's own sentence is in this worker's output. |
 | The run asks no question at all, for example because the server exits while it loads the model | The job fails in the same way, and no report is sent. |
 | The run ends without a whole index: a benchmark ran out of its time, could not be prepared or was left out | The report is sent. It says what is missing, and whether the index is partial or an estimate. |
 
@@ -235,7 +288,11 @@ asks for work and names `capability-index`, its request also carries `capability
    "indexes": {"capability-index-v1.0-candidate.16": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
    "setups": {"big-q8": {},
               "small-q4": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
-                                       "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}}}}
+                                       "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}},
+   "options": {"batch": 10, "slots": 16, "model_fetch": true, "ready": true,
+               "builtin_models": {"spark-x2.6-4b": {"label": "spark-x2.6-4b-q4_k_m", "sha256": "<sha256>", "size_bytes": 2600225280,
+                                                    "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0}, "source": "https://..."}}},
+               "free_disk_bytes": 500000000000, "memory_bytes": 38654705664}}}
 ```
 
 - `report_format` is the name of the format this Runner's run writes its report in, the report's own `version`.
@@ -246,10 +303,22 @@ asks for work and names `capability-index`, its request also carries `capability
 - `setups` holds the offered setups that allow the index, each with its `capability_index` entry as the setup file
   has it: `{}` for any sampler a job quotes, or the one sampler the setup names. A setup that is not in it does not
   allow the index. Here that is `other-q4`.
+- `options` is what a job may ask beside that. `batch` is the highest batch that some benchmark of the quick tier has
+  here, `slots` the most questions at once, and `model_fetch` whether the worker was started with `--capability-index`.
+  `ready` is for a job that names its model what the list `ready` is for setups: whether it could start at this moment.
+  `builtin_models` are the ones this Runner knows, also where it may not fetch them. `free_disk_bytes` is the free disk where
+  fetched models go and `memory_bytes` the machine's main memory. Either is left out if it is not known, and neither decides
+  whether a job fits: a model may be there already. The graphics cards' memory is not in it.
 
-A job fits if its index is in `indexes`, its tier and protocol are that index's, its setup is in `setups`, and the
+**Older and newer sides.** A job is a closed list of fields, so a Runner from before `options` refuses a job that has
+`batch`, `slots` or `model`, and a Hub from before them refuses to queue one. `job_version` therefore stays 1: a Hub hands such
+a job only to a claim whose `options` cover it, and jobs without the new fields are the same on every version. A Hub that does
+not know `options` does not look at it.
+
+A job without those fields fits if its index is in `indexes`, its tier and protocol are that index's, its setup is in `setups`, and the
 setup names no sampler or the job's own. A sampler is the same when it has the same settings with the same values,
-`20` and `20.0` being one value, and the same source. The Hub can hold a job against this when it is queued and when
+`20` and `20.0` being one value, and the same source. A job that names its model needs no setup: it fits if `model_fetch` is
+true and, for a built-in model, the claim names it with the job's sampler. A `batch` or `slots` must be at most the number in `options`. The Hub can hold a job against this when it is queued and when
 it is handed out. `python/runner-core/tests/experimental_offer_v1.examples.json` has one such request with jobs
 that fit and jobs that do not, and Runner's tests run them: the first all run, and the others all fail before the
 run is called.
@@ -263,7 +332,8 @@ index". Nothing runs.
 
 This is the one thing of the setup file beside the names that the Hub learns before a report: which setups allow
 the index, and for a setup that names a sampler its settings and the link to the model card, which names the
-model's repository. No file, folder, digest or server setting is in it.
+model's repository. No file, folder, digest or server setting of a setup is in it. Of the machine the claim says how much
+memory it has and how much disk is free.
 
 ## What is sent back
 
@@ -274,7 +344,7 @@ SHA-256. It holds the sampler, the pinned server's name and SHA-256, the label a
 played the customer, the tier, the seed, the cards by number, the time limit and Runner's commit, or from an installed Runner its version. It describes the machine: system, processor, the cards' names, memory and driver,
 the number of processor cores and the Python version. It holds no question and no reply. A benchmark that could
 not be prepared or asked is in it with the reason that the program gave, and such a sentence can name a folder.
-Before the report is sent, every path that holds the home folder, the worker's state folder, Runner's own folder,
+Before the report is sent, every path that holds the home folder, the worker's state folder, the `--files` folder, Runner's own folder,
 the harness cache or the model's folder is taken out of every sentence whole, from the start of its word to its
 end: what follows a folder, such as the name of a project, goes with it. That covers the folder a linked model
 file leads to, other spellings of a folder (other case, `%20` or a backslash for a space, `~name`), a path that
