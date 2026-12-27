@@ -5,6 +5,15 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## 0.4.1 (contract 0.3.43)
+
+- **Mac Capability Index.** Fixes the “different Team IDs” error that prevented benchmark tools from loading
+  compiled packages in the signed 0.4.0 app. Runner now signs only the Python executables in a private copy
+  of its runtime with an ad hoc signature. The installed app keeps its Developer ID signature.
+  Leave your existing cache in place. Runner rebuilds affected environments on first use and may need to download data again.
+- **Incomplete runs.** When a benchmark stops before its first reply, the HTML report explains why there is
+  no score. If the page cannot be drawn, Runner keeps the text and JSON reports and continues the run.
+
 ## 0.4.0 (contract 0.3.43)
 
 - Use the [capability index](docs/capability_index_run.md#from-an-installed-runner)

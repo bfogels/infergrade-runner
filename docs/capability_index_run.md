@@ -119,8 +119,10 @@ installed, later calls need no `--python`. `capability_index_batch.py` takes `--
 run.
 
 When the Mac desktop app supplies Python, each new benchmark environment keeps a private copy of that
-runtime in the benchmark cache. This keeps Python cache files outside the signed app. A Python installation
-you select outside the app with `--python` stays in place.
+runtime in the benchmark cache. This keeps Python cache files outside the signed app. Runner replaces the app's
+signature on that copy's interpreter with an ad hoc one, because macOS does not let a Python with the app's
+signature load packages that others built. The app itself is not changed. A Python installation you select
+outside the app with `--python` stays in place.
 
 Start with `--tier quick`. Its report gives the hours that `standard` and `full` would take for this model
 on this machine, from the time per question it just measured. That figure covers the components that ran, and

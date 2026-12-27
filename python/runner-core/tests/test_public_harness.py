@@ -108,7 +108,7 @@ class DesktopPythonTests(unittest.TestCase):
             for installer in ("uv", None):
                 slot = root / (installer or "stdlib")
                 slot.mkdir()
-                with mock.patch.object(lane.shutil, "which", return_value=installer), \
+                with mock.patch.object(lane.shutil, "which", return_value=installer), mock.patch.object(lane, "_sign_ad_hoc"), \
                         mock.patch.object(lane, "run_patiently", return_value=subprocess.CompletedProcess([], 0)) as run:
                     lane._build_environment(slot, {}, str(python), lock, {})
                 command = run.call_args_list[0].args[0]
@@ -137,6 +137,122 @@ class DesktopPythonTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
             for call in run.call_args_list:
                 self.assertIn("-B", call.args[0])
+
+
+class PrivatePythonSignatureTests(unittest.TestCase):
+    """The programs in the private copy of the signed app's Python are signed again, so that macOS lets them load packages that the app's team did not sign."""
+
+    HARDENED = "CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+2 location=embedded\nTeamIdentifier=ABCDE12345\n"
+    AD_HOC = "CodeDirectory v=20400 size=1 flags=0x2(adhoc) hashes=1+2 location=embedded\nSignature=adhoc\nTeamIdentifier=not set\n"
+    SIGNED_APP = os.environ.get("INFERGRADE_TEST_SIGNED_APP")
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.app = self.root / "Runner.app/Contents/Resources/python-runtime"
+        for rel, content in (("bin/python3.12", b"\xcf\xfa\xed\xfeprogram"), ("bin/python", b"\xcf\xfa\xed\xfeprogram"), ("bin/pip", b"#!/bin/sh"),
+                             ("lib/libpython3.12.dylib", b"\xcf\xfa\xed\xfelibrary"), ("infergrade-python-runtime-receipt.json", b"{}")):
+            (self.app / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.app / rel).write_bytes(content)
+        (self.app / "bin/python3").symlink_to("python3.12")
+        self.lock = self.root / "lock"
+        self.lock.touch()
+        self.calls, self.shown, self.fails = [], self.AD_HOC, None
+
+    def answer(self, command, **options):
+        """Stands in for codesign and for the two installers, in the order that they are started."""
+        self.calls.append(command)
+        failed = self.fails is not None and self.fails in command
+        return subprocess.CompletedProcess(command, int(failed), "", "no room" if failed else self.shown if "-dv" in command else "")
+
+    def build(self, system="darwin", python=None, uv=None):
+        slot = Path(tempfile.mkdtemp(prefix="install-", dir=str(self.root)))
+        with mock.patch.object(lane.sys, "platform", system), mock.patch.object(lane.shutil, "which", return_value=uv), \
+                mock.patch.object(lane.subprocess, "run", side_effect=self.answer):
+            try:
+                lane._build_environment(slot, {}, str(python or self.app / "bin/python3.12"), self.lock, {})
+            finally:
+                self.signing = [command for command in self.calls if command[0] == "/usr/bin/codesign"]
+        return slot / "python-runtime"
+
+    def test_every_program_of_the_copy_is_signed_and_checked_before_the_environment_is_made(self):
+        (self.app / "bin/python3.12").chmod(0o555)
+        for uv in (None, "/opt/uv"):
+            with self.subTest(uv=uv):
+                self.calls = []
+                private = self.build(uv=uv)
+                programs = [str(private / "bin" / name) for name in ("python", "python3.12")]  # not the link, the script or the library
+                self.assertEqual(self.signing, [["/usr/bin/codesign", *words, name] for name in programs
+                                                for words in (["--force", "--sign", "-"], ["--verify", "--strict"], ["-dv", "--verbose=4"])])
+                self.assertEqual(self.calls[:len(self.signing)], self.signing)
+                self.assertIn("venv", self.calls[len(self.signing)])
+                self.assertTrue(os.stat(programs[1]).st_mode & 0o200)
+        self.assertFalse(os.stat(self.app / "bin/python3.12").st_mode & 0o200)  # the app itself is as it was
+
+    def test_nothing_is_signed_for_another_python_or_on_linux(self):
+        self.build(python=self.root / "opt/bin/python3.12")
+        self.assertEqual(self.signing, [])
+        self.build(system="linux")
+        self.assertEqual(self.signing, [])
+        self.assertEqual(len(self.calls), 4)
+
+    def test_a_copy_that_cannot_be_signed_is_refused_in_a_sentence_and_no_environment_is_made(self):
+        for case, shown, fails, words in (
+                ("signing fails", self.AD_HOC, "--force", "could not be signed for the benchmark tools: no room"),
+                ("the check fails", self.AD_HOC, "--verify", "could not be signed for the benchmark tools: no room"),
+                ("still hardened", self.HARDENED, None, "kept a signature that keeps it from loading the benchmark tools: python"),
+                ("hardened and ad hoc", self.AD_HOC.replace("0x2(adhoc)", "0x10002(adhoc,runtime)"), None, "kept a signature"),
+                ("a Team ID", self.AD_HOC.replace("not set", "ABCDE12345"), None, "kept a signature"),
+                ("nothing shown", "", None, "kept a signature")):
+            with self.subTest(case=case):
+                self.calls, self.shown, self.fails = [], shown, fails
+                with self.assertRaisesRegex(lane.HarnessError, words):
+                    self.build()
+                self.assertEqual(self.calls, self.signing)
+        with mock.patch.object(lane, "_CODESIGN", str(self.root / "no-codesign")), \
+                self.assertRaisesRegex(lane.HarnessError, "no-codesign, which is part of macOS, and it could not be started"):
+            lane._sign_ad_hoc(self.app)
+        for name in ("python", "python3.12"):
+            (self.app / "bin" / name).write_bytes(b"#!/bin/sh")
+        with self.assertRaisesRegex(lane.HarnessError, "holds no program that macOS can sign"):
+            self.build()
+
+    @unittest.skipUnless(sys.platform == "darwin", "codesign is part of macOS")
+    def test_a_real_hardened_program_is_ad_hoc_afterwards_and_still_runs(self):
+        runtime = self.root / "real"
+        (runtime / "bin").mkdir(parents=True)
+        program = runtime / "bin/echo"
+        shutil.copyfile("/bin/echo", program)
+        program.chmod(0o700)
+        subprocess.run(["/usr/bin/codesign", "--force", "--options", "runtime", "--sign", "-", str(program)], check=True, capture_output=True)
+        program.chmod(0o500)
+        self.assertRegex(lane._codesign("-dv", "--verbose=4", str(program)), r"flags=0x\w+\(adhoc,runtime\)")
+        lane._sign_ad_hoc(runtime)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(program)], check=True, capture_output=True)
+        self.assertIn("flags=0x2(adhoc)", lane._codesign("-dv", "--verbose=4", str(program)))
+        self.assertEqual(subprocess.run([str(program), "runs"], capture_output=True, text=True).stdout, "runs\n")
+
+    @unittest.skipUnless(sys.platform == "darwin" and SIGNED_APP, "set INFERGRADE_TEST_SIGNED_APP to a Developer ID signed InferGrade Runner.app. This also downloads two small packages from PyPI")
+    def test_an_environment_from_a_developer_id_signed_app_loads_a_compiled_package(self):
+        app = Path(self.SIGNED_APP) / "Contents/Resources/python-runtime"
+        self.assertRegex(lane._codesign("-dv", "--verbose=4", str(app / "bin/python3.12")), r"flags=0x\w+\(runtime\)[\s\S]*TeamIdentifier=(?!not set)")
+        spec = lane.harness_pins(lane.load_pins(), "evalscope")
+        locked = (lane._resources() / spec["lock_file"]).read_text(encoding="utf-8")
+        self.lock.write_text("".join(lane._lock_entry(locked, name) for name in ("pydantic-core", "typing-extensions")), encoding="utf-8")
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("PIP_", "UV_", "PYTHON"))}
+        load = "import ssl, sqlite3, ctypes, pydantic_core._pydantic_core as core; print(core.__version__)"
+
+        def loads(slot):
+            slot.mkdir()
+            lane._build_environment(slot, {}, str(app / "bin/python3.12"), self.lock, env)
+            return subprocess.run([str(slot / "venv/bin/python"), "-I", "-B", "-c", load], capture_output=True, text=True)
+
+        with mock.patch.object(lane, "_sign_ad_hoc"):
+            self.assertIn("different Team IDs", loads(self.root / "as-signed").stderr)
+        done = loads(self.root / "signed-again")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", self.SIGNED_APP], check=True, capture_output=True)  # the app is untouched
 
 
 class LeashTests(unittest.TestCase):
