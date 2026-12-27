@@ -392,71 +392,130 @@ def _fixed(sentence: str, otherwise: str, known: Iterable[Tuple[str, str]] = ())
     return next((words for part, words in (*known, *_KNOWN) if part in sentence), otherwise)
 
 
-_GONE, _USER = "<a folder of this machine>", "<the user of this machine>"
-_LINK = re.compile(r"https?://", re.IGNORECASE)
+# What leaves this machine --------------------------------------------------------------------------
+# A report has three kinds of text. What a program compares or a reader looks up (`_FIELDS`) is sent as it is or not at all: nothing in it is ever
+# rewritten, whatever this machine's user is called. A reason that another program gave (`_REASONS`, and every field that is not known here) is
+# sent whole, or its place is taken by a fixed sentence. Runner's own sentences (`_OWN_SENTENCES`) quote such reasons, and quote what was sent.
+LEFT_OUT = "a local detail was left out here, and the sentence with it"
+_FIELDS = frozenset("""index tier protocol version written commit runtime component components components_counted components_missing diagnostics category name label file
+    model_file panel panels harness benchmark unit floor_is regraded_by source repository revision provider accelerator system machine os chip python driver_version cards
+    processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed""".split())
+_CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by stopped_by re_asks re_asks_why
+    re_asks_checked reason caveat says_below""".split())  # one word of a program's. More than one word is a reason
+_REASONS = frozenset(("problem", "regrade", "regrade_problem", "left_out"))
+_OWN_SENTENCES = frozenset("""why_not_counted words remarks read_before not_measured not_in_this_run beside holds unfinished diagnostics_unfinished cut_off_much thinking_much
+    why_diagnostic why_from_there closed_points open_points question what outcome_in_words other_versions no_reached_an_answer_because reached_an_answer_means
+    re_asks_in_words""".split())
+_BY_COMPONENT = frozenset(("panels", "left_out", "not_in_this_run", "projection_lacks"))  # what is below them has a benchmark's or a tier's name, and is of their kind
+# Reasons that Runner itself gives, whole. They stay also where the user of this machine is called "memory" or "docker".
+_OWN_REASONS = re.compile("|".join((
+    r"matches|differs|contradicted|of another run|graded once", r"Docker is not running here", r"it needs Linux on x86_64 with Docker, and this machine is another",
+    r"no room for the customer model: this machine has \d+ GB of memory, and the customer model beside this model(?: and another run's customer)? needs about \d+ GB",
+    r"gave up after \d+ minutes: (?:another local model server or benchmark is running|memory pressure is elevated or unknown \(level \w+\)|Another public benchmark run is active\."
+    r"|Another harness preparation is running\.)", r"its saved run did not test the model's programs in a sandbox, and the index counts no other",
+    r"the report's replies do not add up to its score", r"the server exited while loading the model")))
+# How a reason begins that Runner put before another program's words. That beginning is kept.
+_BEGINNING = re.compile(r"(?:could not be prepared|failed|no sandbox for the model's programs|no room for the customer model|gave up after \d{1,5} minutes): ")
+# What a reason with a local detail in it is about, by a part of it, and the words that are sent in its place. The first that fits.
+_ABOUT = (*_KNOWN,
+          ("it is not known whether questions were asked", "it is not known whether questions were asked in its folder, so nothing there was changed"),
+          ("No space left on device", "there was no room left on the disk"), ("not enough free disk", "there was no room left on the disk"),
+          ("Permission denied", "this machine refused access to something that it needs"), ("Operation not permitted", "this machine refused access to something that it needs"),
+          ("Name or service not known", "the network could not be reached"), ("nodename nor servname", "the network could not be reached"),
+          ("Temporary failure in name resolution", "the network could not be reached"), ("Network is unreachable", "the network could not be reached"),
+          ("No such file or directory", "something that it needs is not there"), ("returned non-zero exit status", "a program that it started ended with an error"))
+_REPOSITORY = re.compile(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*", re.ASCII)
+_LINK = re.compile(r"https?://[^\s'\"<>()\[\]|]+", re.IGNORECASE)
+_PUBLIC_LINK = re.compile(r"https://(?:[a-z0-9-]+\.)+(?!local\b|lan\b|home\b|internal\b)[a-z]{2,24}(?:/[\w./+:@=-]*)?", re.IGNORECASE | re.ASCII)
+_NO_PATH = re.compile(r"(?<![\w/\\.~-])(?:\d+(?:\.\d+)?/\d+(?:\.\d+)?|and/or|n/a|tok/s|w/|runs/|\w+/PCIe(?:/SSE2)?)(?![\w/\\])")
+# Any slash, a drive letter, a home folder by a tilde, an account at a machine, and a machine on a local network.
+_PLACE = re.compile(r"[/\\\u2044\u2215\u29f8\uff0f\uff3c]|(?<![\w.])~(?=[^\W\d])|(?<![^\W\d_])[A-Za-z]:(?=[^\W\d])|[^\W\d][\w.-]{0,64}@[\w-]|[\w-]\.(?:local|lan|internal)\b", re.IGNORECASE)
+_ACCOUNT = re.compile(r"[/\\](?:Users|home)[/\\]+([^/\\'\"\n]+)", re.IGNORECASE)
+
+
+def _spellings(text: str) -> List[str]:
+    """The text, and what it says behind `%20` and the like."""
+    found = [text]
+    while len(found) < 4 and urllib.parse.unquote(found[-1]) != found[-1]:
+        found.append(urllib.parse.unquote(found[-1]))
+    return found
+
+
+def _without_links(text: str, *rules: Any) -> str:
+    """The text without the links that one of these rules allows."""
+    return _LINK.sub(lambda found: " " if any(rule.fullmatch(found.group(0).rstrip(".,;:!?")) for rule in rules) else found.group(0), text)
+
+
+def _names_a_place(text: str) -> bool:
+    """Whether something in the text looks like a path, a home folder or a machine. A link to a public page does not, and neither does `12/30`."""
+    return any(_PLACE.search(_NO_PATH.sub(" ", _without_links(one, _SOURCE, _MODEL_URL, _PUBLIC_LINK))) for one in _spellings(text))
+
+
+def _names_somebody(text: str, names: Iterable[str]) -> bool:
+    """Whether one of these names stands in the text as a word, also as part of `name-q4` or `name's`. In a pinned link to a model it is the publisher's."""
+    said = [_without_links(one, _SOURCE, _MODEL_URL) for one in _spellings(text)]
+    return any(re.search(r"(?<![^\W_])%s(?![^\W_])" % re.escape(name), one, re.IGNORECASE) for name in names for one in said)
+
+
+def _reason(text: str, names: Iterable[str]) -> str:
+    """The reason whole, or fixed words in its place. Never a part of it: where a path ends cannot be told from the words behind it."""
+    if _OWN_REASONS.fullmatch(text) or not (_names_a_place(text) or _names_somebody(text, names)):
+        return text
+    begins = _BEGINNING.match(text)
+    return (begins.group(0) if begins else "") + _fixed(text, LEFT_OUT, _ABOUT)
 
 
 def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[Optional[str]] = ()) -> Any:
-    """The report with this machine's paths and its user's name taken out of its sentences.
+    """The report as it may leave this machine: no path, no account's name and no machine's name in any reason that another program gave.
 
-    A benchmark that could not be prepared or asked is in the report with the reason another program gave, and such a
-    reason can name a folder. A path that holds a listed folder goes whole, from the start of its word to the end: what
-    stands before the folder (`/host_mnt`, `-I`, `file://`) and what follows it (the project under the home folder) say
-    as much as the folder. So does a path that is spelled otherwise (other case, `%20` or a backslash for a space, `~name`),
-    one that holds the user's name as a folder, and one whose beginning was cut off: the lane keeps the last 400 or
-    600 characters of another program's output (`public_harness._offline`, `public_harness_sandbox`, `_scicode`,
-    `_tau2`), and that cut can fall inside a path. The names in `users`, the user's and the machine's, go where they
-    stand as a word, with an `@machine` behind them. Links to the web stay as they are, and so do numbers, digests and
-    every other word that is no path.
+    A reason that holds one goes whole, and a fixed sentence stands in its place, also where Runner's own sentences quote it. Taking only the path out
+    is not safe: "no room in /Volumes/Model Drive/x" does not say where the path ends. `users` are the names of this machine and its user, and
+    the accounts that a path in the report or in `folders` names are added, because a run can come from another machine.
+    A field that a program compares is never changed for a name in it: the tier stays `quick` where the user is called so. One that holds
+    a path is no such field, and is treated as a reason.
     """
-    private = sorted({str(path) for place in folders for path in (place, place.resolve()) if len(str(path)) > 2}, key=len, reverse=True)
-    names = sorted({name for name in users if name and len(name) > 2}, key=len, reverse=True)
-    if not private and not names:
-        return value
-    spelled = {form for path in private for form in (path, path.replace(" ", "\\ "), urllib.parse.quote(path), urllib.parse.quote(path, safe=""))}
-    # A listed folder in any spelling, with the rest of its word on both sides. Inside quotes the word ends at the quote, so that a
-    # folder with a space in its name goes whole.
-    whole = re.compile(r"(?P<quote>['\"])?(?P<path>[^\s'\"]*(?:%s)(?![\w-])(?(quote)[^'\"\n]*|[^\s'\"]*))" % "|".join(
-        map(re.escape, sorted(spelled, key=len, reverse=True))), re.IGNORECASE) if private else None
-    word = re.compile(r"[^\s'\"]+")
-    alone = re.compile(r"(?<![\w.-])(?:%s)(?:@[\w.-]+)?(?![\w-])" % "|".join(map(re.escape, names)), re.IGNORECASE) if names else None
-    lowered = [path.lower() for path in private]
-    inside = re.compile(r"(?:%s)(?![\w-])" % "|".join(map(re.escape, lowered))) if private else None  # the folder itself, not a longer name that begins like it
+    texts: List[Tuple[str, str]] = []
 
-    def gone(token: str) -> str:
-        """The path's place in the sentence, with the sentence's own marks around it kept."""
-        return re.match(r"[(\[]*", token).group(0) + _GONE + re.search(r"[,;:.!?)\]]*$", token).group(0)
+    def kind(key: str, above: str) -> str:
+        return above if above in _BY_COMPONENT else key
 
-    def is_private(token: str) -> bool:
-        """A word that is a path of this machine although no listed folder stands in it as it is listed."""
-        plain = urllib.parse.unquote(token).replace("\\ ", " ").lower()
-        if _GONE in token or _LINK.match(token) or ("/" not in plain and not plain.startswith("~")):
-            return False
-        parts = [part for part in re.split(r"[/\\]", plain) if part]
-        if plain.startswith("~") and (plain[1:2] in ("", "/") or plain[1:].split("/")[0] in {name.lower() for name in names}):
-            return True  # ~/models and ~name/models
-        if any(name.lower() in parts for name in names):
-            return True  # the user's name as a folder, wherever the path begins
-        if inside and inside.search(plain):
-            return True  # a listed folder behind another spelling
-        # A path whose beginning was cut off: the word begins with the end of a listed folder.
-        return any(plain.startswith(path[cut:]) and plain[len(path) - cut:len(path) - cut + 1] in ("", "/")
-                   for path in lowered for cut in range(1, len(path) - 1))
-
-    def clean(found: Any) -> Any:
+    def listen(found: Any, key: str) -> None:
         if isinstance(found, str):
-            if whole:
-                found = whole.sub(lambda match: match.group(0) if _LINK.match(match.group("path")) else (match.group("quote") or "") + gone(match.group("path")), found)
-            return word.sub(lambda match: match.group(0) if _LINK.match(match.group(0)) or _GONE in match.group(0) else gone(match.group(0)) if is_private(match.group(0))
-                            else alone.sub(_USER, match.group(0)) if alone else match.group(0), found)
+            texts.append((key, found))
+        for name, one in found.items() if isinstance(found, dict) else ((key, one) for one in found) if isinstance(found, list) else ():
+            listen(one, kind(str(name), key) if isinstance(found, dict) else key)
+
+    def is_field(key: str, text: str) -> bool:
+        return (key in _FIELDS or key.endswith("sha256") or key in _CODES and bool(re.fullmatch(r"[\w.:+-]*", text))) and (key == "repository" and bool(_REPOSITORY.fullmatch(text)) or not _names_a_place(text))
+
+    listen(value, "")
+    names = {name for name in users if name}
+    names |= {name.split(".")[0] for name in names}  # a machine's name without its network's
+    for text in (*(text for _key, text in texts), *map(str, folders)):
+        for account in (account for one in _spellings(text) for account in _ACCOUNT.findall(_without_links(one, _PUBLIC_LINK)) if account.lower() != "shared"):
+            names |= {account.strip(), account.split()[0] if account.split() else ""}
+    names = {name for name in names if len(name) > 1}
+    changed = {text: _reason(text, names) for key, text in texts if key not in _OWN_SENTENCES and not is_field(key, text)}
+    changed = {text: sent for text, sent in changed.items() if text != sent}
+    quoted = re.compile("|".join(map(re.escape, sorted(changed, key=len, reverse=True)))) if changed else None
+
+    def sendable(found: Any, key: str) -> Any:
+        if isinstance(found, str):
+            if is_field(key, found):
+                return found
+            if key not in _OWN_SENTENCES:
+                return changed.get(found, found)
+            found = quoted.sub(lambda match: changed[match.group(0)], found) if quoted else found
+            return LEFT_OUT if _names_a_place(found) else found
         if isinstance(found, list):
-            return [clean(one) for one in found]
-        return {clean(name): clean(one) for name, one in found.items()} if isinstance(found, dict) else found
-    return clean(value)
+            return [sendable(one, key) for one in found]
+        return {LEFT_OUT if isinstance(name, str) and _names_a_place(name) else name: sendable(one, kind(str(name), key)) for name, one in found.items()} \
+            if isinstance(found, dict) else found
+    return sendable(value, "")
 
 
 def local_folders(folder: Path, setup: Mapping[str, Any], machine: Machine = Machine()) -> List[Path]:
-    """The folders of this machine that a report's sentences can name: the home folder, the jobs, what the run fetches, this checkout,
+    """The folders of this machine that a report's reasons can name, for the accounts in them: the home folder, the jobs, what the run fetches, this checkout,
     the harnesses, and where the model file is. A model file can be a link, as in Hugging Face's cache, and the run names the file it leads to."""
     place = files_folder(folder.parent, machine)
     model = Path(setup["model"]["path"]).expanduser() if "path" in setup["model"] else place / setup["model"]["file"]

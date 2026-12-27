@@ -856,50 +856,49 @@ class StandInRun(Worker):
         report, text = bodies[0]["report"], json.dumps(bodies[0]["report"])
         for private in (home, state, str(self.model.parent), str(self.work)):
             self.assertNotIn(private, text)
-        place = "<a folder of this machine>"
-        # A path goes whole, to the end of its word: what follows a folder says as much as the folder does.
-        self.assertEqual(report["components"][1]["problem"], "could not be prepared: Command '['%s', '-m', 'pip']' failed in %s and %s" % (place, place, place))
+        # The reason goes whole, but for how Runner itself began it. What stands beside it says the same, and the other rows stay.
+        said = "could not be prepared: " + index_job.LEFT_OUT
+        self.assertEqual((report["components"][1]["problem"], report["components"][1]["why_not_counted"]), (said, said))
         self.assertEqual(report["components"][0], self.rows[0])
-        # A folder's name is taken out only where it stands as a path. A link or a longer word that holds the same letters stays.
-        kept = {"source": "https://huggingface.co/root/model/blob/%s/README.md" % ("0" * 40), "label": "my-root-model", "n": 1.5, "rows": [None, True, "/rooted", "12/30", "and/or", "n/a", "tok/s"]}
+        # What a program compares stays whatever this machine's user is called, and so does what is no path.
+        kept = {"source": "https://huggingface.co/root/model/blob/%s/README.md" % ("0" * 40), "label": "my-root-model", "n": 1.5, "problem": "12/30 done and/or 4 tok/s, n/a", "rows": [None, True]}
         self.assertEqual(index_job.without_local_folders(kept, [Path("/root"), Path("/")], ["root"]), kept)
-        self.assertEqual(index_job.without_local_folders({"why": "no room in /root/.cache, see (/root)."}, [Path("/root")]), {"why": "no room in %s, see (%s)." % (place, place)})
 
-    def test_a_path_goes_whole_however_it_is_spelled_or_cut_and_the_users_name_goes_with_it(self):
-        home = Path("/Users/brian")
-        folders = (home, Path("/Users/brian/.infergrade/experimental-jobs"), Path("/Users/brian/Desktop/Code/infergrade/infergrade-runner"),
-                   Path("/Users/brian/.cache/infergrade/harness"), Path("/Volumes/ModelsSSD/hub/models--acme--secret/snapshots/abc"), Path("/Volumes/ModelsSSD/hub/models--acme--secret/blobs"))
-        place, user = "<a folder of this machine>", "<the user of this machine>"
-        for text, wanted in (
-                ("No such file: '/Users/brian/.cache/infergrade/harness/x/bin/python'", "No such file: '%s'" % place),
-                # A listed folder inside a longer path: what stands before it is part of the path.
-                ("bind source path does not exist: /host_mnt/Users/brian/.cache/infergrade/harness/scicode", "bind source path does not exist: %s" % place),
-                ("open /System/Volumes/Data/Users/brian/.infergrade/experimental-jobs/j1/index/runs: permission denied", "open %s: permission denied" % place),
-                ("/proc/4242/root/Users/brian/x", place),
-                ("cc -I/Users/brian/include -L/Users/brian/lib", "cc %s %s" % (place, place)),
-                # Everything after the home folder: the name of a project is nobody's business either.
-                ("venv at /Users/brian/Projects/acme-merger-2027/venv/bin/python3.12", "venv at %s" % place),
-                # The file that a linked model file leads to, and a folder beside the model's.
-                ("cannot map /Volumes/ModelsSSD/hub/models--acme--secret/blobs/9f2c", "cannot map %s" % place),
-                ("/Volumes/ModelsSSD/hub/models--acme--secret/snapshots/abc.partial/m.gguf", place),
-                # Other spellings of the same folder.
-                ("/users/brian/x and /Users/Brian/x", "%s and %s" % (place, place)),
-                ("file:///Users/brian%2FDocuments and file:///Users/brian/Documents", "%s and %s" % (place, place)),
-                ("~brian/models and ~/models", "%s and %s" % (place, place)),
-                # A tail that the lane cut inside the path: inside the folder's name, inside the user's name, and under the home folder.
-                ("the harness could not regrade the saved replies: sers/brian/.cache/infergrade/harness/x", "the harness could not regrade the saved replies: %s" % place),
-                ("failed: an/.cache/infergrade/harness/y", "failed: %s" % place),
-                ("failed: ian/Projects/acme/z", "failed: %s" % place),
-                ("failed: fergrade/harness/venv/bin/python", "failed: %s" % place),
-                # The user's name alone, and with the machine's.
-                ("error: could not lock config file for user brian; brian@brians-mbp.local", "error: could not lock config file for user %s; %s" % (user, user))):
-            self.assertEqual(index_job.without_local_folders({"problem": text, "rows": [text]}, folders, ["brian", None, ""]), {"problem": wanted, "rows": [wanted]}, text)
-        # A home folder with a space in its name: as it is, quoted, with a backslash and as in a link.
-        for text, wanted in (("at /Users/John Smith/x", "at %s" % place), ("'/Users/John Smith/x y' z", "'%s' z" % place), ("/Users/John\\ Smith/x", place), ("/Users/John%20Smith/x", place)):
-            self.assertEqual(index_job.without_local_folders(text, [Path("/Users/John Smith")]), wanted, text)
-        # A link to the web stays whole also where it holds the user's name, and so does a word that only begins like a folder.
-        kept = ["see https://huggingface.co/brian/model/blob/%s/README.md" % ("0" * 40), "12 of 30 questions, 87.5%%, sha256 %s" % ("2" * 64), "/Users/brianna and brian-q4_k_m.gguf"]
-        self.assertEqual(index_job.without_local_folders(kept, folders, ["brian"]), kept)
+    def test_a_reason_with_a_local_detail_in_it_is_never_sent_in_part(self):
+        folders, gone = (Path("/Users/brian"), Path("/Volumes/Model Drive/hub")), index_job.LEFT_OUT
+        for text in (
+                "no room in /Volumes/Model Drive/private/project/model.gguf",  # where such a path ends, nobody can tell from the words behind it
+                "at /Users/John Smith/acme merger/x y", "'/Users/John Smith/acme' z", "/Users/John\\ Smith/acme", "/Users/John%20Smith/acme", "%2FUsers%2Fjohn%2Facme", "%252FUsers%252Fjohn",
+                "cannot open ~/acme/x", "~brian/acme", "~somebody has no home", "C:\\Users\\John Smith\\acme merger\\x.gguf", "D:acme.gguf", r"\\\\server\\share name\\acme", "D:/acme/x",
+                "file:///Volumes/Model%20Drive/acme", "file://server/acme one", "file:///C:/acme", "bind source path does not exist: /host_mnt/acme", "cc -I/opt/acme -L/x",
+                # The lane keeps the end of another program's output, and that cut can fall inside a path.
+                "the harness could not regrade the saved replies: sers/john/acme merger/x", "Drive/acme/project",
+                "could not lock config file for user brian", "brian's keychain", "brian-acme.gguf is damaged", "brian@acme", "somebody@acme", "BRIAN", "on Brians-Mac", "asked acme.local",
+                "no answer from http://127.0.0.1:8080/acme", "https://acme.local/x", "https://user:pw@hub.example/acme", "https://hub.example/acme?token=secret", "https://hub.example/brian/acme"):
+            for key in ("problem", "left_out", "regrade_problem", "a field that nobody knows", "reason", "outcome", "tier"):
+                if not index_job._names_a_place(text) and (key == "tier" or key in index_job._CODES and " " not in text):
+                    continue  # a name alone in a field that a program compares is the field's own word
+                value = {key: text, "rows": [text], "why_not_counted": "no score: %s, so it goes" % text}
+                sent = index_job.without_local_folders(value, folders, ["brian", "Brians-Mac.home.example", None, ""])
+                self.assertEqual(sent, {key: gone, "rows": [gone], "why_not_counted": "no score: %s, so it goes" % gone}, (key, text))
+        # How Runner began the reason stays, and so does what it is about where that is known.
+        for text, words in (("could not be prepared: [Errno 28] No space left on device: '/Volumes/Model Drive/x'", "could not be prepared: there was no room left on the disk"),
+                            ("failed: the harness ended at /srv/acme one/x", "failed: " + gone), ("gave up after 30 minutes: /srv/acme", "gave up after 30 minutes: " + gone),
+                            ("/Volumes/Model Drive/x: the model file is not the one its sha256 names", "the model file is not the one the setup names"),
+                            ("no sandbox for the model's programs: /usr/local/bin/x y", "no sandbox for the model's programs: " + gone),
+                            ("it is not known whether questions were asked in /a b/runs/ifbench: x holds files", "it is not known whether questions were asked in its folder, so nothing there was changed")):
+            self.assertEqual(index_job.without_local_folders({"problem": text}, folders, ["brian"]), {"problem": words})
+            self.assertFalse(index_job._names_a_place(words))
+        # An account of another machine is known from a path in any reason, and then goes from every reason.
+        self.assertEqual(index_job.without_local_folders({"left_out": {"a": "see /home/jane doe/x", "b": "jane is not in the group", "c": "no network"}}, folders), {"left_out": {"a": gone, "b": gone, "c": "no network"}})
+
+    def test_what_is_not_local_stays_as_it_is(self):
+        page = "https://huggingface.co/brian/model/blob/%s/README.md" % ("0" * 40)
+        kept = {"setup": {"tier": "quick", "model": {"label": "brian-q4", "file": "brian.gguf", "sha256": "2" * 64, "source": {"repository": "brian/model", "provider": "brian"}, "sampler": {"source": page}},
+                          "machine": {"processor": "AMD Ryzen 7 w/ Radeon 780M Graphics", "gpus": [{"name": "NVIDIA GeForce RTX 5090"}]}, "panels": {"brian": "terminal-bench-2.1:sample_12"}},
+                "problem": "12 of 30 questions, 87.5%, 12/30, about ~5 GB; brianna is somebody else", "left_out": {"x": "see %s." % page, "y": "see (https://example.com/home/page), as it says"},
+                "why_not_counted": "To ask it again, remove its folder under runs/", "outcome": "finished"}
+        self.assertEqual(index_job.without_local_folders(kept, [Path("/Users/brian")], ["brian"]), kept)
 
     def test_a_model_file_that_is_a_link_has_the_folder_it_leads_to_taken_out_too(self):
         # As in Hugging Face's cache: the setup names snapshots/<revision>/model.gguf, and the run names the file under blobs/.
@@ -911,7 +910,7 @@ class StandInRun(Worker):
         folders = index_job.local_folders(self.work / "state" / "job-00000001", {"model": {"path": str(hub / "snapshots" / "abc" / "model.gguf")}})
         self.assertIn((hub / "blobs").resolve(), folders)
         self.assertEqual(index_job.without_local_folders("cannot map %s and %s" % ((hub / "blobs" / "9f2c").resolve(), hub / "snapshots" / "abc" / "model.gguf"), folders),
-                         "cannot map <a folder of this machine> and <a folder of this machine>")
+                         index_job.LEFT_OUT)
 
 
 class VocabularyTests(unittest.TestCase):
@@ -1189,9 +1188,7 @@ class RealRun(RealRunHere):
     def test_a_job_runs_its_tier_and_nothing_else_and_its_report_is_the_runs_own(self):
         hub = FakeHub(self.job)
         bodies = self.sent(hub)
-        plain = index_job.without_local_folders
-        # Without the user's name: on a machine whose user is called "runner", that word of the report's own sentences would go too.
-        with mock.patch.object(index_job, "without_local_folders", lambda report, folders, users=(): plain(report, folders)):
+        with mock.patch.dict(os.environ, {"USER": "runner", "LOGNAME": "quick"}):  # a user whose name is a word of the report changes nothing in it
             self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
         report = bodies[0]
         self.assertEqual(report, json.loads((self.folder / "index" / "index-report.json").read_text()))
@@ -1505,16 +1502,60 @@ class DeliverTests(RealRunHere):
     def test_nothing_of_this_machine_or_another_is_in_what_is_sent(self):
         self.by_hand()
         saved = json.loads((self.output / "index-run.json").read_text())
-        why = "no room in %s, nor in /Volumes/Disk/models/x.gguf, for somebody-here@box-of-somebody; see /home/somebody-else/files/a.log. https://example.com/home/page stays" % (self.output / "runs")
-        saved["setup"]["left_out"] = {"tau2_retail": why + " and somebody-else"}
+        gone, page = index_job.LEFT_OUT, "https://huggingface.co/example-org/example-model/blob/%s/README.md" % ("0" * 40)
+        del saved["setup"]["panels"]["ifbench"]
+        for why, sent in (("no room in %s, nor in /Volumes/Disk/models/x.gguf, for somebody-here@box-of-somebody" % (self.output / "runs"), gone),
+                          ("no room in /Volumes/Model Drive/private/project/model.gguf", gone), ("see /home/somebody-else/files/a.log and somebody-else", gone),
+                          ("somebody-here may not do that", gone), ("could not be prepared: box-of-somebody is asleep", "could not be prepared: " + gone),
+                          ("no network. %s says more" % page, None), ("no network", None)):
+            with self.subTest(why=why):
+                saved["setup"]["left_out"] = {"tau2_retail": why}
+                (self.output / "index-run.json").write_text(json.dumps(saved))
+                self.bodies.clear()
+                self.assertEqual(self.deliver()[0], 0)
+                body, report = self.bodies[0], json.loads(json.dumps(index.read_run(self.output)))
+                # The reason stands in three places of a report. All else is what the records say, byte for byte.
+                expected = json.loads(json.dumps(report).replace(json.dumps(why)[1:-1], json.dumps(sent or why)[1:-1]))
+                self.assertEqual({**body["report"], "written": None}, {**expected, "written": None})
+                self.assertGreaterEqual(json.dumps(body["report"]).count(json.dumps(sent or why)[1:-1]), 3)
+                text = json.dumps(body)
+                for private in (str(self.work), "/Volumes", "Drive", "private/project", "models/x", "somebody", "box-of", "a.log", self.TOKEN):
+                    self.assertNotIn(private, text)
+                self.assertEqual(body["report"]["setup"]["model"]["file"], self.model.name)  # as in a job's report: the file's name without its folder
+
+    def test_a_user_with_an_ordinary_word_for_a_name_changes_nothing_that_a_program_reads(self):
+        self.by_hand()
+        saved = json.loads((self.output / "index-run.json").read_text())
+        saved["setup"]["left_out"] = {"tau2_retail": "no room in /Volumes/Model Drive/private/project/model.gguf"}
         del saved["setup"]["panels"]["ifbench"]
         (self.output / "index-run.json").write_text(json.dumps(saved))
         self.assertEqual(self.deliver()[0], 0)
-        text = json.dumps(self.bodies[0])
-        for private in (str(self.work), "/Volumes", "models/x", "somebody", "box-of", "a.log", self.TOKEN):
-            self.assertNotIn(private, text)
-        self.assertIn("https://example.com/home/page stays", text)
-        self.assertEqual(self.bodies[0]["report"]["setup"]["model"]["file"], self.model.name)  # as in a job's report: the file's name without its folder
+        first = {**self.bodies[0], "report_sha256": None, "report": {**self.bodies[0]["report"], "written": None}}
+        self.assertEqual((first["run"]["tier"], first["run"]["index"], first["report"]["index"]["index"]), ("quick", CURRENT, CURRENT))
+        for name in ("quick", "index", "standard", "full", "capability", "runner", "model", "some-model-q4", "finished", "processor", "the"):
+            with self.subTest(name), mock.patch.dict(os.environ, {"USER": name, "LOGNAME": name}):
+                self.bodies.clear()
+                self.assertEqual(self.deliver()[0], 0)
+                self.assertEqual({**self.bodies[0], "report_sha256": None, "report": {**self.bodies[0]["report"], "written": None}}, first)
+
+    def test_every_text_of_a_report_is_of_a_kind_that_is_known(self):
+        """A field that nobody named is sent as a reason is: whole or not at all. A new one belongs into one of the lists."""
+        known, seen = index_job._FIELDS | index_job._CODES | index_job._REASONS | index_job._OWN_SENTENCES, set()
+
+        def look(value, key="", above=""):
+            key = above if above in index_job._BY_COMPONENT else key
+            if isinstance(value, str) and not key.endswith("sha256"):
+                seen.add(key)
+            for name, one in value.items() if isinstance(value, dict) else ((key, one) for one in value) if isinstance(value, list) else ():
+                look(one, name, key if isinstance(value, dict) else "")
+        for tier in index.TIERS:
+            self.output = self.work / "runs-by-hand" / tier
+            self.by_hand("--tier", tier)
+            report = json.loads((self.output / "index-report.json").read_text())
+            look(report)
+            words = {word for word in re.findall(r"[^\W_]{2,}", json.dumps(report))} - set(re.findall(r"\w+", json.dumps(report["setup"]["left_out"])))
+            self.assertEqual(index_job.without_local_folders(report, [], sorted(words)), report)
+        self.assertEqual(seen - known, set())
 
     def test_a_machine_that_is_not_paired_sends_nothing(self):
         self.by_hand()

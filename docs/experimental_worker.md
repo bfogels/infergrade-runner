@@ -412,16 +412,17 @@ SHA-256. It holds the sampler, the pinned server's name and SHA-256, the label a
 played the customer, the tier, the seed, the cards by number, the time limit and Runner's commit, or from an installed Runner its version. It describes the machine: system, processor, the cards' names, memory and driver,
 the number of processor cores and the Python version. It holds no question and no reply. A benchmark that could
 not be prepared or asked is in it with the reason that the program gave, and such a sentence can name a folder.
-Before the report is sent, every path that holds the home folder, the worker's state folder, the `--files` folder, Runner's own folder,
-the harness cache or the model's folder is taken out of every sentence whole, from the start of its word to its
-end: what follows a folder, such as the name of a project, goes with it. That covers the folder a linked model
-file leads to, other spellings of a folder (other case, `%20` or a backslash for a space, `~name`), a path that
-holds the user's name as a folder, and a path whose beginning another program's output was cut off in. The
-user's name and the machine's name alone go where they stand as a word. Links to the web stay. What was sent is `result.json` in the job's folder.
+Before the report is sent, such a reason is looked at whole. If anything in it looks like a path (any slash that is not a number's or a public
+link's, `~name`, a drive letter, `file://`), or if it holds the name of this machine, of its user or of an account that a path in the report names,
+the whole reason stays here. In its place stands what it was about, where that is one of a few known things such as `there was no room left on the disk`,
+or else `a local detail was left out here, and the sentence with it`. Only Runner's own beginning, such as `could not be prepared: `, is kept. Nothing
+is sent with a part taken out, because a path with a space in it does not say where it ends. Runner's own sentences that quote the reason
+quote what was sent. Fields that a program reads, such as the tier, the index, a panel, a label, a digest and the link to the model card, are never changed, also
+where the user of this machine is called `quick`. A file name without a folder is not seen as a path. What was sent is `result.json` in the job's folder.
 The text report and the page stay on this machine.
 
 A run that somebody started by hand has no job. `infergrade capability-index deliver --output <run folder>` sends its report
-afterwards, with the same paths and names taken out: see
+afterwards, by the same rule: see
 [Send a finished run to the Hub](capability_index_run.md#send-a-finished-run-to-the-hub). A job's own run does not need it.
 
 For the other job types, the lane's own report: the model label, digests of the model and server files, context

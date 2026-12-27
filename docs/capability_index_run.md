@@ -1377,11 +1377,11 @@ the Hub must have its capability index queue switched on for the owner's account
 
 - **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and
   nothing is written into the folder. Only its time of writing is kept, if everything else in it is what the records say.
-- **What is sent** is that report without this machine's folders and its user's name, taken out as from
+- **What is sent** is that report, in which a reason that names a folder, this machine or its user is replaced whole by fixed words, as in
   [a job's report](experimental_worker.md#what-is-sent-back), and a short description of the run: index, tier, protocol,
   sampler with its source, time limit, questions at once, the model's label and SHA-256, and where they apply the batch,
-  which asking of it this was, and each benchmark's fixed `--reply-limit`. A path of another machine, after a run was copied
-  here, goes too.
+  which asking of it this was, and each benchmark's fixed `--reply-limit`. The same goes for a path or an account of another machine, after a run was copied
+  here.
 - **Not sent** is a folder that an index run is working in, one in which no benchmark has an answer, and one with a
   benchmark whose programs may still run. A run holds `.running.lock` in its folder. A version before this command
   held only the lock of the benchmark being asked, so such a run is not noticed while it grades or between two benchmarks.

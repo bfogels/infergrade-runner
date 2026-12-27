@@ -6,7 +6,7 @@ report in the job's place: what a job would have asked, and what a job cannot as
 limit, a batch asked again with another seed). The Hub reads the report against that description as it reads a job's result.
 
 The report is built again from the folder's own records, as `report` builds it, and nothing is written into the folder.
-Paths of this machine and its user's name are taken out as they are from a job's report. See docs/capability_index_run.md.
+A reason that names a path or an account is left out whole, as in a job's report. See docs/capability_index_run.md.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 import re
 import socket
-from typing import Any, Dict, Iterator, List, Mapping, Set, Tuple
+from typing import Any, Dict, Mapping, Tuple
 
 from . import capability_index_job as index_job, pairing, public_harness as lane, transport
 from .paths import runner_root
@@ -30,10 +30,6 @@ NOT_PAIRED = "this machine is not paired with a Hub. Open https://infergrade.com
 NOT_TAKEN = "this Hub does not take delivered reports yet. The run stays as it is in its folder"
 AGAIN = "Nothing is lost: the same command sends it again"
 IN_USE = "an index run is using %s. Deliver it when that run has ended"
-# A path in a sentence that begins where people and programs keep files. The folder can be one that this machine does not know, as after a run
-# was copied here from another machine, or when `run --files` named it.
-_PATH = re.compile(r"(?<![\w:/.])/(?:Users|home|Volumes|mnt|media|private|root|srv|opt|data|tmp|var)/[^\s'\"<>|:;,()\[\]]+")
-_HOME = re.compile(r"/(?:Users|home)/([^/\s]+)")
 
 
 def _refuse(index: Any, sentence: str) -> None:
@@ -106,23 +102,11 @@ def described(report: Mapping[str, Any], index: Any) -> Dict[str, Any]:
         raise index.IndexError_("the saved run has no %s, which the Hub needs. An earlier version made it; ask that model again in a new folder" % error) from None
 
 
-def _sentences(value: Any) -> Iterator[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, (dict, list)):
-        for one in value.values() if isinstance(value, dict) else value:
-            yield from _sentences(one)
-
-
 def without_this_machine(report: Mapping[str, Any], output: Path) -> Dict[str, Any]:
-    """The report without local folders and names, by the function that a job's report goes through."""
-    folders: List[Path] = [Path.home(), output, output.parent, runner_root(), lane.default_cache()]
-    users: Set[Any] = {Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()}
-    for text in _sentences(report):
-        for path in _PATH.findall(text):
-            folders.append(Path(path.rstrip(".!?")))
-            users.update(_HOME.findall(path))
-    return index_job.without_local_folders(report, folders, users)
+    """The report without local folders and names, by the function that a job's report goes through. That also leaves out the paths and
+    the account of another machine, where a run was copied here."""
+    folders = (Path.home(), output, output.parent, runner_root(), lane.default_cache())
+    return index_job.without_local_folders(report, folders, (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))
 
 
 def send(api_url: str, body: Mapping[str, Any], index: Any) -> Dict[str, Any]:
