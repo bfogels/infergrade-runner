@@ -5237,6 +5237,30 @@ class DefinitionTests(MadeUpRuns):
         self.said("compare", first, second, "--json", self.root / "compare.json")
         self.assertIsNone(json.loads((self.root / "compare.json").read_text())["pairs"][0]["report_sha256"]["second"])
 
+    def test_a_count_of_replies_that_ran_out_stands_with_the_limit_that_it_is_about(self):
+        """Two limits: 23 of 30 ran out at the first and were asked again, and 9 of those at the last. No sentence may give one number with the other limit."""
+        import re
+        report = report_of("livecodebench", "livecodebench-v6-30-v1", 0.5)
+        for item in report["items"][:9]:
+            item.update(hit_token_cap=True, empty_answer=True, output_tokens=32768)
+        report["summary"]["hit_token_cap"] = 9
+        report["identity"]["escalation"] = {"first_tokens": 8192, "factor": 4, "ceiling_tokens": 32768, "limits": [8192, 32768], "escalates": True}
+        report["escalation"] = {"escalates": True, "limits": [8192, 32768], "re_asks": "continued", "not_ended_at_the_ceiling": 9, "output_tokens": 600000, "wall_seconds": 6000.0,
+                                "rungs": [{"limit": limit, "state": "complete", "asked": asked, "ended": asked - out, "ran_out": out, "scores_up_to_here": None} for limit, asked, out in ((8192, 30, 23), (32768, 23, 9))]}
+        folder, summary = self.made("two-limits", "quick", components=("livecodebench",), reports={"livecodebench": report})
+        row, = summary["components"]
+        self.assertEqual((row["counted"], row["reply_limit"], row["reply_ceiling"], row["cut_off"]), (True, 8192, 32768, 9))
+        said = "9 of 30 LiveCodeBench v6 replies were cut off at 32,768 tokens, the last limit"
+        self.assertEqual(summary["index"]["cut_off_much"], [said])
+        self.assertIn("REPLY LIMIT: %s. " % said, " ".join(summary["index"]["read_before"]))
+        text, page = (folder / "index-report.txt").read_text(), __import__("html").unescape((folder / "index-report.html").read_text())
+        self.assertIn(said, text)
+        self.assertIn("8,192: - (23 of 30 ran out)   32,768: - (9 of 23 ran out)", text)
+        self.assertIn("(limit used: 32,768, cut off there: 9,", text)
+        self.assertIn("9 of 30 hit the last reply limit", page)
+        for one in (text, page, json.dumps(summary)):
+            self.assertIsNone(re.search(r"cut off at 8,192|limit used: 8,192", one))
+
     def test_a_row_whose_limit_escalated_says_what_each_limit_gave(self):
         report = report_of("gpqa_diamond", "gpqa-diamond-50-v1", 0.62)
         for item in report["items"][:12]:  # twelve replies ran out at the last limit as well

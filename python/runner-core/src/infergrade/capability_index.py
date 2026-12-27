@@ -1790,6 +1790,11 @@ def not_verified_words(entries: Iterable[Mapping[str, Any]]) -> str:
     return "; ".join("%s: %s" % (name, ", and ".join(words)) for name, words in by_name.items())
 
 
+def cut_off_at(one: Mapping[str, Any]) -> str:
+    """The reply limit that a row's `cut_off` is about, in tokens: the last one. `reply_limit` is the first, and what ran out there was asked again."""
+    return format(one.get("reply_ceiling") or one["reply_limit"], ",")
+
+
 def remarks(one: Mapping[str, Any]) -> List[str]:
     """What a reader has to know before trusting or comparing this score. Each line is a fact of this run."""
     said, questions = [caveat["words"] for caveat in empty_caveat(one)], one["questions"]  # first: such a score may say nothing about the model
@@ -1835,7 +1840,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         # together, as two counts: the report does not know that they are the same replies.
         said.append("%d of %d %s cut off at %s tokens%s%s, so the limit may decide this score%s" % (
             one["cut_off"], questions, "%ss had a reply" % unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "replies",
-            format(one.get("reply_ceiling") or one["reply_limit"], ","), ", the last limit" if one.get("reply_ceiling") else "",
+            cut_off_at(one), ", the last limit" if one.get("reply_ceiling") else "",
             " and %d had no readable answer" % unread if unread == one["cut_off"] else "", ended))
         unread = 0 if unread == one["cut_off"] else unread
     if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all
@@ -2241,7 +2246,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         if one.get("passed_within") and one["score"] is not None:  # of a run that broke off, such figures would be of a part
             lines.append("  %-16s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
                 one["name"], "  ".join("%s: %g" % (step, round(count, 1)) for step, count in one["passed_within"].items()),
-                format(one.get("reply_ceiling") or one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
+                cut_off_at(one), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
     if setup.get("machines"):
         lines += ["", capability_index_html.SEVERAL_MACHINES + "."]
     if summary.get("projected_hours"):
@@ -2318,9 +2323,9 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         + (["A diagnostic of this tier is not in this run: %s" % ", ".join(absent)] if absent else [])
     # A counted score in which more than a quarter of the replies were cut off may say how often the model stops in time, and
     # not what its benchmark measures. The row's own remark says so too; this is for a reader who looks at the index alone.
-    summary["index"]["cut_off_much"] = ["%d of %d %s cut off at %s tokens" % (
+    summary["index"]["cut_off_much"] = ["%d of %d %s cut off at %s tokens%s" % (
         one["cut_off"], one["questions"], "%s %ss had a reply" % (one["name"], unit_of(one["component"])) if COMPONENTS[one["component"]].get("conversations") else "%s replies were" % one["name"],
-        format(one["reply_limit"], ",")) for one in results if one["counted"] and one.get("reply_limit") and (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]]
+        cut_off_at(one), ", the last limit" if one.get("reply_ceiling") else "") for one in results if one["counted"] and one.get("reply_limit") and (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]]
     # The same for thinking text inside answers, which no longer takes a score out of the index: where it is in more than a tenth of
     # a counted benchmark's answers, a reader of the index alone is told.
     summary["index"]["thinking_much"] = ["%s: %s" % (one["name"], thinking_words(one)) for one in results
