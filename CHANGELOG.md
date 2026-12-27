@@ -17,6 +17,8 @@ incremental changes only — see the git history.
   The Hub must support it. See [the guide](docs/capability_index_run.md#send-a-finished-run-to-the-hub).
 - Experimental worker: **a job that may have left a program of the model's running fails and puts the machine on hold.** It went back to the queue before,
   and the next worker continued it. No worker takes a job until a person ends the hold with `experimental-worker --clear-hold`. See `docs/experimental_worker.md`.
+- Experimental worker: **it says what it does.** It names its Hub and what it offers when it starts, each job when it is taken and when it ends, and
+  that it waits, at most every five minutes. For a capability index job it also tells the Hub how many questions of which benchmark are answered.
 
 ## 0.4.1 (contract 0.3.43)
 

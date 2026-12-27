@@ -868,7 +868,7 @@ Not comparable with published numbers:
   GPQA Diamond is asked once for each question, where a published score can be the average of several askings;
   IFBench's authors run at temperature 0;
   ...
-Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there.
+Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there.
 ```
 
 A quick run, which asks everything its tier has, counts four benchmarks in three categories:
@@ -1191,9 +1191,10 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   `infergrade.capability_index_pool.candidate_1`. `report`, `compare` and `pool` read the run folders again, so a
   folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
-  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. The one
-  way a report leaves the machine is the experimental worker, when the run was a job from a Hub
-  (`docs/experimental_worker.md`); it sends `index-report.json` with this machine's folder names removed.
+  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. A report
+  leaves the machine in two ways only: the experimental worker sends it when the run was a job from a Hub
+  (`docs/experimental_worker.md`), and [`deliver`](#send-a-finished-run-to-the-hub) sends it when you say so. Both send
+  `index-report.json` with this machine's folder names removed.
 
 ## Comparing models
 

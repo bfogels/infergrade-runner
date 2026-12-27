@@ -22,10 +22,11 @@ import socket
 import sys
 import threading
 import time
+import urllib.parse
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from . import capability_index_job as index_job, cleanup_hold, cuda_device_policy, endpoint_performance as perf, public_harness as lane, transport
+from . import capability_index_job as index_job, cleanup_hold, cuda_device_policy, endpoint_performance as perf, pairing, public_harness as lane, transport
 from .atomic_json import write_json_atomic
 from .process_locks import file_lock
 
@@ -36,6 +37,7 @@ _WHOLE = {"output_tokens_per_item": 65536, "total_output_tokens": 50_000_000, "w
           "requests_per_level": 1000, "max_tokens": 65536, "first_answer_target_ms": 600_000, "component_wall_seconds": 604800,
           "batch": 1000, "slots": index_job.MOST_AT_ONCE}
 HEARTBEAT_SECONDS = 15.0
+SAY_AGAIN_SECONDS = 300.0  # an idle worker says the same thing no more often than this
 MOST_SETUPS = 64  # the Hub refuses an offer with more names
 TOO_MANY = "more than 64 setups could be offered, and the Hub takes no more at once, so none is offered; remove some from the setup file"
 
@@ -333,12 +335,14 @@ class Queue:
 
 
 @contextlib.contextmanager
-def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Callable[[], bool] = lambda: False):
+def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Callable[[], bool] = lambda: False,
+                progress: Callable[[], Optional[Mapping[str, Any]]] = lambda: None):
     """Renew the lease. If the Hub says the claim is over, or someone stops this worker, stop the run.
 
     The lanes handle Ctrl-C themselves while they run, and may finish anyway. The wake-up
     socket hears every signal, so a request to stop is never lost. A hold that another worker of this machine wrote
-    meanwhile (`held`) stops the run like a Ctrl-C.
+    meanwhile (`held`) stops the run like a Ctrl-C. A heartbeat also says how far the run is, where `progress` knows it.
+    A Hub that refuses that field gets the same heartbeat without it, and none with it again for this job.
     """
     done, (ear, mouth) = threading.Event(), socket.socketpair()
     ear.setblocking(False)
@@ -351,8 +355,11 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
             if signal.SIGINT in heard or (signal.SIGTERM in heard and stop.reason is None):
                 stop.request("interrupted")
 
+    def heartbeat(more: Mapping[str, Any]) -> int:
+        return queue.call("/%s/heartbeat" % job_id, {"claim_id": claim_id, **more})[0]
+
     def beat() -> None:
-        last = time.monotonic()
+        last, takes_progress = time.monotonic(), True
         while not done.wait(min(1.0, HEARTBEAT_SECONDS)):
             listen()
             if stop.reason is None and held():
@@ -362,7 +369,11 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
             elif time.monotonic() - last >= HEARTBEAT_SECONDS:
                 last = time.monotonic()
                 with contextlib.suppress(Unreachable):
-                    status, _ = queue.call("/%s/heartbeat" % job_id, {"claim_id": claim_id})
+                    now = progress() if takes_progress else None
+                    status = heartbeat({"progress": dict(now)} if now else {})
+                    if now and status in (400, 422):
+                        takes_progress = False
+                        status = heartbeat({})
                     if status in (401, 403):
                         stop.request("denied")
                     elif status in (404, 409, 410):
@@ -387,6 +398,61 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
         mouth.close()
         for number, handler in before.items():
             signal.signal(number, handler)
+
+
+# What the worker says ---------------------------------------------------------------------------
+# On this machine's own output. The desktop app shows none of these lines but the one that begins with "job xjob-".
+
+def beginning(api_url: str, machine: index_job.Machine, types: List[str], offered: Mapping[str, Any], state: Path) -> List[str]:
+    """Which Hub, which machine and what it offers. Of the Hub's address only the host is shown, because an address can hold a password."""
+    hub = urllib.parse.urlsplit(api_url)
+    label = None
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        label = pairing.resolve_runner_label()
+    kinds = [name for name in types if name != index_job.JOB_TYPE or any(index_job.SETUP_KEY in setup for setup in offered.values())]
+    offers = (["%d setup%s for %s" % (len(offered), "" if len(offered) == 1 else "s", ", ".join(kinds))] if offered and kinds else []) + (
+        ["%s jobs that name their model" % index_job.JOB_TYPE] if machine.model_fetch and index_job.JOB_TYPE in types else [])
+    lines = ["worker started: Hub %s%s, this machine is %s" % (hub.hostname, ":%d" % hub.port if hub.port else "", label or socket.gethostname()),
+             "offers %s" % (" and ".join(offers) or "nothing now, and only finishes the job it has")]
+    if index_job.JOB_TYPE in types:
+        lines.append("%s are kept in %s" % ("models and servers that it fetches" if machine.model_fetch else "servers that it fetches", index_job.files_folder(state, machine)))
+    return lines
+
+
+def asked_for(job: Any) -> str:
+    """What a job asks, for the line that says it was taken. Nothing for a job that is refused: its words are not this worker's."""
+    try:
+        validate_job(job)
+    except (JobError, ValueError, KeyError, TypeError):
+        return ""
+    what = [job["type"]]
+    if job["type"] == index_job.JOB_TYPE:
+        what += ["tier %s" % job["tier"]] + (["batch %d" % job["batch"]] if "batch" in job else [])
+    else:
+        what.append(job["panel"] if job["type"] == "public-benchmark" else job["workload"])
+    model = job.get("model")
+    return ": " + ", ".join([*what, "model %s" % (model.get("builtin") or model["label"]) if model else "setup %s" % job["setup"]])
+
+
+def how_it_ended(job_id: str, status: str, reason: Optional[str]) -> str:
+    said = {"completed": "delivered the report of job %s to the Hub", "failed": "failed job %s", "released": "gave job %s back to the queue",
+            "interrupted": "gave job %s back to the queue: interrupted", "lost": "ended job %s: the Hub took it back, so nothing was sent",
+            "unconfirmed": "the Hub has not confirmed how job %s ended, so the next claim tells it again"}[status] % job_id
+    return "%s: %s" % (said, reason) if reason else said
+
+
+class Seldom:
+    """Says a line that comes back at every look no more often than every SAY_AGAIN_SECONDS. After a job everything is new."""
+
+    def __init__(self, say: Callable[[str], None]) -> None:
+        self.say = say
+        self.last: Dict[str, float] = {}
+
+    def __call__(self, line: str) -> None:
+        now = time.monotonic()
+        if line not in self.last or now - self.last[line] >= SAY_AGAIN_SECONDS:
+            self.last[line] = now
+            self.say(line)
 
 
 def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path, cache: Path, say: Callable[[str], None], usable: Any = None,
@@ -435,8 +501,12 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         job_id, stop = claimed["job_id"], Stop()
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
-        say("job %s" % job_id)
+        say("job %s%s" % (job_id, asked_for(claimed.get("job"))))
         status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable, machine)
+        if reason != cleanup_hold.REASON:  # that ending is said where it happens, and the way out of the hold stays the last line
+            say(how_it_ended(job_id, status, reason))
+            if stop.halt and cleanup_hold.present(state, cache):  # another worker's, which stopped this job
+                say(cleanup_hold.in_words(state, cache))
         if status != "unconfirmed":
             pending.unlink()
         return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt}
@@ -472,8 +542,9 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
                 if job["type"] == "public-benchmark" and any(folder.glob("run-*/run.json")):
                     raise JobError("The earlier panel has no saved GPU selection. Queue it again.")
                 write_json_atomic(str(saved), key, durable=True)
-        with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop, lambda: cleanup_hold.present(state, cache)):
-            report = run_job(job, folder, setups, cache, say, machine)
+        run_says = index_job.Progress(say) if job["type"] == index_job.JOB_TYPE else say
+        with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop, lambda: cleanup_hold.present(state, cache), lambda: getattr(run_says, "now", None)):
+            report = run_job(job, folder, setups, cache, run_says, machine)
         if stop.reason == "denied":
             return "unconfirmed", "worker access refused"
         if stop.reason == "lost":
@@ -491,6 +562,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         with contextlib.suppress(OSError):
             write_json_atomic(str(failed), {"reason": cleanup_hold.REASON}, durable=True)
         say(str(error))
+        say(how_it_ended(job_id, "failed", cleanup_hold.REASON))
         say(cleanup_hold.in_words(state, cache))
         if not written:
             say("the hold could not be written to the disk, so do not start the worker again before you have checked")
@@ -504,8 +576,6 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             return "lost", None
         if stop.reason == "interrupted" or isinstance(error, InterruptedError):
             stop.request("interrupted")
-            if cleanup_hold.present(state, cache):  # another worker's
-                say(cleanup_hold.in_words(state, cache))
             return ("interrupted" if queue.settle(job_id, claim_id, "release", "interrupted") else "unconfirmed"), None
         reason = reason_text(error)
         say(str(error))
@@ -564,22 +634,29 @@ def command(args: argparse.Namespace, api_url: str) -> int:
             from .experimental_setup import Usable  # it imports this module
 
             usable = Usable(setups, lane.default_cache(), machine)
-        problem = offer_now(setups, usable, machine)[2]
+        types, offered, problem = offer_now(setups, usable, machine)
         if problem and not (state / "claim.json").is_file():  # an earlier claim may have a result to send
             raise JobError(problem)
+        for line in beginning(api_url, machine, types, offered, state):
+            say(line)
+        seldom = Seldom(say)
         while True:
             try:
                 outcome = work_once(queue, setups, state, lane.default_cache(), say, usable, machine)
             except Unreachable as error:
                 if args.once:
                     raise
-                say("%s; trying again" % error)
-                outcome = {"claimed": False}
+                seldom("%s; trying again" % error)
+                outcome = {"claimed": False, "unreachable": True}
             if args.once or outcome.get("stop"):
                 print(json.dumps({key: value for key, value in outcome.items() if key != "stop"}))
                 return 130 if outcome.get("status") == "interrupted" else {"failed": 4, "released": 3, "busy": 3, "lost": 3, "unconfirmed": 3}.get(outcome.get("status", ""), 0)
+            if outcome.get("claimed"):
+                seldom.last.clear()
+            elif not outcome.get("status") and not outcome.get("unreachable"):
+                seldom("waiting for jobs")
             if outcome.get("status") in ("busy", "released"):
-                say("waiting: %s" % outcome["reason"])
+                seldom("waiting: %s" % outcome["reason"])
                 time.sleep(max(60.0, args.poll_seconds))
             elif outcome.get("status") != "completed":
                 time.sleep(max(1.0, args.poll_seconds))

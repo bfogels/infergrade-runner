@@ -360,6 +360,34 @@ class _Lines(io.TextIOBase):
         self.rest = ""
 
 
+class Progress:
+    """How far an index run is, taken from the lines it prints and passed on as they are. `now` goes with the heartbeats.
+
+    A benchmark that asks again what ran out of room begins a new count, of the questions that it asks again.
+    """
+    _BENCHMARK = re.compile(r"\[(\d+) of (\d+)\] (.+), ([a-z0-9][a-z0-9._-]*)")
+    _ANSWERED = re.compile(r"\s*(\d+) of (\d+) items answered")
+
+    def __init__(self, say: Callable[[str], None]) -> None:
+        self.say = say
+        self.now: Optional[Dict[str, Any]] = None
+
+    def __call__(self, line: str) -> None:
+        with contextlib.suppress(lane.HarnessError, OSError, ValueError, KeyError, TypeError, AttributeError):  # a count is never worth a run
+            self._hear(line)
+        self.say(line)
+
+    def _hear(self, line: str) -> None:
+        begins, answered = self._BENCHMARK.fullmatch(line), self._ANSWERED.fullmatch(line)
+        if begins:
+            self.now = None  # the last benchmark's numbers are not this one's
+            component = {spec["name"]: key for key, spec in index_run().COMPONENTS.items()}[begins.group(3)]
+            self.now = {"component": component, "answered": 0, "questions": len(lane.load_panel(begins.group(4))["item_ids"]),
+                        "components_done": int(begins.group(1)) - 1, "components": int(begins.group(2))}
+        elif answered and self.now:
+            self.now = {**self.now, "answered": int(answered.group(1)), "questions": int(answered.group(2))}
+
+
 def _fixed(sentence: str, otherwise: str, known: Iterable[Tuple[str, str]] = ()) -> str:
     return next((words for part, words in (*known, *_KNOWN) if part in sentence), otherwise)
 

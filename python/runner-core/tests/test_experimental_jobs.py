@@ -1,5 +1,7 @@
 """Typed Hub jobs: what is accepted, and that no job runs twice. No network, model or real Hub."""
 import argparse
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -442,6 +444,89 @@ class ExperimentalJobTests(unittest.TestCase):
                     os.environ.pop(key, None)
                 os.environ.update({key: key for key in keys[index:]})
                 self.assertEqual(jobs.command(args, "http://127.0.0.1:1"), 0)
+
+    def start(self, outcomes, *, step=0.0, url="http://127.0.0.1:1", label="Test Machine", **options):
+        """The command until its outcomes are used up, and what it said. Each look at the queue takes `step` seconds of a clock that is not real."""
+        path, clock = self.work / "setups.json", [0.0]
+        path.write_text(json.dumps({"setups": self.setups}))
+
+        def once(*_args):
+            clock[0] += step
+            outcome = outcomes.pop(0) if outcomes else KeyboardInterrupt()
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+        args = argparse.Namespace(**{"state": str(self.work / "state"), "setups": str(path), "once": False, "poll_seconds": 15.0, **options})
+        with mock.patch.object(jobs, "work_once", once), mock.patch.object(jobs.time, "monotonic", lambda: clock[0]), mock.patch.dict(os.environ), \
+                mock.patch.object(jobs.pairing, "resolve_runner_label", return_value=label), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            jobs.command(args, url)
+        return err.getvalue().splitlines(), out.getvalue()
+
+    def test_the_worker_says_at_its_start_which_hub_and_what_it_offers(self):
+        with mock.patch.dict(os.environ, {"INFERGRADE_RUN_TOKEN": "token-that-stays-secret"}):
+            said, out = self.start([], url="https://name:password@hub.invalid:8443/base?key=secret")
+        self.assertEqual(said, ["worker started: Hub hub.invalid:8443, this machine is Test Machine", "offers 1 setup for endpoint-performance, public-benchmark"])
+        self.assertEqual(out, "")
+        place = self.work / "models"
+        said, _ = self.start([], capability_index=True, files=str(place))
+        self.assertEqual(said[1:], ["offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model",
+                                    "models and servers that it fetches are kept in %s" % place.resolve()])
+        said, _ = self.start([], capability_index=True, setups=None)
+        self.assertEqual(said[1:], ["offers capability-index jobs that name their model", "models and servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files")])
+        self.setups["small-q4"]["server"], self.setups["small-q4"]["capability_index"] = {"mode": "managed"}, {}
+        with mock.patch.object(jobs, "check_setup"):
+            said, _ = self.start([], label=None)
+        self.assertEqual(said, ["worker started: Hub 127.0.0.1:1, this machine is %s" % jobs.socket.gethostname(), "offers 1 setup for endpoint-performance, public-benchmark, capability-index",
+                                "servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files")])
+
+    def test_an_idle_worker_says_the_same_thing_only_every_few_minutes(self):
+        idle, busy = {"claimed": False}, {"claimed": False, "status": "busy", "reason": "another benchmark is running"}
+        said, _ = self.start([idle] * 41, step=15.0)  # ten minutes
+        self.assertEqual(said[2:], ["waiting for jobs"] * 3)
+        said, _ = self.start([busy] * 9 + [idle] * 2, step=60.0)
+        self.assertEqual(said[2:], ["waiting: another benchmark is running"] * 2 + ["waiting for jobs"])
+        said, _ = self.start([jobs.Unreachable("the Hub cannot be reached")] * 4 + [idle], step=15.0)
+        self.assertEqual(said[2:], ["the Hub cannot be reached; trying again", "waiting for jobs"])
+        done = {"claimed": True, "job_id": "job-00000001", "status": "completed", "stop": False}
+        self.assertEqual(self.start([idle, done, idle, idle], step=15.0)[0][2:], ["waiting for jobs"] * 2)  # said again after a job
+
+    def test_a_job_is_named_when_it_is_taken_and_when_it_ends(self):
+        def said(hub, run_job=jobs.run_job):
+            queue, lines = jobs.Queue("http://127.0.0.1:1"), []
+            queue.call = hub.call
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(jobs, "run_job", run_job):
+                jobs.work_once(queue, self.setups, Path(folder) / "state", Path(folder) / "cache", lines.append)
+            return lines
+        taken = "job job-00000001: public-benchmark, %s, setup small-q4" % PANEL_JOB["panel"]
+        self.assertEqual(said(FakeHub(PANEL_JOB)), [taken, "delivered the report of job job-00000001 to the Hub"])
+        self.assertEqual(said(FakeHub(SPEED_JOB))[0], "job job-00000001: endpoint-performance, %s, setup small-q4" % SPEED_JOB["workload"])
+        for error, last in ((lane.HarnessError("not started: another benchmark is running"), "gave job job-00000001 back to the queue: not started: another benchmark is running"),
+                            (lane.HarnessError("the server exited: /private/log"), "failed job job-00000001: the server exited"),
+                            (InterruptedError(), "gave job job-00000001 back to the queue: interrupted"), (jobs.ClaimEnded(), "ended job job-00000001: the Hub took it back, so nothing was sent")):
+            lines = said(FakeHub(PANEL_JOB), run_job=mock.Mock(side_effect=error))
+            self.assertEqual((lines[0], lines[-1]), (taken, last))
+        lines = said(FakeHub(dict(PANEL_JOB, type="a type from \x1b[31m elsewhere")))  # nothing of a refused job is repeated
+        self.assertEqual((lines[0], lines[-1]), ("job job-00000001", "failed job job-00000001: this Runner does not support that kind of job"))
+
+    def test_a_hub_that_refuses_progress_keeps_the_claim_alive_without_it(self):
+        queue, sent, enough, progress = jobs.Queue("http://127.0.0.1:1"), [], threading.Event(), {"component": "ifbench", "answered": 3, "questions": 30}
+
+        def call(_path, payload):
+            sent.append(payload)
+            if len(sent) >= 4:
+                enough.set()
+            return (400 if refuses and "progress" in payload else 200), {}
+        queue.call, before = call, {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+        for refuses, expected in ((True, [True, False, False, False]), (False, [True] * 4)):
+            with self.subTest(refuses=refuses):
+                sent.clear()
+                enough.clear()
+                with jobs._kept_alive(queue, "job-00000001", "a" * 32, jobs.Stop(), progress=lambda: progress):
+                    self.assertTrue(enough.wait(10))
+                self.assertEqual(["progress" in payload for payload in sent[:4]], expected)
+                self.assertEqual({payload["claim_id"] for payload in sent}, {"a" * 32})
+        self.assertEqual({number: signal.getsignal(number) for number in before}, before)
 
     def test_setup_files_are_checked_before_anything_is_claimed(self):
         path = self.work / "setups.json"

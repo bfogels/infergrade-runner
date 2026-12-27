@@ -50,6 +50,22 @@ names one; see [What the worker tells the Hub](#what-the-worker-tells-the-hub). 
 [What is sent back](#what-is-sent-back).
 `--once` runs at most one job and then stops.
 
+**What it prints.** The worker says on stderr what it does, beside the lines of the benchmark that runs. It never prints a token:
+
+```text
+worker started: Hub api.infergrade.com, this machine is Mac Studio
+offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model
+models and servers that it fetches are kept in /Volumes/E/infergrade/files
+waiting for jobs
+job xjob-0123456789abcdef: capability-index, tier quick, batch 2, model spark-x2.6-4b
+...
+delivered the report of job xjob-0123456789abcdef to the Hub
+```
+
+A job that ends otherwise has a line that says so with the reason, such as `failed job ...: the model file could not be
+fetched` or `gave job ... back to the queue: interrupted`. While nothing changes, `waiting for jobs`, or why the
+worker waits, comes again only every five minutes.
+
 **Without a setup file.** To run the capability index for models that nobody prepared on this machine, start the
 worker with `--capability-index`:
 
@@ -158,6 +174,20 @@ a new folder. What the failed one measured is in `<job id>/index` in the state f
 the failure, or puts the same job back in the queue, that job continues there. A worker with another
 `INFERGRADE_HARNESS_CACHE_DIR` and another state folder, a Runner in a container, `infergrade start` and
 benchmarks started by hand are not held. Nor is `infergrade capability-index deliver`, which starts nothing.
+
+**How far a run is.** While a job runs, the worker tells the Hub every 15 seconds that it still has it. For a
+capability index job that message also says how far the run is, as the run itself prints it:
+
+```json
+{"claim_id": "<32 hexadecimal digits>",
+ "progress": {"component": "gpqa_diamond", "answered": 31, "questions": 50, "components_done": 1, "components": 4}}
+```
+
+`component` is the benchmark being asked, by its name in the index's definition, and `components_done` how many of the run's
+`components` came before it. `answered` and `questions` count the asking that is going on: a benchmark that asks again
+what ran out of room begins a new count, of those questions only, so both numbers can go down. `progress` is left out while the run
+prepares and for other job types. A Hub that does not know the field ignores it. If one refuses it (HTTP 400 or 422), the worker sends the
+same message without it at once, and leaves it out for the rest of that job.
 
 **Beside the normal listener.** `infergrade start`, also when Desktop runs it, and this worker can be
 on at the same time. Only one of them runs a benchmark at once. While a measurement runs, the listener takes no

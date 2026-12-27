@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -681,6 +682,40 @@ class StandInRun(Worker):
         self.clear()  # with this worker's folder: the hold in the other worker's folder ends with it
         self.assertFalse(cleanup_hold.present(self.work / "other-state", self.work / "cache"))
 
+    def test_the_line_for_an_index_job_names_its_tier_batch_and_model(self):
+        for job, words in ((dict(JOB), "capability-index, tier %s, setup small-q4" % JOB["tier"]),
+                           (self.by_model(self.linked(), tier="quick", batch=2), "capability-index, tier quick, batch 2, model %s" % LINK["label"]),
+                           (self.by_model({"builtin": "spark-x2.6-4b"}), "capability-index, tier %s, model spark-x2.6-4b" % JOB["tier"])):
+            self.assertEqual(jobs.asked_for(job), ": " + words)
+
+    def test_heartbeats_say_how_far_the_run_is_by_the_lines_it_prints(self):
+        hub, main, seen, panel = FakeHub(JOB), self.run.main, [], index.TIERS["quick"]["gpqa_diamond"]
+        self.run.COMPONENTS = index.COMPONENTS
+        sent, questions = self.everything_sent(hub), len(lane.load_panel(panel)["item_ids"])
+
+        def beat():
+            """What the next heartbeat that begins from now on says."""
+            count = len([1 for action, _ in sent if action == "heartbeat"])
+            for _ in range(1000):
+                beats = [payload for action, payload in sent if action == "heartbeat"]
+                if len(beats) > count + 1:
+                    seen.append(beats[-1].get("progress"))
+                    return
+                threading.Event().wait(0.01)
+
+        def talks(words):
+            for line in ("preparing evalscope", "[2 of 4] GPQA Diamond, %s" % panel, "   31 of 50 items answered", "   reply limit 32768: 21 of 50 items, 4 at once",
+                         "   3 of 21 items answered", "[3 of 4] A benchmark that nobody knows, some-panel-v1", "   7 of 9 items answered"):
+                print(line)
+                beat()
+            return main(words)
+        self.run.main = talks
+        self.assertEqual(self.once(hub)["status"], "completed")
+        at = {"component": "gpqa_diamond", "components_done": 1, "components": 4}
+        self.assertEqual(seen, [None, {**at, "answered": 0, "questions": questions}, {**at, "answered": 31, "questions": 50}, {**at, "answered": 31, "questions": 50},
+                                {**at, "answered": 3, "questions": 21}, None, None])
+        self.assertIn("   31 of 50 items answered", self.said)
+
     def test_a_hold_that_cannot_be_read_holds(self):
         (self.work / "state").mkdir()
         (self.work / "state" / cleanup_hold.NAME).write_text("{")
@@ -1268,6 +1303,11 @@ class RealRun(RealRunHere):
             outcome = self.once(hub)
         self.assertEqual((outcome["status"], outcome["reason"], hub.status, len(self.asked)), ("failed", cleanup_hold.REASON, "failed", 2))
         self.assertTrue(any(line.startswith(index.NOTHING_ELSE) for line in self.said))
+        heard = index_job.Progress(lambda line: None)  # the real run's own lines are the ones that the progress is read from
+        for line in self.said:
+            heard(line)
+        total = next(int(re.match(r"\[1 of (\d+)\]", line).group(1)) for line in self.said if line.startswith("[1 of "))
+        self.assertEqual((heard.now["component"], heard.now["components_done"], heard.now["components"]), (second, 1, total))
         with self.assertRaises(jobs.OnHold):
             self.once(hub)
         cleanup_hold.clear(self.work / "state", self.work / "cache")
