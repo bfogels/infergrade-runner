@@ -296,6 +296,14 @@ fn save_runner_token_value(token: &PairedToken) -> Result<(), String> {
     }
 }
 
+/// The pairing, held still while a command that cannot wait reads it. Such a
+/// command runs on the window's own thread, so it says so instead of waiting.
+fn pairing_held_still() -> Result<tokio::sync::RwLockReadGuard<'static, ()>, String> {
+    PAIRING_STATE_LOCK
+        .try_read()
+        .map_err(|_| "This machine's connection is being changed. Try again in a moment.".into())
+}
+
 fn runner_token_available() -> Result<bool, String> {
     Ok(read_runner_token_entry()?.is_some())
 }
@@ -3555,6 +3563,24 @@ mod tests {
     }
 
     #[test]
+    fn a_start_reads_no_pairing_while_it_changes_and_holds_it_no_longer() {
+        with_a_pairing_of_its_own(|| async {
+            pair_with("https://hub.example");
+            let changing = PAIRING_STATE_LOCK.write().await;
+            let starts = [
+                listener::listener_connection("https://hub.example", "").map(drop),
+                experiments::worker_connection().map(drop),
+            ];
+            for outcome in starts {
+                assert!(outcome.unwrap_err().contains("is being changed"));
+            }
+            drop(changing);
+            listener::listener_connection("https://hub.example", "").unwrap();
+            experiments::worker_connection().unwrap();
+        });
+    }
+
+    #[test]
     fn an_old_token_is_bound_once_and_disconnecting_clears_both() {
         with_a_pairing_of_its_own(|| async {
             let ((_hub_a, a), (hub_b, b)) = (silent_hub(), silent_hub());
@@ -3878,23 +3904,26 @@ mod tests {
         assert!(append_observed_output(&mut output, &[0_u8], "standard").is_err());
     }
 
-    #[tokio::test]
-    async fn pairing_mutation_waits_for_an_observed_upload_guard() {
-        let observed_guard = PAIRING_STATE_LOCK.read().await;
-        let mut pairing_change = tokio::spawn(async {
-            let _pairing_guard = PAIRING_STATE_LOCK.write().await;
-            true
-        });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), &mut pairing_change)
+    #[test]
+    fn pairing_mutation_waits_for_an_observed_upload_guard() {
+        // Tests that take the pairing lock run one after another.
+        with_a_pairing_of_its_own(|| async {
+            let observed_guard = PAIRING_STATE_LOCK.read().await;
+            let mut pairing_change = tokio::spawn(async {
+                let _pairing_guard = PAIRING_STATE_LOCK.write().await;
+                true
+            });
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), &mut pairing_change)
+                    .await
+                    .is_err()
+            );
+            drop(observed_guard);
+            assert!(tokio::time::timeout(Duration::from_secs(1), pairing_change)
                 .await
-                .is_err()
-        );
-        drop(observed_guard);
-        assert!(tokio::time::timeout(Duration::from_secs(1), pairing_change)
-            .await
-            .expect("pairing mutation should resume")
-            .expect("pairing task"));
+                .expect("pairing mutation should resume")
+                .expect("pairing task"));
+        });
     }
 
     #[test]

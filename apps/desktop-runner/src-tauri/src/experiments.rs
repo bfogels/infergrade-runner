@@ -5,7 +5,7 @@
 //! gets sentences from the list below and numbers, never the text that a process printed.
 use crate::{
     background::WorkGuard,
-    load_runner_profile, load_runner_token_value,
+    load_runner_profile, load_runner_token_value, pairing_held_still,
     private_benchmark::{child_environment, interrupt},
     runner_config_dir, SIDECAR_BINARY_NAME,
 };
@@ -521,6 +521,8 @@ pub(crate) async fn check_desktop_experiments(
 
 /// The paired Hub and the token for it, for the worker alone.
 pub(crate) fn worker_connection() -> Result<(String, String), String> {
+    // Released on return, before the worker is started.
+    let _pairing_guard = pairing_held_still()?;
     let profile = load_runner_profile()?;
     let stored = load_runner_token_value()?;
     let (Some(api_url), Some(stored)) = (profile_string(profile.as_ref(), "api_url"), stored)

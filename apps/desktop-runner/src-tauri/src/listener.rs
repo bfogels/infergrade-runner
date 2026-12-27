@@ -5,8 +5,8 @@
 //! the window, and keeps the process under supervision until it exits.
 
 use crate::{
-    background, hf_credentials, load_runner_profile, load_runner_token_value, runner_config_dir,
-    runner_token_available, SIDECAR_BINARY_NAME,
+    background, hf_credentials, load_runner_profile, load_runner_token_value, pairing_held_still,
+    runner_config_dir, runner_token_available, SIDECAR_BINARY_NAME,
 };
 use infergrade_runner_engine::{build_listener_start_plan, redact_listener_text};
 use serde_json::{json, Value};
@@ -260,6 +260,8 @@ pub(crate) fn listener_connection(
     api_url: &str,
     typed_token: &str,
 ) -> Result<(Value, Option<Value>, Option<String>), String> {
+    // Released on return, before the listener is started.
+    let _pairing_guard = pairing_held_still()?;
     let profile = load_runner_profile()?;
     let typed_token_present = !typed_token.is_empty();
     let stored_token = if typed_token_present {
