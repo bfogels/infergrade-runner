@@ -2502,7 +2502,10 @@ def offers_tools(component: str, panel: str) -> bool:
 def card_for_sampling(tier: str, kind: str, model: Mapping[str, Any]) -> Dict[str, Any]:
     """Whether a run of this model asks its servers to sample on the graphics card, and why: where the tier's definition says so, on NVIDIA cards."""
     asked, because = definition.samples_on_card(DEFINITION, tier, lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}))
-    if kind != "cuda" and because != "the_tier_does_not_ask_for_it":
+    # An experiment, off unless asked for: whether llama-server's sampling in the model's own graph also works on Metal. The lane reads from the
+    # server's log where each reply was sampled, and goes back to the processor where the server does not take the option.
+    on_metal = kind == "metal" and os.environ.get("INFERGRADE_EXPERIMENT_METAL_CARD_SAMPLING") == "1"
+    if kind != "cuda" and not on_metal and because != "the_tier_does_not_ask_for_it":
         asked, because = False, "no_nvidia_card"
     return {"asked": asked, "because": because}
 
