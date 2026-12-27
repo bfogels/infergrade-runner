@@ -104,7 +104,7 @@ class StandInRun(Worker):
         super().setUp()
         self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
         self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS=index.TIERS, main=self.main,
-                                   VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0,
+                                   VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0, watched=index.watched,
                                    UNSETTLED=index.UNSETTLED, NOTHING_ELSE=index.NOTHING_ELSE)
         patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
         patch.start()
@@ -726,7 +726,7 @@ class StandInRun(Worker):
         self.run.main = talks
         self.assertEqual(self.once(hub)["status"], "completed")
         at = {"component": "gpqa_diamond", "done": 1, "components": 4}
-        self.assertEqual(seen, [None, {**at, "answered": 0, "of": questions}, {**at, "answered": 31, "of": 50}, {**at, "answered": 0, "of": 21},
+        self.assertEqual(seen, [{"stage": "preparing"}, {**at, "answered": 0, "of": questions}, {**at, "answered": 31, "of": 50}, {**at, "answered": 0, "of": 21},
                                 {**at, "answered": 3, "of": 21}, None, None])  # the lane left no record here that says which asking it is
         self.assertIn("   31 of 50 items answered", self.said)
 
@@ -734,7 +734,8 @@ class StandInRun(Worker):
         self.run.COMPONENTS, runs = index.COMPONENTS, self.work / "runs"
         progress, panel = index_job.Progress(self.said.append, runs), index.TIERS["quick"]["gpqa_diamond"]
         at = {"component": "gpqa_diamond", "done": 0, "components": 4}
-        self.assertIsNone(progress("[1 of 4] GPQA Diamond, %s" % panel))
+        self.assertEqual(progress.now, {"stage": "preparing"})
+        progress("[1 of 4] GPQA Diamond, %s" % panel)
         (runs / "gpqa_diamond").mkdir(parents=True)
         (runs / "gpqa_diamond/run.json").write_text(json.dumps({"identity": {lane.ESCALATION: {"escalates": True, "limits": [8192, 16384, 32768]}}}))
         for line, now in (("   reply limit 8192: 50 of 50 items", {"answered": 0, "of": 50}), ("   47 of 50 items answered", {"answered": 47, "of": 50}),
@@ -1287,7 +1288,16 @@ class RealRun(RealRunHere):
             bodies = self.sent(hub)
             return self.once(hub, machine=machine), hub, bodies
 
-        with mock.patch.object(index, "fetch", REAL_FETCH), mock.patch.object(index.urllib.request, "urlopen", urlopen), mock.patch.object(index.time, "sleep"):
+        heard = []
+
+        class Heard(index_job.Progress):
+            """Keeps every value that a heartbeat could have sent."""
+            def __setattr__(self, name, value):
+                super().__setattr__(name, value)
+                if name == "now" and value:
+                    heard.append(value)
+        with mock.patch.object(index_job, "Progress", Heard), \
+                mock.patch.object(index, "fetch", REAL_FETCH), mock.patch.object(index.urllib.request, "urlopen", urlopen), mock.patch.object(index.time, "sleep"):
             outcome, hub, bodies = run(self.by_model(model, index.INDEX))
             self.assertEqual((outcome["status"], hub.status, asked_for), ("completed", "completed", [model["url"]]))
             kept = place / ("Example-Model-Q4_K_M-%s.gguf" % model["sha256"][:12])
@@ -1297,6 +1307,15 @@ class RealRun(RealRunHere):
                              (model["label"], model["sha256"], JOB["sampler"], {"repository": "example-org/example-model-GGUF", "revision": model["url"].split("/")[6], "provider": "example-org"}))
             self.assertEqual({request["model"]["path"] for _, _, request in self.asked}, {str(kept)})
             self.assertNotIn(str(place), json.dumps(bodies[0]))
+            # How far the download was, as heartbeats would have said it, and then the first benchmark without a stage.
+            size = len(content)
+            fetching = [one for one in heard if one.get("stage") == "fetching_model"]
+            self.assertEqual((fetching[0], fetching[-1]), ({"stage": "fetching_model", "bytes": 0, "of_bytes": size}, {"stage": "fetching_model", "bytes": size, "of_bytes": size}))
+            last = max(place for place, one in enumerate(heard) if one == fetching[-1])
+            self.assertEqual((heard[0], heard[last + 1]), ({"stage": "preparing"}, {"stage": "preparing"}))
+            self.assertTrue(all("component" in one and "stage" not in one for one in heard[last + 2:] if one != {"stage": "preparing"}))
+            self.assertIn("component", heard[-1])
+            self.assertIsNone(index.watching)
             # The same file again, under the name that somebody else gave it: nothing is fetched.
             kept.rename(place / "somebody's.gguf")
             self.assertEqual((run(self.by_model(model, index.INDEX))[0]["status"], len(asked_for)), ("completed", 1))

@@ -396,8 +396,24 @@ def _put_in_place(partial: Path, target: Path) -> None:
         partial.unlink()
 
 
-def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None]) -> None:
-    """Get one pinned file. A broken connection continues where it stopped. The digest decides.
+# Who wants to know how far a download is: called with the stage, the bytes that are there and the bytes of the whole file. The experimental worker sets it for a job.
+watching: Optional[Callable[[Optional[str], int, int], None]] = None
+MODEL, SERVER = "fetching_model", "fetching_server"  # the stages
+
+
+@contextlib.contextmanager
+def watched(listener: Callable[[Optional[str], int, int], None]) -> Iterator[None]:
+    """Tell `listener` how far each download of this call is. A stage of None: that download is over."""
+    global watching
+    before, watching = watching, listener
+    try:
+        yield
+    finally:
+        watching = before
+
+
+def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None], tell: Callable[[int], None] = lambda there: None) -> None:
+    """Get one pinned file. A broken connection continues where it stopped. The digest decides. `tell` hears how many bytes of it are there.
 
     No more than `size` bytes are ever written, whatever the server sends. An answer that cannot be the file is refused, and what was fetched
     is removed. A file at `target` with other content is refused and left as it is: `pinned_files.place_for` finds a free name first.
@@ -414,6 +430,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
     try:
         while True:
             have = partial.stat().st_size if partial.is_file() else 0
+            tell(min(have, size))
             if have >= size:
                 break
             error: Any = None
@@ -431,6 +448,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                                 break
                             handle.write(block)
                             left -= len(block)
+                            tell(handle.tell())
                             if time.monotonic() - shown > 30:
                                 shown = time.monotonic()
                                 say("  %s: %.1f of %.1f GB" % (target.name, handle.tell() / 1e9, size / 1e9))
@@ -455,13 +473,17 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
     _put_in_place(partial, target)
 
 
-def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str], None]) -> Path:
+def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str], None], stage: str = MODEL) -> Path:
     """The pinned file, fetched if it is not there, under the wished name or another where that one holds other data. Called under the lock for fetching."""
     target, there = pinned_files.place_for(wished, sha256, size)
     if target is None:
         raise IndexError_("%s has no free name in its folder: other files have all that it could get. Move them away, or choose another folder" % wished.name)
     if not there:
-        fetch(url, target, sha256, size, say)
+        listener = watching or (lambda stage, there, whole: None)
+        try:
+            fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
+        finally:
+            listener(None, 0, 0)
     return target
 
 
@@ -472,7 +494,7 @@ def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[s
             raise IndexError_("there is no server binary at %s" % path)
         return {"server": str(path), "server_sha256": sha256_of(path), "runtime": batches.CUSTOM_SERVER}
     pin = runtime_pin(kind)
-    archive = fetched(pin["url"], files / (RUNTIMES[kind] + ".tar.gz"), pin["sha256"], pin["size_bytes"], say)
+    archive = fetched(pin["url"], files / (RUNTIMES[kind] + ".tar.gz"), pin["sha256"], pin["size_bytes"], say, SERVER)
     server = unpacked_server(archive, files / RUNTIMES[kind], pin["sha256"])
     return {"server": str(server), "server_sha256": sha256_of(server), "runtime": RUNTIMES[kind]}
 

@@ -63,6 +63,9 @@ class WithCandidateFive(WithTheEarlierDefinition):
     DEFINITION = CANDIDATE_5
 
 
+REAL_SERVER_FILES = index.server_files  # the runs of these tests have a stand-in for it
+
+
 def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1, wall=100.0, thinking_left=0, unread=0, thought=None):
     """A report as the lane writes it, for `passed` right answers among replies of the given lengths."""
     ids = lane.load_panel(panel)["item_ids"]  # a report's rows carry the panel's own ids, in the panel's order
@@ -3089,6 +3092,36 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         # The right number of other bytes: the digest decides.
         self.assertIn("m.gguf is not the pinned file. What was fetched of it was removed", fetch(Answer(b"x" * size)))
         self.assertFalse(partial.exists())
+
+    def test_every_download_says_how_far_it_is_to_whoever_watches(self):
+        import hashlib
+        whole, folder, heard = b"0123456789" * 300_000, self.root / "files", []
+        sha, size = hashlib.sha256(whole).hexdigest(), len(whole)
+
+        def urlopen(request, timeout=None):
+            have = int((request.headers.get("Range") or "bytes=0-")[6:-1])
+            answer = io.BytesIO(whole[have:])
+            answer.status, answer.headers = (206, {"Content-Range": "bytes %d-%d/%d" % (have, size - 1, size)}) if have else (200, {})
+            return answer
+        folder.mkdir()
+        begun = folder / "server.tar.gz"
+        index.pinned_files.partial_of(begun, sha).write_bytes(whole[:500])
+        with mock.patch.object(index.urllib.request, "urlopen", urlopen), index.watched(lambda *said: heard.append(said)):
+            index.fetched("https://example.com/m", folder / "m.gguf", sha, size, lambda line: None)
+            model, heard[:] = list(heard), []
+            index.fetched("https://example.com/s", begun, sha, size, lambda line: None, index.SERVER)
+            server, heard[:] = list(heard), []
+            index.fetched("https://example.com/m", folder / "m.gguf", sha, size, lambda line: None)  # it is there: no download
+        self.assertEqual(heard, [])
+        for said, stage, first in ((model, "fetching_model", 0), (server, "fetching_server", 500)):  # a continued one begins with what is there
+            self.assertEqual((said[0], said[-2], said[-1]), ((stage, first, size), (stage, size, size), (None, 0, 0)))
+            self.assertEqual([one[1] for one in said[:-1]], sorted(one[1] for one in said[:-1]))
+            self.assertGreater(len(said), 4)
+        self.assertIsNone(index.watching)
+        with mock.patch.object(index, "RUNTIMES", {"metal": "server"}), mock.patch.object(index, "runtime_pin", return_value={"url": "https://example.com/s", "sha256": sha, "size_bytes": size}), \
+                mock.patch.object(index, "unpacked_server", return_value=begun), mock.patch.object(index, "fetched", return_value=begun) as asked:
+            REAL_SERVER_FILES(folder, "metal", None, lambda line: None)
+        self.assertEqual(asked.call_args[0][-1], "fetching_server")
 
     def test_a_download_writes_over_no_other_file_and_continues_only_its_own(self):
         import hashlib

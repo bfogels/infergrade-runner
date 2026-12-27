@@ -200,8 +200,16 @@ what ran out of room begins a new count, of those questions only, so both number
 ```
 
 `asking` counts from 1, `reply_limit` is the limit of this asking in tokens, and `cut_off_at` the limit at which the replies that are asked again were cut off.
-All three are absent on the first asking. A Hub that does not know them ignores them. `progress` is left out while the run
-prepares and for other job types. A Hub that does not know the field ignores it. If one refuses it (HTTP 400 or 422), the worker sends the
+All three are absent on the first asking. A Hub that does not know them ignores them. 
+
+Before the first question `progress` is a stage, with none of the fields above. While the model or the server is fetched it says how much of the file is
+there, as `"fetching_model"` or `"fetching_server"`, and otherwise `"preparing"`:
+
+```json
+{"stage": "fetching_model", "bytes": 5368709120, "of_bytes": 22017163264}
+```
+
+`progress` is left out for other job types. A Hub that does not know the field ignores it. If one refuses it (HTTP 400 or 422), the worker sends the
 same message without it at once, leaves it out for the rest of that claim and says so once.
 
 **Beside the normal listener.** `infergrade start`, also when Desktop runs it, and this worker can be

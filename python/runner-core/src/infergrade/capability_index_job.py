@@ -371,6 +371,7 @@ class Progress:
 
     A benchmark that asks again what ran out of room begins a new count, of the questions that it asks again. Then `now` also says which asking
     it is and under which limit: the lane says when one begins, and the limits are those in its own record of the benchmark, in `runs`.
+    Before the first benchmark `now` is a stage: `preparing`, or what is being fetched and how much of it is there (`fetching`).
     """
     _BENCHMARK = re.compile(r"\[(\d+) of (\d+)\] (.+), ([a-z0-9][a-z0-9._-]*)")
     _ANSWERED = re.compile(r"\s*(\d+) of (\d+) items answered")
@@ -378,7 +379,11 @@ class Progress:
 
     def __init__(self, say: Callable[[str], None], runs: Optional[Path] = None) -> None:
         self.say, self.runs = say, runs
-        self.now: Optional[Dict[str, Any]] = None
+        self.now: Optional[Dict[str, Any]] = {"stage": "preparing"}
+
+    def fetching(self, stage: Optional[str], there: int, whole: int) -> None:
+        """What `capability_index.watched` calls. Everything is fetched before the first question, and between two downloads the run prepares."""
+        self.now = {"stage": stage, "bytes": there, "of_bytes": whole} if stage else {"stage": "preparing"}
 
     def __call__(self, line: str) -> None:
         with contextlib.suppress(lane.HarnessError, OSError, ValueError, KeyError, TypeError, AttributeError):  # a count is never worth a run
@@ -595,7 +600,7 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     write_json_atomic(str(folder / "index-model.json"), model)
     out, err = _Lines(say, listen_for=index.NOTHING_ELSE), _Lines(say, refusals=True, listen_for=index.NOTHING_ELSE)
     try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), index.watched(getattr(say, "fetching", lambda stage, there, whole: None)):
             code = index.main(words)
     except KeyboardInterrupt:  # a second request to stop, while the first was being followed
         raise InterruptedError from None

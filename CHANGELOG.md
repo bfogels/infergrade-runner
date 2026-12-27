@@ -26,6 +26,7 @@ incremental changes only — see the git history.
 - **A job for a built-in model names its file.** It holds the model's SHA-256 beside the name, and a Runner whose built-in model of that name is another file refuses it before anything
   is fetched. The worker tells the Hub so with `builtin_identity`. A job with the name alone is still taken.
 - A capability index report says **when a benchmark broke off because the model's server ran out of graphics memory**, where the server's own log shows it. It said only `harness_failed` before.
+- Experimental worker: **a job says what it does before its first question**: that it prepares, or how much of the model or the server is fetched.
 - Experimental worker: **progress says which asking it is** when a benchmark asks again what was cut off, with the reply limit of this asking and the one before.
 - The capability index report's **REPLY LIMIT note names the limit that its count is about.** Where a benchmark was asked with several reply limits, the note gave the replies cut off at the
   last limit with the first limit's number. Scores and counts are as they were.
