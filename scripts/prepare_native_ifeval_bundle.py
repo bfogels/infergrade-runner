@@ -57,6 +57,7 @@ def fetch(asset, cache):
     try:
         subprocess.run(['curl', '--disable', '--fail', '--silent', '--show-error',
                         '--location', '--proto', '=https', '--proto-redir', '=https',
+                        '--retry', '2', '--retry-max-time', '60',
                         '--connect-timeout', '20', '--max-time', '180',
                         '--output', str(partial), url], check=True, capture_output=True)
         if partial.stat().st_size > 20 * 1024 * 1024 or digest(partial) != expected:
