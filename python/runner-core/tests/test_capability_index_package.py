@@ -69,6 +69,7 @@ else:
                         ("server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "the pinned server"}),
                         ("fetch", fetch), ("machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), ("wait_until_free", lambda say, shared=False: None)):
         setattr(index, name, value)
+    index.escalate.memory_of = lambda request, cache, say: None
     lane.run, lane.rescore, lane.readiness_problem = run, rescore, lambda *_: None
     jobs._saved_cuda_mask, index_job.cards = lambda: None, lambda: None  # the cards of this machine are not the test's
     model = work / "model.json"

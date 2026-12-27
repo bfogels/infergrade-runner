@@ -107,6 +107,8 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # and the setup has `reply_ladders` and, in `escalation`, `one_limit_where_it_fits`. `reply_ceilings` is the last limit of the run's tier.
 # Added with capability-index-v1.0-candidate.8, optional: the setup's `at_once` where the cards' memory decided how many questions were
 # asked at once (`slots` is then the most), and a row's `at_once_chosen`, with the figures behind the row's own `slots`.
+# Later under the same name: on Apple Silicon `at_once.chosen_by` is `this_macs_free_memory`, and `at_once_chosen` of a row and of its later rungs
+# has the same `chosen_by` and in `memory` also `working_set_mib`, the most that Metal recommends for this Mac.
 # Added to candidate_7 on the day it was first written, before anything read it, so without a new name: `extension`, a part of the report of its
 # own. What the definition's extension holds (Terminal-Bench 2.1 and 4.1) has its rows there and not among `components`: each with `tasks`,
 # `passed` and an interval, never in the index and in no category. A comparison's file has `extension` too, with the difference of each pair on
@@ -1017,15 +1019,17 @@ UNSETTLED = "may_still_run"
 NOTHING_ELSE = "stopped. Nothing else was started."  # how the call that ended there says so. The experimental worker knows that stop by it and by the note
 
 
-def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False) -> Dict[str, Any]:
+def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False,
+                  by_this_macs_memory: bool = False) -> Dict[str, Any]:
     """`_run_component`, and a note with UNSETTLED if a program's leftovers may still run, from the run or from the regrade. Nothing is tried again then."""
     try:
-        return _run_component(folder, request, cards, say, cache, shared)
+        return _run_component(folder, request, cards, say, cache, shared, by_this_macs_memory)
     except lane.CleanupUnconfirmed as error:
         return {"outcome": None, "regrade": None, "problem": str(error), UNSETTLED: error.pids}
 
 
-def _run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False) -> Dict[str, Any]:
+def _run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False,
+                   by_this_macs_memory: bool = False) -> Dict[str, Any]:
     """Run or continue one panel, then grade its saved replies again offline. Returns what the report needs."""
     record_path, note = folder / "run.json", {"outcome": None, "regrade": None, "problem": None}
     ended = ended_for_good(folder)
@@ -1044,7 +1048,8 @@ def _run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], 
             return note
         try:
             report, held = when_the_lane_is_free(lambda: packet.on_gpus(cards, lambda: lane.run(
-                request, folder, cache, resume=record is not None, say=lambda line: say("   " + line), beside_others=shared)), say)
+                request, folder, cache, resume=record is not None, say=lambda line: say("   " + line), beside_others=shared,
+                **({"by_this_macs_memory": True} if by_this_macs_memory else {}))), say)
             if held:  # another run of the lane has the machine: as when the machine stays busy, the run ends here and continues later
                 note.update(problem="gave up after %d minutes: %s" % (BUSY_MINUTES, held), gave_up=True)
                 return note
@@ -2291,7 +2296,12 @@ def text_report(summary: Mapping[str, Any]) -> str:
             lines.append("Not in those figures, because this run did not ask them: " + "; ".join("%s %s" % (name, ", ".join(names)) for name, names in lacks.items()))
     fewer = [one for one in summary["components"] if not COMPONENTS[one["component"]].get("one_at_a_time") and not COMPONENTS[one["component"]].get("agent")
              and one.get("slots") and one["slots"] < (setup.get("slots") or 1)]
-    if fewer and setup.get("at_once"):
+    if fewer and by_this_mac(setup):
+        unknown = [one for one in fewer if (one.get("at_once_chosen") or {}).get("because") == escalate.NO_FIGURES]
+        held = [one for one in fewer if one not in unknown]
+        lines += ["", "Fewer at once than %d, as many as this Mac's free memory held: %s." % (setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in held))] if held else []
+        lines += ["", "%s: %s." % (MAC_NOT_KNOWN, ", ".join(one["name"] for one in unknown))] if unknown else []
+    elif fewer and setup.get("at_once"):
         lines += ["", "Fewer at once than %d, as many as the cards' free memory held: %s." % (setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in fewer))]
     elif fewer:
         lines += ["", "Asked fewer at once than the run's %d, because the server could not load the model for more: %s. Scores are untouched, times are longer." % (
@@ -2604,17 +2614,30 @@ def last_limit(component: str, tier: Optional[str]) -> Optional[int]:
     return definition.ladder(DEFINITION, component, tier)[-1] if tier else None
 
 
-def asks_once_first(component: str, tier: str, kind: str, slots: int) -> bool:
+def asks_once_first(component: str, tier: str, kind: str, slots: int, by_memory: Optional[int] = None) -> bool:
     """Whether a run first tries one asking of every question with the tier's last limit: where the definition says so for the
     tier, on NVIDIA cards, with several at once. There a server that cannot hold that many contexts ends while it loads, which
-    is how the run finds out. One at a time, the limits escalate and a re-ask continues the reply, as before."""
-    return bool(definition.one_limit(DEFINITION, tier) and kind == "cuda" and slots > 1 and not COMPONENTS[component].get("one_at_a_time") and lane_escalates())
+    is how the run finds out. On a Mac such a server loads and pushes the machine into swap, so there only where the memory decides
+    (`by_memory`), which works it out first. One at a time, the limits escalate and a re-ask continues the reply, as before."""
+    return bool(definition.one_limit(DEFINITION, tier) and (kind == "cuda" or kind == "metal" and by_memory) and slots > 1 and not COMPONENTS[component].get("one_at_a_time") and lane_escalates())
+
+
+MAC_NOT_KNOWN = "This Mac's free memory could not be learned, so one question was asked at a time"
 
 
 def memory_decides(args: argparse.Namespace, kind: str) -> Optional[int]:
-    """The most questions at once where the cards' free memory decides how many: on NVIDIA cards, in a tier whose definition says so,
-    unless --slots names a number. None otherwise."""
-    return definition.most_at_once(DEFINITION, args.tier) if kind == "cuda" and not args.slots else None
+    """The most questions at once where free memory decides how many: that of the NVIDIA cards, or on Apple Silicon this Mac's own, in a tier
+    whose definition says so, unless --slots names a number. None otherwise."""
+    return definition.most_at_once(DEFINITION, args.tier) if kind in ("cuda", "metal") and not args.slots else None
+
+
+def chosen_by_memory(kind: str, most: int) -> Dict[str, Any]:
+    """The setup's `at_once`: whose memory decides, and the most."""
+    return {"chosen_by": escalate.BY_THIS_MAC if kind == "metal" else escalate.BY_THE_CARDS, "most": most}
+
+
+def by_this_mac(setup: Mapping[str, Any]) -> bool:
+    return (setup.get("at_once") or {}).get("chosen_by") == escalate.BY_THIS_MAC
 
 
 # Their requests offer tools, and llama-server reads the calls with a grammar, which its sampler on the card cannot apply.
@@ -2639,17 +2662,21 @@ def asks_for_the_card(component: str, panel: str, tier: str, kind: str, model: M
 
 
 def default_slots(kind: str, model: Mapping[str, Any]) -> int:
-    """Questions at once when --slots is not given. Each one needs its own context, which costs memory beside the weights:
-    a file of 16 GB or more leaves room for two on two 24 GB cards. Apple's GPUs gain nothing from more than one."""
-    if kind != "cuda":
-        return 1
+    """Questions at once when --slots is not given and no memory decides or is known: several on NVIDIA cards, one elsewhere."""
+    return several_slots(model) if kind == "cuda" else 1
+
+
+def several_slots(model: Mapping[str, Any]) -> int:
+    """The usual number of several at once. Each one needs its own context, which costs memory beside the weights:
+    a file of 16 GB or more leaves room for two on two 24 GB cards. Where memory decides, a quick run asks once with the last limit
+    from this many on; with fewer, its smaller first limit lets more be asked at once."""
     size = model.get("bytes") or (Path(model["path"]).expanduser().stat().st_size if model.get("path") and Path(model["path"]).expanduser().is_file() else 0)
     return 2 if size >= 16e9 else 4
 
 
 def at_once_words(setup: Mapping[str, Any]) -> str:
     """How many questions at once, for a run's setup line: the number, or the most where the cards' memory decided for each benchmark."""
-    return "at most %d at once, by the cards' memory" % setup["slots"] if setup.get("at_once") else "%d at once" % setup["slots"]
+    return "at most %d at once, by %s memory" % (setup["slots"], "this Mac's" if by_this_mac(setup) else "the cards'") if setup.get("at_once") else "%d at once" % setup["slots"]
 
 
 def batch_folder(args: argparse.Namespace, model: Mapping[str, Any]) -> str:
@@ -2799,7 +2826,7 @@ def time_line(args: argparse.Namespace, panels: Mapping[str, str], model: Mappin
         return "No time estimate: no whole run of the %s tier has been measured." % args.tier
     place = card_sampling.CARD if card_for_sampling(args.tier, kind, model)["asked"] else card_sampling.PROCESSOR
     runs, size = [one for one in about.get("runs") or [] if one["sampling"] == place], bytes_of(model) / 1e9
-    if runs and memory_decides(args, kind) and set(panels) == set(TIERS[args.tier]) and not args.reply_limit and min(one["file_gb"] for one in runs) / 2 <= size <= 2 * max(one["file_gb"] for one in runs) \
+    if runs and kind == "cuda" and memory_decides(args, kind) and set(panels) == set(TIERS[args.tier]) and not args.reply_limit and min(one["file_gb"] for one in runs) / 2 <= size <= 2 * max(one["file_gb"] for one in runs) \
             and (packet.on_gpus(model["cards"], escalate.free_gpu_mib) or 0) >= about["at_least_free_mib"]:
         each = [value / one["file_gb"] for one in runs for value in one["minutes"]]  # minutes for each GB of the file
         return "Time: about %d to %d minutes, from %d whole runs of files of %s GB on %s. It depends mostly on how long the model's replies are: with short ones it can be under half the lower figure." % (
@@ -2814,7 +2841,8 @@ def plan(args: argparse.Namespace) -> int:
     most = memory_decides(args, kind)
     usual = args.slots or default_slots(kind, model)
     slots = most or usual
-    print("%s, tier %s, on %s, %s" % (model["label"], args.tier, kind, "at most %d questions at once: as many as the cards' free memory holds when the run starts" % most if most else
+    print("%s, tier %s, on %s, %s" % (model["label"], args.tier, kind, "at most %d questions at once: as many as %s free memory holds when the run starts" % (
+        most, "this Mac's" if kind == "metal" else "the cards'") if most else
                                       "%d question%s at once" % (slots, "" if slots == 1 else "s")))
     on_card = card_for_sampling(args.tier, kind, model)
     if on_card["asked"]:
@@ -2850,9 +2878,10 @@ def plan(args: argparse.Namespace) -> int:
     if rising:
         print("Reply limits escalate for %s: a reply that ran out is asked again with the next limit, up to the last." % (
             ", ".join(COMPONENTS[component]["name"] for component in rising)))
-        once = [component for component in rising if asks_once_first(component, args.tier, kind, slots)]
+        once = [component for component in rising if asks_once_first(component, args.tier, kind, slots, most)]
         if once:
-            print("Where the cards hold %d questions at once with the last limit, every question is asked once with it and nothing again." % usual)
+            print("Where %s %d questions at once with the last limit, every question is asked once with it and nothing again." % (
+                ("this Mac's free memory holds", several_slots(model)) if kind == "metal" else ("the cards hold", usual)))
         if slots > 1 and any(not COMPONENTS[component].get("one_at_a_time") for component in rising):
             print("This run asks several at once, so a re-ask is a new draw. --slots 1 asks one at a time throughout.")
         else:
@@ -3053,7 +3082,9 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     lane._check_sampler(model["sampler"])  # before anything is fetched
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine), done)
     by_memory, usual = memory_decides(args, kind), args.slots or default_slots(kind, model)
-    slots = by_memory or usual  # where the cards' memory decides, the most: each benchmark's row says how many it was
+    slots = by_memory or usual  # where memory decides, the most: each benchmark's row says how many it was
+    on_mac = bool(by_memory) and kind == "metal"
+    enough = several_slots(model) if on_mac else usual  # from this many on, one asking with the last limit is worth it
     cards = card_list(args.cards or model["cards"]) if kind == "cuda" else None
     files = Path(args.files).resolve() if args.files else output.parent / "files"
     shared = bool(args.share_machine)
@@ -3068,7 +3099,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         raise IndexError_(no_python)
     output.mkdir(parents=True, exist_ok=True)
     held.enter_context(file_lock(output / RUNNING, shared=True))  # shared: it keeps no other run out, and never did
-    say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], args.tier, kind, at_once_words({"slots": slots, "at_once": by_memory}), output))
+    say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], args.tier, kind, at_once_words({"slots": slots, "at_once": by_memory and chosen_by_memory(kind, by_memory)}), output))
     unprepared = prepare(panels, say, cache, python=args.python)
     missing = [name for name in panels if name in unprepared and name not in done]
     if missing:  # said again where the asking begins: the line above it can be far up
@@ -3093,7 +3124,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
              **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
-             **({"at_once": {"chosen_by": "the_cards_free_memory", "most": by_memory}} if by_memory else {}),
+             **({"at_once": chosen_by_memory(kind, by_memory)} if by_memory else {}),
              "sampling_on_card": card_for_sampling(args.tier, kind, model),
              **({"batch": args.batch} if args.batch else {}),  # only a run that asked a batch records one
              **({"round": args.batch_round} if args.batch and args.batch_round > 1 else {})}  # and which asking of that batch this is, from the second on
@@ -3191,11 +3222,11 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             ladder = ladders.get(component)
 
             def fits(limit: int) -> Tuple[int, Dict[str, Any]]:
-                """How many of this benchmark's questions the cards hold at once with this reply limit, and why."""
+                """How many of this benchmark's questions the cards or this Mac hold at once with this reply limit, and why."""
                 context = request_for(component, panel, model, found, kind, 1, args.seed, limit, args.hours)["server"]["context_tokens"]  # noqa: B023 - called here and now
-                return escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
+                return escalate.mac_slots(slots, context, memory[0]) if on_mac else escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
             # One asking with the tier's last limit, where the definition says so and the cards hold it; otherwise the tier's limits one after another.
-            once = bool(ladder) and asks_once_first(component, args.tier, kind, slots)
+            once = bool(ladder) and asks_once_first(component, args.tier, kind, slots, by_memory)
             if once and settled_limits(folder):  # a folder that has asked keeps the limits it began with
                 once = settled_limits(folder) == [ladder[-1]]
             elif once and record.is_file() and not asked_before(folder):  # begun and never asked, so it holds no reply: the first try is made again
@@ -3205,22 +3236,27 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                     remove_unasked(folder)
                 if once:
                     at_once, chosen_by = fits(ladder[-1])
-                    once = at_once >= usual  # fewer than usual: a smaller first limit lets more be asked at once
+                    once = at_once >= enough  # fewer than usual: a smaller first limit lets more be asked at once
                 if not once:
                     at_once, chosen_by = fits(limits[component])
-                say("   %d at once (%s)" % (at_once, chosen_by["because"].replace("_", " ")))
+                if on_mac and chosen_by["because"] == escalate.NO_FIGURES:
+                    say("   %s" % MAC_NOT_KNOWN)
+                else:
+                    say("   %d at once (%s%s)" % (at_once, chosen_by["because"].replace("_", " "), ", by this Mac's free memory" if on_mac else ""))
             while not stopped:
                 request = request_for(component, panel, model, found, kind, at_once, args.seed, ladder[-1] if once else limits[component], args.hours, args.terminal_bench_turns,
                                       args.terminal_bench_free_disk, ceiling=None if once else ceilings.get(component),
                                       ladder=ladder if ladder and not once and lists_its_limits(args.tier) else None, on_card=on_card)
                 differed = noted_difference(folder, notes.get(component, {}))
-                notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(folder, request, cards, say, cache, shared)
+                # With several at once on a Mac, a larger limit's number is worked out from its memory again. One at a time stays one.
+                asks, more = (run_agent, {}) if COMPONENTS[component].get("agent") else (run_component, {"by_this_macs_memory": True} if on_mac and request.get("concurrency", 1) > 1 else {})
+                notes[component] = asks(folder, request, cards, say, cache, shared, **more)
                 differed = noted_difference(folder, notes[component]) or differed
                 if differed:
                     notes[component]["regrade_differed"] = differed
                 if not str(notes[component].get("problem") or "").startswith(NO_ROOM) or asked_before(folder):
                     break
-                if decides and at_once > (usual if once else 1):  # the estimate was a little high
+                if decides and at_once > (enough if once else 1):  # the estimate was a little high
                     at_once -= 1
                     chosen_by = {**chosen_by, "used": at_once, "because": escalate.COULD_NOT_LOAD}
                     say("   the server could not load the model for %d questions at once; trying %d" % (at_once + 1, at_once))
@@ -3825,6 +3861,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         sub.add_argument("--tier", choices=sorted(TIERS), default="quick")
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
         sub.add_argument("--slots", type=int, choices=range(1, 17), metavar="1-16", help="Questions asked at once. Default on NVIDIA cards: as many as their free memory holds, "
+                                                                                         "at most 16. On Apple Silicon: as many as this Mac's free memory holds, "
                                                                                          "at most 16. Elsewhere 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="One fixed reply limit for one component, in place of the definition's, "
                                                                                              "which for most benchmarks escalates. Another measurement.")

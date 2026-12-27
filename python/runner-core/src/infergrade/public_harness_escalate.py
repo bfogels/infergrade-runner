@@ -70,8 +70,17 @@ NO_ROOM = "the server exited while loading the model"  # the lane's words when a
 MARGIN_SHARE, MARGIN_MIB = 0.03, 512
 AS_ASKED, BY_MEMORY, COULD_NOT_LOAD = "as_the_first_rung", "memory_estimate", "the_server_could_not_load_more"
 THE_MOST, NO_FIGURES = "the_most_allowed", "no_memory_figures"  # for a first asking whose number the memory decides
+# What decided a number, as the setup says it, and beside a Mac's own figures the row and the rung too.
+BY_THE_CARDS, BY_THIS_MAC = "the_cards_free_memory", "this_macs_free_memory"
+# On a Mac the model shares one memory with everything else. This much of it is never counted as free, whichever is more: it is for macOS, the
+# programs in use, the benchmark tools and what the server keeps outside its large buffers, such as its copies of the prompts' caches.
+MAC_KEPT_SHARE, MAC_KEPT_MIB = 1 / 8, 2048
+MAC_SETTLES_SECONDS = 2.0  # macOS takes about this long to count a stopped server's memory as free again
 _KV = re.compile(rb"llama_kv_cache: size = +([\d.]+) MiB \( *(\d+) cells, +\d+ layers, +\d+/(\d+) seqs\)")
 _BUFFER = re.compile(rb"(\w+) (?:model|compute) buffer size = +([\d.]+) MiB")
+# "- MTL0    : Apple M1 Pro (12124 MiB, 12123 MiB free)": the first figure is the working set that Metal recommends for this Mac. The second
+# leaves out only what this server itself holds, so it says nothing of what other programs use.
+_METAL = re.compile(rb"- MTL\d+ *: [^\n]*\((\d+) MiB, \d+ MiB free\)")
 
 
 def escalates(panel: Mapping[str, Any]) -> bool:
@@ -174,6 +183,7 @@ def rung_request(request: Mapping[str, Any], limit: int, place: int, at_once: in
 def memory_seen(log: bytes) -> Optional[Dict[str, float]]:
     """What a llama-server wrote about its own memory while it loaded: megabytes of attention cache for each token of
     one question's context, and the megabytes of its other buffers that are not on the processor (the weights and the compute buffers).
+    On a Mac also the working set that Metal recommends, and the megabytes of the buffers on the processor, which there are in the same memory.
     None where the log names no cache."""
     log = lane.kv_cache.load_part(log)  # what it wrote later is not about what it was started with
     # The size is of all streams together and the cells are of one. Each question has a stream of its own, or all share the cells of a single one.
@@ -181,8 +191,10 @@ def memory_seen(log: bytes) -> Optional[Dict[str, float]]:
     if not caches or not max(cells for _, cells in caches):
         return None
     # A second, short cache for layers that look at a window is counted with the first: a little too much, never too little.
-    other = math.fsum(float(size) for device, size in _BUFFER.findall(log) if not device.upper().startswith(b"CPU"))
-    return {"cache_mib_per_token": math.fsum(size for size, _ in caches) / max(cells for _, cells in caches), "other_mib": round(other, 2)}
+    buffers, metal = [(device.upper().startswith(b"CPU"), float(size)) for device, size in _BUFFER.findall(log)], _METAL.search(log)
+    return {"cache_mib_per_token": math.fsum(size for size, _ in caches) / max(cells for _, cells in caches),
+            "other_mib": round(math.fsum(size for on_processor, size in buffers if not on_processor), 2),
+            **({"working_set_mib": float(metal.group(1)), "processor_mib": round(math.fsum(size for on_processor, size in buffers if on_processor), 2)} if metal else {})}
 
 
 def free_gpu_mib() -> Optional[float]:
@@ -194,6 +206,36 @@ def free_gpu_mib() -> Optional[float]:
     except ValueError:
         return None
     return math.fsum(free) if free else None
+
+
+def not_needed_mac_mib() -> Optional[float]:
+    """Megabytes of this Mac's memory that nobody needs now, less what is kept for everything else (MAC_KEPT_SHARE, MAC_KEPT_MIB). Can be below 0.
+
+    Only empty pages and pages of files count: macOS can drop a file's page and read it again. What programs hold themselves does not count,
+    even if it was not touched for long, because macOS could only compress it or write it to swap. None where macOS does not say."""
+    pages, total = lane._output("vm_stat"), lane._output("sysctl", "-n", "hw.memsize").strip()
+    found = [re.search(words, pages) for words in (r"page size of (\d+) bytes", r"Pages free: +(\d+)", r"File-backed pages: +(\d+)")]
+    if not all(found) or not total.isdigit():
+        return None
+    size, empty, files = (int(one.group(1)) for one in found if one)
+    return (empty + files) * size / 2 ** 20 - max(MAC_KEPT_MIB, int(total) / 2 ** 20 * MAC_KEPT_SHARE)
+
+
+def free_mac_mib(seen: Optional[Mapping[str, float]]) -> Optional[float]:
+    """Megabytes that a model server's Metal buffers may take on this Mac now, by what `memory_of` or `memory_seen` found. The smaller of two:
+
+    - the working set that Metal recommends. More than that is not refused: macOS then moves memory about and the Mac slows down;
+    - the memory that nobody needs, less the server's buffers on the processor. Never more than before `memory_of` loaded the model: on a full
+      Mac that load itself pushes other programs into swap, and what they lost would look free.
+
+    None where Metal or macOS does not say: then nothing is guessed."""
+    if not seen or not seen.get("working_set_mib"):
+        return None
+    time.sleep(MAC_SETTLES_SECONDS)
+    now = not_needed_mac_mib()
+    if now is None:
+        return None
+    return max(0.0, min(seen["working_set_mib"], min(now, seen.get("before_mib", now)) - seen["processor_mib"]))
 
 
 def slots_that_fit(wanted: int, context_tokens: int, seen: Optional[Mapping[str, float]], free_mib: Optional[float]) -> Tuple[int, Dict[str, Any]]:
@@ -216,14 +258,31 @@ def first_slots(most: int, usual: int, context_tokens: int, seen: Optional[Mappi
     return used, {**why, "because": BY_MEMORY if used < most else THE_MOST}
 
 
+def worth_asking_on_this_mac(fits: int) -> int:
+    """How many at once to ask of the `fits` that this Mac's memory holds. All of them: how a Mac's speed grows with the number has not been
+    measured. Where a measurement on a machine shows that fewer are as fast there, this is the place to lower the number."""
+    return fits
+
+
+def mac_slots(most: int, context_tokens: int, seen: Optional[Mapping[str, float]]) -> Tuple[int, Dict[str, Any]]:
+    """(how many items at once this Mac's memory holds, why): at most `most`, and one where nothing is known. A server on a Mac that takes too much
+    does not end while it loads, as on a card. It pushes the machine into swap, so a number that was not worked out is never tried."""
+    used, why = first_slots(most, 1, context_tokens, seen, free_mac_mib(seen))
+    if "memory" in why and seen:
+        why["memory"] = {**why["memory"], "working_set_mib": round(seen["working_set_mib"])}
+    used = worth_asking_on_this_mac(used)
+    return used, {**why, "used": used, "chosen_by": BY_THIS_MAC}
+
+
 def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None]) -> Optional[Dict[str, float]]:
     """`memory_seen` of this request's own server, started once for a single item and stopped again. Asks nothing.
     Without sampling on the card, which takes little memory and which a server may not know: the figures must not depend on it.
+    On a Mac with `before_mib`, what `not_needed_mac_mib` said before the load.
     None where the server does not load or logs no cache. A stop meanwhile is the lane's own "interrupted" error."""
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with lane.file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."), \
             tempfile.TemporaryDirectory(prefix="ig-memory-") as folder:
-        log, port = Path(folder) / "server.log", lane._free_port()
+        log, port, before = Path(folder) / "server.log", lane._free_port(), not_needed_mac_mib()
         say("loading the model once to see how much memory a question needs")
         try:
             with lane._Stop() as stop, lane.leashed(lane.server_command(card_sampling.without(request), port), lane._base_env({"HOME": folder}), log, Path(folder)) as process:
@@ -232,7 +291,8 @@ def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None
             if str(error).startswith("interrupted"):
                 raise
             return None
-        return memory_seen(log.read_bytes())
+        seen = memory_seen(log.read_bytes())
+        return {**seen, "before_mib": before} if seen and "working_set_mib" in seen and before is not None else seen
 
 
 def _first_log(output: Path, limits: List[int]) -> bytes:
@@ -472,8 +532,9 @@ def _without_budgets(identity: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool, say: Callable[[str], None], poll_seconds: float,
-               beside_others: bool = False) -> Dict[str, Any]:
-    """Run or continue a request that names escalating reply limits. Called with the lane's locks held."""
+               beside_others: bool = False, by_this_macs_memory: bool = False) -> Dict[str, Any]:
+    """Run or continue a request that names escalating reply limits. Called with the lane's locks held.
+    `by_this_macs_memory`: how many at once a later limit asks is worked out from this Mac's memory. Otherwise a Mac asks as many as at first."""
     whole = lane.load_panel(request["panel"])
     if not escalates(whole):  # one fixed limit, as without the field. The run's identity and report say that it was asked for, and why not
         return lane._run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
@@ -518,8 +579,8 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                         if begun:  # a rung that is continued keeps what it began with
                             at_once, chosen = begun.get("concurrency", 1), begun.get("rung", {}).get("at_once")
                         else:
-                            at_once, chosen = slots_that_fit(several, rung_request(request, limit, place)["server"]["context_tokens"],
-                                                             memory_seen(_first_log(output, limits)), free_gpu_mib())
+                            context, seen = rung_request(request, limit, place)["server"]["context_tokens"], memory_seen(_first_log(output, limits))
+                            at_once, chosen = mac_slots(several, context, seen) if by_this_macs_memory else slots_that_fit(several, context, seen, free_gpu_mib())
                     while True:
                         folder.mkdir(parents=True, exist_ok=True)
                         say("reply limit %d: %d of %d items%s" % (limit, len(asks), len(whole["item_ids"]), ", %d at once" % at_once if place and several > 1 else ""))

@@ -468,11 +468,18 @@ class BatchRunTests(made.CandidateFiveRunTests):
 
     SPARK = {"cache_mib_per_token": 0.03, "other_mib": 3000.0}  # an invented small model: 1,229 MiB for a question of 40,960 tokens
 
-    def on_cards(self, output, *extra, memory=SPARK, free=24564.0, room=99, tier="quick"):
+    def on_a_mac(self, output, *extra, free=24564.0, **named):
+        """The same run on a stand-in Mac with this much memory for a model server's Metal buffers. nvidia-smi is not asked there."""
+        named.setdefault("memory", {**self.SPARK, "working_set_mib": 27648.0, "processor_mib": 300.0})
+        with mock.patch.object(escalate, "free_mac_mib", lambda seen: free if seen else None):
+            return self.on_cards(output, *extra, kind="metal", free=mock.Mock(side_effect=AssertionError("a Mac has no NVIDIA card to ask")), **named)
+
+    def on_cards(self, output, *extra, memory=SPARK, free=24564.0, room=99, tier="quick", kind="cuda"):
         """A run on stand-in cards. `room` is how many at once the server really loads, whatever was worked out."""
-        looks, plain = [], lane.run
+        looks, plain, self.by_the_macs_memory = [], lane.run, []
 
         def loads(request, folder, *given, **named):
+            self.by_the_macs_memory.append(named.pop("by_this_macs_memory", False))
             if request.get("concurrency", 1) > room:
                 self.asked.append(("no room", request["concurrency"]))
                 folder.mkdir(parents=True, exist_ok=True)
@@ -491,7 +498,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
                 raise memory
             return memory
         del self.asked[:], self.requests[:]
-        with mock.patch.object(index, "accelerator", lambda: "cuda"), mock.patch.object(escalate, "memory_of", look), mock.patch.object(escalate, "free_gpu_mib", lambda: free), \
+        with mock.patch.object(index, "accelerator", lambda: kind), mock.patch.object(escalate, "memory_of", look), mock.patch.object(escalate, "free_gpu_mib", lambda: free() if callable(free) else free), \
                 mock.patch.object(lane, "run", loads):
             code, said = self.run_tier(tier, *extra, output="runs/" + output)
         return code, said, looks, [(request.get("concurrency", 1), request["limits"]["output_tokens_per_item"]) for request in self.requests]
@@ -516,6 +523,69 @@ class BatchRunTests(made.CandidateFiveRunTests):
         # How many were asked at once is no part of a setup: the two runs are pooled.
         code, said = self.said("pool", self.root / "runs/many", self.root / "runs/hand", "--json", self.root / "pool.json")
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["separated"], [])
+
+    def test_a_macs_free_memory_decides_how_many_a_quick_run_asks_at_once(self):
+        code, said, looks, asked = self.on_a_mac("many")
+        # As on cards: 20,315 MiB beside the model, 16 of 1,229 each. The tier's most is the only cap.
+        self.assertEqual((code, asked, len(looks), "concurrency" in looks[0]), (0, [(16, 32768)] * 4, 1, False), said)
+        self.assertEqual(self.by_the_macs_memory, [True] * 4)  # so that a larger limit goes by this Mac's memory too
+        row, setup = self.read("many")["components"][0], self.read("many", "index-run.json")["setup"]
+        self.assertEqual((setup["slots"], setup["at_once"]), (16, {"chosen_by": "this_macs_free_memory", "most": 16}))
+        self.assertEqual((row["slots"], row["at_once_chosen"]), (16, {"asked": 16, "used": 16, "because": escalate.THE_MOST, "chosen_by": "this_macs_free_memory", "memory": {
+            "free_mib": 24564, "model_and_buffers_mib": 3000, "each_mib": 1229, "working_set_mib": 27648}}))
+        self.assertIn("at most 16 at once, by this Mac's memory", said)
+        self.assertIn("16 at once (the most allowed, by this Mac's free memory)", said)
+        self.assertIn("by this Mac&#x27;s memory", (self.root / "runs/many/index-report.html").read_text())
+        self.assertNotIn("the cards' memory", said)
+        # How many were asked at once, and what decided it, is no part of a setup: a run on cards is pooled with it.
+        self.assertEqual(self.on_cards("cards", free=16900.0)[0], 0)
+        self.said("pool", self.root / "runs/many", self.root / "runs/cards", "--json", self.root / "pool.json")
+        self.assertEqual(json.loads((self.root / "pool.json").read_text())["separated"], [])
+
+    def test_less_memory_on_a_mac_asks_fewer_and_too_little_for_several_begins_with_the_first_limit(self):
+        code, said, _, asked = self.on_a_mac("ten", free=16900.0)
+        self.assertEqual((code, asked[0]), (0, (10, 32768)), said)
+        self.assertIn("Fewer at once than 16, as many as this Mac's free memory held: GPQA Diamond 10", said)
+        # Three of the last limit would fit, and eight of the first: as on cards, the first limit is asked first.
+        code, said, _, asked = self.on_a_mac("little", free=8000.0)
+        self.assertEqual((code, asked[0], self.requests[0]["escalation"]["limits"]), (0, (8, 8192), [8192, 32768]), said)
+        # A model that leaves room for one, or for less than one: one at a time with both limits, whose re-asks continue the reply.
+        for name, free in (("one", 4200.0), ("none", 0.0)):
+            code, said, _, asked = self.on_a_mac(name, free=free)
+            self.assertEqual((code, asked[0], self.requests[0]["escalation"]["limits"]), (0, (1, 8192), [8192, 32768]), said)
+            self.assertNotIn("concurrency", self.requests[0])
+            self.assertEqual((self.by_the_macs_memory[0], self.read(name)["components"][0]["at_once_chosen"]["because"]), (False, escalate.BY_MEMORY))
+
+    def test_a_file_of_16_gb_on_a_mac_is_asked_once_from_two_at_once_on(self):
+        big = {"cache_mib_per_token": 0.03, "other_mib": 18000.0, "working_set_mib": 27648.0, "processor_mib": 300.0}
+        for size, wanted in ((18e9, (2, 32768)), (2.6e9, (6, 8192))):  # room for two of 1,229 MiB, which are six of the first limit's 492
+            with mock.patch.object(index, "several_slots", lambda model, size=size: 2 if size >= 16e9 else 4):
+                code, said, _, asked = self.on_a_mac("big-%d" % size, memory=big, free=22300.0)
+            self.assertEqual((code, asked[0]), (0, wanted), said)
+
+    def test_where_a_macs_memory_is_not_known_one_is_asked_and_the_run_says_so(self):
+        for name, given in (("no-log", {"memory": None}), ("no-figure", {"free": None})):
+            code, said, looks, asked = self.on_a_mac(name, **given)
+            self.assertEqual((code, len(looks), asked[0], self.read(name)["components"][0]["at_once_chosen"]),
+                             (0, 1, (1, 8192), {"asked": 16, "used": 1, "because": escalate.NO_FIGURES, "chosen_by": "this_macs_free_memory"}), said)
+            self.assertIn("   This Mac's free memory could not be learned, so one question was asked at a time\n", said)
+            self.assertIn("so one question was asked at a time: GPQA Diamond", (self.root / "runs" / name / "index-report.txt").read_text())
+            self.assertNotIn("free memory held", said)
+
+    def test_a_number_given_by_hand_wins_on_a_mac_and_a_machine_with_neither_asks_one(self):
+        code, said, looks, asked = self.on_a_mac("hand", "--slots", "6", free=0.0)
+        # No look, no arithmetic, also not for a larger limit, and both limits as before: a Mac's server loads whatever it is given.
+        self.assertEqual((code, looks, asked, self.by_the_macs_memory), (0, [], [(6, 8192)] * 4, [False] * 4), said)
+        self.assertFalse({"at_once"} & set(self.read("hand", "index-run.json")["setup"]))
+        code, said, looks, asked = self.on_cards("cpu", kind="cpu", free=None)
+        self.assertEqual((code, looks, asked, "at_once" in self.read("cpu", "index-run.json")["setup"]), (0, [], [(1, 8192)] * 4, False), said)
+
+    def test_plan_on_a_mac_says_that_its_memory_decides(self):
+        with mock.patch.object(index, "accelerator", lambda: "metal"):
+            code, said = self.said("plan", "--model", "spark-x2.6-4b")
+        self.assertEqual(code, 0, said)
+        self.assertIn("at most 16 questions at once: as many as this Mac's free memory holds when the run starts", said)
+        self.assertIn("Where this Mac's free memory holds 4 questions at once with the last limit, every question is asked once", said)
 
     def test_a_standard_run_asks_as_many_as_the_cards_hold_and_pools_and_compares_with_one_of_candidate_11(self):
         code, said, looks, _ = self.on_cards("new", tier="standard")

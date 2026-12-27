@@ -5,6 +5,14 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
+  16, where it asked one at a time. It counts only memory that no program needs, keeps an eighth of the Mac's memory
+  (at least 2 GiB) for everything else, and says in the report what decided the number. `--slots` still sets it by hand.
+  How a Mac's speed grows with the number has not been measured yet. To continue a Mac run that an earlier version began
+  without `--slots`, add `--slots 1`.
+
 ## 0.4.2 (contract 0.3.43)
 
 - **Reconnect once after updating the desktop app.** Choose Reconnect and pair with your Hub again. Older desktop credentials do not identify their Hub and runner, so the app leaves them unused until you pair again.

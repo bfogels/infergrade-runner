@@ -2297,6 +2297,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}),
                 (index, "wait_until_free", lambda say, shared=False: self.busy), (index, "memory_gb", lambda: self.memory),
+                (index.escalate, "memory_of", lambda request, cache, say: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -4326,6 +4327,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
                 (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "llama"}),
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64 if "path" in model else "3" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
+                (index.escalate, "memory_of", lambda request, cache, say: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -5259,7 +5261,7 @@ class DefinitionTests(MadeUpRuns):
             self.assertEqual([definition.ladder(now, name, tier) for name in now["components"]], [definition.ladder(before, name, tier) for name in now["components"]], tier)
             self.assertEqual(definition.one_limit(now, tier), definition.one_limit(before, tier), tier)
         self.assertIn("51 minutes for 100 questions, with 4 at once", now["changes"]["candidate.12"])
-        self.assertIn("  full      every doubling up to the benchmark's last limit; at most 16 at once, as many as the cards' free memory holds; sampling on the card", definition.described(now))
+        self.assertIn("  full      every doubling up to the benchmark's last limit; at most 16 at once, as many as the free memory of the cards or of a Mac holds; sampling on the card", definition.described(now))
         now, before = before, definition.load("capability-index-v1.0-candidate.10")
         self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "batches", "sha256"})
         self.assertEqual({name for name in now["batches"] if now["batches"][name] != before["batches"][name]}, {"pooled"})

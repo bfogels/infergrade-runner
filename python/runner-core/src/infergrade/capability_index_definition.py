@@ -248,8 +248,8 @@ def described(definition: Mapping[str, Any]) -> str:
             one = (limits.get("by_tier") or {}).get(tier) or {}
             if limits.get("by_tier"):
                 lines.append("  %-9s %s" % (tier, (", ".join(format(step, ",") for step in one["limits"]) if one.get("limits") else "every doubling up to the benchmark's last limit") + (
-                    "; one asking with the last where the cards hold it" if one.get("one_limit_where_it_fits") else "") + (
-                    "; at most %d at once, as many as the cards' free memory holds" % one["most_at_once"] if one.get("most_at_once") else "") + (
+                    "; one asking with the last where the cards, or a Mac's memory, hold it" if one.get("one_limit_where_it_fits") else "") + (
+                    "; at most %d at once, as many as the free memory of the cards or of a Mac holds" % one["most_at_once"] if one.get("most_at_once") else "") + (
                     "" if not one.get("sampling_on_card") else "; sampling on the card where that works" + (
                         ", for a model whose sampler has no top-k and no penalty" if one["sampling_on_card"] == WHERE_PLAIN else ""))))
         lines.append("")
