@@ -533,19 +533,23 @@ pub(crate) fn start_desktop_experiment(
     let (mut api_url, mut token) = (String::new(), None);
     if matches!(action, Action::Work {}) {
         let profile = load_runner_profile()?;
-        token = load_runner_token_value()?;
+        let stored = load_runner_token_value()?;
         api_url = profile
             .as_ref()
             .and_then(|profile| profile["api_url"].as_str())
             .unwrap_or_default()
             .to_string();
         if api_url.is_empty()
-            || build_listener_start_plan(&api_url, false, profile.as_ref(), token.is_some())?
+            || build_listener_start_plan(&api_url, false, profile.as_ref(), stored.is_some())?
                 ["can_start"]
                 != true
         {
             return Err("Pair this machine first.".into());
         }
+        token = stored
+            .map(|token| token.for_hub(&api_url).map(str::to_string))
+            .transpose()
+            .map_err(|error| error.message().to_string())?;
     }
     let runtime = infergrade_runner_engine::load_selected_llama_cpp_runtime();
     let words = arguments(&action, &setups_file()?, &runtime, &api_url)?;

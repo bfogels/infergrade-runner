@@ -1,6 +1,6 @@
 //! Generic completion notices, only after Hub verifies this exact paired assignment.
 use infergrade_runner_engine::{
-    normalize_api_url, profile_string, runner_id_from_profile, validate_hub_path_id,
+    normalize_api_url, profile_string, runner_id_from_profile, validate_hub_path_id, PairedToken,
 };
 use serde_json::{json, Value};
 use std::{
@@ -130,11 +130,11 @@ pub(crate) async fn set_desktop_notifications(enabled: bool) -> Result<Value, St
     write_preference(&path, enabled)?;
     Ok(state(read_preference(&path)?))
 }
-async fn connection() -> Result<(String, String, String), String> {
+async fn connection() -> Result<(String, String, PairedToken), String> {
     let _guard = super::PAIRING_STATE_LOCK.read().await;
     connection_unlocked()
 }
-fn connection_unlocked() -> Result<(String, String, String), String> {
+fn connection_unlocked() -> Result<(String, String, PairedToken), String> {
     let profile =
         super::load_runner_profile()?.ok_or("Connect Runner before using finish notifications")?;
     let api = normalize_api_url(

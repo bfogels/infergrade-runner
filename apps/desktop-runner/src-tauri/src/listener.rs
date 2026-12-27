@@ -306,6 +306,9 @@ pub(crate) fn start_runner_listener(
         Some(typed_token)
     } else {
         stored_token
+            .map(|token| token.for_hub(&api_url).map(str::to_string))
+            .transpose()
+            .map_err(|error| error.message().to_string())?
     };
     let (hf_token, hf_warning) = hf_credentials::listener_token();
     let mut sensitive_values = token_for_child

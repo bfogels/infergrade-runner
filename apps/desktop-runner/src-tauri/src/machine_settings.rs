@@ -48,8 +48,9 @@ async fn request_name(label: Option<String>) -> Result<Value, String> {
         &api,
         &format!("/v1/runners/{runner_id}/name"),
         label.map(|value| json!({"label": value.trim()})),
-        Some(&token),
+        None,
     )
+    .and_then(|request| request.with_paired_token(&token))
     .map_err(|_| "Could not prepare the machine name request")?;
     let response = execute_hub_json_request(&request).await.map_err(|_| "Could not read or save the machine name. Check the Hub connection and update Hub if needed.")?;
     let _guard = super::PAIRING_STATE_LOCK.read().await;
@@ -60,7 +61,7 @@ async fn request_name(label: Option<String>) -> Result<Value, String> {
             .and_then(|value| normalize_api_url(&value).ok())
             .as_deref()
             != Some(api.as_str())
-        || super::load_runner_token_value()?.as_deref() != Some(token.as_str())
+        || super::load_runner_token_value()?.as_ref() != Some(&token)
     {
         return Err("Runner connection changed. Refresh the machine name".into());
     }

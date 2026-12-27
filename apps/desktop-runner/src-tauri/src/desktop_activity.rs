@@ -1,7 +1,7 @@
 //! Authenticated machine history; no model output, credentials or result claims.
 use infergrade_runner_engine::{
     build_hub_json_request, execute_hub_json_request, normalize_api_url, profile_string,
-    runner_id_from_profile, validate_hub_path_id, HubMethod,
+    runner_id_from_profile, validate_hub_path_id, HubMethod, PairedToken,
 };
 use serde_json::{json, Value};
 fn text(value: &Value, key: &str, limit: usize) -> Value {
@@ -60,14 +60,15 @@ fn project(body: &Value, runner_id: &str) -> Result<Value, String> {
     }
     Ok(json!({"runner_id":runner_id,"runs":jobs,"history_scope":"recent_machine_jobs","limit":100}))
 }
-async fn fetch_activity(api: &str, runner_id: &str, token: &str) -> Result<Value, String> {
+async fn fetch_activity(api: &str, runner_id: &str, token: &PairedToken) -> Result<Value, String> {
     let request = build_hub_json_request(
         HubMethod::Get,
         api,
         &format!("/v1/runs?runner_id={runner_id}&limit=100"),
         None,
-        Some(token),
+        None,
     )
+    .and_then(|request| request.with_paired_token(token))
     .map_err(|_| "Could not prepare machine activity request.".to_string())?;
     let response = execute_hub_json_request(&request).await.map_err(|_| {
         "Could not load machine activity. Check the Hub connection and try again.".to_string()
@@ -96,7 +97,7 @@ pub async fn desktop_machine_activity() -> Result<Value, String> {
         super::load_runner_profile()?.ok_or("Runner connection changed. Refresh activity.")?;
     if runner_id_from_profile(Some(&current)) != runner_id
         || profile_string(Some(&current), "api_url").as_deref() != Some(api.as_str())
-        || super::load_runner_token_value()?.as_deref() != Some(token.as_str())
+        || super::load_runner_token_value()?.as_ref() != Some(&token)
     {
         return Err("Runner connection changed. Refresh activity.".into());
     }
@@ -120,7 +121,9 @@ mod tests {
         ));
         let runner = profile["runner_id"].as_str().unwrap();
         let token = profile["access_token"].as_str().unwrap();
-        let body = fetch_activity(api, runner, token).await.unwrap();
+        let body = fetch_activity(api, runner, &PairedToken::new(token, Some(api)).unwrap())
+            .await
+            .unwrap();
         let mut projected = project(&body, runner).unwrap();
         projected["api_url"] = json!(api);
         assert_eq!(projected["runs"].as_array().unwrap().len(), 1);

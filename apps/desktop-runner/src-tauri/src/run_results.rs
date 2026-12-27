@@ -1,7 +1,7 @@
 //! On-demand result choices for this exact paired machine; Hub owns chart qualification.
 use infergrade_runner_engine::{
     build_hub_json_request, execute_hub_json_request, normalize_api_url, profile_string,
-    runner_id_from_profile, validate_hub_path_id, HubMethod,
+    runner_id_from_profile, validate_hub_path_id, HubMethod, PairedToken,
 };
 use serde_json::{json, Value};
 fn validate_target(watch: &Value, run_id: &str, runner_id: &str) -> Result<(), String> {
@@ -105,8 +105,9 @@ fn project(body: &Value, run_id: &str) -> Result<Value, String> {
     }
     Ok(json!({"run_id":run_id,"results":results}))
 }
-async fn fetch(api: &str, token: &str, path: &str) -> Result<Value, String> {
-    let request = build_hub_json_request(HubMethod::Get, api, path, None, Some(token))
+async fn fetch(api: &str, token: &PairedToken, path: &str) -> Result<Value, String> {
+    let request = build_hub_json_request(HubMethod::Get, api, path, None, None)
+        .and_then(|request| request.with_paired_token(token))
         .map_err(|_| "Could not prepare result request")?;
     execute_hub_json_request(&request)
         .await
@@ -120,17 +121,17 @@ pub async fn desktop_run_results(run_id: String) -> Result<Value, String> {
 fn require_expected_connection(
     api: &str,
     runner: &str,
-    token: &str,
-    expected: Option<&(String, String, String)>,
+    token: &PairedToken,
+    expected: Option<&(String, String, PairedToken)>,
 ) -> Result<(), String> {
-    if expected.is_some_and(|value| value.0 != api || value.1 != runner || value.2 != token) {
+    if expected.is_some_and(|value| value.0 != api || value.1 != runner || &value.2 != token) {
         return Err("Runner connection changed before result verification".into());
     }
     Ok(())
 }
 pub(crate) async fn desktop_run_results_expected(
     run_id: String,
-    expected: Option<(String, String, String)>,
+    expected: Option<(String, String, PairedToken)>,
 ) -> Result<Value, String> {
     validate_hub_path_id(&run_id, "run_id").map_err(|_| "Invalid Hub job identity")?;
     let (api, runner, token) = {
@@ -159,7 +160,7 @@ pub(crate) async fn desktop_run_results_expected(
             .and_then(|v| normalize_api_url(&v).ok())
             .as_deref()
             != Some(api.as_str())
-        || super::load_runner_token_value()?.as_deref() != Some(token.as_str())
+        || super::load_runner_token_value()?.as_ref() != Some(&token)
     {
         return Err("Runner connection changed. Refresh results".into());
     }
@@ -172,24 +173,28 @@ mod tests {
     use super::*;
     #[test]
     fn original_connection_is_required_before_any_result_verification() {
-        let original = (
-            "https://api.infergrade.com".to_string(),
-            "runner_A".to_string(),
-            "token_A".to_string(),
-        );
-        assert!(
-            require_expected_connection(&original.0, "runner_B", "token_B", Some(&original))
-                .is_err()
-        );
+        let api = "https://api.infergrade.com".to_string();
+        let token = |secret: &str| PairedToken::new(secret, Some(&api)).unwrap();
+        let original = (api.clone(), "runner_A".to_string(), token("token_A"));
+        assert!(require_expected_connection(
+            &original.0,
+            "runner_B",
+            &token("token_B"),
+            Some(&original)
+        )
+        .is_err());
         // Returning to A later cannot retroactively admit a verification made under B.
-        assert!(
-            require_expected_connection(&original.0, "runner_A", "token_A", Some(&original))
-                .is_ok()
-        );
         assert!(require_expected_connection(
             &original.0,
             "runner_A",
-            "rotated_token",
+            &token("token_A"),
+            Some(&original)
+        )
+        .is_ok());
+        assert!(require_expected_connection(
+            &original.0,
+            "runner_A",
+            &token("rotated_token"),
             Some(&original)
         )
         .is_err());
@@ -251,12 +256,13 @@ mod tests {
         ));
         let runner = profile["runner_id"].as_str().unwrap();
         let token = profile["access_token"].as_str().unwrap();
+        let paired = PairedToken::new(token, Some(api)).unwrap();
         let run = "run_benchmark_qwen_qwen3_5_0_8b_07b69856_e0a18fd4";
-        let watch = fetch(api, token, &format!("/v1/runs/{run}/watch"))
+        let watch = fetch(api, &paired, &format!("/v1/runs/{run}/watch"))
             .await
             .unwrap();
         validate_target(&watch, run, runner).unwrap();
-        let body = fetch(api, token, &format!("/v1/runs/{run}/results"))
+        let body = fetch(api, &paired, &format!("/v1/runs/{run}/results"))
             .await
             .unwrap();
         let mut safe = project(&body, run).unwrap();

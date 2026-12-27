@@ -5,6 +5,13 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- **Desktop app: the pairing's token stays with its Hub.** The app sends it only to the scheme, host and port that it was paired with.
+  The connection check, the check of an assigned run and its retry took the address from the window and did not compare it. With another
+  address they now stop with one sentence before anything is sent. No request with a token follows a redirect, also in the Rust command line.
+  A saved pairing that does not name its Hub uploads nothing until you pair again.
+
 ## 0.4.1 (contract 0.3.43)
 
 - **Mac Capability Index.** Fixes the “different Team IDs” error that prevented benchmark tools from loading

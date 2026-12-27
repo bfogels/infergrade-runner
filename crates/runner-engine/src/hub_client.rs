@@ -1,4 +1,4 @@
-use crate::{normalize_api_url, worker_protocol::claim_run_job_payload, RunnerError};
+use crate::{normalize_api_url, worker_protocol::claim_run_job_payload, PairedToken, RunnerError};
 use serde_json::{json, Value};
 use std::fmt;
 use std::sync::OnceLock;
@@ -10,7 +10,7 @@ pub const HUB_BUNDLE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const SUPPORTED_HUB_EXECUTION_MODES: &[&str] =
     &["local_native", "local_container", "cloud_container"];
 
-fn build_hub_client(timeout: Duration) -> reqwest::Client {
+fn build_hub_client(timeout: Duration, redirects: reqwest::redirect::Policy) -> reqwest::Client {
     // Builder failure here would indicate a broken TLS/runtime config, in
     // which case silently dropping the connect/request timeout is worse
     // than crashing -- the timeout guarantee is the whole point of this
@@ -18,23 +18,33 @@ fn build_hub_client(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(HUB_CONNECT_TIMEOUT)
         .timeout(timeout)
+        .redirect(redirects)
         .build()
         .expect("valid Hub HTTP client configuration")
 }
 
-/// Shared async client for typical Hub JSON requests. Reuses connections and
-/// applies sane connect/request timeouts to avoid indefinite hangs on flaky
-/// networks.
+/// Shared async client for Hub JSON requests that carry no token. Reuses
+/// connections and applies sane connect/request timeouts to avoid indefinite
+/// hangs on flaky networks. It follows redirects, so send nothing secret with it.
 pub fn shared_hub_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| build_hub_client(HUB_REQUEST_TIMEOUT))
+    CLIENT.get_or_init(|| build_hub_client(HUB_REQUEST_TIMEOUT, Default::default()))
+}
+
+/// Shared async client for requests that carry a token. A redirect is returned
+/// as the answer it is: neither the token nor the body follows it.
+fn shared_hub_token_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| build_hub_client(HUB_REQUEST_TIMEOUT, reqwest::redirect::Policy::none()))
 }
 
 /// Shared async client for large bundle uploads. Same connect timeout, longer
-/// request timeout to accommodate slow uploads.
-pub fn shared_hub_upload_client() -> &'static reqwest::Client {
+/// request timeout to accommodate slow uploads. Follows no redirect either.
+fn shared_hub_upload_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| build_hub_client(HUB_BUNDLE_UPLOAD_TIMEOUT))
+    CLIENT.get_or_init(|| {
+        build_hub_client(HUB_BUNDLE_UPLOAD_TIMEOUT, reqwest::redirect::Policy::none())
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,6 +69,8 @@ pub struct HubJsonRequest {
     pub method: HubMethod,
     pub url: String,
     pub body: Option<Value>,
+    /// The Hub URL as the caller gave it, before a parser rewrote it.
+    api_url: String,
     bearer_token: Option<String>,
     /// True for large bundle uploads. Set explicitly by the bundle-upload
     /// request builder; controls which shared timeout client is used.
@@ -82,6 +94,13 @@ impl fmt::Debug for HubJsonResponse {
 }
 
 impl HubJsonRequest {
+    /// Attach the saved pairing's token. Refused unless this request goes to
+    /// the Hub that the machine was paired with.
+    pub fn with_paired_token(mut self, token: &PairedToken) -> Result<Self, RunnerError> {
+        self.bearer_token = Some(token.for_hub(&self.api_url)?.to_string());
+        Ok(self)
+    }
+
     pub fn authorization_header(&self) -> Option<String> {
         self.bearer_token
             .as_deref()
@@ -125,6 +144,8 @@ pub fn hub_api_url(api_url: &str, path: &str) -> Result<String, RunnerError> {
     ))
 }
 
+/// `bearer_token` is one that somebody gave for this destination. The saved
+/// pairing's token is attached with [`HubJsonRequest::with_paired_token`].
 pub fn build_hub_json_request(
     method: HubMethod,
     api_url: &str,
@@ -136,6 +157,7 @@ pub fn build_hub_json_request(
         method,
         url: hub_api_url(api_url, path)?,
         body,
+        api_url: api_url.to_string(),
         bearer_token: bearer_token
             .map(str::trim)
             .filter(|token| !token.is_empty())
@@ -156,11 +178,15 @@ fn build_hub_upload_request(
     Ok(request)
 }
 
-pub async fn execute_hub_json_request(
+/// Send a request and return the answer whatever its status is.
+pub async fn send_hub_json_request(
     request: &HubJsonRequest,
 ) -> Result<HubJsonResponse, RunnerError> {
+    let authorization = request.authorization_header();
     let client = if request.is_upload {
         shared_hub_upload_client()
+    } else if authorization.is_some() {
+        shared_hub_token_client()
     } else {
         shared_hub_client()
     };
@@ -169,7 +195,7 @@ pub async fn execute_hub_json_request(
         HubMethod::Post => client.post(&request.url),
         HubMethod::Put => client.put(&request.url),
     };
-    if let Some(authorization) = request.authorization_header() {
+    if let Some(authorization) = authorization {
         builder = builder.header("Authorization", authorization);
     }
     if let Some(body) = &request.body {
@@ -189,6 +215,13 @@ pub async fn execute_hub_json_request(
         )
     })?;
     let body = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({"error": text}));
+    Ok(HubJsonResponse { status, body })
+}
+
+pub async fn execute_hub_json_request(
+    request: &HubJsonRequest,
+) -> Result<HubJsonResponse, RunnerError> {
+    let HubJsonResponse { status, body } = send_hub_json_request(request).await?;
     if !(200..300).contains(&status) {
         let detail = response_detail(&body, request.bearer_token.as_deref());
         return Err(RunnerError::new(
