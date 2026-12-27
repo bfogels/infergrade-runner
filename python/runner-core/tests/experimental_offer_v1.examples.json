@@ -1,6 +1,6 @@
 {
  "offer_version": 1,
- "about": "What a claim says about the capability index, and which capability-index jobs fit it. Runner and Hub must agree on every row: a job under `fits` runs on a Runner that made this claim, and a job under `does_not_fit` fails there before anything runs. `report_format` is the format of the report the Runner would send: a Hub that cannot read it keeps every job, whatever the rows say. Runner owns this file.",
+ "about": "What a claim says about the capability index, and which capability-index jobs fit it. Runner and Hub must agree on every row: a job under `fits` runs on a Runner that made this claim, and a job under `does_not_fit` fails there before anything runs. `report_format` is the format of the report the Runner would send: a Hub that cannot read it keeps every job, whatever the rows say. Runner owns this file. `options` says which newer fields of a job the Runner takes: a claim without it, from an older Runner, fits only the jobs that have none of them. `options.builtin_identity` says that the Runner takes a built-in model's sha256 beside its name and refuses the job where its own file is another. A claim without it, from a Runner before that, fits no job that has one. `options.model_memory_bytes` is the memory a model is loaded into there, and decides no row: it is for a warning. `options.machine` is the machine as a report's `setup.machine` has it, and decides no row either.",
  "claim": {
   "claim_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f",
   "types": [
@@ -41,6 +41,40 @@
       },
       "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
      }
+    }
+   },
+   "options": {
+    "batch": 10,
+    "slots": 16,
+    "model_fetch": true,
+    "ready": true,
+    "builtin_identity": true,
+    "builtin_models": {
+     "example-4b": {
+      "label": "example-4b-q4_k_m",
+      "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "size_bytes": 2600225280,
+      "sampler": {
+       "settings": {
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": 20
+       },
+       "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+      }
+     }
+    },
+    "free_disk_bytes": 500000000000,
+    "memory_bytes": 38654705664,
+    "model_memory_bytes": 28991029248,
+    "machine": {
+     "accelerator": "metal",
+     "system": "Darwin",
+     "machine": "arm64",
+     "chip": "Apple M5 Max",
+     "gpus": [],
+     "cpu_count": 18,
+     "memory_bytes": 38654705664
     }
    }
   }
@@ -127,6 +161,105 @@
       "top_p": 0.95,
       "temperature": 0.6
      }
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "batch 2 of the quick tier, four questions at once",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "any-sampler",
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "batch": 2,
+    "slots": 4
+   }
+  },
+  {
+   "why": "the last batch, which not every benchmark has, and the most at once",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "one-sampler",
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "batch": 10,
+    "slots": 16
+   }
+  },
+  {
+   "why": "a built-in model with the file and the sampler that the claim names",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-4b",
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    },
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "batch": 1
+   }
+  },
+  {
+   "why": "a model by its link, whatever the setups are",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "full",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 1.0
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
     },
     "limits": {
      "component_wall_seconds": 43200
@@ -288,6 +421,103 @@
     "limits": {
      "component_wall_seconds": 43200
     }
+   }
+  },
+  {
+   "why": "a batch that no benchmark has",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "any-sampler",
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "batch": 11
+   }
+  },
+  {
+   "why": "a built-in model that this Runner does not know",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-70b",
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    },
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a built-in model with another sampler than it names",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-4b",
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    },
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.7
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a built-in model of the same name with another file",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-4b",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "batch": 1
    }
   }
  ]

@@ -140,7 +140,7 @@ class Command(unittest.TestCase):
         self.assertNotIn("capability-index", self.said("--help")[1])
         code, text = self.said("capability-index", "--help")
         # `pool` is a prototype (capability_index_batches); with it the usage line no longer fits one line of a terminal.
-        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,report,compare,pool,describe}"))
+        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,report,deliver,compare,pool,describe}"))
 
     def test_it_has_the_scripts_commands_and_options(self):
         def options(parser):
@@ -154,7 +154,7 @@ class Command(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ours.parse_args(["describe"]).index_command, "describe")  # its options are read when it is used
         self.assertEqual(options(ours), options(script))
-        self.assertEqual(sorted(options(script)), ["compare", "describe", "plan", "pool", "report", "run"])
+        self.assertEqual(sorted(options(script)), ["compare", "deliver", "describe", "plan", "pool", "report", "run"])
         self.assertIn("--hours", {flag for row in options(ours)["run"] for flag in row[0]})
 
     def test_describe_and_plan_say_what_the_script_says(self):
@@ -377,6 +377,11 @@ class Installed(unittest.TestCase):
         self.assertEqual(said["sent"], json.loads((self.work / "state" / "job-00000001" / "index" / "index-report.json").read_text()))
         self.assertEqual((said["sent"]["setup"]["commit"], said["sent"]["setup"]["model"]["sampler"], said["sent"]["index"]["index"]), ("v" + __version__, JOB["sampler"], JOB["index"]))
         self.assertIn(index_job.JOB_TYPE, said["types"])
+        options = said["claim"]["capability_index"].pop("options")  # the copy carries the panel of every batch
+        self.assertEqual((options["batch"], options["slots"], options["model_fetch"], sorted(options["builtin_models"])), (10, 16, False, sorted(index.MODELS)))
+        machine = ("free_disk_bytes", "memory_bytes", "model_memory_bytes", "machine")  # `offer` alone was given no folder, and the probe replaced the memory after it
+        self.assertEqual({key: value for key, value in said["offer"]["capability_index"].pop("options").items() if key not in machine},
+                         {key: value for key, value in options.items() if key not in machine})
         self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},
                                                              "setups": {"small-q4": {}}})
         self.assertEqual(said["sent"]["version"], said["claim"]["capability_index"]["report_format"])  # the report is in the format the claim named

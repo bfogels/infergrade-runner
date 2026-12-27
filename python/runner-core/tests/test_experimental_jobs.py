@@ -1,5 +1,7 @@
 """Typed Hub jobs: what is accepted, and that no job runs twice. No network, model or real Hub."""
 import argparse
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,7 +13,7 @@ import threading
 import unittest
 from unittest import mock
 
-from infergrade import endpoint_performance as perf
+from infergrade import cli, endpoint_performance as perf
 from infergrade import experimental_jobs as jobs
 from infergrade import public_harness as lane
 
@@ -37,7 +39,8 @@ class FakeHub:
     def act(self, action, claim, payload):
         if action == "claim":
             self.offer = payload
-            if (self.status == "queued" and self.job.get("setup", "small-q4") in payload["ready"] + ["other"]) or (self.status == "claimed" and claim == self.claim_id):
+            ready = payload.get("capability_index", {}).get("options", {}).get("ready") if "model" in self.job else self.job.get("setup", "small-q4") in payload["ready"] + ["other"]
+            if (self.status == "queued" and ready) or (self.status == "claimed" and claim == self.claim_id):
                 self.status, self.claim_id = "claimed", claim
                 return 200, {"job": {"job_id": "job-00000001", "job": self.job}}
             return 200, {"job": None}
@@ -404,6 +407,16 @@ class ExperimentalJobTests(unittest.TestCase):
                 self.assertIn(reason, self.once(hub)["reason"])
                 self.assertEqual((hub.status, self.ran), ("failed", []))
 
+    def test_a_panel_whose_programs_may_still_run_holds_the_machine_too(self):
+        hub = FakeHub(PANEL_JOB)
+        with mock.patch.object(lane, "run", side_effect=lane.CleanupUnconfirmed("PID 54321 may still run", [54321])):
+            outcome = self.once(hub)
+        self.assertEqual((outcome["status"], outcome["reason"], outcome["stop"], hub.status), ("failed", jobs.cleanup_hold.REASON, True, "failed"))
+        later = FakeHub(SPEED_JOB)  # a timed load beside what is left would be a wrong measurement
+        with self.assertRaisesRegex(jobs.OnHold, "PID 54321"):
+            self.once(later)
+        self.assertEqual((later.calls, self.ran), ([], []))
+
     def test_a_changed_job_is_refused(self):
         hub, self.ends = FakeHub(PANEL_JOB), "interrupted"
         self.once(hub)
@@ -413,11 +426,11 @@ class ExperimentalJobTests(unittest.TestCase):
     def test_worker_keeps_queue_credentials_out_of_children(self):
         path = self.work / "setups.json"
         path.write_text(json.dumps({"setups": self.setups}))
-        args = argparse.Namespace(state=str(self.work), setups=str(path), once=True)
+        args = argparse.Namespace(state=str(self.work), setups=str(path), once=True)  # as a caller from before --files and --capability-index makes it
         keys = ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN")
 
         def check(queue, *_):
-            headers = jobs.transport._request_headers(api_token=queue.api_token)
+            headers = jobs.transport._request_headers(api_token=queue.api_token, api_url=queue.api_url)
             self.assertEqual(headers["Authorization"], "Bearer " + expected)
             probe = "import os,sys; sys.exit(int(any(k in os.environ for k in sys.argv[1:])))"
             self.assertEqual(subprocess.run([sys.executable, "-I", "-c", probe, *keys]).returncode, 0)
@@ -425,12 +438,147 @@ class ExperimentalJobTests(unittest.TestCase):
 
         for index, expected in enumerate((*keys, "profile")):
             with self.subTest(source=expected), mock.patch.dict(os.environ), \
-                    mock.patch.object(jobs.transport, "load_runner_profile", return_value={"access_token": "profile"}), \
+                    mock.patch.object(jobs.transport, "load_runner_profile", return_value={"access_token": "profile", "api_url": "http://127.0.0.1:1"}), \
                     mock.patch.object(jobs, "work_once", side_effect=check), mock.patch("builtins.print"):
                 for key in keys:
                     os.environ.pop(key, None)
                 os.environ.update({key: key for key in keys[index:]})
                 self.assertEqual(jobs.command(args, "http://127.0.0.1:1"), 0)
+
+    def test_the_paired_token_goes_to_its_own_hub_alone(self):
+        path, sent = self.work / "setups.json", []
+        path.write_text(json.dumps({"setups": self.setups}))
+        (self.work / "config").mkdir()
+        profile = self.work / "config/runner_profile.json"
+
+        def paired(api_url):
+            profile.write_text(json.dumps({"api_url": api_url, "access_token": "paired-token"}))
+
+        def opened(_opener, request, *_args, **_kwargs):
+            sent.append((request.host, request.get_header("Authorization")))
+            raise ConnectionError("nothing is sent")
+
+        def worker(api_url):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                try:
+                    code = cli.main(["experimental-worker", "--once", "--state", str(self.work / "state"), "--setups", str(path), "--api-url", api_url])
+                except SystemExit as error:
+                    code = str(error)
+            return code, err.getvalue()
+        with mock.patch.dict(os.environ, {"INFERGRADE_CONFIG_DIR": str(self.work / "config")}), mock.patch("urllib.request.OpenerDirector.open", opened):
+            for name in ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN"):
+                os.environ.pop(name, None)
+            paired("https://hub.example")
+            for other in ("https://different.example", "https://hub.example:8443", "http://127.0.0.1:8000"):
+                self.assertIn("This machine is paired with https://hub.example, and that pairing's token is sent nowhere else", worker(other)[0])
+            self.assertEqual((sent, (self.work / "state").exists()), ([], False))
+            self.assertEqual(worker("https://HUB.example:443/")[0], 2)  # the stand-in for the network lets nothing through
+            self.assertEqual(sent, [("HUB.example:443", "Bearer paired-token")])
+            sent.clear()
+            os.environ["INFERGRADE_HUB_TOKEN"] = "for-the-other-hub"
+            worker("https://different.example")
+            self.assertEqual(sent, [("different.example", "Bearer for-the-other-hub")])
+            sent.clear()
+            # Paired with another Hub while the worker runs: it ends, and a result that it has stays saved.
+            queue = jobs.Queue("https://hub.example")
+            paired("https://different.example")
+            with self.assertRaisesRegex(jobs.JobError, "is paired with https://different.example"):
+                queue.claim("0" * 32, {})
+            with self.assertRaises(jobs.Unreachable):
+                queue.call("/xjob-1/heartbeat", {})
+            self.assertFalse(queue.complete("xjob-1", "0" * 32, {}, tries=1, wait=0))
+            self.assertEqual(sent, [])
+
+    def test_a_redirect_is_not_followed(self):
+        with mock.patch.object(jobs.transport, "_json_request", return_value=(302, {})) as request, self.assertRaisesRegex(jobs.Unreachable, "HTTP 302"):
+            jobs.Queue("http://127.0.0.1:1").claim("0" * 32, {})
+        self.assertIs(request.call_args.kwargs["follow_redirects"], False)
+
+    def start(self, outcomes, *, step=0.0, url="http://127.0.0.1:1", label="Test Machine", **options):
+        """The command until its outcomes are used up, and what it said. Each look at the queue takes `step` seconds of a clock that is not real."""
+        path, clock = self.work / "setups.json", [0.0]
+        path.write_text(json.dumps({"setups": self.setups}))
+
+        def once(*_args):
+            clock[0] += step
+            outcome = outcomes.pop(0) if outcomes else KeyboardInterrupt()
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+        args = argparse.Namespace(**{"state": str(self.work / "state"), "setups": str(path), "once": False, "poll_seconds": 15.0, **options})
+        with mock.patch.object(jobs, "work_once", once), mock.patch.object(jobs.time, "monotonic", lambda: clock[0]), mock.patch.dict(os.environ), \
+                mock.patch.object(jobs.pairing, "resolve_runner_label", return_value=label), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            jobs.command(args, url)
+        return err.getvalue().splitlines(), out.getvalue()
+
+    def test_the_worker_says_at_its_start_which_hub_and_what_it_offers(self):
+        with mock.patch.dict(os.environ, {"INFERGRADE_RUN_TOKEN": "token-that-stays-secret"}):
+            said, out = self.start([], url="https://name:password@hub.invalid:8443/base?key=secret")
+        self.assertEqual(said, ["worker started: Hub hub.invalid:8443, this machine is Test Machine", "offers 1 setup for endpoint-performance, public-benchmark"])
+        self.assertEqual(out, "")
+        place = self.work / "models"
+        said, _ = self.start([], capability_index=True, files=str(place))
+        self.assertEqual(said[1:], ["offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model",
+                                    "models and servers that it fetches are kept in %s" % place.resolve()])
+        said, _ = self.start([], capability_index=True, setups=None)
+        self.assertEqual(said[1:], ["offers capability-index jobs that name their model", "models and servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files")])
+        self.setups["small-q4"]["server"], self.setups["small-q4"]["capability_index"] = {"mode": "managed"}, {}
+        with mock.patch.object(jobs, "check_setup"):
+            said, _ = self.start([], label=None)
+        self.assertEqual(said, ["worker started: Hub 127.0.0.1:1, this machine is %s" % jobs.socket.gethostname(), "offers 1 setup for endpoint-performance, public-benchmark, capability-index",
+                                "servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files")])
+
+    def test_an_idle_worker_says_the_same_thing_only_every_few_minutes(self):
+        idle, busy = {"claimed": False}, {"claimed": False, "status": "busy", "reason": "another benchmark is running"}
+        said, _ = self.start([idle] * 41, step=15.0)  # ten minutes
+        self.assertEqual(said[2:], ["waiting for jobs"] * 3)
+        said, _ = self.start([busy] * 9 + [idle] * 2, step=60.0)
+        self.assertEqual(said[2:], ["waiting: another benchmark is running"] * 2 + ["waiting for jobs"])
+        said, _ = self.start([jobs.Unreachable("the Hub cannot be reached")] * 4 + [idle], step=15.0)
+        self.assertEqual(said[2:], ["the Hub cannot be reached; trying again", "waiting for jobs"])
+        done = {"claimed": True, "job_id": "job-00000001", "status": "completed", "stop": False}
+        self.assertEqual(self.start([idle, done, idle, idle], step=15.0)[0][2:], ["waiting for jobs"] * 2)  # said again after a job
+
+    def test_a_job_is_named_when_it_is_taken_and_when_it_ends(self):
+        def said(hub, run_job=jobs.run_job):
+            queue, lines = jobs.Queue("http://127.0.0.1:1"), []
+            queue.call = hub.call
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(jobs, "run_job", run_job):
+                jobs.work_once(queue, self.setups, Path(folder) / "state", Path(folder) / "cache", lines.append)
+            return lines
+        taken = "job job-00000001: public-benchmark, %s, setup small-q4" % PANEL_JOB["panel"]
+        self.assertEqual(said(FakeHub(PANEL_JOB)), [taken, "delivered the report of job job-00000001 to the Hub"])
+        self.assertEqual(said(FakeHub(SPEED_JOB))[0], "job job-00000001: endpoint-performance, %s, setup small-q4" % SPEED_JOB["workload"])
+        for error, last in ((lane.HarnessError("not started: another benchmark is running"), "gave job job-00000001 back to the queue: not started: another benchmark is running"),
+                            (lane.HarnessError("the server exited: /private/log"), "failed job job-00000001: the server exited"),
+                            (InterruptedError(), "gave job job-00000001 back to the queue: interrupted"), (jobs.ClaimEnded(), "ended job job-00000001: the Hub took it back, so nothing was sent")):
+            lines = said(FakeHub(PANEL_JOB), run_job=mock.Mock(side_effect=error))
+            self.assertEqual((lines[0], lines[-1]), (taken, last))
+        lines = said(FakeHub(dict(PANEL_JOB, type="a type from \x1b[31m elsewhere")))  # nothing of a refused job is repeated
+        self.assertEqual((lines[0], lines[-1]), ("job job-00000001", "failed job job-00000001: this Runner does not support that kind of job"))
+
+    def test_a_hub_that_refuses_progress_keeps_the_claim_alive_without_it(self):
+        queue, sent, enough, progress = jobs.Queue("http://127.0.0.1:1"), [], threading.Event(), {"component": "ifbench", "answered": 3, "of": 30, "done": 0, "components": 4}
+
+        def call(_path, payload):
+            sent.append(payload)
+            if len(sent) >= 4:
+                enough.set()
+            return (400 if refuses and "progress" in payload else 200), {}
+        queue.call, before = call, {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+        for refuses, expected in ((True, [True, False, False, False]), (False, [True] * 4)):
+            with self.subTest(refuses=refuses):
+                sent.clear()
+                enough.clear()
+                said = []
+                with jobs._kept_alive(queue, "job-00000001", "a" * 32, jobs.Stop(), progress=lambda: progress, say=said.append):
+                    self.assertTrue(enough.wait(10))
+                self.assertEqual(["progress" in payload for payload in sent[:4]], expected)
+                self.assertEqual({payload["claim_id"] for payload in sent}, {"a" * 32})
+                self.assertEqual(len(said), 1 if refuses else 0)
+        self.assertEqual({number: signal.getsignal(number) for number in before}, before)
 
     def test_setup_files_are_checked_before_anything_is_claimed(self):
         path = self.work / "setups.json"

@@ -44,7 +44,8 @@ def _folder(folder: str, names: Any) -> List[str]:
 
 def asked(found: Mapping[str, Any], on_request: bool, root: Optional[Path] = None) -> Dict[str, List[str]]:
     """The panels each component can be asked with: in any tier, and with `on_request` also what runs only when it is named
-    and the batches of each benchmark after the first, which `run --batch` asks and a job of the worker does not."""
+    and the batches of each benchmark after the first, which `run --batch` asks. A job of the worker asks one only where its
+    panels are there (`capability_index_job.most_batches`), so a copy of Runner without them still runs the tiers."""
     panels: Dict[str, List[str]] = {}
     root = root or runner_root()
     for tier in found["tiers"].values():
@@ -64,7 +65,7 @@ def asked(found: Mapping[str, Any], on_request: bool, root: Optional[Path] = Non
 def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
     """Every file the current index's run reads, as a path below Runner's root.
 
-    With `on_request` False, only what the tiers ask, which is all a job of the experimental worker can ask. A file that
+    With `on_request` False, only what the tiers ask, which a copy of Runner must have to offer the index as a job. A file that
     cannot be read ends its part of the list: a definition that is not there names no panels, and it is in the list itself.
     """
     root = root or runner_root()

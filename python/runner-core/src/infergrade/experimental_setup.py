@@ -156,8 +156,8 @@ def check(file: Path, cache: Path) -> Dict[str, Dict[str, Optional[str]]]:
 class Usable:
     """What a worker started with --only-ready may offer. Looked up before every claim, because files come and go."""
 
-    def __init__(self, setups: Mapping[str, Mapping[str, Any]], cache: Path) -> None:
-        self.setups, self.cache = setups, cache
+    def __init__(self, setups: Mapping[str, Mapping[str, Any]], cache: Path, machine: index_job.Machine = index_job.Machine()) -> None:
+        self.setups, self.cache, self.machine = setups, cache, machine
         self._prepared: Dict[str, Any] = {}
 
     def _benchmark(self, name: str) -> Optional[str]:
@@ -181,8 +181,10 @@ class Usable:
         setups_now = {name: _setup_problem(setup) for name, setup in sorted(self.setups.items())}
         types = [job for job in jobs.TYPES if job in jobs_now and jobs_now[job] is None]
         setups = {name: self.setups[name] for name, problem in setups_now.items() if problem is None}
-        if not index_job.offer_problem(setups):  # its run prepares what it asks, so no prepared benchmark decides
+        if not index_job.offer_problem(setups, self.machine):  # its run prepares what it asks, so no prepared benchmark decides
             types.append(index_job.JOB_TYPE)
+            if self.machine.model_fetch:  # a job that names its model can run, whatever else cannot
+                return types, setups, None
         return types, setups, (None if types else _first(jobs_now.values())) or (None if setups else _first(setups_now.values()))
 
 

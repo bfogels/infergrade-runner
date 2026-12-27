@@ -114,6 +114,9 @@ class _HttpHarness(object):
 class TransportHttpTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.mkdtemp(prefix="infergrade-transport-")
+        profile = mock.patch("infergrade.transport.load_runner_profile", return_value=None)  # not that of whoever runs the tests
+        profile.start()
+        self.addCleanup(profile.stop)
 
     def tearDown(self):
         shutil.rmtree(self.tempdir)
@@ -662,7 +665,7 @@ class CompletionHttpTests(unittest.TestCase):
 
         with _HttpHarness() as server, mock.patch.object(_CaptureHandler, "do_GET", redirect):
             with mock.patch("infergrade.transport.load_runner_profile", side_effect=[
-                {"access_token": "fixture-old"}, {"access_token": "fixture-new"},
+                {"access_token": "fixture-old", "api_url": server.base_url}, {"access_token": "fixture-new", "api_url": server.base_url},
             ]):
                 with self.assertRaises(RunnerConnectionError):
                     complete_run_job(server.base_url, "run-example", "worker-example", "bundle-example")

@@ -12,7 +12,7 @@ The script only calls this module, which is part of the package. From an install
 One command asks one model the index's components and writes `index-report.txt`. Questions, prompts,
 answer reading and grading are the pinned public harnesses' own (EvalScope and Inspect). This command
 only starts the pinned llama-server, hands each panel to the public benchmark lane and adds up what the
-lane reports. The same command again continues a stopped run. The run itself uploads nothing.
+lane reports. The same command again continues a stopped run. The run itself uploads nothing; `deliver` sends a finished one.
 See docs/capability_index_run.md.
 """
 
@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import http.client
 import importlib
 import itertools
 import json
@@ -50,6 +51,8 @@ from infergrade import capability_index_html  # noqa: E402
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
+from infergrade import place_file  # noqa: E402
+from infergrade import pinned_files  # noqa: E402 - where a fetched file goes beside other people's
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
 from infergrade import public_harness_bfcl as bfcl  # noqa: E402
@@ -177,7 +180,7 @@ MOST_FIRST = 3  # how many caveats stand with the index number. The rest is unde
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
-STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there."
+STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there."
 SHARED_ONLY = ("Where two runs asked other panels of a benchmark, the index and the scores in the table are each run's own, over all the questions it asked, "
                "and the differences are over the questions that both asked. So such a difference is not the difference of the two numbers in the table")
 NOT_MATCHED = "No benchmark was asked and graded under the same conditions in any two of these runs, so no difference is given and no run is named as higher"
@@ -353,47 +356,142 @@ def sha256_of(path: Path) -> str:
     return lane._sha256_file(path)
 
 
-def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None]) -> None:
-    """Get one pinned file. A broken connection continues where it stopped. The digest decides."""
-    if target.is_file() and target.stat().st_size == size and sha256_of(target) == sha256:
+class _Refused(IndexError_):
+    """The server's answer cannot be a part of the pinned file. Trying again would bring the same."""
+
+
+def _bytes_to_take(response: Any, have: int, size: int, name: str) -> Tuple[int, int]:
+    """Where in the file this answer begins and how many bytes of it may be written, from its status and headers. Refused if it cannot be the pinned file's.
+
+    A server may ignore the range that it was asked for and send the whole file (200): then the download begins again at 0.
+    """
+    headers = getattr(response, "headers", None) or {}
+    length = headers.get("Content-Length")
+    length = int(length) if str(length or "").strip().isdecimal() else None
+    if response.status == 206:
+        found = re.fullmatch(r"\s*bytes (\d+)-(\d+)/(\d+|\*)\s*", str(headers.get("Content-Range") or ""), re.IGNORECASE)
+        first, last = (int(found.group(1)), int(found.group(2))) if found else (-1, -1)
+        if not have or not found or first != have or not first <= last < size or found.group(3) not in ("*", str(size)) or length not in (None, last - first + 1):
+            raise _Refused("could not fetch %s: the server sent another part of a file than the one that was asked for" % name)
+        return have, last - first + 1
+    if response.status != 200:
+        raise OSError("the server answered with HTTP %s" % response.status)
+    if length not in (None, size):
+        raise _Refused("%s is not the pinned file: the server's has %s bytes, and the pinned one %s. Is the link the file itself, and not a page about it?" % (
+            name, format(length, ","), format(size, ",")))
+    return 0, size
+
+
+INCOMPLETE_COPY = "an incomplete copy"
+
+
+def _put_in_place(partial: Path, target: Path, sha256: Optional[str] = None, size: Optional[int] = None) -> None:
+    """Give the finished download its name, without ever writing over what somebody put there meanwhile (`place_file`)."""
+    try:
+        place_file.place(partial, target, sha256 or sha256_of(partial), partial.stat().st_size if size is None else size)
+    except FileExistsError:
+        raise IndexError_("another program wrote %s while it was fetched. That file was left as it is; run the command again" % target.name) from None
+    except place_file.IncompleteCopy as error:
+        raise IndexError_("could not fetch %s: %s was left at %s (%s). It is never used as the file. Run the command again: the download is kept as %s, and nothing has to be removed for that. Remove the file at that path only if you have made sure yourself that it is the incomplete copy" % (
+            target.name, INCOMPLETE_COPY, target, error.strerror, partial.name)) from error
+    except OSError as error:
+        raise IndexError_("could not fetch %s: it is here and could not be given its name (%s). It is kept as %s; run the command again" % (
+            target.name, error.strerror or type(error).__name__, partial.name)) from error
+
+
+# Who wants to know how far a download is: called with the stage, the bytes that are there and the bytes of the whole file. The experimental worker sets it for a job.
+watching: Optional[Callable[[Optional[str], int, int], None]] = None
+MODEL, SERVER = "fetching_model", "fetching_server"  # the stages
+
+
+@contextlib.contextmanager
+def watched(listener: Callable[[Optional[str], int, int], None]) -> Iterator[None]:
+    """Tell `listener` how far each download of this call is. A stage of None: that download is over."""
+    global watching
+    before, watching = watching, listener
+    try:
+        yield
+    finally:
+        watching = before
+
+
+def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None], tell: Callable[[int], None] = lambda there: None) -> None:
+    """Get one pinned file. A broken connection continues where it stopped. The digest decides. `tell` hears how many bytes of it are there.
+
+    No more than `size` bytes are ever written, whatever the server sends. An answer that cannot be the file is refused, and what was fetched
+    is removed. A file at `target` with other content is refused and left as it is: `pinned_files.place_for` finds a free name first.
+    """
+    if pinned_files.is_this_file(target, sha256, size):
         return
+    if os.path.lexists(target):
+        raise IndexError_("there is another file named %s where it should go. It was left as it is; move it away, or choose another folder" % target.name)
     target.parent.mkdir(parents=True, exist_ok=True)
-    partial, tries = target.with_name(target.name + ".partial"), 0
+    partial, tries = pinned_files.partial_of(target, sha256), 0
+    if os.path.lexists(partial) and (partial.is_symlink() or not partial.is_file()):
+        raise IndexError_("%s is no file that a download could continue. It was left as it is; move it away" % partial.name)
     say("fetching %s, %.1f GB" % (target.name, size / 1e9))
-    while True:
-        have = partial.stat().st_size if partial.is_file() else 0
-        if have >= size:
-            break
-        error: Any = None
-        try:
-            request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
-            with urllib.request.urlopen(request, timeout=60) as response, partial.open("ab" if have and response.status == 206 else "wb") as handle:
-                shown = time.monotonic()
-                while True:
-                    block = response.read(1 << 20)
-                    if not block:
-                        break
-                    handle.write(block)
-                    if time.monotonic() - shown > 30:
+    try:
+        while True:
+            have = partial.stat().st_size if partial.is_file() else 0
+            tell(min(have, size))
+            if have >= size:
+                break
+            error: Any = None
+            try:
+                request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    start, left = _bytes_to_take(response, have, size, target.name)
+                    with partial.open("ab" if start else "wb") as handle:
                         shown = time.monotonic()
-                        say("  %s: %.1f of %.1f GB" % (target.name, handle.tell() / 1e9, size / 1e9))
-        except (OSError, urllib.error.URLError) as failed:
-            error = failed
-        # A pass that left no more of the file than there was is a failed try, whatever the server answered: one that ignores the
-        # range and sends a short page again and again would otherwise be asked without end and without a pause.
-        now = partial.stat().st_size if partial.is_file() else 0
-        if error is None and now > have:
-            tries = 0
-            continue
-        tries += 1
-        if tries > 8:
-            raise IndexError_("could not fetch %s: %s" % (target.name, error or "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
-                format(now, ","), format(size, ",")))) from error
-        time.sleep(min(60, 5 * tries))
-    if partial.stat().st_size != size or sha256_of(partial) != sha256:
-        partial.unlink()
-        raise IndexError_("%s is not the pinned file; it was removed, run the command again" % target.name)
-    partial.replace(target)
+                        while True:
+                            block = response.read(min(1 << 20, left + 1))  # one more than may come, to notice it
+                            if len(block) > left:
+                                raise _Refused("%s is not the pinned file: the server sends more than its %s bytes" % (target.name, format(size, ",")))
+                            if not block:
+                                break
+                            handle.write(block)
+                            left -= len(block)
+                            tell(handle.tell())
+                            if time.monotonic() - shown > 30:
+                                shown = time.monotonic()
+                                say("  %s: %.1f of %.1f GB" % (target.name, handle.tell() / 1e9, size / 1e9))
+            except (OSError, http.client.HTTPException) as failed:
+                error = failed
+            # A pass that left no more of the file than there was is a failed try, whatever the server answered: one that ignores the
+            # range and sends a short page again and again would otherwise be asked without end and without a pause.
+            now = partial.stat().st_size if partial.is_file() else 0
+            if error is None and now > have:
+                tries = 0
+                continue
+            tries += 1
+            if tries > 8:
+                raise IndexError_("could not fetch %s: %s" % (target.name, error or "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
+                    format(now, ","), format(size, ",")))) from error
+            time.sleep(min(60, 5 * tries))
+        if not pinned_files.is_this_file(partial, sha256, size):
+            raise _Refused("%s is not the pinned file" % target.name)
+    except _Refused as refused:
+        partial.unlink(missing_ok=True)
+        raise IndexError_("%s%s What was fetched of it was removed; run the command again" % (refused, "" if str(refused).endswith("?") else ".")) from None
+    _put_in_place(partial, target, sha256, size)
+
+
+def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str], None], stage: str = MODEL) -> Path:
+    """The pinned file, fetched if it is not there, under the wished name or another where that one holds other data. Called under the lock for fetching."""
+    target, there = pinned_files.place_for(wished, sha256, size)
+    if target is None:
+        raise IndexError_("%s has no free name in its folder: other files have all that it could get. Move them away, or choose another folder" % wished.name)
+    if there:
+        say("using the %s already in %s" % ("server" if stage == SERVER else "model file", target.parent))
+    else:
+        if target.name != wished.name and os.path.lexists(wished):
+            say("%s holds other data and is left as it is, so the file gets the name %s. Remove it only if you have made sure that it is left from a copy that broke off" % (wished, target.name))
+        listener = watching or (lambda stage, there, whole: None)
+        try:
+            fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
+        finally:
+            listener(None, 0, 0)
+    return target
 
 
 def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[str], None]) -> Dict[str, str]:
@@ -403,8 +501,7 @@ def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[s
             raise IndexError_("there is no server binary at %s" % path)
         return {"server": str(path), "server_sha256": sha256_of(path), "runtime": batches.CUSTOM_SERVER}
     pin = runtime_pin(kind)
-    archive = files / (RUNTIMES[kind] + ".tar.gz")
-    fetch(pin["url"], archive, pin["sha256"], pin["size_bytes"], say)
+    archive = fetched(pin["url"], files / (RUNTIMES[kind] + ".tar.gz"), pin["sha256"], pin["size_bytes"], say, SERVER)
     server = unpacked_server(archive, files / RUNTIMES[kind], pin["sha256"])
     return {"server": str(server), "server_sha256": sha256_of(server), "runtime": RUNTIMES[kind]}
 
@@ -488,17 +585,15 @@ def model_file(model: Dict[str, Any], files: Path, say: Callable[[str], None]) -
         if model.get("sha256") not in (None, digest):
             raise IndexError_("the model file is not the one its sha256 names")
         return str(path), digest
-    target = files / model["file"]
-    fetch(model["url"], target, model["sha256"], model["bytes"], say)
-    return str(target), model["sha256"]
+    return str(fetched(model["url"], files / model["file"], model["sha256"], model["bytes"], say)), model["sha256"]
 
 
 def machine(kind: str) -> Dict[str, Any]:
-    seen = packet.inventory(kind)
+    seen, memory = packet.inventory(kind), memory_gb()
     chip = packet.command_output("sysctl", "-n", "machdep.cpu.brand_string").strip() if seen["system"] == "Darwin" else None
     return {"accelerator": kind, "system": seen["system"], "machine": seen["machine"], "os": seen["os"], "chip": chip,
             "gpus": [{key: gpu.get(key) for key in ("index", "name", "memory.total", "driver_version")} for gpu in seen["gpus"]],
-            "cpu_count": seen["cpu_count"], "python": seen["python"]}
+            "cpu_count": seen["cpu_count"], "python": seen["python"], **({} if memory is None else {"memory_bytes": round(memory * 2**30)})}
 
 
 # The server names what it runs on each time it starts: `common_param:   - CUDA0   : NVIDIA GeForce RTX 5090 (32109 MiB, 31603 MiB free)`.
@@ -530,6 +625,11 @@ def machines_of(folder: Path, report: Mapping[str, Any]) -> List[Dict[str, Any]]
             if one["cards"] or one["processor"]:
                 found.setdefault(capability_index_html.machine_key(one), one)
     return list(found.values())
+
+
+def card_list(words: str) -> str:
+    """The cards of a run as its setup names them: "1,0" and "0,1" are one setup."""
+    return ",".join(sorted(set(words.replace(" ", "").split(","))))
 
 
 def another_machine(before: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
@@ -914,6 +1014,7 @@ def look_at_memory(memory: List[Optional[Dict[str, float]]], request: Dict[str, 
 # In a component's note, and only there: its programs left something running that Runner could not end for certain, and its PIDs. The component has
 # no score as long as the note stands, and the call that wrote it ended there. The next call asks or regrades the component and writes a new note.
 UNSETTLED = "may_still_run"
+NOTHING_ELSE = "stopped. Nothing else was started."  # how the call that ended there says so. The experimental worker knows that stop by it and by the note
 
 
 def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False) -> Dict[str, Any]:
@@ -1583,6 +1684,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result.update({"no_score": report["no_score"]} if report.get("no_score") else {})
         if result.get("outcome") == last_outcome(report) and ending_in_words(report):
             result["outcome_in_words"] = ending_in_words(report)
+        elif result.get("outcome") in ("harness_failed", "server_exited") and ran_out_of_graphics_memory(folder):
+            result["outcome_in_words"] = NO_GRAPHICS_MEMORY  # `outcome` keeps the lane's word
         if held:  # the lane's sentence and bound are about a score, and this run has none
             result["conversations"]["counted_as_not_passed"] = {**held, "passed_if_they_had_passed": None, "rate_if_they_had_passed": None, "in_words": None}
     if report["state"] == "complete" and scores:
@@ -1721,6 +1824,11 @@ def not_verified_words(entries: Iterable[Mapping[str, Any]]) -> str:
     return "; ".join("%s: %s" % (name, ", and ".join(words)) for name, words in by_name.items())
 
 
+def cut_off_at(one: Mapping[str, Any]) -> str:
+    """The reply limit that a row's `cut_off` is about, in tokens: the last one. `reply_limit` is the first, and what ran out there was asked again."""
+    return format(one.get("reply_ceiling") or one["reply_limit"], ",")
+
+
 def remarks(one: Mapping[str, Any]) -> List[str]:
     """What a reader has to know before trusting or comparing this score. Each line is a fact of this run."""
     said, questions = [caveat["words"] for caveat in empty_caveat(one)], one["questions"]  # first: such a score may say nothing about the model
@@ -1766,7 +1874,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         # together, as two counts: the report does not know that they are the same replies.
         said.append("%d of %d %s cut off at %s tokens%s%s, so the limit may decide this score%s" % (
             one["cut_off"], questions, "%ss had a reply" % unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "replies",
-            format(one.get("reply_ceiling") or one["reply_limit"], ","), ", the last limit" if one.get("reply_ceiling") else "",
+            cut_off_at(one), ", the last limit" if one.get("reply_ceiling") else "",
             " and %d had no readable answer" % unread if unread == one["cut_off"] else "", ended))
         unread = 0 if unread == one["cut_off"] else unread
     if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all
@@ -1906,6 +2014,24 @@ ENDINGS = {
     "the_harness_gave_a_task_no_single_grade": "the harness gave a task no single grade of passed or failed. " + CANNOT_CONTINUE,
 }
 ONCE_FINAL = (*tau2.OUTGREW, *tau2.OTHER, automation.OUTGREW_THE_CONTEXT, *automation.NO_OUTCOME[2:])  # the last group above
+
+
+NO_GRAPHICS_MEMORY = "the model's server ran out of graphics memory, by its own log. The same command continues from the saved replies"
+# llama-server's own lines: Metal's, CUDA's and those of its buffers. The same words about ordinary memory name the processor's buffer.
+_NO_GRAPHICS_MEMORY = re.compile(rb"^(?!.*cpu).*(?:kIOGPUCommandBufferCallbackErrorOutOfMemory|out of memory|failed to allocate)", re.IGNORECASE | re.MULTILINE)
+
+
+def ran_out_of_graphics_memory(folder: Path) -> bool:
+    """Whether the server of this run's last attempt says so in its log. With escalating limits that is the attempt at the limit that was asked last."""
+    logs = [path for path in (folder / "private/server.log", *folder.glob(escalate.RUNGS + "/*/private/server.log")) if path.is_file()]
+    if not logs:
+        return False
+    log, start = max(logs, key=lambda path: path.stat().st_mtime), 0
+    with contextlib.suppress(OSError, ValueError, LookupError, TypeError, AttributeError):  # without the record the whole log is this attempt's
+        start = int(json.loads((log.parent.parent / "run.json").read_text(encoding="utf-8"))["attempts"][-1].get("server_log_start") or 0)
+    with log.open("rb") as lines:
+        lines.seek(start)
+        return any(map(_NO_GRAPHICS_MEMORY.search, lines))
 
 
 def ending_in_words(report: Mapping[str, Any]) -> Optional[str]:
@@ -2154,7 +2280,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         if one.get("passed_within") and one["score"] is not None:  # of a run that broke off, such figures would be of a part
             lines.append("  %-16s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
                 one["name"], "  ".join("%s: %g" % (step, round(count, 1)) for step, count in one["passed_within"].items()),
-                format(one.get("reply_ceiling") or one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
+                cut_off_at(one), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
     if setup.get("machines"):
         lines += ["", capability_index_html.SEVERAL_MACHINES + "."]
     if summary.get("projected_hours"):
@@ -2231,9 +2357,9 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         + (["A diagnostic of this tier is not in this run: %s" % ", ".join(absent)] if absent else [])
     # A counted score in which more than a quarter of the replies were cut off may say how often the model stops in time, and
     # not what its benchmark measures. The row's own remark says so too; this is for a reader who looks at the index alone.
-    summary["index"]["cut_off_much"] = ["%d of %d %s cut off at %s tokens" % (
+    summary["index"]["cut_off_much"] = ["%d of %d %s cut off at %s tokens%s" % (
         one["cut_off"], one["questions"], "%s %ss had a reply" % (one["name"], unit_of(one["component"])) if COMPONENTS[one["component"]].get("conversations") else "%s replies were" % one["name"],
-        format(one["reply_limit"], ",")) for one in results if one["counted"] and one.get("reply_limit") and (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]]
+        cut_off_at(one), ", the last limit" if one.get("reply_ceiling") else "") for one in results if one["counted"] and one.get("reply_limit") and (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]]
     # The same for thinking text inside answers, which no longer takes a score out of the index: where it is in more than a tenth of
     # a counted benchmark's answers, a reader of the index alone is told.
     summary["index"]["thinking_much"] = ["%s: %s" % (one["name"], thinking_words(one)) for one in results
@@ -2905,7 +3031,15 @@ def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Option
     return problems
 
 
+RUNNING = ".running.lock"  # in the run's folder, held as long as a run works in it. `deliver` sends no folder that is still being written
+
+
 def run(args: argparse.Namespace) -> int:
+    with contextlib.ExitStack() as held:
+        return _run(args, held)
+
+
+def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     def say(text: str) -> None:
         print(text, flush=True)
 
@@ -2920,7 +3054,7 @@ def run(args: argparse.Namespace) -> int:
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine), done)
     by_memory, usual = memory_decides(args, kind), args.slots or default_slots(kind, model)
     slots = by_memory or usual  # where the cards' memory decides, the most: each benchmark's row says how many it was
-    cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
+    cards = card_list(args.cards or model["cards"]) if kind == "cuda" else None
     files = Path(args.files).resolve() if args.files else output.parent / "files"
     shared = bool(args.share_machine)
     if shared and kind != "cuda":
@@ -2933,6 +3067,7 @@ def run(args: argparse.Namespace) -> int:
     if no_python:
         raise IndexError_(no_python)
     output.mkdir(parents=True, exist_ok=True)
+    held.enter_context(file_lock(output / RUNNING, shared=True))  # shared: it keeps no other run out, and never did
     say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], args.tier, kind, at_once_words({"slots": slots, "at_once": by_memory}), output))
     unprepared = prepare(panels, say, cache, python=args.python)
     missing = [name for name in panels if name in unprepared and name not in done]
@@ -3120,7 +3255,7 @@ def run(args: argparse.Namespace) -> int:
                            else "no score (%s)" % (one.get("problem") or in_words(one))))
         if UNSETTLED in notes[component]:  # before anything else is started: what may still run takes the time and memory of whatever comes next
             pids = ", ".join(map(str, notes[component][UNSETTLED]))
-            say("stopped. Nothing else was started. %s, then the same command continues." % ("Check and end PID %s first" % pids if pids else "Check first that nothing of it still runs"))
+            say("%s %s, then the same command continues." % (NOTHING_ELSE, "Check and end PID %s first" % pids if pids else "Check first that nothing of it still runs"))
             return 3
         # The signal itself counts too, however the benchmark ended: it may have ended the harness or come after the last question.
         if notes[component].get("outcome") in ("interrupted", "killed") or lane._Stop.heard != heard:
@@ -3724,6 +3859,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                                                                           "Times measured this way are no timing evidence.")
     shown = commands.add_parser("report")
     shown.add_argument("--output", required=True)
+    sent = commands.add_parser("deliver", help="Send the report of a finished run to the paired Hub.")
+    sent.add_argument("--output", required=True, help="Folder of the finished run.")
+    sent.add_argument("--api-url", help="Defaults to the paired Hub.")
     both = commands.add_parser("compare", help="Set the reports of several models side by side, with paired differences.")
     both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits.")
     both.add_argument("--json", help="Also write the differences to this file.")
@@ -3734,13 +3872,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
 
 
+def deliver(args: argparse.Namespace) -> int:
+    from infergrade import capability_index_deliver  # it needs the pairing and the network, which nothing else here does
+
+    return capability_index_deliver.deliver(args, sys.modules[__name__])
+
+
 def command(args: argparse.Namespace) -> int:
     if args.index_command == "describe":
         print(definition.described(DEFINITION))
         return 0
     try:
         with orderly_stop():
-            return {"plan": plan, "run": run, "report": report, "compare": compare, "pool": pool}[args.index_command](args)
+            return {"plan": plan, "run": run, "report": report, "deliver": deliver, "compare": compare, "pool": pool}[args.index_command](args)
     except (IndexError_, lane.HarnessError, packet.PacketError) as error:
         print("capability index: %s" % error, file=sys.stderr)
         return 2

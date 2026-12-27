@@ -3,10 +3,16 @@
 The index run is `capability_index`, in this package, and what it reads beside the package is listed by
 `capability_index_files`. This module loads the run when a job needs it, calls it through its command line (`main`)
 and hands back the report it wrote. It asks no question, reads no answer and adds nothing up. A job runs the
-benchmarks of its tier and nothing else: none that runs only on request, and no other reply limit.
+benchmarks of its tier, or of one batch of the quick tier, and nothing else: none that runs only on request, and no
+other reply limit.
+
+The model is that of a setup of this machine, or one that the job names itself (`model`): a built-in model of the run,
+or one GGUF file on Hugging Face at a fixed revision with its SHA-256. Such a file is fetched and checked by the run's
+own code, and only where the worker's owner allowed it (`Machine.model_fetch`).
 
 It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers, the setups that allow
-the index and the format of the report, so that the Hub does not hand out a job that would fail here.
+the index, the format of the report and the options a job may use here, so that the Hub does not hand out a job that
+would fail here.
 
 Every refusal is a `HarnessError`. As with the lane's own, the words before the first ": " go to the Hub and the
 rest stays in this worker's output, because a sentence of another program can name a folder of this machine.
@@ -15,17 +21,19 @@ See docs/experimental_worker.md.
 from __future__ import annotations
 
 import contextlib
+import copy
 import importlib
 import io
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import sys
 import urllib.parse
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_definition as definition, capability_index_files as files, cuda_device_policy, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, metal_memory, pinned_files, public_harness as lane
 from .atomic_json import write_json_atomic
 from .paths import runner_root
 
@@ -37,13 +45,28 @@ NOT_CARRIED = "this copy of Runner does not carry the capability index run"
 NOT_ALLOWED = "no setup allows the capability index"
 _REFUSAL = "capability index: "  # how the run's command line begins the sentence it ends with
 _SOURCE = re.compile(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+", re.ASCII)
+MOST_AT_ONCE = 16  # the run's own `--slots 1-16`
+MOST_MODEL_BYTES = 1_000_000_000_000
+_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+_SHA = re.compile(r"[0-9a-f]{64}")
+_WRONG_SHA = "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"
+# One GGUF file at a fixed revision. Narrower than the run's own `_HF_FILE`, which also takes a branch and any file.
+_MODEL_URL = re.compile(r"https://huggingface\.co/[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*/resolve/[0-9a-f]{40}/(?:[\w+-][\w.+-]*/)*[\w+-][\w.+-]*\.gguf", re.ASCII)
+_ONE_OF_SEVERAL = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.ASCII)
 # The run's own sentences for what is known here, by a part of them, and the fixed words the Hub gets instead.
-_KNOWN = (("need Python", "the benchmark tools need a newer Python than this machine has"),
+_KNOWN = (("an incomplete copy was left", "a fetched file could not be copied to its place on this machine's disk"),
+          ("need Python", "the benchmark tools need a newer Python than this machine has"),
           ("cannot make an environment", "the Python on this machine cannot make an environment for the benchmark tools"),
           ("is not the one its sha256 names", "the model file is not the one the setup names"),
           ("there is no model file", "the model file of the setup is not there"),
           ("the server exited while loading the model", "the server exited while loading the model"),
           ("holds a run with another setup", "the folder of this job holds a run with another setup"))
+
+
+class Machine(NamedTuple):
+    """What this worker was started with, beside its setups."""
+    files: Optional[Path] = None  # where the run keeps the models and servers it fetches. None: beside the job folders
+    model_fetch: bool = False  # whether a job may name a model that this machine then fetches
 
 
 # What a Hub may ask for ---------------------------------------------------------------------------
@@ -76,13 +99,48 @@ def known_tiers(index: str) -> Tuple[str, ...]:
         return ()
 
 
+def model_problem(value: Any, sampler: Any) -> Optional[str]:
+    """Why a job may not name this model, or None. Word for word the Hub's rule for a job.
+
+    The job's own `sampler` is what the run samples with. A model may repeat it, and then it must be the same. A built-in model comes with
+    the SHA-256 that the Hub read in this worker's offer. A job from a Hub before that has the name alone, and stays valid.
+    """
+    if isinstance(value, dict) and "builtin" in value and set(value) <= {"builtin", "sha256"}:
+        if not isinstance(value["builtin"], str) or not _NAME.fullmatch(value["builtin"]):
+            return "model.builtin must be the plain name of a built-in model"
+        return None if "sha256" not in value or isinstance(value["sha256"], str) and _SHA.fullmatch(value["sha256"]) else _WRONG_SHA
+    if not isinstance(value, dict) or not {"label", "url", "sha256", "size_bytes"} <= set(value) <= {"label", "url", "sha256", "size_bytes", "sampler"}:
+        return "model must have builtin, with or without sha256, or label, url, sha256 and size_bytes, with or without a sampler"
+    if not isinstance(value["label"], str) or not _NAME.fullmatch(value["label"]):
+        return "model.label is not a plain name"
+    if not isinstance(value["url"], str) or len(value["url"]) > 400 or not _MODEL_URL.fullmatch(value["url"]):
+        return "model.url must be a Hugging Face link to one GGUF file at a fixed revision: https://huggingface.co/ORG/MODEL/resolve/<40-digit commit>/FILE.gguf"
+    if _ONE_OF_SEVERAL.search(value["url"]):
+        return "model.url names one part of a model that is split into several files, and only a model in one file can be fetched"
+    if not isinstance(value["sha256"], str) or not _SHA.fullmatch(value["sha256"]):
+        return _WRONG_SHA
+    if type(value["size_bytes"]) is not int or not 1 <= value["size_bytes"] <= MOST_MODEL_BYTES:
+        return "model.size_bytes must be the file's size in bytes"
+    if "sampler" in value:
+        problem = sampler_problem(value["sampler"])
+        if problem:
+            return "model.%s" % problem
+        if value["sampler"] != sampler:
+            return "model.sampler is not the job's own sampler"
+    return None
+
+
 def job_problem(job: Mapping[str, Any]) -> Optional[str]:
     """Why a capability-index job of the right shape is refused, or None. The Hub's rule, with this Runner's definitions."""
+    if ("setup" in job) == ("model" in job):
+        return "the job must name either a setup or a model"
     if job["protocol"] != PROTOCOL:
         return "the capability index runs under the reference_v1 protocol only"
     if job["tier"] not in known_tiers(job["index"]):
         return "this Runner does not know that index or tier"
-    return sampler_problem(job["sampler"])
+    if "batch" in job and job["tier"] != batches.FIRST:
+        return "a batch goes with the quick tier only"
+    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None)
 
 
 # What this machine offers -------------------------------------------------------------------------
@@ -108,9 +166,9 @@ def not_carried() -> Optional[str]:
     return NOT_CARRIED if files.missing(on_request=False, root=runner_root()) else None
 
 
-def offer_problem(setups: Mapping[str, Mapping[str, Any]]) -> Optional[str]:
+def offer_problem(setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine()) -> Optional[str]:
     """Why a worker with these setups does not offer the capability index, or None."""
-    return not_carried() or (None if any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
+    return not_carried() or (None if machine.model_fetch or any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
 
 
 def runnable() -> Dict[str, Dict[str, Any]]:
@@ -127,7 +185,81 @@ def runnable() -> Dict[str, Dict[str, Any]]:
         return {}
 
 
-def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+def most_batches(run: Any) -> int:
+    """The highest batch of the quick tier that this copy of Runner can ask. Some benchmarks have fewer than others."""
+    made = batches.plan(run.TIERS, run.DEFINITION.get("batches"))
+    return max((number for name in run.TIERS[batches.FIRST] if name in made
+                for number in range(1, len(made[name]["batches"]) + 1) if batches.is_made(batches.panel_of(made[name], number))), default=0)
+
+
+def _free_bytes(folder: Path) -> Optional[int]:
+    """Free disk where this folder is, or will be made."""
+    try:
+        return shutil.disk_usage(next(place for place in (folder, *folder.parents) if place.is_dir())).free
+    except (OSError, StopIteration):
+        return None
+
+
+def cards_of_a_job() -> Optional[str]:
+    """`cards` as a job that begins now would find it: by the owner's own CUDA_VISIBLE_DEVICES, or by the saved selection, which the worker puts there for a job."""
+    policy = None if "CUDA_VISIBLE_DEVICES" in os.environ else cuda_device_policy.load_policy()
+    return cards(",".join(device["uuid"] for device in policy["devices"])) if policy else cards()
+
+
+def model_memory_bytes(run: Any) -> Optional[int]:
+    """The memory that a model of this worker is loaded into, or None where this machine does not say.
+
+    On a Mac it is what Metal lets a model use, and where that cannot be read the main memory. On NVIDIA cards it is the whole memory of the
+    cards that a job would use (`cards_of_a_job`). Without a card it is the main memory.
+    """
+    with contextlib.suppress(lane.HarnessError, RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        kind = run.accelerator()
+        if kind == "cuda":
+            sizes = {str(card.index): card.memory_mib for card in cuda_device_policy.inventory()}
+            return sum(sizes[number] for number in run.card_list(cards_of_a_job()).split(",")) * 2**20
+        memory = run.memory_gb()
+        return (metal_memory.recommended_working_set() if kind == "metal" else None) or (None if memory is None else round(memory * 2**30))
+    return None
+
+
+_SEEN: Dict[Any, Dict[str, Any]] = {}  # by the function that looked: it starts several programs, and a worker asks the Hub every few seconds
+
+
+def hardware(run: Any) -> Dict[str, Any]:
+    """This machine as a report's `setup.machine` describes it, from the function that writes that, without Python's version and without what is not known.
+    On NVIDIA cards also `cards`, the numbers of those that a job would use, as a report's `setup.cards` has them.
+
+    It has no name of the machine or of a person, and no serial number. Which card or processor a benchmark's server used is read from that
+    server's log, so a row's own `machine` cannot be said here.
+    """
+    with contextlib.suppress(RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        if run.machine not in _SEEN:
+            seen = run.machine(run.accelerator())
+            _SEEN[run.machine] = {name: value for name, value in seen.items() if name != "python" and value is not None}
+        described = copy.deepcopy(_SEEN[run.machine])
+        with contextlib.suppress(lane.HarnessError, RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):  # a selection that names no card here
+            if described and run.accelerator() == "cuda":
+                described["cards"] = run.card_list(cards_of_a_job())
+        return described
+    return {}
+
+
+def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
+    """What a job may ask of this worker beside an index, a tier and a setup, and what helps to choose a model for it.
+
+    `ready` is for jobs that name their model what the claim's list `ready` is for setups: whether one could start now.
+    `builtin_identity`: a job may name a built-in model's SHA-256 beside its name, and is refused here where that is another file.
+    """
+    described = hardware(run)
+    memory, free, holds = run.memory_gb(), _free_bytes(machine.files) if machine.files else None, model_memory_bytes(run)
+    return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
+            "builtin_identity": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
+                               for name, model in sorted(run.MODELS.items())},
+            **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)}),
+            **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {})}
+
+
+def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine(), ready: bool = False) -> Dict[str, Any]:
     """What a claim tells the Hub beside the job type's name, as the claim's `capability_index`. Nothing where the type is not offered.
 
     The Hub's queue knows a job by its type and its setup's name. With this it also knows which index and tiers this
@@ -137,12 +269,16 @@ def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]]) -> Dict
     `report_format` is the name of the format this Runner's run writes its report in. A Hub that cannot read that format
     can keep the job, where otherwise the run would take its hours and the report be refused when it is sent. A run
     that cannot be loaded writes no report: then no index is named, and no job fits.
+
+    `options` says which of the newer fields of a job this worker takes. A Runner from before them sends none, and a Hub
+    must hand it no job that has one: it would refuse the job as one outside its vocabulary.
     """
     if JOB_TYPE not in types:
         return {}
     allowed = {name: dict(setup[SETUP_KEY]) for name, setup in sorted(setups.items()) if SETUP_KEY in setup}
     try:
-        return {"capability_index": {"report_format": str(index_run().VERSION), "indexes": runnable(), "setups": allowed}}
+        run = index_run()
+        return {"capability_index": {"report_format": str(run.VERSION), "indexes": runnable(), "setups": allowed, "options": options(run, machine, ready)}}
     except lane.HarnessError:
         return {"capability_index": {"indexes": {}, "setups": allowed}}
 
@@ -166,14 +302,14 @@ def hours_of(seconds: int) -> float:
     return hours if int(hours * 3600) == seconds else (seconds + 0.5) / 3600
 
 
-def cards() -> Optional[str]:
+def cards(visible: Optional[str] = None) -> Optional[str]:
     """The NVIDIA cards this job may use, as nvidia-smi numbers them, for `--cards`. None on a machine without any.
 
     The worker has put its saved selection into CUDA_VISIBLE_DEVICES, or left the owner's own value there. The index run
     sets that variable itself for every benchmark, from `--cards`, so the choice is handed over in its words: with a
-    selection those cards, without one all cards. A report names cards by number. Their UUIDs stay here.
+    selection those cards, without one all cards. A report names cards by number. Their UUIDs stay here. `visible` stands for that variable's value.
     """
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES") if visible is None else visible
     try:
         found = sorted(cuda_device_policy.inventory(), key=lambda card: card.index)
     except RuntimeError:
@@ -192,24 +328,68 @@ def cards() -> Optional[str]:
     return ",".join(chosen)
 
 
-def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, chosen_cards: Optional[str]) -> Tuple[List[str], Dict[str, Any]]:
-    """The index run's command line for this job, and the model file it names: the setup's file, label and digest with the job's sampler.
+def files_folder(state: Path, machine: Machine) -> Path:
+    """Where the run keeps what it fetches, once for all jobs of this worker."""
+    return machine.files or state / FILES
+
+
+def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, chosen_cards: Optional[str], machine: Machine = Machine()) -> Tuple[List[str], Dict[str, Any]]:
+    """The index run's command line for this job, and the model file it names: the setup's model with the job's sampler.
 
     The run's folder is `index` in the job's folder, so a second claim of the same job continues it. The server, the
     customer model and anything else the run fetches go to one folder for all jobs. Of the setup's server nothing is
-    used: the run starts the llama-server that the index pins, with the context each benchmark needs.
+    used: the run starts the llama-server that the index pins, with the context each benchmark needs. For a job that
+    names its model, `setup` is what `fetched_setup` made of it.
     """
-    model = {"label": setup["model"]["label"], "path": setup["model"]["path"], "sha256": setup["model"]["sha256"], "sampler": job["sampler"]}
+    model = {**setup["model"], "sampler": job["sampler"]}
     words = ["run", "--model", str(folder / "index-model.json"), "--tier", job["tier"], "--hours", repr(hours_of(job["limits"]["component_wall_seconds"])),
-             "--output", str(folder / "index"), "--files", str(folder.parent / FILES)]
+             "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
+    for option in ("batch", "slots"):
+        words += ["--" + option, str(job[option])] if option in job else []
     return words + (["--cards", chosen_cards] if chosen_cards else []), model
 
 
-class _Lines(io.TextIOBase):
-    """What the index run prints, handed on line by line. `refusal` keeps the sentence its command line ended with."""
+def fetched_setup(job: Mapping[str, Any], index: Any, place: Path) -> Dict[str, Any]:
+    """The model that a job names, in the words of the run's own model file: a link, its size and SHA-256, and the file's name in `place`.
 
-    def __init__(self, say: Callable[[str], None], refusals: bool = False) -> None:
-        self.say, self.refusals, self.rest, self.refusal = say, refusals, "", None
+    The run fetches it and checks it by its SHA-256, or finds it there already. A file that is there under another name is
+    used as it is. A linked file gets part of its SHA-256 into its name, because many repositories name their files alike. The run
+    decides the name again when it has the folder's lock, by the same rule (`pinned_files`), and writes over no other file.
+    """
+    named = job["model"]
+
+    if "builtin" in named:
+        if named["builtin"] not in index.MODELS:
+            raise lane.HarnessError("this Runner has no built-in model with that name")
+        model = dict(index.MODELS[named["builtin"]])
+        if named.get("sha256", model["sha256"]) != model["sha256"]:  # two versions of Runner can know one name with two files
+            raise lane.HarnessError("this Runner's built-in model %s is another file than the job names" % named["builtin"])
+        if model.pop("sampler") != job["sampler"]:
+            raise lane.HarnessError("the job's sampler is not the one this Runner's built-in model names")
+    else:
+        model = {"label": named["label"], "url": named["url"], "sha256": named["sha256"], "bytes": named["size_bytes"]}
+        model["file"] = "%s-%s.gguf" % (named["url"].rsplit("/", 1)[1][:-len(".gguf")][:150], model["sha256"][:12])
+    own = place / model["file"]
+    here = next((path for path in (own, *sorted(place.glob("*.gguf"))) if pinned_files.is_this_file(path, model["sha256"], model["bytes"])), None)
+    if here:
+        model["file"] = here.name
+        return {"model": model}
+    target, _there = pinned_files.place_for(own, model["sha256"], model["bytes"])
+    if target is None:
+        raise lane.HarnessError("other files have every name that the model file could get")
+    model["file"] = target.name
+    begun, free = pinned_files.partial_of(target, model["sha256"]), _free_bytes(place)  # the run continues what was begun
+    if free is not None and free < model["bytes"] - (begun.stat().st_size if begun.is_file() else 0):
+        raise lane.HarnessError("there is not enough free disk for the model file")
+    return {"model": model}
+
+
+class _Lines(io.TextIOBase):
+    """What the index run prints, handed on line by line. `refusal` keeps the sentence its command line ended with,
+    and `heard` whether a line began with `listen_for`."""
+
+    def __init__(self, say: Callable[[str], None], refusals: bool = False, listen_for: Optional[str] = None) -> None:
+        self.say, self.refusals, self.rest, self.refusal, self.listen_for, self.heard = say, refusals, "", None, listen_for, False
         self.streams = (sys.stdout, sys.stderr)  # `say` may print, and must not print into this
 
     def writable(self) -> bool:
@@ -224,6 +404,7 @@ class _Lines(io.TextIOBase):
     def line(self, text: str) -> None:
         if self.refusals and text.startswith(_REFUSAL):
             self.refusal = text[len(_REFUSAL):]
+        self.heard = self.heard or bool(self.listen_for and text.startswith(self.listen_for))
         with contextlib.redirect_stdout(self.streams[0]), contextlib.redirect_stderr(self.streams[1]):
             self.say(text)
 
@@ -233,106 +414,246 @@ class _Lines(io.TextIOBase):
         self.rest = ""
 
 
-def _fixed(sentence: str, otherwise: str) -> str:
-    return next((words for part, words in _KNOWN if part in sentence), otherwise)
+class Progress:
+    """How far an index run is, taken from the lines it prints and passed on as they are. `now` goes with the heartbeats.
+
+    A benchmark that asks again what ran out of room begins a new count, of the questions that it asks again. Then `now` also says which asking
+    it is and under which limit: the lane says when one begins, and the limits are those in its own record of the benchmark, in `runs`.
+    Before the first benchmark `now` is a stage: `preparing`, or what is being fetched and how much of it is there (`fetching`).
+    """
+    _BENCHMARK = re.compile(r"\[(\d+) of (\d+)\] (.+), ([a-z0-9][a-z0-9._-]*)")
+    _ANSWERED = re.compile(r"\s*(\d+) of (\d+) items answered")
+    _LIMIT = re.compile(r"\s*reply limit (\d+): (\d+) of \d+ items(?:, \d+ at once)?")
+
+    def __init__(self, say: Callable[[str], None], runs: Optional[Path] = None) -> None:
+        self.say, self.runs = say, runs
+        self.now: Optional[Dict[str, Any]] = {"stage": "preparing"}
+
+    def fetching(self, stage: Optional[str], there: int, whole: int) -> None:
+        """What `capability_index.watched` calls. Everything is fetched before the first question, and between two downloads the run prepares."""
+        self.now = {"stage": stage, "bytes": there, "of_bytes": whole} if stage else {"stage": "preparing"}
+
+    def __call__(self, line: str) -> None:
+        with contextlib.suppress(lane.HarnessError, OSError, ValueError, KeyError, TypeError, AttributeError):  # a count is never worth a run
+            self._hear(line)
+        self.say(line)
+
+    def _hear(self, line: str) -> None:
+        begins, answered, limit = self._BENCHMARK.fullmatch(line), self._ANSWERED.fullmatch(line), self._LIMIT.fullmatch(line)
+        if begins:
+            self.now = None  # the last benchmark's numbers are not this one's
+            component = {spec["name"]: key for key, spec in index_run().COMPONENTS.items()}[begins.group(3)]
+            self.now = {"component": component, "answered": 0, "of": len(lane.load_panel(begins.group(4))["item_ids"]),
+                        "done": int(begins.group(1)) - 1, "components": int(begins.group(2))}
+        elif limit and self.now:
+            plain = {name: self.now[name] for name in ("component", "done", "components")}
+            self.now = {**plain, "answered": 0, "of": int(limit.group(2)), **self._asking(plain["component"], int(limit.group(1)))}
+        elif answered and self.now:
+            self.now = {**self.now, "answered": int(answered.group(1)), "of": int(answered.group(2))}
+
+    def _asking(self, component: str, limit: int) -> Dict[str, int]:
+        """Which asking of this benchmark this limit is, from the second on. Nothing for the first, and where the lane's record does not say it."""
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            limits = lane._load(self.runs / component / "run.json")["identity"][lane.ESCALATION]["limits"] if self.runs else []
+            place = limits.index(limit)
+            if place:
+                return {"asking": place + 1, "reply_limit": limit, "cut_off_at": limits[place - 1]}
+        return {}
 
 
-_GONE, _USER = "<a folder of this machine>", "<the user of this machine>"
-_LINK = re.compile(r"https?://", re.IGNORECASE)
+def _fixed(sentence: str, otherwise: str, known: Iterable[Tuple[str, str]] = ()) -> str:
+    return next((words for part, words in (*known, *_KNOWN) if part in sentence), otherwise)
+
+
+# What leaves this machine --------------------------------------------------------------------------
+# A report has three kinds of text. What a program compares or a reader looks up (`_FIELDS`) is sent as it is or not at all: nothing in it is ever
+# rewritten, whatever this machine's user is called. A reason that another program gave (`_REASONS`, and every field that is not known here) is
+# sent whole, or its place is taken by a fixed sentence. Runner's own sentences (`_OWN_SENTENCES`) quote such reasons, and quote what was sent.
+LEFT_OUT = "a local detail was left out here, and the sentence with it"
+_FIELDS = frozenset("""index tier protocol version written commit runtime component components components_counted components_missing diagnostics category name label file
+    model_file panel panels harness benchmark unit floor_is regraded_by source repository revision provider accelerator system machine os chip python driver_version cards
+    processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed""".split())
+_CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by stopped_by re_asks re_asks_why
+    re_asks_checked reason caveat says_below""".split())  # one word of a program's. More than one word is a reason
+_REASONS = frozenset(("problem", "regrade", "regrade_problem", "left_out"))
+_OWN_SENTENCES = frozenset("""why_not_counted words remarks read_before not_measured not_in_this_run beside holds unfinished diagnostics_unfinished cut_off_much thinking_much
+    why_diagnostic why_from_there closed_points open_points question what outcome_in_words other_versions no_reached_an_answer_because reached_an_answer_means
+    re_asks_in_words""".split())
+_BY_COMPONENT = frozenset(("panels", "left_out", "not_in_this_run", "projection_lacks"))  # what is below them has a benchmark's or a tier's name, and is of their kind
+# Reasons that Runner itself gives, whole. They stay also where the user of this machine is called "memory" or "docker".
+_OWN_REASONS = re.compile("|".join((
+    r"matches|differs|contradicted|of another run|graded once", r"Docker is not running here", r"it needs Linux on x86_64 with Docker, and this machine is another",
+    r"no room for the customer model: this machine has \d+ GB of memory, and the customer model beside this model(?: and another run's customer)? needs about \d+ GB",
+    r"gave up after \d+ minutes: (?:another local model server or benchmark is running|memory pressure is elevated or unknown \(level \w+\)|Another public benchmark run is active\."
+    r"|Another harness preparation is running\.)", r"its saved run did not test the model's programs in a sandbox, and the index counts no other",
+    r"the report's replies do not add up to its score", r"the server exited while loading the model")))
+# How a reason begins that Runner put before another program's words. That beginning is kept.
+_BEGINNING = re.compile(r"(?:could not be prepared|failed|no sandbox for the model's programs|no room for the customer model|gave up after \d{1,5} minutes): ")
+# What a reason with a local detail in it is about, by a part of it, and the words that are sent in its place. The first that fits.
+_ABOUT = (*_KNOWN,
+          ("it is not known whether questions were asked", "it is not known whether questions were asked in its folder, so nothing there was changed"),
+          ("No space left on device", "there was no room left on the disk"), ("not enough free disk", "there was no room left on the disk"),
+          ("Permission denied", "this machine refused access to something that it needs"), ("Operation not permitted", "this machine refused access to something that it needs"),
+          ("Name or service not known", "the network could not be reached"), ("nodename nor servname", "the network could not be reached"),
+          ("Temporary failure in name resolution", "the network could not be reached"), ("Network is unreachable", "the network could not be reached"),
+          ("No such file or directory", "something that it needs is not there"), ("returned non-zero exit status", "a program that it started ended with an error"))
+_REPOSITORY = re.compile(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*", re.ASCII)
+_LINK = re.compile(r"https?://[^\s'\"<>()\[\]|]+", re.IGNORECASE)
+_PUBLIC_LINK = re.compile(r"https://(?:[a-z0-9-]+\.)+(?!local\b|lan\b|home\b|internal\b)[a-z]{2,24}(?:/[\w./+:@=-]*)?", re.IGNORECASE | re.ASCII)
+_NO_PATH = re.compile(r"(?<![\w/\\.~-])(?:\d+(?:\.\d+)?/\d+(?:\.\d+)?|and/or|n/a|tok/s|w/|runs/|\w+/PCIe(?:/SSE2)?)(?![\w/\\])")
+# Any slash, a drive letter, a home folder by a tilde, an account at a machine, and a machine on a local network.
+_PLACE = re.compile(r"[/\\\u2044\u2215\u29f8\uff0f\uff3c]|(?<![\w.])~(?=[^\W\d])|(?<![^\W\d_])[A-Za-z]:(?=[^\W\d])|[^\W\d][\w.-]{0,64}@[\w-]|[\w-]\.(?:local|lan|internal)\b", re.IGNORECASE)
+_ACCOUNT = re.compile(r"[/\\](?:Users|home)[/\\]+([^/\\'\"\n]+)", re.IGNORECASE)
+
+
+def _spellings(text: str) -> List[str]:
+    """The text, and what it says behind `%20` and the like."""
+    found = [text]
+    while len(found) < 4 and urllib.parse.unquote(found[-1]) != found[-1]:
+        found.append(urllib.parse.unquote(found[-1]))
+    return found
+
+
+def _without_links(text: str, *rules: Any) -> str:
+    """The text without the links that one of these rules allows."""
+    return _LINK.sub(lambda found: " " if any(rule.fullmatch(found.group(0).rstrip(".,;:!?")) for rule in rules) else found.group(0), text)
+
+
+def _names_a_place(text: str) -> bool:
+    """Whether something in the text looks like a path, a home folder or a machine. A link to a public page does not, and neither does `12/30`."""
+    return any(_PLACE.search(_NO_PATH.sub(" ", _without_links(one, _SOURCE, _MODEL_URL, _PUBLIC_LINK))) for one in _spellings(text))
+
+
+def _names_somebody(text: str, names: Iterable[str]) -> bool:
+    """Whether one of these names stands in the text as a word, also as part of `name-q4` or `name's`. In a pinned link to a model it is the publisher's."""
+    said = [_without_links(one, _SOURCE, _MODEL_URL) for one in _spellings(text)]
+    return any(re.search(r"(?<![^\W_])%s(?![^\W_])" % re.escape(name), one, re.IGNORECASE) for name in names for one in said)
+
+
+def _reason(text: str, names: Iterable[str]) -> str:
+    """The reason whole, or fixed words in its place. Never a part of it: where a path ends cannot be told from the words behind it."""
+    if _OWN_REASONS.fullmatch(text) or not (_names_a_place(text) or _names_somebody(text, names)):
+        return text
+    begins = _BEGINNING.match(text)
+    return (begins.group(0) if begins else "") + _fixed(text, LEFT_OUT, _ABOUT)
 
 
 def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[Optional[str]] = ()) -> Any:
-    """The report with this machine's paths and its user's name taken out of its sentences.
+    """The report as it may leave this machine: no path, no account's name and no machine's name in any reason that another program gave.
 
-    A benchmark that could not be prepared or asked is in the report with the reason another program gave, and such a
-    reason can name a folder. A path that holds a listed folder goes whole, from the start of its word to the end: what
-    stands before the folder (`/host_mnt`, `-I`, `file://`) and what follows it (the project under the home folder) say
-    as much as the folder. So does a path that is spelled otherwise (other case, `%20` or a backslash for a space, `~name`),
-    one that holds the user's name as a folder, and one whose beginning was cut off: the lane keeps the last 400 or
-    600 characters of another program's output (`public_harness._offline`, `public_harness_sandbox`, `_scicode`,
-    `_tau2`), and that cut can fall inside a path. The names in `users`, the user's and the machine's, go where they
-    stand as a word, with an `@machine` behind them. Links to the web stay as they are, and so do numbers, digests and
-    every other word that is no path.
+    A reason that holds one goes whole, and a fixed sentence stands in its place, also where Runner's own sentences quote it. Taking only the path out
+    is not safe: "no room in /Volumes/Model Drive/x" does not say where the path ends. `users` are the names of this machine and its user, and
+    the accounts that a path in the report or in `folders` names are added, because a run can come from another machine.
+    A field that a program compares is never changed for a name in it: the tier stays `quick` where the user is called so. One that holds
+    a path is no such field, and is treated as a reason.
     """
-    private = sorted({str(path) for place in folders for path in (place, place.resolve()) if len(str(path)) > 2}, key=len, reverse=True)
-    names = sorted({name for name in users if name and len(name) > 2}, key=len, reverse=True)
-    if not private and not names:
-        return value
-    spelled = {form for path in private for form in (path, path.replace(" ", "\\ "), urllib.parse.quote(path), urllib.parse.quote(path, safe=""))}
-    # A listed folder in any spelling, with the rest of its word on both sides. Inside quotes the word ends at the quote, so that a
-    # folder with a space in its name goes whole.
-    whole = re.compile(r"(?P<quote>['\"])?(?P<path>[^\s'\"]*(?:%s)(?![\w-])(?(quote)[^'\"\n]*|[^\s'\"]*))" % "|".join(
-        map(re.escape, sorted(spelled, key=len, reverse=True))), re.IGNORECASE) if private else None
-    word = re.compile(r"[^\s'\"]+")
-    alone = re.compile(r"(?<![\w.-])(?:%s)(?:@[\w.-]+)?(?![\w-])" % "|".join(map(re.escape, names)), re.IGNORECASE) if names else None
-    lowered = [path.lower() for path in private]
-    inside = re.compile(r"(?:%s)(?![\w-])" % "|".join(map(re.escape, lowered))) if private else None  # the folder itself, not a longer name that begins like it
+    texts: List[Tuple[str, str]] = []
 
-    def gone(token: str) -> str:
-        """The path's place in the sentence, with the sentence's own marks around it kept."""
-        return re.match(r"[(\[]*", token).group(0) + _GONE + re.search(r"[,;:.!?)\]]*$", token).group(0)
+    def kind(key: str, above: str) -> str:
+        return above if above in _BY_COMPONENT else key
 
-    def is_private(token: str) -> bool:
-        """A word that is a path of this machine although no listed folder stands in it as it is listed."""
-        plain = urllib.parse.unquote(token).replace("\\ ", " ").lower()
-        if _GONE in token or _LINK.match(token) or ("/" not in plain and not plain.startswith("~")):
-            return False
-        parts = [part for part in re.split(r"[/\\]", plain) if part]
-        if plain.startswith("~") and (plain[1:2] in ("", "/") or plain[1:].split("/")[0] in {name.lower() for name in names}):
-            return True  # ~/models and ~name/models
-        if any(name.lower() in parts for name in names):
-            return True  # the user's name as a folder, wherever the path begins
-        if inside and inside.search(plain):
-            return True  # a listed folder behind another spelling
-        # A path whose beginning was cut off: the word begins with the end of a listed folder.
-        return any(plain.startswith(path[cut:]) and plain[len(path) - cut:len(path) - cut + 1] in ("", "/")
-                   for path in lowered for cut in range(1, len(path) - 1))
-
-    def clean(found: Any) -> Any:
+    def listen(found: Any, key: str) -> None:
         if isinstance(found, str):
-            if whole:
-                found = whole.sub(lambda match: match.group(0) if _LINK.match(match.group("path")) else (match.group("quote") or "") + gone(match.group("path")), found)
-            return word.sub(lambda match: match.group(0) if _LINK.match(match.group(0)) or _GONE in match.group(0) else gone(match.group(0)) if is_private(match.group(0))
-                            else alone.sub(_USER, match.group(0)) if alone else match.group(0), found)
+            texts.append((key, found))
+        for name, one in found.items() if isinstance(found, dict) else ((key, one) for one in found) if isinstance(found, list) else ():
+            listen(one, kind(str(name), key) if isinstance(found, dict) else key)
+
+    def is_field(key: str, text: str) -> bool:
+        return (key in _FIELDS or key.endswith("sha256") or key in _CODES and bool(re.fullmatch(r"[\w.:+-]*", text))) and (key == "repository" and bool(_REPOSITORY.fullmatch(text)) or not _names_a_place(text))
+
+    listen(value, "")
+    names = {name for name in users if name}
+    names |= {name.split(".")[0] for name in names}  # a machine's name without its network's
+    for text in (*(text for _key, text in texts), *map(str, folders)):
+        for account in (account for one in _spellings(text) for account in _ACCOUNT.findall(_without_links(one, _PUBLIC_LINK)) if account.lower() != "shared"):
+            names |= {account.strip(), account.split()[0] if account.split() else ""}
+    names = {name for name in names if len(name) > 1}
+    changed = {text: _reason(text, names) for key, text in texts if key not in _OWN_SENTENCES and not is_field(key, text)}
+    changed = {text: sent for text, sent in changed.items() if text != sent}
+    quoted = re.compile("|".join(map(re.escape, sorted(changed, key=len, reverse=True)))) if changed else None
+
+    def sendable(found: Any, key: str) -> Any:
+        if isinstance(found, str):
+            if is_field(key, found):
+                return found
+            if key not in _OWN_SENTENCES:
+                return changed.get(found, found)
+            found = quoted.sub(lambda match: changed[match.group(0)], found) if quoted else found
+            return LEFT_OUT if _names_a_place(found) else found
         if isinstance(found, list):
-            return [clean(one) for one in found]
-        return {clean(name): clean(one) for name, one in found.items()} if isinstance(found, dict) else found
-    return clean(value)
+            return [sendable(one, key) for one in found]
+        return {LEFT_OUT if isinstance(name, str) and _names_a_place(name) else name: sendable(one, kind(str(name), key)) for name, one in found.items()} \
+            if isinstance(found, dict) else found
+    return sendable(value, "")
 
 
-def local_folders(folder: Path, setup: Mapping[str, Any]) -> List[Path]:
-    """The folders of this machine that a report's sentences can name: the home folder, the jobs, this checkout, the harnesses,
-    and where the model file is. A model file can be a link, as in Hugging Face's cache, and the run names the file it leads to."""
-    model = Path(setup["model"]["path"]).expanduser()
-    return [Path.home(), folder.parent, runner_root(), lane.default_cache(), model.parent, model.resolve().parent]
+def local_folders(folder: Path, setup: Mapping[str, Any], machine: Machine = Machine()) -> List[Path]:
+    """The folders of this machine that a report's reasons can name, for the accounts in them: the home folder, the jobs, what the run fetches, this checkout,
+    the harnesses, and where the model file is. A model file can be a link, as in Hugging Face's cache, and the run names the file it leads to."""
+    place = files_folder(folder.parent, machine)
+    model = Path(setup["model"]["path"]).expanduser() if "path" in setup["model"] else place / setup["model"]["file"]
+    return [Path.home(), folder.parent, place, runner_root(), lane.default_cache(), model.parent, model.resolve().parent]
 
 
-def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], say: Callable[[str], None]) -> Dict[str, Any]:
+def left_running(record: Path, key: str) -> Dict[str, Dict[str, Any]]:
+    """The notes in the index run's own record that name programs which may still run, by component."""
+    try:
+        return {name: note for name, note in lane._load(record)["notes"].items() if key in note}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _unconfirmed(notes: Mapping[str, Mapping[str, Any]], key: str) -> lane.CleanupUnconfirmed:
+    said = "; ".join(str(note["problem"]) for note in notes.values() if note.get("problem"))
+    return lane.CleanupUnconfirmed(said or "a program that the model wrote may still run", [pid for note in notes.values() for pid in note[key] or []])
+
+
+def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], say: Callable[[str], None], machine: Machine = Machine()) -> Dict[str, Any]:
     """Run the index for this job, or continue it, and return the report to send.
 
-    InterruptedError when it was stopped: the same job continues later in the same folder. A run that ended without
+    InterruptedError when it was stopped: the same job continues later in the same folder. public_harness.CleanupUnconfirmed
+    when a program that the model wrote may still run: then a person has to look before anything else starts. The run ends
+    with 3 for both, so its own record and words decide which it was, however it ended. A run that ended without
     a whole index still has a report, which is returned. One that asked no question at all is refused.
     """
-    setup = setups.get(job["setup"])
-    if setup is None:
-        raise lane.HarnessError("this Runner has no setup with that name")
-    if SETUP_KEY not in setup:
-        raise lane.HarnessError("this setup does not allow the capability index")
-    if setup[SETUP_KEY].get("sampler", job["sampler"]) != job["sampler"]:
-        raise lane.HarnessError("the job's sampler is not the one this setup names")
+    if "model" in job:
+        if not machine.model_fetch:
+            raise lane.HarnessError("this worker was not started with --capability-index, so it fetches no model that a job names")
+        setup = None
+    else:
+        setup = setups.get(job["setup"])
+        if setup is None:
+            raise lane.HarnessError("this Runner has no setup with that name")
+        if SETUP_KEY not in setup:
+            raise lane.HarnessError("this setup does not allow the capability index")
+        if setup[SETUP_KEY].get("sampler", job["sampler"]) != job["sampler"]:
+            raise lane.HarnessError("the job's sampler is not the one this setup names")
     index = index_run()
+    record, key = folder / "index" / "index-run.json", index.UNSETTLED
+    before = left_running(record, key)
+    if before and not cleanup_hold.cleared(folder, record):  # Runner was killed after the run noted it and before the worker was held
+        raise _unconfirmed(before, key)
     if (job["index"], job["protocol"]) != (index.INDEX, index.PROTOCOL):
         raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (index.INDEX, index.PROTOCOL))
     if job["tier"] not in index.TIERS:
         raise lane.HarnessError("this Runner's %s has no tier with that name" % index.INDEX)
-    words, model = arguments(job, setup, folder, cards())
+    if "batch" in job and job["batch"] > most_batches(index):
+        raise lane.HarnessError("this Runner's %s has batches 1 to %d and no other" % (index.INDEX, most_batches(index)))
+    known: List[Tuple[str, str]] = []
+    if setup is None:
+        setup = fetched_setup(job, index, files_folder(folder.parent, machine))
+        known = [_KNOWN[0], ("could not fetch %s:" % setup["model"]["file"], "the model file could not be fetched"),
+                 ("%s is not the pinned file" % setup["model"]["file"], "the fetched model file is not the one its sha256 names")]
+    words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
-    out, err = _Lines(say), _Lines(say, refusals=True)
+    out, err = _Lines(say, listen_for=index.NOTHING_ELSE), _Lines(say, refusals=True, listen_for=index.NOTHING_ELSE)
     try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), index.watched(getattr(say, "fetching", lambda stage, there, whole: None)):
             code = index.main(words)
     except KeyboardInterrupt:  # a second request to stop, while the first was being followed
         raise InterruptedError from None
+    except lane.CleanupUnconfirmed:
+        raise
     except SystemExit:
         raise lane.HarnessError("the capability index run did not take its arguments") from None
     except Exception as error:  # the worker must outlive a fault in a program it only calls
@@ -342,12 +663,16 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     finally:
         out.end()
         err.end()
+        # A note from before a person looked stands until its benchmark is asked again. It is not a stop of this call.
+        left = left_running(record, key)
+        if out.heard or err.heard or (left and left != before):
+            raise _unconfirmed(left, key) from None
     if code == 3:
         raise InterruptedError
     if err.refusal is not None and err.refusal.startswith(getattr(index, "STAYED_BUSY", "\0")):  # it could not even prepare beside another run
         raise lane.HarnessError("not started: this machine stayed busy with another benchmark or model server")
     if err.refusal is not None:
-        raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start"), err.refusal))
+        raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start", known), err.refusal))
     try:
         report = lane._load(folder / "index" / "index-report.json")
         rows = [row for row in report["components"] if isinstance(row, dict)]
@@ -358,4 +683,4 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     if not any(row.get("answered") for row in rows):
         why = next((str(row["problem"]) for row in rows if row.get("problem")), "its report gives no reason")
         raise lane.HarnessError("%s: %s" % (_fixed(why, "the capability index run could not ask a single question"), why))
-    return without_local_folders(report, local_folders(folder, setup), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))
+    return without_local_folders(report, local_folders(folder, setup, machine), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))
