@@ -19,6 +19,12 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5, migrate when single-instance supports zbus 6" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus 5, migrate when single-instance supports zbus 6" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus 5, migrate when single-instance supports zbus 6" },
+  # A local denial of service (a message with an unknown header field stops the reader), fixed in zbus 6.9.0 only.
+  # notify-rust is on 6.9.0. tauri-plugin-single-instance 2.5.5 still needs zbus ^5.9, which has no patched release;
+  # its move to zbus 6 is tauri-apps/plugins-workspace#3759. Allowed by the owner on 2026-12-27 for that one edge,
+  # on the per-user session bus. cargo-deny ignores by advisory id, so test_dbus_baseline.py holds every other zbus
+  # at 6.9.0 or later and fails once no zbus below 6.9.0 is left, which is when this line has to go.
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 via tauri-plugin-single-instance, no patched 5.x; remove when the plugin moves to zbus >= 6.9.0" },
   # Upstream Tauri 2.x still pulls in GTK3 bindings on Linux. The gtk-rs
   # GTK3 crates were marked unmaintained 2024-03-04. Linux desktop builds are
   # currently preview/partial; revisit once Tauri ships GTK4 wry.
