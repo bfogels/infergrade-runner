@@ -4305,6 +4305,13 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(code, 2)
         self.assertIn("PARTIAL: missing ifbench", said)
 
+    def test_a_run_whose_page_cannot_be_drawn_goes_on_and_ends_with_its_own_code(self):
+        from contextlib import redirect_stderr
+        with mock.patch.object(index.capability_index_html, "page", side_effect=TypeError("no number")), redirect_stderr(io.StringIO()):
+            code, said = self.run_tier("quick")
+        self.assertEqual((code, self.asked), (0, list(index.TIERS["quick"])), said)  # every benchmark was asked, not the first alone
+        self.assertEqual(sorted(path.name for path in (self.root / "run").glob("index-report.*")), ["index-report.json", "index-report.txt"])
+
     def test_without_a_sandbox_coding_is_not_measured_and_the_report_says_what_the_owner_can_do(self):
         self.no_sandbox = ("LiveCodeBench's sandbox is a container here, and it is not prepared; run `infergrade public-benchmark prepare --harness evalscope --livecodebench`. "
                            "That needs Docker. This machine refused its own sandbox (no namespaces). " + index.sandbox.OWN_WAY + ". With Docker running, this command builds that container itself")
@@ -5545,6 +5552,54 @@ class TodaysIndexTests(MadeUpRuns):
             self.assertLessEqual(asked, set(index.TIERS[tier]) | on_request, words)
             self.assertLessEqual({name for name in asked if name in index.COMPONENTS and "--reply-limit %s=" % name not in words}, set(), words)
         self.assertIn("plan --model lfm3-1.7b --tier standard", workflow)
+
+    def broke_off(self, component, panel):
+        """What the lane leaves of a benchmark whose harness ended before any reply came."""
+        report = report_of(component, panel, state="incomplete", outcome="harness_failed")
+        if index.COMPONENTS[component].get("agent"):
+            report.update(trials=[], summary={"scheduled": report["summary"]["scheduled"], "output_tokens": 0, "out_of_time": 0, "turns": 0})
+        else:
+            report.update(state="incomplete", items=[], attempts=[{"outcome": "harness_failed", "wall_seconds": 60.0}])
+            report["summary"].update(output_tokens=0, generation_seconds=0, items_with_reasoning=0, scores=None)
+        return report
+
+    def test_a_benchmark_that_broke_off_before_any_reply_leaves_a_page_that_says_so(self):
+        for tier, panels in index.TIERS.items():
+            for component, panel in panels.items():
+                with self.subTest(tier=tier, component=component):
+                    setup, name = self.setup_of(tier), index.COMPONENTS[component]["name"]
+                    folder = self.root / ("%s-%s" % (tier, component))
+                    left_by_the_lane(folder / "runs" / component, self.broke_off(component, panel))
+                    summary = index.write_report(folder, setup, {component: {"outcome": "harness_failed", "regrade": None, "problem": None}})
+                    one = next(row for row in summary["components"] if row["component"] == component)
+                    self.assertEqual((one["state"], one["score"], one["answered"]), ("incomplete", None, 0))
+                    page, text = __import__("html").unescape((folder / "index-report.html").read_text()), (folder / "index-report.txt").read_text()
+                    self.assertIn("No score: harness_failed (0 of %d answered)" % one["questions"], page)
+                    self.assertIn("no score: harness_failed (0 of %d answered)" % one["questions"], text)
+                    self.assertEqual(page.count("<td class=\"words\">Not run</td>"), len(panels) - 1)
+                    if one.get("reply_budget"):
+                        self.assertEqual((one["reply_budget"]["replies"], one["reply_budget"]["ran_out_of_tokens_share"]), (0, None))
+                        why = "%s: %s" % (name, one["reply_budget"]["no_reached_an_answer_because"])
+                        self.assertIn("No figure for %s" % why, page)
+                        self.assertIn("No share that reached an answer for %s." % why, text)
+                        self.assertNotIn("0 of 0", page)
+                    index.capability_index_html.comparison_page(tier, [summary, summary], [], [])
+
+    def test_a_page_that_cannot_be_drawn_costs_neither_the_other_reports_nor_the_run(self):
+        from contextlib import redirect_stderr
+        folder, summary = self.made("run", "quick")
+        self.assertTrue((folder / "index-report.html").is_file())
+        (folder / "index-report.txt").unlink()
+        said = io.StringIO()
+        with mock.patch.object(index.capability_index_html, "page", side_effect=TypeError("no number")), redirect_stderr(said):
+            again = index.write_report(folder, self.setup_of("quick", label="run"), {})
+        self.assertEqual(again["index"]["value"], summary["index"]["value"])
+        self.assertTrue((folder / "index-report.txt").is_file())
+        self.assertEqual(json.loads((folder / "index-report.json").read_text())["index"]["value"], summary["index"]["value"])
+        self.assertFalse((folder / "index-report.html").exists())  # an earlier page would show earlier figures
+        self.assertIn("index-report.html could not be written (TypeError: no number). The text and JSON reports hold every figure", said.getvalue())
+        with mock.patch.object(index.capability_index_html, "page", side_effect=TypeError("no number")):
+            self.assertEqual(self.said("report", "--output", folder)[0], 0)
 
 
 if __name__ == "__main__":

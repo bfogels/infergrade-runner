@@ -141,7 +141,7 @@ def _state(one: Mapping[str, Any]) -> str:
 def _budget(one: Mapping[str, Any], which: str) -> str:
     """A count of replies with its share: "34 of 50 (68%)". `which` is reached_an_answer or ran_out_of_tokens."""
     budget = one.get("reply_budget") or {}
-    if budget.get(which) is None:
+    if budget.get(which) is None or budget.get(which + "_share") is None:  # no share without a reply: the harness broke off before the first one
         return MISSING
     return "%d of %d (%.0f%%)" % (budget[which], budget["replies"], 100 * budget[which + "_share"])
 

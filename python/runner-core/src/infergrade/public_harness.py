@@ -696,6 +696,7 @@ def _install(cache: Path, python: Optional[str], name: str, benchmarks: Optional
     if (home / "ready.json").is_file():
         with contextlib.suppress(HarnessError):  # incomplete, or damaged since it was prepared
             verify_prepared(home, spec, benchmarks)
+            _loads_packages(home)
             _owner_alone_writes(home / "nltk_data")  # also one that was prepared before this was done
             return home
     lock = _resources() / spec["lock_file"]
@@ -723,6 +724,7 @@ def _sound(home: Path, spec: Mapping[str, Any], benchmarks: Optional[Sequence[st
     if (home / "ready.json").is_file():
         with contextlib.suppress(HarnessError):
             verify_prepared(home, spec, benchmarks, True)
+            _loads_packages(home)
             return True
     return False
 
@@ -768,6 +770,64 @@ def _interpreter_identity(python: Path) -> str:
     return _digest([str(target), _sha256_file(target), platform.machine()])
 
 
+_CODESIGN = "/usr/bin/codesign"  # part of macOS
+_MACH_O = {bytes.fromhex(magic) for magic in ("feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "cafebabf")}
+
+
+def _private_python(slot: Path) -> Dict[str, str]:
+    """What the record of a package environment also says on a Mac where it has a private copy of the app's Python: that the copy was signed again."""
+    return {"private_python": "signed_ad_hoc"} if sys.platform == "darwin" and (slot / "python-runtime").is_dir() else {}
+
+
+def _loads_packages(home: Path) -> None:
+    """Refuse a verified harness that 0.4.0 prepared from the signed Mac app. Its files are right, but macOS keeps its Python from loading compiled packages.
+
+    Only preparing asks this. `verify_prepared` does not: nothing in such an environment was changed.
+    """
+    slot = (home / "venv").resolve().parent
+    wanted = _private_python(slot)
+    if wanted and _load(slot / "ready.json").get("private_python") != wanted["private_python"]:
+        raise HarnessError("the harness has a Python that cannot load its packages; run prepare again")
+
+
+def _codesign(*arguments: str) -> str:
+    """What codesign says, which it writes to its standard error."""
+    try:
+        done = subprocess.run([_CODESIGN, *arguments], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    except OSError as error:
+        raise HarnessError("the benchmark tools need %s, which is part of macOS, and it could not be started: %s" % (_CODESIGN, error)) from error
+    if done.returncode:
+        raise HarnessError("the private copy of the app's Python could not be signed for the benchmark tools: %s" % done.stderr.strip()[-400:])
+    return done.stderr
+
+
+def _sign_ad_hoc(runtime: Path) -> None:
+    """Replace the app's signature on the programs of a private copy of its Python by an ad hoc one, as a Python installed by other means has.
+
+    The app is signed with a Developer ID and the hardened runtime. macOS then lets its Python load only libraries of the same Team ID, and
+    no package from PyPI has that. The rule is the program's, so its own libraries can keep the app's signature.
+    Never call this on anything but the private copy: it would break the seal of the app.
+    """
+    programs = []
+    for path in sorted((runtime / "bin").iterdir()):  # python, python3 and python3.12 are links to one file, or three files
+        if path.is_file() and not path.is_symlink():
+            with path.open("rb") as handle:
+                if handle.read(4) in _MACH_O:
+                    programs.append(path)
+    if not programs:
+        raise HarnessError("the private copy of the app's Python holds no program that macOS can sign")
+    for path in programs:
+        for written in (path.parent, path):  # codesign writes the new file beside the old one
+            os.chmod(written, stat.S_IMODE(written.stat().st_mode) | stat.S_IWUSR)
+        _codesign("--force", "--sign", "-", str(path))
+        _codesign("--verify", "--strict", str(path))
+        shown = _codesign("-dv", "--verbose=4", str(path))
+        flags = re.search(r"\bflags=0x[0-9a-f]+\(([^)]*)\)", shown)
+        names = set(flags.group(1).split(",")) if flags else set()
+        if "adhoc" not in names or names & {"runtime", "library-validation"} or "TeamIdentifier=not set" not in shown:
+            raise HarnessError("the private copy of the app's Python kept a signature that keeps it from loading the benchmark tools: %s" % path.name)
+
+
 def _package_environment(cache: Path, spec: Mapping[str, Any], chosen: str, lock: Path, env: Mapping[str, str]) -> Path:
     """Return an immutable installation. Other homes can still be running its scripts."""
     root = _package_root(cache, spec)
@@ -781,7 +841,7 @@ def _package_environment(cache: Path, spec: Mapping[str, Any], chosen: str, lock
             if slot.is_symlink() or marker.is_symlink() or (slot / "venv").is_symlink():
                 continue
             try:
-                if _load(marker) != {**identity, "installed_python": _interpreter_identity(slot / "venv/bin/python")}:
+                if _load(marker) != {**identity, **_private_python(slot), "installed_python": _interpreter_identity(slot / "venv/bin/python")}:
                     continue
                 _verified_packages(slot, spec)
                 return slot
@@ -791,7 +851,7 @@ def _package_environment(cache: Path, spec: Mapping[str, Any], chosen: str, lock
         slot = Path(tempfile.mkdtemp(prefix="install-", dir=root))
         _build_environment(slot, spec, chosen, lock, env)
         _verified_packages(slot, spec)
-        write_json_atomic(str(slot / "ready.json"), {**identity, "installed_python": _interpreter_identity(slot / "venv/bin/python")})
+        write_json_atomic(str(slot / "ready.json"), {**identity, **_private_python(slot), "installed_python": _interpreter_identity(slot / "venv/bin/python")})
         return slot
 
 
@@ -805,6 +865,8 @@ def _build_environment(home: Path, spec: Mapping[str, Any], chosen: str, lock: P
             and interpreter.parent.name == "bin" and (runtime / "infergrade-python-runtime-receipt.json").is_file()):
         private = home / "python-runtime"
         shutil.copytree(runtime, private, symlinks=True)
+        if sys.platform == "darwin":
+            _sign_ad_hoc(private)
         chosen = str(private / "bin" / interpreter.name)
     venv = home / "venv"
     uv = shutil.which("uv")

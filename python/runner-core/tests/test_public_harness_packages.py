@@ -214,6 +214,31 @@ class PackageCacheTests(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "environment"):
                 lane.verify_prepared(second, self.spec)
 
+    def test_a_private_python_that_was_not_signed_again_is_replaced_when_preparing_and_is_no_damage(self):
+        original = self.install
+
+        def from_the_app(cmd, **kwargs):
+            if cmd[1:3] == ["-m", "venv"]:
+                (Path(cmd[-1]).parent / "python-runtime").mkdir()
+            return original(cmd, **kwargs)
+
+        with patch.object(lane.subprocess, "run", side_effect=from_the_app):
+            with patch.object(lane, "_private_python", return_value={}):  # 0.4.0 recorded nothing
+                old = self.prepare("one")
+            slot = (old / "venv").resolve().parent
+            with patch.object(lane.sys, "platform", "darwin"):
+                lane.verify_prepared(old, self.spec)  # nothing in it was changed, so a finished run can still be read with it
+                new = self.prepare("one")
+                self.assertEqual(new, old)
+                self.assertNotEqual((new / "venv").resolve().parent, slot)
+                self.assertTrue(slot.is_dir())
+                record = json.loads(((new / "venv").resolve().parent / "ready.json").read_text())
+                self.assertEqual(record["private_python"], "signed_ad_hoc")
+                lane.verify_prepared(new, self.spec)
+                self.prepare("one")
+                self.prepare("two")
+                self.assertEqual(len(self.builds), 2)  # the one that was signed again is kept, and shared
+
     def test_legacy_standalone_environment_remains_valid(self):
         home = self.prepare("one")
         if (home / "venv").is_symlink():
