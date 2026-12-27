@@ -43,6 +43,16 @@ class ReleaseCiTests(unittest.TestCase):
         self.assertIn("verify_desktop_update_endpoint.py", workflow)
         self.assertIn('--expected-version "$DESKTOP_VERSION"', workflow)
 
+    def test_signed_index_smoke_uses_the_updater_without_signing_credentials(self):
+        workflow = (ROOT / ".github/workflows/desktop-runner-release.yml").read_text()
+        job = workflow.split("  macos-index-smoke:", 1)[1].split("  publish-release:", 1)[0]
+        self.assertIn("needs: macos-preview", job)
+        self.assertIn("infergrade-runner-desktop-macos-" + "${{ github.sha }}", job)
+        self.assertIn("smoke_signed_mac_index.py", job)
+        self.assertEqual(job.count("codesign --verify --deep --strict"), 2)
+        self.assertNotIn("secrets.", job)
+        self.assertNotIn("continue-on-error", job)
+
     def test_desktop_release_signs_embedded_python_before_notarization(self):
         workflow = (ROOT / ".github" / "workflows" / "desktop-runner-release.yml").read_text(encoding="utf-8")
         build_script = (ROOT / "scripts" / "build_desktop_runner.sh").read_text(encoding="utf-8")
@@ -1050,7 +1060,7 @@ esac
         self.assertIn("releases/latest/download/$asset_name", workflow)
         self.assertIn("curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2", workflow)
         self.assertIn('test "$actual_sha" = "$expected_sha"', workflow)
-        self.assertIn("needs: [release-metadata, macos-preview, windows-package-smoke, linux-package-smoke, headless-package]", workflow)
+        self.assertIn("needs: [release-metadata, macos-preview, macos-index-smoke, windows-package-smoke, linux-package-smoke, headless-package]", workflow)
         self.assertIn("merge-multiple: true", workflow)
         self.assertLess(workflow.index("Install and launch Windows packages"), workflow.index("Publish immutable versioned desktop release"))
         self.assertLess(workflow.index("Install and launch Linux packages"), workflow.index("Publish immutable versioned desktop release"))
