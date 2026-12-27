@@ -81,6 +81,21 @@ class NativeIFEvalBundleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILDER.fetch(asset, root)
 
+    def test_transient_download_retries_stay_bounded_and_untrusted_bytes_never_land(self):
+        def download(command, **kwargs):
+            self.assertEqual(command[command.index('--retry') + 1], '2')
+            self.assertEqual(command[command.index('--retry-max-time') + 1], '60')
+            self.assertNotIn('--retry-all-errors', command)
+            Path(command[command.index('--output') + 1]).write_bytes(b'altered')
+
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(BUILDER.subprocess, 'run', side_effect=download) as run:
+            root = Path(temporary)
+            asset = {'sha256': hashlib.sha256(b'trusted').hexdigest(), 'size_bytes': 7, 'url': 'https://example.test/asset'}
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                BUILDER.fetch(asset, root)
+            run.assert_called_once()
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_targets_require_unique_abi_and_langdetect_uses_reviewed_source(self):
         import json
         manifest = json.loads(BUILDER.MANIFEST.read_text())
