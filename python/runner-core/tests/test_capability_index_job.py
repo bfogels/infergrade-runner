@@ -615,6 +615,7 @@ class RealRun(Worker):
                 (index, "prepare", lambda panels, say, cache=None, python=None: {}), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
                 (index, "server_files", server_files), (index, "fetch", mock.Mock(side_effect=AssertionError("a test fetches nothing"))),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
+                (index.escalate, "memory_of", lambda request, cache, say: None),
                 (lane, "run", lane_stand_in(self.asked, lambda component: self.during(component), lambda component: self.ends(component))), (lane, "rescore", rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
