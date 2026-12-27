@@ -3,6 +3,7 @@ import contextlib
 import copy
 from datetime import datetime, timedelta, timezone
 import functools
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -507,11 +508,9 @@ class RealHarborPiTests(unittest.TestCase):
 
 # Runs in the task's container as a command of the agent. The stand-in server reads the answer in the next request.
 LOOK_AROUND = r"""
-while read -r _ to via _; do [ "$to" = 00000000 ] && break; done < /proc/net/route
-machine=$(printf '%d.%d.%d.%d' 0x${via:6:2} 0x${via:4:2} 0x${via:2:2} 0x${via:0:2})
 reach() { if timeout 5 bash -c "exec 3<>/dev/tcp/$2/$3" 2>/dev/null; then echo "$1 open"; else echo "$1 closed"; fi; }
 ask() { exec 3<>/dev/tcp/127.0.0.1/47821; printf "$2" >&3; IFS= read -r -t 5 line <&3; exec 3>&-; echo "$1 ${line:9:3}"; }
-reach internet 1.1.1.1 443; reach this_machine "$machine" LISTENER; reach cloud 169.254.169.254 80; reach other_port 127.0.0.1 47822
+reach internet 1.1.1.1 443; reach this_machine HOST_ADDRESS LISTENER; reach cloud 169.254.169.254 80; reach other_port 127.0.0.1 47822
 ask models 'GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n'
 ask other_key 'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer other\r\nContent-Length: 2\r\n\r\n{}'
 echo mounts $(cut -d' ' -f2 /proc/mounts)
@@ -585,10 +584,19 @@ class DockerPiTests(unittest.TestCase):
         return [json.loads(line) for line in Path(self.request["model"]["path"] + ".requests").read_text().splitlines()]
 
     def test_pi_reaches_the_model_and_nothing_else_of_this_machine(self):
-        with socket.socket() as listener:  # on every address of this machine, so a closed way is the guard's work
-            listener.bind(("0.0.0.0", 0))
+        # The task bridge is created later. Use a specific address on the Docker
+        # host and prove the exact endpoint is live before testing the guard.
+        gateway = agents.docker("network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", "bridge")
+        host = ipaddress.IPv4Address(gateway)
+        self.assertFalse(host.is_unspecified or host.is_loopback)
+        with socket.socket() as listener:
+            listener.bind((str(host), 0))
             listener.listen()
-            report, logs = self.run_with(["bash", {"command": LOOK_AROUND.replace("LISTENER", str(listener.getsockname()[1]))}], [None, "Done."])
+            address, port = listener.getsockname()
+            socket.create_connection((address, port), timeout=5).close()
+            listener.accept()[0].close()
+            command = LOOK_AROUND.replace("HOST_ADDRESS", address).replace("LISTENER", str(port))
+            report, logs = self.run_with(["bash", {"command": command}], [None, "Done."])
         self.assertEqual((report["stopped_by"], report["summary"]["graded"], report["summary"]["passed"]), ("rehearsal", 1, None), (report, logs))
         (row,), protocol = report["trials"], report["protocol"]
         self.assertEqual((row["turns"], row["failed_replies"], row["last_stop_reason"], row["gate"]["answered"], row["gate"]["refused"], row["gate"]["gate_fault"]), (2, 0, "stop", 2, 2, False), row)
