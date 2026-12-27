@@ -589,11 +589,11 @@ def model_file(model: Dict[str, Any], files: Path, say: Callable[[str], None]) -
 
 
 def machine(kind: str) -> Dict[str, Any]:
-    seen = packet.inventory(kind)
+    seen, memory = packet.inventory(kind), memory_gb()
     chip = packet.command_output("sysctl", "-n", "machdep.cpu.brand_string").strip() if seen["system"] == "Darwin" else None
     return {"accelerator": kind, "system": seen["system"], "machine": seen["machine"], "os": seen["os"], "chip": chip,
             "gpus": [{key: gpu.get(key) for key in ("index", "name", "memory.total", "driver_version")} for gpu in seen["gpus"]],
-            "cpu_count": seen["cpu_count"], "python": seen["python"]}
+            "cpu_count": seen["cpu_count"], "python": seen["python"], **({} if memory is None else {"memory_bytes": round(memory * 2**30)})}
 
 
 # The server names what it runs on each time it starts: `common_param:   - CUDA0   : NVIDIA GeForce RTX 5090 (32109 MiB, 31603 MiB free)`.
@@ -625,6 +625,11 @@ def machines_of(folder: Path, report: Mapping[str, Any]) -> List[Dict[str, Any]]
             if one["cards"] or one["processor"]:
                 found.setdefault(capability_index_html.machine_key(one), one)
     return list(found.values())
+
+
+def card_list(words: str) -> str:
+    """The cards of a run as its setup names them: "1,0" and "0,1" are one setup."""
+    return ",".join(sorted(set(words.replace(" ", "").split(","))))
 
 
 def another_machine(before: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
@@ -3049,7 +3054,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine), done)
     by_memory, usual = memory_decides(args, kind), args.slots or default_slots(kind, model)
     slots = by_memory or usual  # where the cards' memory decides, the most: each benchmark's row says how many it was
-    cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
+    cards = card_list(args.cards or model["cards"]) if kind == "cuda" else None
     files = Path(args.files).resolve() if args.files else output.parent / "files"
     shared = bool(args.share_machine)
     if shared and kind != "cuda":

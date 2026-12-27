@@ -386,7 +386,7 @@ asks for work and names `capability-index`, its request also carries `capability
                "builtin_models": {"spark-x2.6-4b": {"label": "spark-x2.6-4b-q4_k_m", "sha256": "<sha256>", "size_bytes": 2600225280,
                                                     "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0}, "source": "https://..."}}},
                "free_disk_bytes": 500000000000, "memory_bytes": 38654705664, "model_memory_bytes": 28991029248,
-               "machine": {"accelerator": "metal", "system": "Darwin", "machine": "arm64", "chip": "Apple M5 Max", "gpus": [], "cpu_count": 18}}}}
+               "machine": {"accelerator": "metal", "system": "Darwin", "machine": "arm64", "chip": "Apple M5 Max", "gpus": [], "cpu_count": 18, "memory_bytes": 38654705664}}}}
 ```
 
 - `report_format` is the name of the format this Runner's run writes its report in, the report's own `version`.
@@ -407,8 +407,9 @@ asks for work and names `capability-index`, its request also carries `capability
   whether a job fits: a model may be there already. `model_memory_bytes` is the memory that a model is loaded into: on a Mac what
   Metal lets a model use, on NVIDIA cards the whole memory of the cards that a job would use, and without a card the main memory. On a Mac where Metal's figure cannot be read it is the main memory too.
   It is left out if it is not known. A model needs room for its context beside its file, so a file that is smaller can still not fit.
-  `machine` is the hardware and the system as a report's `setup.machine` has them, from the same code: `accelerator`, `system`, `machine`, `os`, `chip`, `cpu_count` and
-  `gpus`, each card with `index`, `name`, `memory.total` (in MiB, as text) and `driver_version`. What the machine does not say is left out, and Python's version always is. It holds no name of the machine or
+  `machine` is the hardware and the system as a report's `setup.machine` has them, from the same code: `accelerator`, `system`, `machine`, `os`, `chip`, `cpu_count`,
+  `memory_bytes`, the main memory, and `gpus`, each card with `index`, `name`, `memory.total` (in MiB, as text) and `driver_version`. On NVIDIA cards it also has `cards`, the numbers of
+  the cards that a job would use now, as a report's `setup.cards` has them: `"0,1"`. That is the saved selection or CUDA_VISIBLE_DEVICES, and without either every card. What the machine does not say is left out, and Python's version always is. It holds no name of the machine or
   of a person and no serial number. The card or processor that a benchmark's own row names in a report is read from the server's log, so it is not here.
 
 **Older and newer sides.** A job is a closed list of fields, so a Runner from before `options` refuses a job that has

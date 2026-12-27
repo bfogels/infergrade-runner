@@ -104,7 +104,7 @@ class StandInRun(Worker):
         super().setUp()
         self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
         self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS=index.TIERS, main=self.main,
-                                   VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0, watched=index.watched, accelerator=lambda: "cpu",
+                                   VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0, watched=index.watched, accelerator=lambda: "cpu", card_list=index.card_list,
                                    machine=lambda kind: {"accelerator": kind, "system": "Linux", "chip": None, "gpus": []},
                                    UNSETTLED=index.UNSETTLED, NOTHING_ELSE=index.NOTHING_ELSE)
         patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
@@ -371,15 +371,46 @@ class StandInRun(Worker):
         self.assertEqual(set(hub.offer["capability_index"]["options"]), {"batch", "slots", "model_fetch", "ready", "builtin_identity", "builtin_models"})
         self.assertGreater(index_job._free_bytes(self.work / "not" / "made" / "yet"), 0)  # the disk it will be on
 
+    def test_a_report_without_the_machines_memory_is_read_and_continued_as_before(self):
+        now = {"accelerator": "metal", "system": "Darwin", "chip": "Apple M5 Max", "gpus": [], "cpu_count": 18, "memory_bytes": 36 * 2**30}
+        self.assertFalse(index.another_machine({name: value for name, value in now.items() if name != "memory_bytes"}, now))
+        with mock.patch.object(index, "memory_gb", return_value=None), mock.patch.object(index.packet, "inventory", return_value={**now, "machine": "arm64", "os": None, "python": "3"}), \
+                mock.patch.object(index.packet, "command_output", return_value=""):
+            self.assertNotIn("memory_bytes", index.machine("metal"))
+
+    def test_a_claim_names_the_cards_that_a_job_would_use_as_its_report_will(self):
+        found = [CARD(uuid="GPU-%08d-0000-0000-0000-000000000000" % number, index=number, memory_mib=24564) for number in (0, 1)]
+        self.run.machine = lambda kind: {"accelerator": kind, "gpus": [{"index": "0"}, {"index": "1"}]}
+        for kind, visible, policy, wanted in (("cuda", None, None, "0,1"), ("cuda", None, [found[1].uuid], "1"), ("cuda", None, [found[1].uuid, found[0].uuid], "0,1"), ("cuda", "1", [found[0].uuid], "1"),
+                                              ("cuda", "1,0", None, "0,1"), ("cuda", found[0].uuid, None, "0"), ("cuda", "", None, None), ("cuda", None, ["GPU-gone"], None), ("metal", None, None, None), ("cpu", None, None, None)):
+            with self.subTest(kind=kind, visible=visible, policy=policy), mock.patch.dict(os.environ), mock.patch.object(index_job.cuda_device_policy, "inventory", return_value=found), \
+                    mock.patch.object(index_job.cuda_device_policy, "load_policy", return_value={"devices": [{"uuid": name} for name in policy]} if policy else None):
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                if visible is not None:
+                    os.environ["CUDA_VISIBLE_DEVICES"] = visible
+                self.run.accelerator = lambda: kind  # noqa: B023
+                said = index_job.options(self.run, index_job.Machine(), False)["machine"]
+                self.assertEqual(said.get("cards"), wanted)
+                if wanted:  # what the worker hands to the run as --cards becomes the same words in setup.cards
+                    if policy and visible is None:
+                        os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(policy)
+                    words = index_job.arguments(JOB, self.setups["small-q4"], self.folder, index_job.cards())[0]
+                    self.assertEqual(index.card_list(words[words.index("--cards") + 1]), wanted)
+
     def test_a_claim_describes_the_machine_as_a_report_does(self):
         cards = [{"index": "0", "name": "NVIDIA GeForce RTX 4090", "memory.total": "24564", "driver_version": "570.1", "serial": "never asked", "memory.free": "24000"}] * 2
+        for patch in (mock.patch.object(index, "memory_gb", return_value=36.0), mock.patch.object(index_job.cuda_device_policy, "inventory", return_value=[CARD(uuid="a", index=0, memory_mib=24564)])):
+            patch.start()
+            self.addCleanup(patch.stop)
         for kind, chip, seen in (("cuda", "", {"system": "Linux", "machine": "x86_64", "os": "Ubuntu 24.04", "gpus": cards}), ("metal", "Apple M5 Max\n", {"system": "Darwin", "machine": "arm64", "os": None, "gpus": []})):
             self.run.machine, self.run.accelerator = lambda kind: index.machine(kind), lambda: kind  # noqa: B023 - the code that fills a report's setup.machine
             with mock.patch.object(index.packet, "inventory", return_value={**seen, "cpu_count": 18, "python": "3.12.1", "glibc": "2.39", "docker": True, "topology": []}) as looked, \
                     mock.patch.object(index.packet, "command_output", return_value=chip):
                 in_a_report = index.machine(kind)
                 said = index_job.options(self.run, index_job.Machine(), False)["machine"]
+                self.assertEqual(said.pop("cards", None), "0" if kind == "cuda" else None)  # a report has it beside the machine, in setup.cards
                 self.assertEqual({**in_a_report, **said}, in_a_report)
+                self.assertEqual(said["memory_bytes"], 36 * 2**30)
                 self.assertEqual(set(in_a_report) - set(said), {"python", "chip"} if kind == "cuda" else {"python", "os"})
                 self.assertEqual(said["gpus"], [{"index": "0", "name": "NVIDIA GeForce RTX 4090", "memory.total": "24564", "driver_version": "570.1"}] * 2 if kind == "cuda" else [])
                 index_job.options(self.run, index_job.Machine(), False)

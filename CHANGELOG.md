@@ -28,6 +28,7 @@ incremental changes only — see the git history.
 - A capability index report says **when a benchmark broke off because the model's server ran out of graphics memory**, where the server's own log shows it. It said only `harness_failed` before.
 - Experimental worker: **the claim says how much memory a model can be loaded into** (`model_memory_bytes`), so that a Hub can warn before a model is queued that cannot fit,
   and **which chip, cards and system the machine has** (`machine`), as a report names them, so that a Hub can estimate times from machines of the same kind.
+- A capability index report's `setup.machine` has the machine's main memory (`memory_bytes`). Reports without it are read as before.
 - Experimental worker: **a job says what it does before its first question**: that it prepares, or how much of the model or the server is fetched.
 - Experimental worker: **progress says which asking it is** when a benchmark asks again what was cut off, with the reply limit of this asking and the one before.
 - The capability index report's **REPLY LIMIT note names the limit that its count is about.** Where a benchmark was asked with several reply limits, the note gave the replies cut off at the

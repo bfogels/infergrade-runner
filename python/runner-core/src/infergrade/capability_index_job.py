@@ -200,23 +200,23 @@ def _free_bytes(folder: Path) -> Optional[int]:
         return None
 
 
+def cards_of_a_job() -> Optional[str]:
+    """`cards` as a job that begins now would find it: by the owner's own CUDA_VISIBLE_DEVICES, or by the saved selection, which the worker puts there for a job."""
+    policy = None if "CUDA_VISIBLE_DEVICES" in os.environ else cuda_device_policy.load_policy()
+    return cards(",".join(device["uuid"] for device in policy["devices"])) if policy else cards()
+
+
 def model_memory_bytes(run: Any) -> Optional[int]:
     """The memory that a model of this worker is loaded into, or None where this machine does not say.
 
-    On a Mac it is what Metal lets a model use, and where that cannot be read the main memory. On NVIDIA cards it is the whole memory of the cards a job
-    would use: those that CUDA_VISIBLE_DEVICES or the saved selection names, otherwise all. Without a card it is the main memory.
+    On a Mac it is what Metal lets a model use, and where that cannot be read the main memory. On NVIDIA cards it is the whole memory of the
+    cards that a job would use (`cards_of_a_job`). Without a card it is the main memory.
     """
     with contextlib.suppress(lane.HarnessError, RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
         kind = run.accelerator()
         if kind == "cuda":
-            found, policy = cuda_device_policy.inventory(), None
-            if "CUDA_VISIBLE_DEVICES" in os.environ:
-                by_number = {str(card.index): card.memory_mib for card in found}
-                chosen = [by_number[number] for number in dict.fromkeys((cards() or "").split(","))]
-            else:
-                policy, by_uuid = cuda_device_policy.load_policy(), {card.uuid: card.memory_mib for card in found}
-                chosen = [by_uuid[device["uuid"]] for device in policy["devices"]] if policy else list(by_uuid.values())
-            return sum(chosen) * 2**20 or None
+            sizes = {str(card.index): card.memory_mib for card in cuda_device_policy.inventory()}
+            return sum(sizes[number] for number in run.card_list(cards_of_a_job()).split(",")) * 2**20
         memory = run.memory_gb()
         return (metal_memory.recommended_working_set() if kind == "metal" else None) or (None if memory is None else round(memory * 2**30))
     return None
@@ -227,6 +227,7 @@ _SEEN: Dict[Any, Dict[str, Any]] = {}  # by the function that looked: it starts 
 
 def hardware(run: Any) -> Dict[str, Any]:
     """This machine as a report's `setup.machine` describes it, from the function that writes that, without Python's version and without what is not known.
+    On NVIDIA cards also `cards`, the numbers of those that a job would use, as a report's `setup.cards` has them.
 
     It has no name of the machine or of a person, and no serial number. Which card or processor a benchmark's server used is read from that
     server's log, so a row's own `machine` cannot be said here.
@@ -235,7 +236,11 @@ def hardware(run: Any) -> Dict[str, Any]:
         if run.machine not in _SEEN:
             seen = run.machine(run.accelerator())
             _SEEN[run.machine] = {name: value for name, value in seen.items() if name != "python" and value is not None}
-        return copy.deepcopy(_SEEN[run.machine])
+        described = copy.deepcopy(_SEEN[run.machine])
+        with contextlib.suppress(lane.HarnessError, RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):  # a selection that names no card here
+            if described and run.accelerator() == "cuda":
+                described["cards"] = run.card_list(cards_of_a_job())
+        return described
     return {}
 
 
@@ -297,14 +302,14 @@ def hours_of(seconds: int) -> float:
     return hours if int(hours * 3600) == seconds else (seconds + 0.5) / 3600
 
 
-def cards() -> Optional[str]:
+def cards(visible: Optional[str] = None) -> Optional[str]:
     """The NVIDIA cards this job may use, as nvidia-smi numbers them, for `--cards`. None on a machine without any.
 
     The worker has put its saved selection into CUDA_VISIBLE_DEVICES, or left the owner's own value there. The index run
     sets that variable itself for every benchmark, from `--cards`, so the choice is handed over in its words: with a
-    selection those cards, without one all cards. A report names cards by number. Their UUIDs stay here.
+    selection those cards, without one all cards. A report names cards by number. Their UUIDs stay here. `visible` stands for that variable's value.
     """
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES") if visible is None else visible
     try:
         found = sorted(cuda_device_policy.inventory(), key=lambda card: card.index)
     except RuntimeError:

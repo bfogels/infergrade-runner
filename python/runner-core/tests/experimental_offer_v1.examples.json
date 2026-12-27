@@ -73,7 +73,8 @@
      "machine": "arm64",
      "chip": "Apple M5 Max",
      "gpus": [],
-     "cpu_count": 18
+     "cpu_count": 18,
+     "memory_bytes": 38654705664
     }
    }
   }
