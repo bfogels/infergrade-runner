@@ -5,6 +5,7 @@ No model, server or harness runs here. Reports are written by the test in the la
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 from pathlib import Path
@@ -3170,11 +3171,11 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             return real(path, *args)
         for no_links in (False, True):
             with self.subTest(no_links=no_links), mock.patch.object(index.pinned_files, "is_this_file", late), self.assertRaisesRegex(index.IndexError_, "another program wrote %s" % third), \
-                    mock.patch.object(index.os, "link", side_effect=OSError("no hard links here")) if no_links else nullcontext():
+                    mock.patch.object(index.os, "link", side_effect=OSError(errno.ENOTSUP, "no hard links here")) if no_links else nullcontext():
                 get()
             self.assertEqual((folder / third).read_bytes(), b"just now")
             (folder / third).unlink()
-        with mock.patch.object(index.os, "link", side_effect=OSError("no hard links here")):
+        with mock.patch.object(index.os, "link", side_effect=OSError(errno.ENOTSUP, "no hard links here")):
             self.assertEqual(get(), third)  # and on a disk without them
         # With every name taken it says so, and fetches nothing.
         (folder / third).write_bytes(b"other")

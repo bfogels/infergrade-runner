@@ -51,6 +51,7 @@ from infergrade import capability_index_html  # noqa: E402
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
+from infergrade import place_file  # noqa: E402
 from infergrade import pinned_files  # noqa: E402 - where a fetched file goes beside other people's
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
@@ -381,19 +382,15 @@ def _bytes_to_take(response: Any, have: int, size: int, name: str) -> Tuple[int,
     return 0, size
 
 
-def _put_in_place(partial: Path, target: Path) -> None:
-    """Give the finished download its name, without writing over what somebody put there meanwhile."""
-    taken = IndexError_("another program wrote %s while it was fetched. That file was left as it is; run the command again" % target.name)
+def _put_in_place(partial: Path, target: Path, sha256: Optional[str] = None, size: Optional[int] = None) -> None:
+    """Give the finished download its name, without ever writing over what somebody put there meanwhile (`place_file`)."""
     try:
-        os.link(partial, target)  # fails where the name is taken, which a rename does not
+        place_file.place(partial, target, sha256 or sha256_of(partial), partial.stat().st_size if size is None else size)
     except FileExistsError:
-        raise taken from None
-    except OSError:  # a disk without hard links, such as exFAT
-        if os.path.lexists(target):
-            raise taken from None
-        partial.rename(target)
-    else:
-        partial.unlink()
+        raise IndexError_("another program wrote %s while it was fetched. That file was left as it is; run the command again" % target.name) from None
+    except OSError as error:
+        raise IndexError_("could not fetch %s: it is here and could not be given its name (%s). It is kept as %s; run the command again" % (
+            target.name, error.strerror or type(error).__name__, partial.name)) from error
 
 
 # Who wants to know how far a download is: called with the stage, the bytes that are there and the bytes of the whole file. The experimental worker sets it for a job.
@@ -470,7 +467,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
     except _Refused as refused:
         partial.unlink(missing_ok=True)
         raise IndexError_("%s%s What was fetched of it was removed; run the command again" % (refused, "" if str(refused).endswith("?") else ".")) from None
-    _put_in_place(partial, target)
+    _put_in_place(partial, target, sha256, size)
 
 
 def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str], None], stage: str = MODEL) -> Path:

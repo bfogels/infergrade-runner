@@ -303,6 +303,8 @@ Either a built-in model of the index run, by its name and SHA-256, or one GGUF f
   its SHA-256, because many repositories name their files alike. A GGUF file in the folder with the right
   size and SHA-256 is used under whatever name it has. A file with other content is never written over: the model then gets a name with
   a number behind it, `-2` to `-9`, and if all are taken the job fails. An unfinished download has part of its SHA-256 in its name and is continued only for that very file.
+  A finished one gets its name in one step that fails if somebody took the name meanwhile. On a disk without hard links and without such a rename, as exFAT on macOS, that is a copy,
+  so for that moment the disk needs room for the file twice. If the copy does not fit, the download is kept and the job fails with that reason in this worker's output.
   A job whose model does not fit on the disk fails before anything is fetched. Nothing deletes a fetched model.
 - Hugging Face is asked without an account, so a model behind a licence gate cannot be fetched.
 - A label, a link and a sampler source are all that a job can say about the model. The server is the pinned one, as for a setup.
