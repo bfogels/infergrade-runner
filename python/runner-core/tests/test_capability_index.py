@@ -5694,6 +5694,31 @@ class TodaysIndexTests(MadeUpRuns):
             report["summary"].update(output_tokens=0, generation_seconds=0, items_with_reasoning=0, scores=None)
         return report
 
+    def test_a_server_that_ran_out_of_graphics_memory_is_said_by_its_own_log(self):
+        metal = "0.01.5 E ggml_metal_synchronize: error: command buffer 0 failed with status 5\n0.01.5 E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)\n"
+        component, others = "ifbench", "0.01.5 I srv  update_slots: all slots are idle\n"
+        setup, panel = self.setup_of("standard", [component]), index.TIERS["standard"][component]
+        for number, (outcome, place, before, log, said) in enumerate((
+                ("harness_failed", "", "", metal, True), ("server_exited", "", "", "0.16.1 E CUDA error: out of memory\n", True), ("harness_failed", "rungs/8192/", "", metal, True),
+                ("harness_failed", "", "", "ggml_backend_cuda_buffer_type_alloc_buffer: failed to allocate CUDA0 buffer of size 5\n", True),
+                ("harness_failed", "", "", "ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer of size 5\n", False),  # ordinary memory
+                ("harness_failed", "", metal, others, False),  # an earlier attempt's, and this one ended for another reason
+                ("harness_failed", "", "", others, False), ("harness_failed", "", "", None, False), ("wall_time_limit", "", "", metal, False))):
+            with self.subTest(number):
+                folder = self.root / ("memory-%d" % number)
+                report, home = self.broke_off(component, panel), folder / "runs" / component
+                report["attempts"][0]["outcome"] = outcome
+                left_by_the_lane(home, report)
+                (home / place / "private").mkdir(parents=True, exist_ok=True)
+                (home / place / "run.json").write_text(json.dumps({"attempts": [{"outcome": outcome, "server_log_start": len(before)}]}))
+                if log is not None:
+                    (home / place / "private/server.log").write_text(before + log)
+                summary = index.write_report(folder, setup, {component: {"outcome": outcome, "regrade": None, "problem": None}})
+                one, = summary["components"]
+                self.assertEqual((one["outcome"], one.get("outcome_in_words") == index.NO_GRAPHICS_MEMORY), (outcome, said))
+                self.assertEqual("no score: the model's server ran out of graphics memory" in (folder / "index-report.txt").read_text(), said)
+                self.assertEqual("the model's server ran out of graphics memory" in one["why_not_counted"], said)
+
     def test_a_benchmark_that_broke_off_before_any_reply_leaves_a_page_that_says_so(self):
         for tier, panels in index.TIERS.items():
             for component, panel in panels.items():

@@ -1650,6 +1650,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result.update({"no_score": report["no_score"]} if report.get("no_score") else {})
         if result.get("outcome") == last_outcome(report) and ending_in_words(report):
             result["outcome_in_words"] = ending_in_words(report)
+        elif result.get("outcome") in ("harness_failed", "server_exited") and ran_out_of_graphics_memory(folder):
+            result["outcome_in_words"] = NO_GRAPHICS_MEMORY  # `outcome` keeps the lane's word
         if held:  # the lane's sentence and bound are about a score, and this run has none
             result["conversations"]["counted_as_not_passed"] = {**held, "passed_if_they_had_passed": None, "rate_if_they_had_passed": None, "in_words": None}
     if report["state"] == "complete" and scores:
@@ -1973,6 +1975,24 @@ ENDINGS = {
     "the_harness_gave_a_task_no_single_grade": "the harness gave a task no single grade of passed or failed. " + CANNOT_CONTINUE,
 }
 ONCE_FINAL = (*tau2.OUTGREW, *tau2.OTHER, automation.OUTGREW_THE_CONTEXT, *automation.NO_OUTCOME[2:])  # the last group above
+
+
+NO_GRAPHICS_MEMORY = "the model's server ran out of graphics memory, by its own log. The same command continues from the saved replies"
+# llama-server's own lines: Metal's, CUDA's and those of its buffers. The same words about ordinary memory name the processor's buffer.
+_NO_GRAPHICS_MEMORY = re.compile(rb"^(?!.*cpu).*(?:kIOGPUCommandBufferCallbackErrorOutOfMemory|out of memory|failed to allocate)", re.IGNORECASE | re.MULTILINE)
+
+
+def ran_out_of_graphics_memory(folder: Path) -> bool:
+    """Whether the server of this run's last attempt says so in its log. With escalating limits that is the attempt at the limit that was asked last."""
+    logs = [path for path in (folder / "private/server.log", *folder.glob(escalate.RUNGS + "/*/private/server.log")) if path.is_file()]
+    if not logs:
+        return False
+    log, start = max(logs, key=lambda path: path.stat().st_mtime), 0
+    with contextlib.suppress(OSError, ValueError, LookupError, TypeError, AttributeError):  # without the record the whole log is this attempt's
+        start = int(json.loads((log.parent.parent / "run.json").read_text(encoding="utf-8"))["attempts"][-1].get("server_log_start") or 0)
+    with log.open("rb") as lines:
+        lines.seek(start)
+        return any(map(_NO_GRAPHICS_MEMORY.search, lines))
 
 
 def ending_in_words(report: Mapping[str, Any]) -> Optional[str]:

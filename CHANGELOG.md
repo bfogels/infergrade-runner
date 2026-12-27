@@ -25,6 +25,7 @@ incremental changes only — see the git history.
   name or the machine's name is replaced whole by fixed words. Before, a path with a space in it could be sent in part, and a user name such as `quick` changed the report's tier.
 - **A job for a built-in model names its file.** It holds the model's SHA-256 beside the name, and a Runner whose built-in model of that name is another file refuses it before anything
   is fetched. The worker tells the Hub so with `builtin_identity`. A job with the name alone is still taken.
+- A capability index report says **when a benchmark broke off because the model's server ran out of graphics memory**, where the server's own log shows it. It said only `harness_failed` before.
 - **The pairing's token stays with its Hub.** Runner sends it only to the scheme, host and port that it was paired with. With another `--api-url`, `start`, `worker`,
   `experimental-worker`, `capability-index deliver` and the other commands that ask a Hub stop with one sentence before they send anything. A different token given in
   `INFERGRADE_HUB_TOKEN` goes where you point it. No token follows a redirect, and pairing with a Hub sends it no token of an earlier pairing.

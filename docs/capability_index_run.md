@@ -1365,6 +1365,9 @@ and page are put in place whole, as its JSON is, so a run that is stopped while 
 ones. Without `git` on the PATH the report names its Runner version as unknown. A folder continued by a later version of the command names, for each
 component, the version that asked it, in the text report and on the page.
 
+A benchmark that broke off (`harness_failed`, `server_exited`) because the model's server ran out of graphics memory says so in words, where the server's
+own log has such a line for the last attempt. Its `outcome` stays the lane's word.
+
 ## Send a finished run to the Hub
 
 ```bash
