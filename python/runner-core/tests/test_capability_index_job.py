@@ -1318,7 +1318,10 @@ class RealRun(RealRunHere):
             self.assertIsNone(index.watching)
             # The same file again, under the name that somebody else gave it: nothing is fetched.
             kept.rename(place / "somebody's.gguf")
-            self.assertEqual((run(self.by_model(model, index.INDEX))[0]["status"], len(asked_for)), ("completed", 1))
+            outcome, hub, bodies = run(self.by_model(model, index.INDEX))
+            self.assertEqual((outcome["status"], len(asked_for)), ("completed", 1))
+            self.assertIn("using the model file already in %s" % place.resolve(), self.said)  # here, and nothing of it goes to the Hub
+            self.assertNotIn("already in", json.dumps(bodies))
             # Another file than the one the SHA-256 names is removed, nothing is asked, and the Hub gets fixed words.
             self.asked.clear()
             other = self.linked(b"GGUF, the file it should be..")

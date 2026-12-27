@@ -64,7 +64,8 @@ delivered the report of job xjob-0123456789abcdef to the Hub
 
 A job that ends otherwise has a line that says so with the reason, such as `failed job ...: the model file could not be
 fetched` or `gave job ... back to the queue: interrupted`. While nothing changes, `waiting for jobs`, or why the
-worker waits, comes again only every five minutes.
+worker waits, comes again only every five minutes. A file that is fetched has a line `fetching ...`, and one that is there
+already `using the model file already in <folder>` or `using the server already in <folder>`.
 
 **Which Hub gets the token.** The token of this machine's pairing goes to the Hub it was paired with and nowhere else. Scheme,
 host and port must be the same; case, the scheme's usual port, a dot after the host name and the spelling of an IP address make no

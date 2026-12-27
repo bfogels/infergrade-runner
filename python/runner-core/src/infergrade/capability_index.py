@@ -478,7 +478,9 @@ def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str],
     target, there = pinned_files.place_for(wished, sha256, size)
     if target is None:
         raise IndexError_("%s has no free name in its folder: other files have all that it could get. Move them away, or choose another folder" % wished.name)
-    if not there:
+    if there:
+        say("using the %s already in %s" % ("server" if stage == SERVER else "model file", target.parent))
+    else:
         listener = watching or (lambda stage, there, whole: None)
         try:
             fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))

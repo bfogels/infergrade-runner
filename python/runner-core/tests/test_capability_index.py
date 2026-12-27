@@ -3112,6 +3112,11 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             index.fetched("https://example.com/s", begun, sha, size, lambda line: None, index.SERVER)
             server, heard[:] = list(heard), []
             index.fetched("https://example.com/m", folder / "m.gguf", sha, size, lambda line: None)  # it is there: no download
+            self.assertEqual(heard, [])
+            lines = []
+            for name, stage in (("m.gguf", index.MODEL), ("server.tar.gz", index.SERVER)):  # and it says that it used what is there
+                index.fetched("https://example.com/m", folder / name, sha, size, lines.append, stage)
+            self.assertEqual(lines, ["using the model file already in %s" % folder, "using the server already in %s" % folder])
         self.assertEqual(heard, [])
         for said, stage, first in ((model, "fetching_model", 0), (server, "fetching_server", 500)):  # a continued one begins with what is there
             self.assertEqual((said[0], said[-2], said[-1]), ((stage, first, size), (stage, size, size), (None, 0, 0)))
