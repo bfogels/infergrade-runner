@@ -5,6 +5,38 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- **Capability index jobs from a Hub.** A job can ask one batch of the quick tier, say how many questions are asked at once,
+  and name its model itself: a built-in one, or a GGUF file on Hugging Face at a fixed revision with its SHA-256.
+  `infergrade experimental-worker --capability-index --files DIR` runs such jobs without a setup file and tells the Hub
+  which options, built-in models, memory and free disk the machine has. Jobs without the new fields run as before.
+  See [the experimental worker](docs/experimental_worker.md#a-model-that-the-job-names).
+- **Send a finished capability index run to the Hub.** `infergrade capability-index deliver --output <run folder>` sends the
+  report of a run made by hand to the paired Hub, without local folders or your user name. Delivering it twice keeps it once.
+  The Hub must support it. See [the guide](docs/capability_index_run.md#send-a-finished-run-to-the-hub).
+- Experimental worker: **a job that may have left a program of the model's running fails and puts the machine on hold.** It went back to the queue before,
+  and the next worker continued it. No worker takes a job until a person ends the hold with `experimental-worker --clear-hold`. See `docs/experimental_worker.md`.
+- Experimental worker: **it says what it does.** It names its Hub and what it offers when it starts, each job when it is taken and when it ends, and
+  that it waits, at most every five minutes. For a capability index job it also tells the Hub how many questions of which benchmark are answered.
+- **Downloads of the capability index stay within their size and write over nothing.** A fetched model or server never takes more bytes than its pin or the job says, a continued download
+  takes only the part it asked for, and a file with the same name and other content is left alone, also one that appears at the last moment and on disks without hard links such as exFAT. A download of a built-in model that an earlier version left unfinished begins again.
+- **A reason that names something of your machine is not sent.** In the report of a capability index job and in one sent by `deliver`, a sentence of another program that holds a path, your user
+  name or the machine's name is replaced whole by fixed words. Before, a path with a space in it could be sent in part, and a user name such as `quick` changed the report's tier.
+- **A job for a built-in model names its file.** It holds the model's SHA-256 beside the name, and a Runner whose built-in model of that name is another file refuses it before anything
+  is fetched. The worker tells the Hub so with `builtin_identity`. A job with the name alone is still taken.
+- A capability index report says **when a benchmark broke off because the model's server ran out of graphics memory**, where the server's own log shows it. It said only `harness_failed` before.
+- Experimental worker: **the claim says how much memory a model can be loaded into** (`model_memory_bytes`), so that a Hub can warn before a model is queued that cannot fit,
+  and **which chip, cards and system the machine has** (`machine`), as a report names them, so that a Hub can estimate times from machines of the same kind.
+- A capability index report's `setup.machine` has the machine's main memory (`memory_bytes`). Reports without it are read as before.
+- Experimental worker: **a job says what it does before its first question**: that it prepares, or how much of the model or the server is fetched.
+- Experimental worker: **progress says which asking it is** when a benchmark asks again what was cut off, with the reply limit of this asking and the one before.
+- The capability index report's **REPLY LIMIT note names the limit that its count is about.** Where a benchmark was asked with several reply limits, the note gave the replies cut off at the
+  last limit with the first limit's number. Scores and counts are as they were.
+- **The pairing's token stays with its Hub.** Runner sends it only to the scheme, host and port that it was paired with. With another `--api-url`, `start`, `worker`,
+  `experimental-worker`, `capability-index deliver` and the other commands that ask a Hub stop with one sentence before they send anything. A different token given in
+  `INFERGRADE_HUB_TOKEN` goes where you point it. No token follows a redirect, and pairing with a Hub sends it no token of an earlier pairing.
+
 ## 0.4.1 (contract 0.3.43)
 
 - **Mac Capability Index.** Fixes the “different Team IDs” error that prevented benchmark tools from loading

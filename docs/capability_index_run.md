@@ -2,7 +2,8 @@
 
 `scripts/capability_index.py` asks one model file the components of the capability index on this machine and
 writes one report with an index number. It works from a plain checkout: no install, pairing, account or upload. (The experimental worker can also
-run it as a job from a Hub and send the report there: `docs/experimental_worker.md`.) An installed Runner has the
+run it as a job from a Hub and send the report there: `docs/experimental_worker.md`. A finished run can also be
+[sent to the paired Hub](#send-a-finished-run-to-the-hub) afterwards.) An installed Runner has the
 same command as `infergrade capability-index`; see [From an installed Runner](#from-an-installed-runner).
 
 ```bash
@@ -36,6 +37,7 @@ infergrade capability-index plan --model /models/my-model-Q4_K_M.gguf --sampler 
   --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
 infergrade capability-index run --model spark-x2.6-4b --tier quick
 infergrade capability-index report --output index-runs/spark-x2.6-4b-q4_k_m-quick
+infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-quick
 infergrade capability-index compare index-runs/model-a-quick index-runs/model-b-quick
 infergrade capability-index describe
 ```
@@ -808,7 +810,8 @@ and pass that as `--model`:
  "cards": "0"}
 ```
 
-Give `"url"`, `"sha256"` and `"bytes"` in place of `"path"` to have the file fetched and checked. The sampler has
+Give `"url"`, `"sha256"` and `"bytes"` in place of `"path"` to have the file fetched and checked. At most `bytes` bytes are written, and
+where other data has the file's name in the `--files` folder, it stays and the fetched file gets part of its SHA-256 into its name. The sampler has
 to be quoted from the model card at a fixed revision: settings the card does not name are switched off, not left
 to the server. The report keeps both: `setup.model.sampler` is what the card says, `setup.model.sampler_sent` every
 setting that was sent. Where the makers say top-k is off, as for Spark X2.6, it stays off, although `llama-server` is
@@ -866,7 +869,7 @@ Not comparable with published numbers:
   GPQA Diamond is asked once for each question, where a published score can be the average of several askings;
   IFBench's authors run at temperature 0;
   ...
-Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there.
+Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there.
 ```
 
 A quick run, which asks everything its tier has, counts four benchmarks in three categories:
@@ -1189,9 +1192,10 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   `infergrade.capability_index_pool.candidate_1`. `report`, `compare` and `pool` read the run folders again, so a
   folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
-  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. The one
-  way a report leaves the machine is the experimental worker, when the run was a job from a Hub
-  (`docs/experimental_worker.md`); it sends `index-report.json` with this machine's folder names removed.
+  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. A report
+  leaves the machine in two ways only: the experimental worker sends it when the run was a job from a Hub
+  (`docs/experimental_worker.md`), and [`deliver`](#send-a-finished-run-to-the-hub) sends it when you say so. Both send
+  `index-report.json` with this machine's folder names removed.
 
 ## Comparing models
 
@@ -1361,6 +1365,39 @@ and page are put in place whole, as its JSON is, so a run that is stopped while 
 ones. Without `git` on the PATH the report names its Runner version as unknown. A folder continued by a later version of the command names, for each
 component, the version that asked it, in the text report and on the page.
 
+A benchmark that broke off (`harness_failed`, `server_exited`) because the model's server ran out of graphics memory says so in words, where the server's
+own log has such a line for the last attempt. Its `outcome` stays the lane's word.
+
+## Send a finished run to the Hub
+
+```bash
+infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-quick
+```
+
+`deliver` sends the report of a run made by hand to the Hub that this machine is paired with. The pairing's token goes to
+that Hub alone, so another `--api-url` is refused before the report is made, unless you give a token for it in `INFERGRADE_HUB_TOKEN`
+([the rule](experimental_worker.md#experimental-worker)). A redirect is not followed. The Hub shows it to its owner beside the results of jobs, marked as delivered by hand. It is experimental:
+the Hub must have its capability index queue switched on for the owner's account. No other command uploads anything.
+
+- **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and
+  nothing is written into the folder. Only its time of writing is kept, if everything else in it is what the records say.
+- **What is sent** is that report, in which a reason that names a folder, this machine or its user is replaced whole by fixed words, as in
+  [a job's report](experimental_worker.md#what-is-sent-back), and a short description of the run: index, tier, protocol,
+  sampler with its source, time limit, questions at once, the model's label and SHA-256, and where they apply the batch,
+  which asking of it this was, and each benchmark's fixed `--reply-limit`. The same goes for a path or an account of another machine, after a run was copied
+  here.
+- **Not sent** is a folder that an index run is working in, one in which no benchmark has an answer, and one with a
+  benchmark whose programs may still run. A run holds `.running.lock` in its folder. A version before this command
+  held only the lock of the benchmark being asked, so such a run is not noticed while it grades or between two benchmarks.
+- **A partial run is delivered** and says what it lacks. So does one that is not verified, that asked only some
+  `--components`, that used `--reply-limit`, or that ran on a `--server-binary` of its own. Its marks go with it.
+- **The Hub refuses what it cannot read:** a benchmark that runs only on request (BFCL, AutomationBench), a panel that is not
+  the tier's or the batch's own, an index it does not know, or a report that does not add up. It answers in one sentence.
+- **Twice is once.** The same run again gets the same result. After more of a run was asked, it is another report and
+  another result.
+
+It exits with 0 when the Hub has the report and with 2 when it was not sent or not taken, with one sentence that says why.
+
 ## Several models in one go
 
 ```bash
@@ -1458,6 +1495,5 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
   its own, which the lane does not handle.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
   component then has no score, which the index does not need.
-- A batch as a job of the experimental worker, and a Hub that hands out batches.
+- A Hub that hands out batches by itself. A job of the experimental worker can name one (`batch`).
 - More than one seed in one run.
-- Sending the report to the Hub from a run started by hand.

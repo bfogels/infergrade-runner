@@ -5,13 +5,14 @@ No model, server or harness runs here. Reports are written by the test in the la
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -61,6 +62,9 @@ class WithTheEarlierDefinition:
 
 class WithCandidateFive(WithTheEarlierDefinition):
     DEFINITION = CANDIDATE_5
+
+
+REAL_SERVER_FILES = index.server_files  # the runs of these tests have a stand-in for it
 
 
 def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1, wall=100.0, thinking_left=0, unread=0, thought=None):
@@ -2180,7 +2184,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
             # Whether an estimated number may travel is not decided here: the field stays, and stays true.
             self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
-            words = "Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there."
+            words = "Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there."
             self.assertEqual((folder / "index-report.txt").read_text().rstrip().splitlines()[-1], words)
             self.assertIn('<li>%s</li></ul></details>\n</div></body></html>' % words, (folder / "index-report.html").read_text())  # the last line of "How to read this"
             self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)
@@ -2980,8 +2984,8 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         page, asked, naps = b"<html>a page about a model, not its file</html>", [], []
 
         class Answer:
-            def __init__(self, body, status=200):
-                self.body, self.status = [body, b""], status
+            def __init__(self, body, status=200, **headers):
+                self.body, self.status, self.headers = [body, b""], status, {name.replace("_", "-"): value for name, value in headers.items()}
 
             def __enter__(self):
                 return self
@@ -3005,7 +3009,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertFalse(target.exists())
         # A file that comes in pieces is still fetched: every pass that brings more is no failed try.
         whole, parts, naps, target = b"0123456789" * 3, [], [], self.root / "files" / "other.gguf"
-        pieces = [Answer(whole[:10]), OSError("connection reset"), Answer(whole[10:20], 206), Answer(whole[20:], 206)]
+        pieces = [Answer(whole[:10]), OSError("connection reset"), Answer(whole[10:20], 206, Content_Range="bytes 10-19/30"), Answer(whole[20:], 206, Content_Range="bytes 20-29/30")]
 
         def in_pieces(request, timeout=None):
             parts.append(request.headers.get("Range"))
@@ -3017,6 +3021,195 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         with mock.patch.object(index.urllib.request, "urlopen", in_pieces), mock.patch.object(index.time, "sleep", naps.append):
             index.fetch("https://huggingface.co/ORG/M/resolve/main/other.gguf", target, hashlib.sha256(whole).hexdigest(), len(whole), lambda line: None)
         self.assertEqual((target.read_bytes(), parts, naps), (whole, [None, "bytes=10-", "bytes=10-", "bytes=20-"], [5]))
+
+    def test_a_download_writes_no_byte_more_than_the_file_has_and_takes_only_the_part_it_asked_for(self):
+        import hashlib
+        from http.client import IncompleteRead
+        whole, written, asked = b"0123456789" * 3000, [], []
+        sha, size, folder = hashlib.sha256(whole).hexdigest(), len(whole), self.root / "files"
+        folder.mkdir()
+        target = folder / "m.gguf"
+        partial = index.pinned_files.partial_of(target, sha)
+
+        class Answer(io.BytesIO):
+            def __init__(self, body, status=200, breaks=False, **headers):
+                super().__init__(body)
+                self.status, self.breaks, self.headers = status, breaks, {name.replace("_", "-"): value for name, value in headers.items()}
+
+            def read(self, count=-1):
+                got = super().read(count)
+                if not got and self.breaks:
+                    raise IncompleteRead(b"")
+                return got
+
+        remove = Path.unlink
+
+        def removed(path, *args, **kwargs):
+            if path.exists():
+                written.append(path.stat().st_size)
+            return remove(path, *args, **kwargs)
+
+        def fetch(*answers, begun=None, size=size, sha=sha):
+            written.clear()
+            asked.clear()
+            answers = list(answers)
+            if begun is not None:
+                index.pinned_files.partial_of(target, sha).write_bytes(begun)
+
+            def urlopen(request, timeout=None):
+                asked.append(request.headers.get("Range"))
+                return answers.pop(0)
+            with mock.patch.object(index.urllib.request, "urlopen", urlopen), mock.patch.object(index.time, "sleep"), mock.patch.object(Path, "unlink", removed):
+                try:
+                    index.fetch("https://huggingface.co/ORG/M/resolve/main/m.gguf", target, sha, size, lambda line: None)
+                except index.IndexError_ as error:
+                    self.assertEqual((list(folder.iterdir()), answers), ([], []))  # nothing is left, and nothing was tried again
+                    return str(error)
+            self.assertEqual((target.read_bytes(), list(folder.iterdir())), (whole, [target]))
+            target.unlink()
+            return None
+
+        # The size that a job declares is all that is ever written, with a length in the answer and without one, also when a download is continued.
+        for more in ({}, {"Content_Length": "65536"}):
+            self.assertIn("m.gguf is not the pinned file: the server", fetch(Answer(b"x" * 65536, **more), size=4))
+            self.assertTrue(all(count <= 4 for count in written), written)
+        self.assertIn("sends more than its 30,000 bytes", fetch(Answer(whole[10:] + b"x", 206, Content_Range="bytes 10-29999/30000"), begun=whole[:10]))
+        self.assertTrue(all(count <= size for count in written), written)
+        self.assertIn("has 9 bytes, and the pinned one 30,000", fetch(Answer(b"x" * 9, Content_Length="9")))
+        self.assertIsNone(fetch(Answer(whole)))
+        self.assertIsNone(fetch(Answer(whole, Content_Length="30000")))
+        # A continued download: the rest, in one part or in several, and the whole file from a server that ignores the range.
+        rest = Answer(whole[10:], 206, Content_Range="bytes 10-29999/30000", Content_Length="29990")
+        self.assertEqual((fetch(rest, begun=whole[:10]), asked), (None, ["bytes=10-"]))
+        self.assertIsNone(fetch(Answer(whole[10:20], 206, Content_Range="bytes 10-19/*"), Answer(whole[20:], 206, Content_Range="bytes 20-29999/30000"), begun=whole[:10]))
+        self.assertIsNone(fetch(Answer(whole), begun=b"other bytes that must not stay in front"))
+        self.assertIsNone(fetch(Answer(whole[:500], breaks=True), Answer(whole[500:], 206, Content_Range="bytes 500-29999/30000")))
+        self.assertEqual(asked, [None, "bytes=500-"])
+        # Any other part than the one that was asked for is refused, and so is a part where none was asked for.
+        for headers in ({"Content_Range": "bytes 0-29999/30000"}, {"Content_Range": "bytes 11-29999/30000"}, {"Content_Range": "bytes 10-30000/30001"}, {"Content_Range": "bytes 10-29999/40000"},
+                        {"Content_Range": "bytes 10-5/30000"}, {"Content_Range": "bytes 10-29999/30000", "Content_Length": "7"}, {}):
+            self.assertIn("could not fetch m.gguf: the server sent another part", fetch(Answer(whole[10:], 206, **headers), begun=whole[:10]))
+        self.assertIn("another part", fetch(Answer(whole, 206, Content_Range="bytes 0-29999/30000")))
+        # The right number of other bytes: the digest decides.
+        self.assertIn("m.gguf is not the pinned file. What was fetched of it was removed", fetch(Answer(b"x" * size)))
+        self.assertFalse(partial.exists())
+
+    def test_a_copy_that_broke_off_is_said_and_never_read_as_the_file(self):
+        import hashlib
+        whole, folder, said = b"the file that is wanted", self.root / "files", []
+        sha, size, target = hashlib.sha256(whole).hexdigest(), len(whole), folder / "m.gguf"
+        folder.mkdir()
+        kept = folder / ("m-%s.gguf.partial" % sha[:12])
+        kept.write_bytes(whole)  # the finished download, so nothing is asked of the network
+        place = index.place_file
+        with mock.patch.object(index.urllib.request, "urlopen", side_effect=AssertionError("asked the network")), mock.patch.object(place.os, "link", side_effect=OSError(errno.ENOTSUP, "no")), \
+                mock.patch.object(place, "rename_exclusive", return_value=False):
+            with mock.patch.object(place.shutil, "copyfileobj", side_effect=OSError(errno.EIO, "Input/output error")), self.assertRaises(index.IndexError_) as refused:
+                index.fetched("https://example.com/m", target, sha, size, said.append)
+            words = str(refused.exception)
+            self.assertEqual(words, "could not fetch m.gguf: an incomplete copy was left at %s (Input/output error). It is never used as the file. Run the command again: the download is kept as %s, "
+                             "and nothing has to be removed for that. Remove the file at that path only if you have made sure yourself that it is the incomplete copy" % (target, kept.name))
+            self.assertEqual((target.read_bytes(), kept.read_bytes()), (b"", whole))
+            with self.assertRaisesRegex(index.IndexError_, "there is another file named m.gguf where it should go. It was left as it is; move it away"):
+                index.fetch("https://example.com/m", target, sha, size, said.append)
+            # A run with another name left takes that one, from the download that was kept, and says what lies there.
+            found = index.fetched("https://example.com/m", target, sha, size, said.append)
+        self.assertEqual((found.name, found.read_bytes(), target.read_bytes(), kept.exists()), ("m-%s.gguf" % sha[:12], whole, b"", False))
+        self.assertIn("%s holds other data and is left as it is, so the file gets the name %s. Remove it only if you have made sure that it is left from a copy that broke off" % (target, found.name), said)
+
+    def test_every_download_says_how_far_it_is_to_whoever_watches(self):
+        import hashlib
+        whole, folder, heard = b"0123456789" * 300_000, self.root / "files", []
+        sha, size = hashlib.sha256(whole).hexdigest(), len(whole)
+
+        def urlopen(request, timeout=None):
+            have = int((request.headers.get("Range") or "bytes=0-")[6:-1])
+            answer = io.BytesIO(whole[have:])
+            answer.status, answer.headers = (206, {"Content-Range": "bytes %d-%d/%d" % (have, size - 1, size)}) if have else (200, {})
+            return answer
+        folder.mkdir()
+        begun = folder / "server.tar.gz"
+        index.pinned_files.partial_of(begun, sha).write_bytes(whole[:500])
+        with mock.patch.object(index.urllib.request, "urlopen", urlopen), index.watched(lambda *said: heard.append(said)):
+            index.fetched("https://example.com/m", folder / "m.gguf", sha, size, lambda line: None)
+            model, heard[:] = list(heard), []
+            index.fetched("https://example.com/s", begun, sha, size, lambda line: None, index.SERVER)
+            server, heard[:] = list(heard), []
+            index.fetched("https://example.com/m", folder / "m.gguf", sha, size, lambda line: None)  # it is there: no download
+            self.assertEqual(heard, [])
+            lines = []
+            for name, stage in (("m.gguf", index.MODEL), ("server.tar.gz", index.SERVER)):  # and it says that it used what is there
+                index.fetched("https://example.com/m", folder / name, sha, size, lines.append, stage)
+            self.assertEqual(lines, ["using the model file already in %s" % folder, "using the server already in %s" % folder])
+        self.assertEqual(heard, [])
+        for said, stage, first in ((model, "fetching_model", 0), (server, "fetching_server", 500)):  # a continued one begins with what is there
+            self.assertEqual((said[0], said[-2], said[-1]), ((stage, first, size), (stage, size, size), (None, 0, 0)))
+            self.assertEqual([one[1] for one in said[:-1]], sorted(one[1] for one in said[:-1]))
+            self.assertGreater(len(said), 4)
+        self.assertIsNone(index.watching)
+        with mock.patch.object(index, "RUNTIMES", {"metal": "server"}), mock.patch.object(index, "runtime_pin", return_value={"url": "https://example.com/s", "sha256": sha, "size_bytes": size}), \
+                mock.patch.object(index, "unpacked_server", return_value=begun), mock.patch.object(index, "fetched", return_value=begun) as asked:
+            REAL_SERVER_FILES(folder, "metal", None, lambda line: None)
+        self.assertEqual(asked.call_args[0][-1], "fetching_server")
+
+    def test_a_download_writes_over_no_other_file_and_continues_only_its_own(self):
+        import hashlib
+        whole, folder, asked = b"the file that is wanted", self.root / "files", []
+        sha, size = hashlib.sha256(whole).hexdigest(), len(whole)
+        folder.mkdir()
+
+        def urlopen(request, timeout=None):
+            asked.append(request.headers.get("Range"))
+            answer = io.BytesIO(whole)
+            answer.status, answer.headers = 200, {"Content-Length": str(size)}
+            if asked[-1]:
+                have = int(asked[-1][6:-1])
+                answer.seek(have)
+                answer.status, answer.headers = 206, {"Content-Range": "bytes %d-%d/%d" % (have, size - 1, size)}
+            return answer
+
+        def get(name="m.gguf"):
+            with mock.patch.object(index.urllib.request, "urlopen", urlopen), mock.patch.object(index.time, "sleep"):
+                path = index.fetched("https://huggingface.co/ORG/M/resolve/main/m.gguf", folder / name, sha, size, lambda line: None)
+            self.assertEqual(path.read_bytes(), whole)
+            return path.name
+        others = {"m.gguf": b"somebody's own", "m-%s.gguf" % sha[:12]: b"x" * size, "m.gguf.partial": b"another download", "m.gguf.%s.partial" % ("0" * 12): b"a third one"}
+        for name, data in others.items():
+            (folder / name).write_bytes(data)
+        (folder / ("m-%s-2.gguf" % sha[:12])).symlink_to(folder / "nowhere")  # a name is taken also by a link to nothing
+        third = "m-%s-3.gguf" % sha[:12]
+        # What was begun of this very file is continued, whichever name it gets. Nothing else that lies there is touched, read as a part or removed.
+        (folder / ("m-%s.gguf.partial" % sha[:12])).write_bytes(whole[:5])
+        self.assertEqual((get(), asked), (third, ["bytes=5-"]))
+        self.assertEqual({name: (folder / name).read_bytes() for name in others}, others)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*others, "m-%s-2.gguf" % sha[:12], third]))
+        self.assertEqual((get(), len(asked)), (third, 1))  # it is there now, and nothing is fetched
+        # A file of another program that appears under the name while it is fetched is left alone too.
+        (folder / third).unlink()
+        real = index.pinned_files.is_this_file
+
+        def late(path, *args):
+            if path.name.endswith(".partial"):
+                (folder / third).write_bytes(b"just now")
+            return real(path, *args)
+        for no_links in (False, True):
+            with self.subTest(no_links=no_links), mock.patch.object(index.pinned_files, "is_this_file", late), self.assertRaisesRegex(index.IndexError_, "another program wrote %s" % third), \
+                    mock.patch.object(index.os, "link", side_effect=OSError(errno.ENOTSUP, "no hard links here")) if no_links else nullcontext():
+                get()
+            self.assertEqual((folder / third).read_bytes(), b"just now")
+            (folder / third).unlink()
+        with mock.patch.object(index.os, "link", side_effect=OSError(errno.ENOTSUP, "no hard links here")):
+            self.assertEqual(get(), third)  # and on a disk without them
+        # With every name taken it says so, and fetches nothing.
+        (folder / third).write_bytes(b"other")
+        for number in range(4, index.pinned_files.MOST_NAMES):
+            (folder / ("m-%s-%d.gguf" % (sha[:12], number))).write_bytes(b"other")
+        asked.clear()
+        with self.assertRaisesRegex(index.IndexError_, "m.gguf has no free name"):
+            get()
+        with self.assertRaisesRegex(index.IndexError_, "there is another file named m.gguf where it should go"):
+            index.fetch("https://huggingface.co/ORG/M/resolve/main/m.gguf", folder / "m.gguf", sha, size, lambda line: None)
+        self.assertEqual((asked, (folder / "m.gguf").read_bytes()), ([], b"somebody's own"))
 
     def test_the_text_and_the_page_of_a_report_are_put_in_place_whole_or_not_at_all(self):
         self.assertEqual(self.call()[0], 0)
@@ -5106,6 +5299,30 @@ class DefinitionTests(MadeUpRuns):
         self.said("compare", first, second, "--json", self.root / "compare.json")
         self.assertIsNone(json.loads((self.root / "compare.json").read_text())["pairs"][0]["report_sha256"]["second"])
 
+    def test_a_count_of_replies_that_ran_out_stands_with_the_limit_that_it_is_about(self):
+        """Two limits: 23 of 30 ran out at the first and were asked again, and 9 of those at the last. No sentence may give one number with the other limit."""
+        import re
+        report = report_of("livecodebench", "livecodebench-v6-30-v1", 0.5)
+        for item in report["items"][:9]:
+            item.update(hit_token_cap=True, empty_answer=True, output_tokens=32768)
+        report["summary"]["hit_token_cap"] = 9
+        report["identity"]["escalation"] = {"first_tokens": 8192, "factor": 4, "ceiling_tokens": 32768, "limits": [8192, 32768], "escalates": True}
+        report["escalation"] = {"escalates": True, "limits": [8192, 32768], "re_asks": "continued", "not_ended_at_the_ceiling": 9, "output_tokens": 600000, "wall_seconds": 6000.0,
+                                "rungs": [{"limit": limit, "state": "complete", "asked": asked, "ended": asked - out, "ran_out": out, "scores_up_to_here": None} for limit, asked, out in ((8192, 30, 23), (32768, 23, 9))]}
+        folder, summary = self.made("two-limits", "quick", components=("livecodebench",), reports={"livecodebench": report})
+        row, = summary["components"]
+        self.assertEqual((row["counted"], row["reply_limit"], row["reply_ceiling"], row["cut_off"]), (True, 8192, 32768, 9))
+        said = "9 of 30 LiveCodeBench v6 replies were cut off at 32,768 tokens, the last limit"
+        self.assertEqual(summary["index"]["cut_off_much"], [said])
+        self.assertIn("REPLY LIMIT: %s. " % said, " ".join(summary["index"]["read_before"]))
+        text, page = (folder / "index-report.txt").read_text(), __import__("html").unescape((folder / "index-report.html").read_text())
+        self.assertIn(said, text)
+        self.assertIn("8,192: - (23 of 30 ran out)   32,768: - (9 of 23 ran out)", text)
+        self.assertIn("(limit used: 32,768, cut off there: 9,", text)
+        self.assertIn("9 of 30 hit the last reply limit", page)
+        for one in (text, page, json.dumps(summary)):
+            self.assertIsNone(re.search(r"cut off at 8,192|limit used: 8,192", one))
+
     def test_a_row_whose_limit_escalated_says_what_each_limit_gave(self):
         report = report_of("gpqa_diamond", "gpqa-diamond-50-v1", 0.62)
         for item in report["items"][:12]:  # twelve replies ran out at the last limit as well
@@ -5562,6 +5779,31 @@ class TodaysIndexTests(MadeUpRuns):
             report.update(state="incomplete", items=[], attempts=[{"outcome": "harness_failed", "wall_seconds": 60.0}])
             report["summary"].update(output_tokens=0, generation_seconds=0, items_with_reasoning=0, scores=None)
         return report
+
+    def test_a_server_that_ran_out_of_graphics_memory_is_said_by_its_own_log(self):
+        metal = "0.01.5 E ggml_metal_synchronize: error: command buffer 0 failed with status 5\n0.01.5 E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)\n"
+        component, others = "ifbench", "0.01.5 I srv  update_slots: all slots are idle\n"
+        setup, panel = self.setup_of("standard", [component]), index.TIERS["standard"][component]
+        for number, (outcome, place, before, log, said) in enumerate((
+                ("harness_failed", "", "", metal, True), ("server_exited", "", "", "0.16.1 E CUDA error: out of memory\n", True), ("harness_failed", "rungs/8192/", "", metal, True),
+                ("harness_failed", "", "", "ggml_backend_cuda_buffer_type_alloc_buffer: failed to allocate CUDA0 buffer of size 5\n", True),
+                ("harness_failed", "", "", "ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer of size 5\n", False),  # ordinary memory
+                ("harness_failed", "", metal, others, False),  # an earlier attempt's, and this one ended for another reason
+                ("harness_failed", "", "", others, False), ("harness_failed", "", "", None, False), ("wall_time_limit", "", "", metal, False))):
+            with self.subTest(number):
+                folder = self.root / ("memory-%d" % number)
+                report, home = self.broke_off(component, panel), folder / "runs" / component
+                report["attempts"][0]["outcome"] = outcome
+                left_by_the_lane(home, report)
+                (home / place / "private").mkdir(parents=True, exist_ok=True)
+                (home / place / "run.json").write_text(json.dumps({"attempts": [{"outcome": outcome, "server_log_start": len(before)}]}))
+                if log is not None:
+                    (home / place / "private/server.log").write_text(before + log)
+                summary = index.write_report(folder, setup, {component: {"outcome": outcome, "regrade": None, "problem": None}})
+                one, = summary["components"]
+                self.assertEqual((one["outcome"], one.get("outcome_in_words") == index.NO_GRAPHICS_MEMORY), (outcome, said))
+                self.assertEqual("no score: the model's server ran out of graphics memory" in (folder / "index-report.txt").read_text(), said)
+                self.assertEqual("the model's server ran out of graphics memory" in one["why_not_counted"], said)
 
     def test_a_benchmark_that_broke_off_before_any_reply_leaves_a_page_that_says_so(self):
         for tier, panels in index.TIERS.items():
