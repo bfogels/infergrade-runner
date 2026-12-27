@@ -1140,7 +1140,11 @@ def _plain_command(request: Mapping[str, Any], port: int, slots: int) -> List[st
     return [server["binary"], "-m", request["model"]["path"], "--alias", request["model"]["label"],
             "--host", "127.0.0.1", "--port", str(port), "-c", str(server["context_tokens"] * slots), "-np", str(slots),
             "-ngl", str(server["gpu_layers"]), "--fit", "off", "--jinja", "--reasoning-format", "deepseek",
-            "--no-cache-prompt", "--cache-ram", "0", "--no-ui", "--verbosity", "4"]
+            "--no-cache-prompt", "--cache-ram", "0", "--no-ui", "--verbosity", "4",
+            # An experiment, off unless asked for: one shared KV cache, each slot still held to its own context. With a cache per slot llama.cpp
+            # puts only neighbouring slots into one step (llama-batch.cpp, split_equal: "accept only increasing sequence ids"), so busy slots
+            # with idle ones between them cost a step each.
+            *(["-kvu", "--kv-unified-per-slot", str(server["context_tokens"])] if os.environ.get("INFERGRADE_EXPERIMENT_KV_UNIFIED") == "1" else [])]
 
 
 def _base_env(extra: Mapping[str, str]) -> Dict[str, str]:
