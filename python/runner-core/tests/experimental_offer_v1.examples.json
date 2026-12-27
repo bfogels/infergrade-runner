@@ -1,6 +1,6 @@
 {
  "offer_version": 1,
- "about": "What a claim says about the capability index, and which capability-index jobs fit it. Runner and Hub must agree on every row: a job under `fits` runs on a Runner that made this claim, and a job under `does_not_fit` fails there before anything runs. `report_format` is the format of the report the Runner would send: a Hub that cannot read it keeps every job, whatever the rows say. Runner owns this file. `options` says which newer fields of a job the Runner takes: a claim without it, from an older Runner, fits only the jobs that have none of them.",
+ "about": "What a claim says about the capability index, and which capability-index jobs fit it. Runner and Hub must agree on every row: a job under `fits` runs on a Runner that made this claim, and a job under `does_not_fit` fails there before anything runs. `report_format` is the format of the report the Runner would send: a Hub that cannot read it keeps every job, whatever the rows say. Runner owns this file. `options` says which newer fields of a job the Runner takes: a claim without it, from an older Runner, fits only the jobs that have none of them. `options.builtin_identity` says that the Runner takes a built-in model's sha256 beside its name and refuses the job where its own file is another. A claim without it, from a Runner before that, fits no job that has one.",
  "claim": {
   "claim_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f",
   "types": [
@@ -48,6 +48,7 @@
     "slots": 16,
     "model_fetch": true,
     "ready": true,
+    "builtin_identity": true,
     "builtin_models": {
      "example-4b": {
       "label": "example-4b-q4_k_m",
@@ -205,12 +206,13 @@
    }
   },
   {
-   "why": "a built-in model with the sampler it names",
+   "why": "a built-in model with the file and the sampler that the claim names",
    "job": {
     "job_version": 1,
     "type": "capability-index",
     "model": {
-     "builtin": "example-4b"
+     "builtin": "example-4b",
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
     },
     "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
@@ -440,7 +442,8 @@
     "job_version": 1,
     "type": "capability-index",
     "model": {
-     "builtin": "example-70b"
+     "builtin": "example-70b",
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
     },
     "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
@@ -464,7 +467,8 @@
     "job_version": 1,
     "type": "capability-index",
     "model": {
-     "builtin": "example-4b"
+     "builtin": "example-4b",
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
     },
     "index": "capability-index-v1.0-candidate.6",
     "tier": "quick",
@@ -478,6 +482,32 @@
     "limits": {
      "component_wall_seconds": 43200
     }
+   }
+  },
+  {
+   "why": "a built-in model of the same name with another file",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-4b",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "batch": 1
    }
   }
  ]

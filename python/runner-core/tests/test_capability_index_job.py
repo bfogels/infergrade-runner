@@ -299,6 +299,7 @@ class StandInRun(Worker):
             allowed = field["setups"].get(job["setup"]) if "setup" in job else (options["builtin_models"].get(model["builtin"]) if "builtin" in model else {}) if options["model_fetch"] else None
             return bool(index_named and job["tier"] in index_named["tiers"] and job["protocol"] == index_named["protocol"]
                         and allowed is not None and allowed.get("sampler", job["sampler"]) == job["sampler"]
+                        and ("builtin" not in model or "sha256" not in model or (options.get("builtin_identity") is True and allowed["sha256"] == model["sha256"]))
                         and job.get("batch", 0) <= options["batch"] and job.get("slots", 0) <= options["slots"])
 
         options = field["options"]
@@ -349,7 +350,7 @@ class StandInRun(Worker):
         with mock.patch.object(index_job, "_free_bytes", side_effect=lambda place: {self.work / "state" / index_job.FILES: 5, self.work / "big": 7}[place]):
             self.once(hub)
             said = hub.offer["capability_index"]["options"]
-            self.assertEqual(said, {"batch": 10, "slots": 16, "model_fetch": False, "ready": False, "free_disk_bytes": 5, "memory_bytes": 36 * 2**30, "builtin_models": {
+            self.assertEqual(said, {"batch": 10, "slots": 16, "model_fetch": False, "ready": False, "builtin_identity": True, "free_disk_bytes": 5, "memory_bytes": 36 * 2**30, "builtin_models": {
                 name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]} for name, model in index.MODELS.items()}})
             self.once(hub, machine=index_job.Machine(self.work / "big", True))
             self.assertEqual(hub.offer["capability_index"]["options"], {**said, "model_fetch": True, "ready": True, "free_disk_bytes": 7})
@@ -361,7 +362,7 @@ class StandInRun(Worker):
         self.run.memory_gb = lambda: None  # not known, so not said
         with mock.patch.object(index_job.shutil, "disk_usage", side_effect=OSError):
             self.once(hub)
-        self.assertEqual(set(hub.offer["capability_index"]["options"]), {"batch", "slots", "model_fetch", "ready", "builtin_models"})
+        self.assertEqual(set(hub.offer["capability_index"]["options"]), {"batch", "slots", "model_fetch", "ready", "builtin_identity", "builtin_models"})
         self.assertGreater(index_job._free_bytes(self.work / "not" / "made" / "yet"), 0)  # the disk it will be on
 
     def test_a_worker_without_setups_offers_the_index_alone_and_runs_a_job_that_names_its_model(self):
@@ -425,6 +426,19 @@ class StandInRun(Worker):
                 index_job.fetched_setup(job, self.run, place)
             (place / ("Example-Model-Q4_K_M-%s.gguf.partial" % model["sha256"][:12])).write_bytes(b"G")
             self.assertEqual(index_job.fetched_setup(job, self.run, place)["model"]["sha256"], model["sha256"])
+
+    def test_a_built_in_model_is_the_file_that_the_job_names_or_the_job_is_refused_before_anything_starts(self):
+        machine, listed = index_job.Machine(self.work / "files", True), index.MODELS["spark-x2.6-4b"]
+        for sha, wanted in ((listed["sha256"], ("completed", None, 1)), (None, ("completed", None, 1)),  # by the name alone, as a Hub from before this asks it
+                            ("0" * 64, ("failed", "this Runner's built-in model spark-x2.6-4b is another file than the job names", 0))):
+            with self.subTest(sha=sha), tempfile.TemporaryDirectory() as folder, mock.patch.object(index_job, "_free_bytes", return_value=10**12):
+                self.work, self.calls = Path(folder), []
+                hub = FakeHub(self.by_model({"builtin": "spark-x2.6-4b", **({"sha256": sha} if sha else {})}, sampler=listed["sampler"]))
+                outcome = self.once(hub, machine=machine)
+                self.assertEqual((outcome["status"], outcome.get("reason"), len(self.calls)), wanted)
+                self.assertFalse((self.work / "files").exists())
+                if sha != "0" * 64:
+                    self.assertEqual(self.model_named, listed)
 
     def test_a_job_that_names_its_model_is_refused_in_plain_words_where_it_cannot_run(self):
         on, off, other = index_job.Machine(None, True), index_job.Machine(), {"settings": {"temperature": 0.9}, "source": JOB["sampler"]["source"]}
@@ -961,7 +975,8 @@ class VocabularyTests(unittest.TestCase):
                 ({key: value for key, value in by_link.items() if key != "model"}, "the job must name either a setup or a model"),
                 (dict(by_link, model="spark-x2.6-4b"), "job.model has the wrong kind of value"),
                 (dict(by_link, model={"builtin": "../x"}), "model.builtin must be the plain name of a built-in model"),
-                (dict(by_link, model={"label": "m", "path": "/x.gguf"}), "model must have builtin alone, or label, url, sha256 and size_bytes, with or without a sampler"),
+                (dict(by_link, model={"label": "m", "path": "/x.gguf"}), "model must have builtin, with or without sha256, or label, url, sha256 and size_bytes, with or without a sampler"),
+                *((dict(by_link, model={"builtin": "spark-x2.6-4b", "sha256": wrong}), "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256") for wrong in (None, 5, "", "0" * 63, "A" * 64, "0" * 64 + "\n")),
                 (dict(by_link, model={**LINK, "label": "a b"}), "model.label is not a plain name"),
                 *((dict(by_link, model={**LINK, "url": wrong}), url) for wrong in (
                     5, "/models/x.gguf", "file:///models/x.gguf", LINK["url"].replace("huggingface.co", "huggingface.co.example.com"), LINK["url"].replace("huggingface.co", "user@huggingface.co"),

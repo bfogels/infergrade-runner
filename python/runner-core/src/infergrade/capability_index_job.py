@@ -48,6 +48,7 @@ MOST_AT_ONCE = 16  # the run's own `--slots 1-16`
 MOST_MODEL_BYTES = 1_000_000_000_000
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _SHA = re.compile(r"[0-9a-f]{64}")
+_WRONG_SHA = "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"
 # One GGUF file at a fixed revision. Narrower than the run's own `_HF_FILE`, which also takes a branch and any file.
 _MODEL_URL = re.compile(r"https://huggingface\.co/[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*/resolve/[0-9a-f]{40}/(?:[\w+-][\w.+-]*/)*[\w+-][\w.+-]*\.gguf", re.ASCII)
 _ONE_OF_SEVERAL = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.ASCII)
@@ -99,12 +100,15 @@ def known_tiers(index: str) -> Tuple[str, ...]:
 def model_problem(value: Any, sampler: Any) -> Optional[str]:
     """Why a job may not name this model, or None. Word for word the Hub's rule for a job.
 
-    The job's own `sampler` is what the run samples with. A model may repeat it, and then it must be the same.
+    The job's own `sampler` is what the run samples with. A model may repeat it, and then it must be the same. A built-in model comes with
+    the SHA-256 that the Hub read in this worker's offer. A job from a Hub before that has the name alone, and stays valid.
     """
-    if isinstance(value, dict) and set(value) == {"builtin"}:
-        return None if isinstance(value["builtin"], str) and _NAME.fullmatch(value["builtin"]) else "model.builtin must be the plain name of a built-in model"
+    if isinstance(value, dict) and "builtin" in value and set(value) <= {"builtin", "sha256"}:
+        if not isinstance(value["builtin"], str) or not _NAME.fullmatch(value["builtin"]):
+            return "model.builtin must be the plain name of a built-in model"
+        return None if "sha256" not in value or isinstance(value["sha256"], str) and _SHA.fullmatch(value["sha256"]) else _WRONG_SHA
     if not isinstance(value, dict) or not {"label", "url", "sha256", "size_bytes"} <= set(value) <= {"label", "url", "sha256", "size_bytes", "sampler"}:
-        return "model must have builtin alone, or label, url, sha256 and size_bytes, with or without a sampler"
+        return "model must have builtin, with or without sha256, or label, url, sha256 and size_bytes, with or without a sampler"
     if not isinstance(value["label"], str) or not _NAME.fullmatch(value["label"]):
         return "model.label is not a plain name"
     if not isinstance(value["url"], str) or len(value["url"]) > 400 or not _MODEL_URL.fullmatch(value["url"]):
@@ -112,7 +116,7 @@ def model_problem(value: Any, sampler: Any) -> Optional[str]:
     if _ONE_OF_SEVERAL.search(value["url"]):
         return "model.url names one part of a model that is split into several files, and only a model in one file can be fetched"
     if not isinstance(value["sha256"], str) or not _SHA.fullmatch(value["sha256"]):
-        return "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"
+        return _WRONG_SHA
     if type(value["size_bytes"]) is not int or not 1 <= value["size_bytes"] <= MOST_MODEL_BYTES:
         return "model.size_bytes must be the file's size in bytes"
     if "sampler" in value:
@@ -198,10 +202,11 @@ def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
     """What a job may ask of this worker beside an index, a tier and a setup, and what helps to choose a model for it.
 
     `ready` is for jobs that name their model what the claim's list `ready` is for setups: whether one could start now.
+    `builtin_identity`: a job may name a built-in model's SHA-256 beside its name, and is refused here where that is another file.
     """
     memory, free = run.memory_gb(), _free_bytes(machine.files) if machine.files else None
     return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
-            "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
+            "builtin_identity": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
                                for name, model in sorted(run.MODELS.items())},
             **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)})}
 
@@ -309,6 +314,8 @@ def fetched_setup(job: Mapping[str, Any], index: Any, place: Path) -> Dict[str, 
         if named["builtin"] not in index.MODELS:
             raise lane.HarnessError("this Runner has no built-in model with that name")
         model = dict(index.MODELS[named["builtin"]])
+        if named.get("sha256", model["sha256"]) != model["sha256"]:  # two versions of Runner can know one name with two files
+            raise lane.HarnessError("this Runner's built-in model %s is another file than the job names" % named["builtin"])
         if model.pop("sampler") != job["sampler"]:
             raise lane.HarnessError("the job's sampler is not the one this Runner's built-in model names")
     else:

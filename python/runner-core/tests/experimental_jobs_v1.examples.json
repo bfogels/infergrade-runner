@@ -141,6 +141,29 @@
    "job_version": 1,
    "type": "capability-index",
    "model": {
+    "builtin": "example-4b",
+    "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+   },
+   "index": "capability-index-v1.0-candidate.16",
+   "tier": "quick",
+   "protocol": "reference_v1",
+   "sampler": {
+    "settings": {
+     "temperature": 0.6,
+     "top_p": 0.95,
+     "top_k": 20
+    },
+    "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+   },
+   "limits": {
+    "component_wall_seconds": 43200
+   },
+   "batch": 1
+  },
+  {
+   "job_version": 1,
+   "type": "capability-index",
+   "model": {
     "label": "example-model-q4_k_m",
     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -1057,6 +1080,131 @@
     "type": "capability-index",
     "model": {
      "builtin": "../example-4b"
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a built-in model with a short sha256",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-4b",
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba987654321"
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a built-in model whose sha256 has capitals",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-4b",
+     "sha256": "FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210"
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a built-in model with a sha256 that is null",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-4b",
+     "sha256": null
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a built-in model with its size",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-4b",
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a sha256 and no model",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
     },
     "index": "capability-index-v1.0-candidate.16",
     "tier": "quick",

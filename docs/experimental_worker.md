@@ -257,10 +257,10 @@ type too.
 
 ### A model that the job names
 
-Either a built-in model of the index run, by its name, or one GGUF file by its link:
+Either a built-in model of the index run, by its name and SHA-256, or one GGUF file by its link:
 
 ```json
-{"job_version": 1, "type": "capability-index", "model": {"builtin": "spark-x2.6-4b"}, "batch": 2, "slots": 4,
+{"job_version": 1, "type": "capability-index", "model": {"builtin": "spark-x2.6-4b", "sha256": "<64 hexadecimal digits>"}, "batch": 2, "slots": 4,
  "index": "capability-index-v1.0-candidate.16", "tier": "quick", "protocol": "reference_v1",
  "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0},
              "source": "https://huggingface.co/XHToken/Spark-X2.6-4B/blob/12ccdad6047e5a42fc84915b73ec854b50b6cba5/README.md"},
@@ -275,6 +275,9 @@ Either a built-in model of the index run, by its name, or one GGUF file by its l
 - **The job's own `sampler` decides.** It is in every index job, it is what the run samples with, and the report
   repeats it. A built-in model names its sampler, and a job for it must quote the same one, as for a setup that
   names one. A linked model may hold a `sampler` of its own, and then it must be the job's.
+- **A built-in model is a name and a file.** Two versions of Runner can know one name with two files. So the Hub names the SHA-256 that this
+  worker offered for the name when the job was queued, and a worker whose own file is another refuses the job before it fetches or starts anything: "this Runner's built-in
+  model spark-x2.6-4b is another file than the job names". A job without the SHA-256, from an older Hub, is still taken. The report names the SHA-256 of the file that was asked.
 - **What is refused:** another host, a branch or a short revision in place of the full commit, a file that is no
   GGUF or one part of several, a link with a query, a path, a `file://` link, and a model without its SHA-256 or size.
 - **Fetching** is the index run's own: a broken download continues, and the SHA-256 decides. No more bytes are written than the job's `size_bytes`, whatever the
@@ -359,7 +362,7 @@ asks for work and names `capability-index`, its request also carries `capability
    "setups": {"big-q8": {},
               "small-q4": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
                                        "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}},
-   "options": {"batch": 10, "slots": 16, "model_fetch": true, "ready": true,
+   "options": {"batch": 10, "slots": 16, "model_fetch": true, "ready": true, "builtin_identity": true,
                "builtin_models": {"spark-x2.6-4b": {"label": "spark-x2.6-4b-q4_k_m", "sha256": "<sha256>", "size_bytes": 2600225280,
                                                     "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0}, "source": "https://..."}}},
                "free_disk_bytes": 500000000000, "memory_bytes": 38654705664}}}
@@ -376,6 +379,8 @@ asks for work and names `capability-index`, its request also carries `capability
 - `options` is what a job may ask beside that. `batch` is the highest batch that some benchmark of the quick tier has
   here, `slots` the most questions at once, and `model_fetch` whether the worker was started with `--capability-index`.
   `ready` is for a job that names its model what the list `ready` is for setups: whether it could start at this moment.
+  `builtin_identity` says that a job may hold a built-in model's `sha256` and is refused where it is another file's. A Runner from before
+  that leaves it out and refuses every job with that field, so a Hub that names the file gives such a worker no job for a built-in model.
   `builtin_models` are the ones this Runner knows, also where it may not fetch them. `free_disk_bytes` is the free disk where
   fetched models go and `memory_bytes` the machine's main memory. Either is left out if it is not known, and neither decides
   whether a job fits: a model may be there already. The graphics cards' memory is not in it.
@@ -388,7 +393,7 @@ not know `options` does not look at it.
 A job without those fields fits if its index is in `indexes`, its tier and protocol are that index's, its setup is in `setups`, and the
 setup names no sampler or the job's own. A sampler is the same when it has the same settings with the same values,
 `20` and `20.0` being one value, and the same source. A job that names its model needs no setup: it fits if `model_fetch` is
-true and, for a built-in model, the claim names it with the job's sampler. A `batch` or `slots` must be at most the number in `options`. The Hub can hold a job against this when it is queued and when
+true and, for a built-in model, the claim names it with the job's sampler and the job's `sha256`, and has `builtin_identity`. A `batch` or `slots` must be at most the number in `options`. The Hub can hold a job against this when it is queued and when
 it is handed out. `python/runner-core/tests/experimental_offer_v1.examples.json` has one such request with jobs
 that fit and jobs that do not, and Runner's tests run them: the first all run, and the others all fail before the
 run is called.
