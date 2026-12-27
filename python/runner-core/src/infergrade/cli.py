@@ -864,7 +864,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "experimental-setup":
         return experimental_setup.command(args)
     if args.command == "experimental-worker":
-        return experimental_jobs.command(args, _require_runner_api_url(args.api_url))
+        return experimental_jobs.command(args, "" if args.clear_hold else _require_runner_api_url(args.api_url))
     if args.command == "endpoint-performance":
         return endpoint_performance.command(args)
     if args.command == "engine-qualification":

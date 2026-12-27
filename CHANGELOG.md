@@ -15,6 +15,8 @@ incremental changes only — see the git history.
 - **Send a finished capability index run to the Hub.** `infergrade capability-index deliver --output <run folder>` sends the
   report of a run made by hand to the paired Hub, without local folders or your user name. Delivering it twice keeps it once.
   The Hub must support it. See [the guide](docs/capability_index_run.md#send-a-finished-run-to-the-hub).
+- Experimental worker: **a job that may have left a program of the model's running fails and puts the machine on hold.** It went back to the queue before,
+  and the next worker continued it. No worker takes a job until a person ends the hold with `experimental-worker --clear-hold`. See `docs/experimental_worker.md`.
 
 ## 0.4.1 (contract 0.3.43)
 

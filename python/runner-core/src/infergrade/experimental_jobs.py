@@ -25,7 +25,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from . import capability_index_job as index_job, cuda_device_policy, endpoint_performance as perf, public_harness as lane, transport
+from . import capability_index_job as index_job, cleanup_hold, cuda_device_policy, endpoint_performance as perf, public_harness as lane, transport
 from .atomic_json import write_json_atomic
 from .process_locks import file_lock
 
@@ -50,6 +50,10 @@ class ClaimEnded(RuntimeError):
 
 class JobError(RuntimeError):
     """A job or setup file was refused. The message is safe to send to the Hub."""
+
+
+class OnHold(RuntimeError):
+    """A person has to look at this machine first. The message names PIDs and folders and is never sent."""
 
 
 # What a Hub may ask for -------------------------------------------------------------------------
@@ -329,11 +333,12 @@ class Queue:
 
 
 @contextlib.contextmanager
-def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
+def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Callable[[], bool] = lambda: False):
     """Renew the lease. If the Hub says the claim is over, or someone stops this worker, stop the run.
 
     The lanes handle Ctrl-C themselves while they run, and may finish anyway. The wake-up
-    socket hears every signal, so a request to stop is never lost.
+    socket hears every signal, so a request to stop is never lost. A hold that another worker of this machine wrote
+    meanwhile (`held`) stops the run like a Ctrl-C.
     """
     done, (ear, mouth) = threading.Event(), socket.socketpair()
     ear.setblocking(False)
@@ -350,6 +355,8 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
         last = time.monotonic()
         while not done.wait(min(1.0, HEARTBEAT_SECONDS)):
             listen()
+            if stop.reason is None and held():
+                stop.request("interrupted")
             if stop.reason:  # repeated, because a run that is still starting does not listen yet
                 os.kill(os.getpid(), signal.SIGTERM)  # the lanes turn this into an orderly stop
             elif time.monotonic() - last >= HEARTBEAT_SECONDS:
@@ -387,6 +394,7 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
     """Claim and finish at most one job. Returns what happened to it.
 
     With `usable` (--only-ready) the Hub hears only of work that could really run here now.
+    OnHold while a program that a model wrote may still run here: then nothing is claimed.
     """
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     if threading.current_thread() is not threading.main_thread():
@@ -398,6 +406,12 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
             record = lane._load(pending)
             claim_id = record["claim_id"]
             offered_devices = record.get("devices")
+        if cleanup_hold.present(state, cache):
+            for one in cleanup_hold.entries(state, cache):  # the job that left it has failed. The Hub may not have heard
+                if claim_id and one.get("claim_id") == claim_id and queue.settle(str(one.get("job_id")), claim_id, "fail", cleanup_hold.REASON):
+                    pending.unlink()
+                    break
+            raise OnHold(cleanup_hold.in_words(state, cache))
         machine = machine._replace(files=index_job.files_folder(state, machine))
         types, offered, missing = offer_now(setups, usable, machine)
         # A job that names its model needs what a managed setup needs of this moment. "" is no setup's name, and stands for such jobs here.
@@ -433,6 +447,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             machine: index_job.Machine = index_job.Machine()) -> Tuple[str, Optional[str]]:
     """Run the job, or finish what an earlier attempt left, and tell the Hub. Returns (status, reason)."""
     job_id, failed = claimed["job_id"], folder / "failed.json"
+    state = folder.parent
     try:
         job = validate_job(claimed["job"])
         folder.mkdir(exist_ok=True, mode=0o700)
@@ -457,7 +472,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
                 if job["type"] == "public-benchmark" and any(folder.glob("run-*/run.json")):
                     raise JobError("The earlier panel has no saved GPU selection. Queue it again.")
                 write_json_atomic(str(saved), key, durable=True)
-        with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop):
+        with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop, lambda: cleanup_hold.present(state, cache)):
             report = run_job(job, folder, setups, cache, say, machine)
         if stop.reason == "denied":
             return "unconfirmed", "worker access refused"
@@ -469,6 +484,19 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         return "unconfirmed", None
     except ClaimEnded:
         return "lost", None
+    except lane.CleanupUnconfirmed as error:
+        # No interruption, also where one came with it: the job must not come back by itself. The hold is there before the Hub hears anything.
+        written = cleanup_hold.write(state, cache, job_id, claim_id, str(error), error.pids)
+        stop.request("interrupted")  # this worker ends here
+        with contextlib.suppress(OSError):
+            write_json_atomic(str(failed), {"reason": cleanup_hold.REASON}, durable=True)
+        say(str(error))
+        say(cleanup_hold.in_words(state, cache))
+        if not written:
+            say("the hold could not be written to the disk, so do not start the worker again before you have checked")
+        if stop.reason in ("denied", "lost"):
+            return ("unconfirmed" if stop.reason == "denied" else "lost"), cleanup_hold.REASON
+        return ("failed" if queue.settle(job_id, claim_id, "fail", cleanup_hold.REASON) else "unconfirmed"), cleanup_hold.REASON
     except (InterruptedError, RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         if stop.reason == "denied":
             return "unconfirmed", "worker access refused"
@@ -476,6 +504,8 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             return "lost", None
         if stop.reason == "interrupted" or isinstance(error, InterruptedError):
             stop.request("interrupted")
+            if cleanup_hold.present(state, cache):  # another worker's
+                say(cleanup_hold.in_words(state, cache))
             return ("interrupted" if queue.settle(job_id, claim_id, "release", "interrupted") else "unconfirmed"), None
         reason = reason_text(error)
         say(str(error))
@@ -489,7 +519,8 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
 # Command line -----------------------------------------------------------------------------------
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--setups", help="JSON file that says which model and server each setup name means. It stays on this machine. Needed unless --capability-index is given.")
+    parser.add_argument("--setups", help="JSON file that says which model and server each setup name means. It stays on this machine. "
+                                         "Needed to run jobs unless --capability-index is given.")
     parser.add_argument("--capability-index", action="store_true", help="Also run capability index jobs that name their own model: a built-in one, or a GGUF file on Hugging Face "
                                                                         "at a fixed revision with its SHA-256. This machine fetches the file.")
     parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that the capability index run fetches. A model that is already there is used. "
@@ -499,6 +530,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--only-ready", action="store_true", help="Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job.")
     parser.add_argument("--once", action="store_true", help="Run at most one job, then stop.")
     parser.add_argument("--poll-seconds", type=float, default=15.0)
+    parser.add_argument("--clear-hold", action="store_true", help="Run no job. End the hold after a program that a model wrote may have been left running. "
+                                                                  "Check and end what the worker named first.")
+
+
+def clear_hold(state: Path, cache: Path) -> int:
+    held = cleanup_hold.present(state, cache)
+    for one in cleanup_hold.clear(state, cache):
+        print("was held since %s by %s: %s" % (one.get("at"), one.get("job_id"), one.get("problem")), file=sys.stderr)
+    print("the hold has ended; the worker can be started again" if held else "there is no hold on this machine", file=sys.stderr)
+    return 0
 
 
 def command(args: argparse.Namespace, api_url: str) -> int:
@@ -507,6 +548,8 @@ def command(args: argparse.Namespace, api_url: str) -> int:
     files = getattr(args, "files", None)
     machine = index_job.Machine(Path(files).expanduser().resolve() if files else None, bool(getattr(args, "capability_index", False)))
     try:
+        if getattr(args, "clear_hold", False):
+            return clear_hold(state, lane.default_cache())
         # This CLI runs in its own process. Keep transport precedence, but
         # consume all three variables before any helper inherits the environment.
         run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip()

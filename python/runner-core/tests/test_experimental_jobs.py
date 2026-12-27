@@ -405,6 +405,16 @@ class ExperimentalJobTests(unittest.TestCase):
                 self.assertIn(reason, self.once(hub)["reason"])
                 self.assertEqual((hub.status, self.ran), ("failed", []))
 
+    def test_a_panel_whose_programs_may_still_run_holds_the_machine_too(self):
+        hub = FakeHub(PANEL_JOB)
+        with mock.patch.object(lane, "run", side_effect=lane.CleanupUnconfirmed("PID 54321 may still run", [54321])):
+            outcome = self.once(hub)
+        self.assertEqual((outcome["status"], outcome["reason"], outcome["stop"], hub.status), ("failed", jobs.cleanup_hold.REASON, True, "failed"))
+        later = FakeHub(SPEED_JOB)  # a timed load beside what is left would be a wrong measurement
+        with self.assertRaisesRegex(jobs.OnHold, "PID 54321"):
+            self.once(later)
+        self.assertEqual((later.calls, self.ran), ([], []))
+
     def test_a_changed_job_is_refused(self):
         hub, self.ends = FakeHub(PANEL_JOB), "interrupted"
         self.once(hub)

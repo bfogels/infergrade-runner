@@ -128,6 +128,36 @@ confirms the job, the claim and the digest of the exact report.
 | You cancel the job in the Hub | The run stops within about 15 seconds, and nothing is sent. |
 | The machine is busy or short of memory | The worker does not take a job, or gives it back. This does not count as an attempt. It looks again every minute. |
 | Ten attempts without a result | The Hub marks the job as failed. |
+| A program that the model wrote may have been left running | The job fails, and the machine is on hold until a person has looked. See [below](#when-a-program-may-still-be-running). |
+
+### When a program may still be running
+
+On a Mac, Runner stops if it cannot tell whether everything that a LiveCodeBench program started has ended
+([what it does](livecodebench.md#in-a-sandbox)). For this worker that is not an interruption, and nothing goes on by itself:
+
+- The job fails in the Hub. It does not go back to the queue. The Hub gets one fixed sentence: "a program that the model wrote may
+  still be running on this machine, and its worker takes no job until a person has checked there". The PIDs, the
+  problem's name and every folder stay in this worker's output and files.
+- The worker ends, with 4 as after any failed job under `--once`, or with 3 if the Hub could not be told.
+- The machine is on hold. No experimental worker, with a setup file or without one, claims a job of any type, because what is left would take processors
+  and memory from a timed load as much as from an index run. A worker that is started says why and ends with 2. One
+  that is running a job stops it, and that job goes back to the queue.
+
+The worker's output names the PIDs and the command. Check and end those processes, then:
+
+```bash
+infergrade experimental-worker --clear-hold --state <the worker's state folder>
+```
+
+Only this command ends the hold. It runs no job and asks the Hub nothing. The hold is `cleanup-hold.json`, once in the state folder and once
+in the benchmark cache, which all workers of one user share. Either one holds, also if it cannot be read, and the
+command removes both. It does not check that the processes are gone.
+
+Then start the worker again. It takes new jobs. The failed job stays failed in the Hub, so queue a new one, which begins in
+a new folder. What the failed one measured is in `<job id>/index` in the state folder. If the Hub had not heard of
+the failure, or puts the same job back in the queue, that job continues there. A worker with another
+`INFERGRADE_HARNESS_CACHE_DIR` and another state folder, a Runner in a container, `infergrade start` and
+benchmarks started by hand are not held. Nor is `infergrade capability-index deliver`, which starts nothing.
 
 **Beside the normal listener.** `infergrade start`, also when Desktop runs it, and this worker can be
 on at the same time. Only one of them runs a benchmark at once. While a measurement runs, the listener takes no
@@ -266,6 +296,7 @@ page. They stay there.
 | What happens | Then |
 |---|---|
 | The run is stopped, or the job is cancelled in the Hub | As for a panel. The same job, claimed again, continues in its folder, and no finished benchmark is asked again. |
+| The run stops because a program that the model wrote may still be running | The job fails and the machine is on hold until a person has looked, see [above](#when-a-program-may-still-be-running). |
 | The machine stays busy with another benchmark or model server for 30 minutes, or another run holds the benchmark lock, as the normal listener does from download to upload | The job goes back to the queue with what it has measured. This does not count as an attempt. |
 | A benchmark gave up on a busy machine, and by the next claim this machine can no longer ask it | It is left out with that reason and the job is done with what it has: it does not go round as "busy". |
 | The run cannot start: no Python for the benchmark tools, the model file is gone or is not the one the setup names, the pinned server or the job's model cannot be fetched | The job fails. The Hub gets a short fixed reason, and the run's own sentence is in this worker's output. |

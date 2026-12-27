@@ -32,7 +32,7 @@ import sys
 import urllib.parse
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cuda_device_policy, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, public_harness as lane
 from .atomic_json import write_json_atomic
 from .paths import runner_root
 
@@ -331,10 +331,11 @@ def fetched_setup(job: Mapping[str, Any], index: Any, place: Path) -> Dict[str, 
 
 
 class _Lines(io.TextIOBase):
-    """What the index run prints, handed on line by line. `refusal` keeps the sentence its command line ended with."""
+    """What the index run prints, handed on line by line. `refusal` keeps the sentence its command line ended with,
+    and `heard` whether a line began with `listen_for`."""
 
-    def __init__(self, say: Callable[[str], None], refusals: bool = False) -> None:
-        self.say, self.refusals, self.rest, self.refusal = say, refusals, "", None
+    def __init__(self, say: Callable[[str], None], refusals: bool = False, listen_for: Optional[str] = None) -> None:
+        self.say, self.refusals, self.rest, self.refusal, self.listen_for, self.heard = say, refusals, "", None, listen_for, False
         self.streams = (sys.stdout, sys.stderr)  # `say` may print, and must not print into this
 
     def writable(self) -> bool:
@@ -349,6 +350,7 @@ class _Lines(io.TextIOBase):
     def line(self, text: str) -> None:
         if self.refusals and text.startswith(_REFUSAL):
             self.refusal = text[len(_REFUSAL):]
+        self.heard = self.heard or bool(self.listen_for and text.startswith(self.listen_for))
         with contextlib.redirect_stdout(self.streams[0]), contextlib.redirect_stderr(self.streams[1]):
             self.say(text)
 
@@ -433,10 +435,25 @@ def local_folders(folder: Path, setup: Mapping[str, Any], machine: Machine = Mac
     return [Path.home(), folder.parent, place, runner_root(), lane.default_cache(), model.parent, model.resolve().parent]
 
 
+def left_running(record: Path, key: str) -> Dict[str, Dict[str, Any]]:
+    """The notes in the index run's own record that name programs which may still run, by component."""
+    try:
+        return {name: note for name, note in lane._load(record)["notes"].items() if key in note}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _unconfirmed(notes: Mapping[str, Mapping[str, Any]], key: str) -> lane.CleanupUnconfirmed:
+    said = "; ".join(str(note["problem"]) for note in notes.values() if note.get("problem"))
+    return lane.CleanupUnconfirmed(said or "a program that the model wrote may still run", [pid for note in notes.values() for pid in note[key] or []])
+
+
 def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], say: Callable[[str], None], machine: Machine = Machine()) -> Dict[str, Any]:
     """Run the index for this job, or continue it, and return the report to send.
 
-    InterruptedError when it was stopped: the same job continues later in the same folder. A run that ended without
+    InterruptedError when it was stopped: the same job continues later in the same folder. public_harness.CleanupUnconfirmed
+    when a program that the model wrote may still run: then a person has to look before anything else starts. The run ends
+    with 3 for both, so its own record and words decide which it was, however it ended. A run that ended without
     a whole index still has a report, which is returned. One that asked no question at all is refused.
     """
     if "model" in job:
@@ -452,6 +469,10 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
         if setup[SETUP_KEY].get("sampler", job["sampler"]) != job["sampler"]:
             raise lane.HarnessError("the job's sampler is not the one this setup names")
     index = index_run()
+    record, key = folder / "index" / "index-run.json", index.UNSETTLED
+    before = left_running(record, key)
+    if before and not cleanup_hold.cleared(folder, record):  # Runner was killed after the run noted it and before the worker was held
+        raise _unconfirmed(before, key)
     if (job["index"], job["protocol"]) != (index.INDEX, index.PROTOCOL):
         raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (index.INDEX, index.PROTOCOL))
     if job["tier"] not in index.TIERS:
@@ -465,12 +486,14 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
                  ("%s is not the pinned file" % setup["model"]["file"], "the fetched model file is not the one its sha256 names")]
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
-    out, err = _Lines(say), _Lines(say, refusals=True)
+    out, err = _Lines(say, listen_for=index.NOTHING_ELSE), _Lines(say, refusals=True, listen_for=index.NOTHING_ELSE)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = index.main(words)
     except KeyboardInterrupt:  # a second request to stop, while the first was being followed
         raise InterruptedError from None
+    except lane.CleanupUnconfirmed:
+        raise
     except SystemExit:
         raise lane.HarnessError("the capability index run did not take its arguments") from None
     except Exception as error:  # the worker must outlive a fault in a program it only calls
@@ -480,6 +503,10 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     finally:
         out.end()
         err.end()
+        # A note from before a person looked stands until its benchmark is asked again. It is not a stop of this call.
+        left = left_running(record, key)
+        if out.heard or err.heard or (left and left != before):
+            raise _unconfirmed(left, key) from None
     if code == 3:
         raise InterruptedError
     if err.refusal is not None and err.refusal.startswith(getattr(index, "STAYED_BUSY", "\0")):  # it could not even prepare beside another run

@@ -10,8 +10,10 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,7 +22,7 @@ import unittest
 from unittest import mock
 
 from infergrade import capability_index_job as index_job
-from infergrade import cli, experimental_jobs as jobs, experimental_setup
+from infergrade import cleanup_hold, cli, experimental_jobs as jobs, experimental_setup
 from infergrade import public_harness as lane
 from test_experimental_jobs import EXAMPLES, FakeHub
 
@@ -101,7 +103,8 @@ class StandInRun(Worker):
         super().setUp()
         self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
         self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS=index.TIERS, main=self.main,
-                                   VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0)
+                                   VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0,
+                                   UNSETTLED=index.UNSETTLED, NOTHING_ELSE=index.NOTHING_ELSE)
         patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
         patch.start()
         self.addCleanup(patch.stop)
@@ -116,6 +119,12 @@ class StandInRun(Worker):
         ends, self.ends = self.ends, "finished"
         if ends == "stopped":
             print("stopped. The same command continues.", file=sys.stderr)
+            return 3
+        if ends in ("left", "left, then Ctrl-C", "left, then a fault"):
+            (output / "index-run.json").write_text(json.dumps({"notes": {"ifbench": {"problem": None}, "livecodebench": {"problem": self.LEFT, "may_still_run": [54321]}}}))
+            if ends != "left":
+                raise KeyboardInterrupt if ends.endswith("Ctrl-C") else ValueError("a fault after the note")
+            print("%s Check and end PID 54321 first, then the same command continues." % index.NOTHING_ELSE)
             return 3
         if ends.startswith("refused: "):
             print("capability index: %s" % ends[len("refused: "):], file=sys.stderr)
@@ -474,6 +483,230 @@ class StandInRun(Worker):
         self.assertEqual(self.calls[0], self.calls[1])  # the same folder, which is how the run continues by itself
         self.assertEqual(self.calls[0][self.calls[0].index("--output") + 1], str(self.work / "state" / "job-00000001" / "index"))
         self.assertEqual((self.once(hub), len(self.calls)), ({"claimed": False}, 2))
+
+    LEFT = "LiveCodeBench stopped here, because the program of problem a in /private/somewhere left 1 process(es) running: PID 54321"
+
+    def everything_sent(self, hub):
+        """Every body of every call to the stand-in Hub, by its action."""
+        bodies, call = [], hub.call
+
+        def keep(path, payload):
+            bodies.append((path.rsplit("/", 1)[1], copy.deepcopy(payload)))
+            return call(path, payload)
+        hub.call = keep
+        return bodies
+
+    def holds(self):
+        return [path for path in (self.work / "state" / cleanup_hold.NAME, self.work / "cache" / cleanup_hold.NAME) if path.is_file()]
+
+    def clear(self):
+        """The person's command, as the stop names it."""
+        command = next(line for line in reversed(self.said) if "--clear-hold" in line).split("infergrade ", 1)[1]
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(cli.main(shlex.split(command)), 0)
+        return said.getvalue()
+
+    def test_a_cleanup_stop_fails_the_job_for_good_holds_the_machine_and_tells_the_hub_a_fixed_sentence(self):
+        for ends in ("left", "left, then Ctrl-C", "left, then a fault"):  # the run's record decides, however the call ended
+            with self.subTest(ends), tempfile.TemporaryDirectory() as folder:
+                self.work, self.ends, self.said, hub = Path(folder).resolve(), ends, [], FakeHub(JOB)
+                sent = self.everything_sent(hub)
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome["reason"], outcome["stop"], hub.status), ("failed", cleanup_hold.REASON, True, "failed"))
+                self.assertNotIn("release", hub.calls)
+                self.assertEqual({key: value for key, value in sent[-1][1].items() if key != "claim_id"}, {"reason": cleanup_hold.REASON, "started": True})
+                self.assertNotRegex(cleanup_hold.REASON, r"[0-9/\\]")
+                self.assertLessEqual(len(cleanup_hold.REASON), 300)  # as the Hub takes it
+                for private in ("54321", "problem a", "/private", str(self.work)):
+                    self.assertNotIn(private, json.dumps(sent))
+                self.assertEqual(len(self.holds()), 2)
+                self.assertEqual({tuple(one["may_still_run"]) for one in cleanup_hold.entries(self.work / "state", self.work / "cache")}, {(54321,)})
+                self.assertIn("Check and end PID 54321 first. Then end the hold with: infergrade experimental-worker --clear-hold --state %s" % (self.work / "state"), self.said[-1])
+
+    def test_a_held_machine_starts_nothing_for_any_worker_until_a_person_ends_the_hold(self):
+        hub, self.ends = FakeHub(JOB), "left"
+        self.once(hub)
+        other = self.work / "other-state"  # a second worker of this machine shares only the cache
+        for state, cache in ((self.work / "state", self.work / "cache"), (other, self.work / "cache"), (self.work / "state", self.work / "other-cache")):
+            fresh = FakeHub(JOB)  # another job waits
+            queue = jobs.Queue("http://127.0.0.1:1")
+            queue.call = fresh.call
+            with self.subTest(state=state.name, cache=cache.name), self.assertRaisesRegex(jobs.OnHold, "PID 54321 first.*--clear-hold --state"):
+                jobs.work_once(queue, self.setups, state, cache, self.said.append)
+            self.assertEqual((fresh.calls, fresh.status, len(self.calls)), ([], "queued", 1))
+        self.assertIn("by job-00000001", self.clear())
+        self.assertEqual(self.holds(), [])
+        self.assertEqual((self.once(hub), len(self.calls)), ({"claimed": False}, 1))  # the failed job does not come back
+        # Put back in the queue by its owner's Hub, the same job continues in its folder, and the old note is no new stop.
+        hub.status, self.ends = "queued", "stopped"
+        self.assertEqual((self.once(hub)["status"], hub.status, self.holds()), ("interrupted", "queued", []))
+        self.assertEqual((self.once(hub)["status"], hub.status, len(self.calls)), ("completed", "completed", 3))
+        self.assertEqual(self.calls[0], self.calls[2])
+
+    def test_the_same_program_left_running_again_holds_again(self):
+        hub, self.ends = FakeHub(JOB), "left"
+        self.once(hub)
+        self.clear()
+        hub.status, self.ends = "queued", "left"  # word for word the same note
+        self.assertEqual((self.once(hub)["status"], len(self.holds())), ("failed", 2))
+
+    def test_an_ended_hold_lets_the_worker_take_another_job(self):
+        self.ends = "left"
+        self.once(FakeHub(JOB))
+        self.clear()
+        shutil.rmtree(self.folder)  # the stand-in Hub gives every job the same id
+        hub = FakeHub(JOB)
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+
+    def test_the_hold_is_there_after_a_restart_in_another_process(self):
+        self.ends = "left"
+        self.once(FakeHub(JOB))
+        setups = self.work / "setups.json"
+        setups.write_text(json.dumps({"setups": self.setups}))
+        source = Path(jobs.__file__).resolve().parents[1]
+        env = {**os.environ, "PYTHONPATH": str(source), "INFERGRADE_CONFIG_DIR": str(self.work / "config")}
+        words = [sys.executable, "-m", "infergrade.cli", "experimental-worker", "--state", str(self.work / "state")]
+        start = lambda *more: subprocess.run([*words, *more], env=env, capture_output=True, text=True, timeout=120)  # noqa: E731
+        run = ("--setups", str(setups), "--api-url", "http://127.0.0.1:1", "--once")
+        held = start(*run)
+        self.assertEqual((held.returncode, held.stdout), (2, ""), held.stderr)
+        self.assertIn("error: this machine is on hold", held.stderr)
+        self.assertIn("--clear-hold --state %s" % (self.work / "state"), held.stderr)
+        self.assertEqual(start("--clear-hold").returncode, 0)
+        self.assertEqual(self.holds(), [])
+        self.assertNotIn("on hold", start(*run).stderr)  # it gets as far as the Hub, which is not there
+        self.assertIn("there is no hold", start("--clear-hold").stderr)
+        self.assertIn("give --setups, or --capability-index", start("--api-url", "http://127.0.0.1:1").stderr)
+
+    def test_a_worker_without_a_setup_file_is_held_too_and_the_hold_ends_with_neither_option(self):
+        self.ends = "left"
+        self.once(FakeHub(JOB))
+        hub, state = FakeHub(self.by_model(self.linked())), str(self.work / "state")
+
+        def start(*words):
+            with mock.patch.object(jobs.Queue, "call", lambda _queue, path, payload: hub.call(path, payload)), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                return cli.main(["experimental-worker", "--state", state, *words]), err.getvalue()
+        run = ("--capability-index", "--once", "--api-url", "http://127.0.0.1:1")
+        code, err = start(*run)
+        self.assertEqual((code, hub.calls, len(self.calls)), (2, [], 1))
+        self.assertIn("error: this machine is on hold", err)
+        self.assertEqual((start("--clear-hold")[0], self.holds()), (0, []))
+        shutil.rmtree(self.folder)  # the stand-in Hub gives every job the same id
+        self.assertEqual((start(*run)[0], hub.status, len(self.calls)), (0, "completed", 2))
+
+    def test_a_job_that_names_its_model_and_ends_in_a_cleanup_stop_holds_the_machine_too(self):
+        self.setups, machine = {}, index_job.Machine(self.work / "files", True)
+        hub, self.ends = FakeHub(self.by_model(self.linked())), "left"
+        outcome = self.once(hub, machine=machine)
+        self.assertEqual((outcome["status"], outcome["reason"], outcome["stop"], hub.status, len(self.holds())), ("failed", cleanup_hold.REASON, True, "failed", 2))
+        later = FakeHub(self.by_model(self.linked()))
+        with self.assertRaisesRegex(jobs.OnHold, "PID 54321 first"):
+            self.once(later, machine=machine)
+        self.assertEqual((later.calls, len(self.calls)), ([], 1))
+        # A worker killed before it could write the hold finds the note first, also where the model could not be fetched any more.
+        for path in self.holds():
+            path.unlink()
+        (self.folder / "failed.json").unlink()
+        hub.status = "queued"
+        with mock.patch.object(index_job, "_free_bytes", return_value=1):
+            self.assertEqual((self.once(hub, machine=machine)["reason"], len(self.holds()), len(self.calls)), (cleanup_hold.REASON, 2, 1))
+
+    def test_the_worker_ends_after_a_cleanup_stop_and_claims_nothing_more(self):
+        setups = self.work / "setups.json"
+        setups.write_text(json.dumps({"setups": self.setups}))
+        hub, self.ends = FakeHub(JOB), "left"
+        args = SimpleNamespace(setups=str(setups), state=str(self.work / "state"), once=False, poll_seconds=0.0)
+        with mock.patch.object(jobs.Queue, "call", lambda _queue, path, payload: hub.call(path, payload)), contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(jobs.command(args, "http://127.0.0.1:1"), 4)
+            self.assertEqual(jobs.command(args, "http://127.0.0.1:1"), 2)
+        self.assertEqual((hub.calls.count("claim"), json.loads(out.getvalue())["reason"]), (1, cleanup_hold.REASON))
+
+    def test_a_failure_that_the_hub_did_not_hear_is_sent_from_a_held_worker_which_still_claims_nothing(self):
+        hub, self.ends = FakeHub(JOB), "left"
+        act = hub.act
+
+        def deaf(action, claim, payload):
+            if action == "fail":
+                raise jobs.Unreachable("the Hub is down")
+            return act(action, claim, payload)
+        hub.act = deaf
+        self.assertEqual((self.once(hub)["status"], hub.status), ("unconfirmed", "claimed"))
+        with self.assertRaises(jobs.OnHold):
+            self.once(hub)
+        self.assertTrue((self.work / "state" / "claim.json").is_file())
+        hub.act = act
+        with self.assertRaises(jobs.OnHold):
+            self.once(hub)
+        self.assertEqual((hub.status, hub.calls.count("claim"), (self.work / "state" / "claim.json").exists(), len(self.calls)), ("failed", 1, False, 1))
+
+    def test_a_job_that_the_hub_took_back_still_holds_the_machine(self):
+        hub, main = FakeHub(JOB), self.main
+
+        def cancelled(words):
+            hub.status = "cancelled"
+            for _ in range(500):
+                if hub.calls.count("heartbeat"):
+                    break
+                threading.Event().wait(0.01)
+            return main(words)
+        self.ends, self.run.main = "left", cancelled
+        with lane._Stop():  # the worker tells its run to stop with a SIGTERM
+            outcome = self.once(hub)
+        self.assertEqual((outcome["status"], outcome["stop"], hub.status, len(self.holds())), ("lost", True, "cancelled", 2))
+        self.assertNotIn("fail", hub.calls)
+
+    def test_a_worker_killed_between_the_runs_note_and_the_hold_is_held_when_the_job_is_claimed_again(self):
+        hub, self.ends = FakeHub(JOB), "left"
+        with mock.patch.object(cleanup_hold, "write", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.once(hub)
+        self.assertEqual((self.holds(), hub.status), ([], "claimed"))
+        self.assertEqual((self.once(hub)["status"], hub.status, len(self.holds()), len(self.calls)), ("failed", "failed", 2, 1))
+
+    def test_a_hold_that_another_worker_writes_stops_a_run_and_its_job_goes_back(self):
+        hub = FakeHub(JOB)
+
+        def main(words):
+            with lane._Stop() as stop:
+                cleanup_hold.write(self.work / "other-state", self.work / "cache", "job-00000002", "b" * 32, "left", [54321])
+                for _ in range(500):
+                    if stop.reason:
+                        return 3
+                    threading.Event().wait(0.01)
+            self.fail("the run was not stopped")
+        self.run.main = main
+        self.assertEqual((self.once(hub)["status"], hub.status), ("interrupted", "queued"))
+        self.assertIn("PID 54321", self.said[-1])
+        self.clear()  # with this worker's folder: the hold in the other worker's folder ends with it
+        self.assertFalse(cleanup_hold.present(self.work / "other-state", self.work / "cache"))
+
+    def test_a_hold_that_cannot_be_read_holds(self):
+        (self.work / "state").mkdir()
+        (self.work / "state" / cleanup_hold.NAME).write_text("{")
+        hub = FakeHub(JOB)
+        with self.assertRaisesRegex(jobs.OnHold, "Check first that nothing of it still runs"):
+            self.once(hub)
+        self.assertEqual(hub.calls, [])
+
+    def test_an_ordinary_stop_leaves_no_hold(self):
+        for ends in ("stopped", "a signal"):
+            with self.subTest(ends), tempfile.TemporaryDirectory() as folder:
+                self.work, hub, plain = Path(folder).resolve(), FakeHub(JOB), self.main
+
+                def signalled(words):
+                    with lane._Stop() as stop:
+                        os.kill(os.getpid(), signal.SIGTERM)
+                        for _ in range(500):
+                            if stop.reason:
+                                break
+                            threading.Event().wait(0.01)
+                    return plain(words)  # noqa: B023 - called here and now
+                self.ends, self.run.main = "stopped", plain if ends == "stopped" else signalled
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome["stop"], hub.status, hub.calls[-1], self.holds()), ("interrupted", True, "queued", "release", []))
+                self.run.main = plain
+                self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
 
     def test_a_finished_run_is_never_run_again_when_the_hub_did_not_hear_of_it(self):
         hub = FakeHub(JOB)
@@ -1021,6 +1254,28 @@ class RealRun(RealRunHere):
         self.assertNotIn(first, [component for component, _ in again])  # what was finished is not asked again
         self.assertEqual(again[0], (index.RUN_ORDER[1], True))  # and what was begun continues
 
+    def test_what_may_still_run_is_told_from_a_stop_by_the_runs_own_record_and_the_folder_continues(self):
+        """The real run ends with 3 for both. Here the lane leaves something behind at the second benchmark."""
+        second, plain, hub = index.RUN_ORDER[1], lane.run, FakeHub(self.job)
+
+        def leaves(request, folder, cache, **more):
+            if folder.name == second:
+                plain(request, folder, cache, **more)
+                raise lane.CleanupUnconfirmed("the program of problem a left 1 process(es) running: PID 54321", [54321])
+            return plain(request, folder, cache, **more)
+        self.ends = lambda component: "interrupted" if component == second else "finished"
+        with mock.patch.object(lane, "run", leaves):
+            outcome = self.once(hub)
+        self.assertEqual((outcome["status"], outcome["reason"], hub.status, len(self.asked)), ("failed", cleanup_hold.REASON, "failed", 2))
+        self.assertTrue(any(line.startswith(index.NOTHING_ELSE) for line in self.said))
+        with self.assertRaises(jobs.OnHold):
+            self.once(hub)
+        cleanup_hold.clear(self.work / "state", self.work / "cache")
+        self.ends, hub.status = lambda component: "finished", "queued"
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        self.assertEqual([component for component, _, _ in self.asked].count(index.RUN_ORDER[0]), 1)  # what was finished is not asked again
+        self.assertEqual(self.asked[2][:2], (second, True))
+
     def test_the_runs_own_refusals_are_known_by_their_words(self):
         """The Hub gets fixed words for a few of the run's sentences. They are found by a part of the sentence, which must still be in it."""
         self.model.unlink()
@@ -1155,6 +1410,13 @@ class DeliverTests(RealRunHere):
         saved["notes"]["livecodebench"][index.UNSETTLED] = [4242]
         (self.output / "index-run.json").write_text(json.dumps(saved))
         self.refused("programs of LiveCodeBench v6 may still run")
+
+    def test_a_hold_on_this_machine_does_not_keep_a_finished_run_from_being_delivered(self):
+        self.by_hand()
+        self.assertTrue(cleanup_hold.write(self.work / "state", self.work / "cache", "job-00000002", "b" * 32, "left", [54321]))
+        self.assertTrue(cleanup_hold.present(self.work / "state", lane.default_cache()))
+        self.assertEqual((self.deliver()[0], len(self.bodies)), (0, 1))  # it starts nothing
+        self.assertTrue(cleanup_hold.present(self.work / "state", lane.default_cache()))  # and ends no hold
 
     def test_a_folder_that_a_run_is_working_in_is_not_delivered(self):
         seen = []
