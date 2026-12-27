@@ -2180,7 +2180,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
             # Whether an estimated number may travel is not decided here: the field stays, and stays true.
             self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
-            words = "Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there."
+            words = "Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there."
             self.assertEqual((folder / "index-report.txt").read_text().rstrip().splitlines()[-1], words)
             self.assertIn('<li>%s</li></ul></details>\n</div></body></html>' % words, (folder / "index-report.html").read_text())  # the last line of "How to read this"
             self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)

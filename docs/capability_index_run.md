@@ -2,7 +2,8 @@
 
 `scripts/capability_index.py` asks one model file the components of the capability index on this machine and
 writes one report with an index number. It works from a plain checkout: no install, pairing, account or upload. (The experimental worker can also
-run it as a job from a Hub and send the report there: `docs/experimental_worker.md`.) An installed Runner has the
+run it as a job from a Hub and send the report there: `docs/experimental_worker.md`. A finished run can also be
+[sent to the paired Hub](#send-a-finished-run-to-the-hub) afterwards.) An installed Runner has the
 same command as `infergrade capability-index`; see [From an installed Runner](#from-an-installed-runner).
 
 ```bash
@@ -36,6 +37,7 @@ infergrade capability-index plan --model /models/my-model-Q4_K_M.gguf --sampler 
   --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
 infergrade capability-index run --model spark-x2.6-4b --tier quick
 infergrade capability-index report --output index-runs/spark-x2.6-4b-q4_k_m-quick
+infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-quick
 infergrade capability-index compare index-runs/model-a-quick index-runs/model-b-quick
 infergrade capability-index describe
 ```
@@ -1361,6 +1363,35 @@ and page are put in place whole, as its JSON is, so a run that is stopped while 
 ones. Without `git` on the PATH the report names its Runner version as unknown. A folder continued by a later version of the command names, for each
 component, the version that asked it, in the text report and on the page.
 
+## Send a finished run to the Hub
+
+```bash
+infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-quick
+```
+
+`deliver` sends the report of a run made by hand to the Hub that this machine is paired with (`--api-url` names
+another). The Hub shows it to its owner beside the results of jobs, marked as delivered by hand. It is experimental:
+the Hub must have its capability index queue switched on for the owner's account. No other command uploads anything.
+
+- **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and
+  nothing is written into the folder. Only its time of writing is kept, if everything else in it is what the records say.
+- **What is sent** is that report without this machine's folders and its user's name, taken out as from
+  [a job's report](experimental_worker.md#what-is-sent-back), and a short description of the run: index, tier, protocol,
+  sampler with its source, time limit, questions at once, the model's label and SHA-256, and where they apply the batch,
+  which asking of it this was, and each benchmark's fixed `--reply-limit`. A path of another machine, after a run was copied
+  here, goes too.
+- **Not sent** is a folder that an index run is working in, one in which no benchmark has an answer, and one with a
+  benchmark whose programs may still run. A run holds `.running.lock` in its folder. A version before this command
+  held only the lock of the benchmark being asked, so such a run is not noticed while it grades or between two benchmarks.
+- **A partial run is delivered** and says what it lacks. So does one that is not verified, that asked only some
+  `--components`, that used `--reply-limit`, or that ran on a `--server-binary` of its own. Its marks go with it.
+- **The Hub refuses what it cannot read:** a benchmark that runs only on request (BFCL, AutomationBench), a panel that is not
+  the tier's or the batch's own, an index it does not know, or a report that does not add up. It answers in one sentence.
+- **Twice is once.** The same run again gets the same result. After more of a run was asked, it is another report and
+  another result.
+
+It exits with 0 when the Hub has the report and with 2 when it was not sent or not taken, with one sentence that says why.
+
 ## Several models in one go
 
 ```bash
@@ -1460,4 +1491,3 @@ for the extension's tasks, BBEH mini, SciCode and AutomationBench. **No model ha
   component then has no score, which the index does not need.
 - A Hub that hands out batches by itself. A job of the experimental worker can name one (`batch`).
 - More than one seed in one run.
-- Sending the report to the Hub from a run started by hand.

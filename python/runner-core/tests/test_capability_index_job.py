@@ -26,6 +26,8 @@ from test_experimental_jobs import EXAMPLES, FakeHub
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[3] / "scripts")]
 import capability_index as index  # noqa: E402 - the real run, for the last classes
+from infergrade import capability_index_deliver as delivery, transport  # noqa: E402
+from infergrade.process_locks import file_lock  # noqa: E402
 from test_capability_index import left_by_the_lane, regraded, report_of  # noqa: E402 - a report and its regrade as the lane writes them, for any component of the index
 
 REAL_RUN, REAL_FETCH = index_job.index_run, index.fetch
@@ -791,9 +793,8 @@ def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished
     return run
 
 
-class RealRun(Worker):
-    """The worker around the real index run. This pins what the job relies on in a file that others change:
-    its options, its model file, its report, how it refuses and how it stops."""
+class RealRunHere(Worker):
+    """The real index run on a stand-in machine: the lane, the downloads and the machine are replaced."""
 
     def setUp(self):
         super().setUp()
@@ -818,6 +819,11 @@ class RealRun(Worker):
             patch.start()
             self.addCleanup(patch.stop)
         self.job = dict(JOB, index=index.INDEX)
+
+
+class RealRun(RealRunHere):
+    """The worker around the real index run. This pins what the job relies on in a file that others change:
+    its options, its model file, its report, how it refuses and how it stops."""
 
     def sent(self, hub):
         bodies, act = [], hub.act
@@ -1028,6 +1034,188 @@ class RealRun(Worker):
             self.assertEqual(self.once(hub)["reason"], "the model file is not the one the setup names")
         self.assertEqual(index_job._fixed(index.NO_ROOM, ""), "the server exited while loading the model")
         self.assertEqual(self.asked, [])
+
+
+class DeliverTests(RealRunHere):
+    """A run made by hand, and its report sent afterwards by `infergrade capability-index deliver`. The Hub is a stand-in."""
+
+    URL, TOKEN = "https://hub.example", "token-that-stays-secret"
+
+    def setUp(self):
+        super().setUp()
+        config = self.work / "config"
+        config.mkdir()
+        (config / "runner_profile.json").write_text(json.dumps({"api_url": self.URL, "access_token": self.TOKEN}))
+        # Whoever runs the tests: another account's name must not decide which words go from a report.
+        patch = mock.patch.dict(os.environ, {"INFERGRADE_CONFIG_DIR": str(config), "USER": "somebody-here", "LOGNAME": "somebody-here", "HOME": str(self.work / "home-of-somebody")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN"):
+            os.environ.pop(name, None)
+        self.output, self.bodies, self.kept, self.answer = self.work / "runs-by-hand" / "one", [], {}, None
+        for target, name, value in ((transport, "_json_request", self.hub), (delivery.socket, "gethostname", lambda: "box-of-somebody")):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.model_json = self.work / "model.json"
+        self.model_json.write_text(json.dumps({"label": "some-model-q4", "path": str(self.model), "sampler": JOB["sampler"]}))
+
+    def hub(self, api_url, path, method="GET", payload=None, timeout=None, follow_redirects=True):
+        """The Hub's side of the promise: the same report again gets the same result."""
+        self.assertEqual((api_url, path, method, follow_redirects), (self.URL, "/v1/experimental-deliveries", "POST", False))
+        self.bodies.append(json.loads(json.dumps(payload)))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        if self.answer:
+            return self.answer
+        self.assertEqual((set(payload), payload["report_sha256"]), ({"run", "report", "report_sha256"}, lane._digest(payload["report"])))
+        again = payload["report_sha256"] in self.kept
+        job_id = self.kept.setdefault(payload["report_sha256"], "xjob-%08d" % (len(self.kept) + 1))
+        return 200, {"job_id": job_id, "status": "completed", "origin": "delivered_by_hand", "report_sha256": payload["report_sha256"], "already_delivered": again, "page": "/capability-index.html?job=" + job_id}
+
+    def by_hand(self, *more):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return index.main(["run", "--model", str(self.model_json), "--output", str(self.output), "--files", str(self.work / "files"), *more])
+
+    def deliver(self, *more):
+        """The command as it is typed: (exit code, what it prints, what it complains)."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["capability-index", "deliver", "--output", str(self.output), *more])
+        self.assertNotIn(self.TOKEN, out.getvalue() + err.getvalue())
+        return code, out.getvalue(), err.getvalue()
+
+    def refused(self, words, asked=False):
+        code, out, err = self.deliver()
+        self.assertEqual((code, len(err.splitlines())), (2, 1), err)
+        self.assertTrue(err.startswith("capability index: "), err)
+        self.assertIn(words, err)
+        self.assertEqual(bool(self.bodies), asked)
+        self.bodies.clear()
+
+    def files(self):
+        return {str(path.relative_to(self.output)): path.read_bytes() for path in sorted(self.output.rglob("*")) if path.is_file()}
+
+    def test_a_finished_run_is_delivered_with_what_a_job_would_have_said_and_twice_is_once(self):
+        self.assertEqual(self.by_hand("--hours", "2.5"), 0)
+        before = self.files()
+        code, out, err = self.deliver()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("delivering some-model-q4, tier quick: GPQA Diamond", out)
+        self.assertIn("the Hub keeps the report: result xjob-00000001\nto see it, sign in to the Hub and open /capability-index.html?job=xjob-00000001\n", out)
+        self.assertEqual(self.files(), before)  # it only reads the folder
+        body = self.bodies[0]
+        self.assertEqual(body["report"], json.loads(before["index-report.json"]))
+        setup = body["report"]["setup"]
+        self.assertEqual(body["run"], {"index": CURRENT, "tier": "quick", "protocol": "reference_v1", "sampler": JOB["sampler"], "slots": setup["slots"],
+                                       "limits": {"component_wall_seconds": 9000}, "model": {"label": "some-model-q4", "sha256": setup["model"]["sha256"]}})
+        code, out, err = self.deliver("--api-url", self.URL)
+        self.assertEqual((code, err, self.bodies[1]), (0, "", body))
+        self.assertIn("the Hub has this report already: result xjob-00000001\n", out)
+
+    def test_the_report_is_built_from_the_records_and_never_taken_from_the_file(self):
+        self.by_hand()
+        report = json.loads((self.output / "index-report.json").read_text())
+        (self.output / "index-report.json").write_text(json.dumps({**report, "written": "2020-01-01T00:00:00Z", "index": {**report["index"], "value": 99.9}}))
+        self.assertEqual(self.deliver()[0], 0)
+        sent = self.bodies[0]["report"]
+        self.assertEqual(sent["index"], report["index"])
+        self.assertNotEqual(sent["written"], "2020-01-01T00:00:00Z")  # nor its time, when the file is not this report
+        (self.output / "index-report.json").unlink()
+        self.assertEqual((self.deliver()[0], self.bodies[1]["report"]["index"]), (0, report["index"]))
+
+    def test_what_a_job_cannot_ask_is_said_in_the_description(self):
+        self.assertEqual(self.by_hand("--components", "ifbench,livecodebench", "--reply-limit", "ifbench=2048", "--reply-limit", "livecodebench=8192", "--slots", "3"), 0)
+        self.assertEqual(self.deliver()[0], 0)
+        run = self.bodies[0]["run"]
+        self.assertEqual((run["slots"], run["reply_limits"]), (3, {"ifbench": 2048, "livecodebench": 8192}))  # 8192 too: one fixed limit, where the index goes on
+        self.assertEqual(set(self.bodies[0]["report"]["setup"]["panels"]), {"ifbench", "livecodebench"})
+        self.output = self.work / "runs-by-hand" / "batch"
+        self.assertEqual(self.by_hand("--batch", "2"), 0)
+        saved = json.loads((self.output / "index-run.json").read_text())
+        self.assertEqual(self.deliver()[0], 0)
+        self.assertEqual((self.bodies[1]["run"]["batch"], "round" in self.bodies[1]["run"], "reply_limits" in self.bodies[1]["run"]), (2, False, False))
+        saved["setup"]["round"] = 2
+        (self.output / "index-run.json").write_text(json.dumps(saved))
+        self.assertEqual((self.deliver()[0], self.bodies[2]["run"]["round"]), (0, 2))
+
+    def test_a_partial_run_is_delivered_and_one_without_an_answer_is_not(self):
+        self.ends = lambda component: "wall_time" if component == "ifbench" else "finished"
+        self.assertEqual(self.by_hand(), 2)
+        self.assertEqual(self.deliver()[0], 0)
+        self.assertIs(self.bodies.pop()["report"]["index"]["complete"], False)
+        shutil.rmtree(self.output / "runs")
+        self.refused("no benchmark in %s has an answer yet" % self.output)
+        self.output = self.work / "nothing"
+        self.refused("there is no index run in %s" % self.output)
+
+    def test_a_run_whose_programs_may_still_run_is_not_delivered(self):
+        self.by_hand()
+        saved = json.loads((self.output / "index-run.json").read_text())
+        saved["notes"]["livecodebench"][index.UNSETTLED] = [4242]
+        (self.output / "index-run.json").write_text(json.dumps(saved))
+        self.refused("programs of LiveCodeBench v6 may still run")
+
+    def test_a_folder_that_a_run_is_working_in_is_not_delivered(self):
+        seen = []
+
+        def during(component):
+            if len(self.asked) > 1:  # one benchmark is finished by then
+                seen.append(self.deliver())
+        self.during = during
+        self.by_hand()
+        self.assertTrue(seen and all((code, out) == (2, "") and "an index run is using %s" % self.output in err for code, out, err in seen), seen)
+        self.assertEqual(self.bodies, [])
+        self.assertEqual(self.deliver()[0], 0)
+        self.bodies.clear()
+        # A run of an earlier version holds no lock of its own, but its benchmark's while that is asked.
+        (self.output / index.RUNNING).unlink()
+        lock = self.output / "runs" / "ifbench" / ".lock"
+        with file_lock(lock):
+            self.refused("an index run is using")
+        self.assertEqual(self.deliver()[0], 0)
+        self.assertFalse((self.output / index.RUNNING).exists())
+
+    def test_nothing_of_this_machine_or_another_is_in_what_is_sent(self):
+        self.by_hand()
+        saved = json.loads((self.output / "index-run.json").read_text())
+        why = "no room in %s, nor in /Volumes/Disk/models/x.gguf, for somebody-here@box-of-somebody; see /home/somebody-else/files/a.log. https://example.com/home/page stays" % (self.output / "runs")
+        saved["setup"]["left_out"] = {"tau2_retail": why + " and somebody-else"}
+        del saved["setup"]["panels"]["ifbench"]
+        (self.output / "index-run.json").write_text(json.dumps(saved))
+        self.assertEqual(self.deliver()[0], 0)
+        text = json.dumps(self.bodies[0])
+        for private in (str(self.work), "/Volumes", "models/x", "somebody", "box-of", "a.log", self.TOKEN):
+            self.assertNotIn(private, text)
+        self.assertIn("https://example.com/home/page stays", text)
+        self.assertEqual(self.bodies[0]["report"]["setup"]["model"]["file"], self.model.name)  # as in a job's report: the file's name without its folder
+
+    def test_a_machine_that_is_not_paired_sends_nothing(self):
+        self.by_hand()
+        profile = Path(os.environ["INFERGRADE_CONFIG_DIR"]) / "runner_profile.json"
+        for content in (json.dumps({"api_url": self.URL}), "{", None):
+            profile.unlink() if content is None else profile.write_text(content)
+            self.refused("this machine is not paired with a Hub")
+        code, _, err = self.deliver("--api-url", self.URL)
+        self.assertEqual((code, self.bodies, "not paired" in err), (2, [], True))
+
+    def test_the_hubs_answers_become_one_sentence_each(self):
+        self.by_hand()
+        for answer, words in (
+                ((404, {"detail": "Not Found"}), "this Hub does not take delivered reports yet"), ((405, {}), "this Hub does not take delivered reports yet"),
+                ((422, {"detail": "the Hub refused the report: it does not add up"}), "the Hub did not take the report: the Hub refused the report: it does not add up"),
+                ((403, {"detail": "experimental access\nrequired"}), "the Hub did not take the report: experimental access required"),
+                ((400, "text"), "the Hub did not take the report: HTTP 400"), ((302, {}), "HTTP 302"), ((401, {"detail": "this needs a paired Runner"}), "Pair it again"),
+                ((429, {"detail": "too many delivered reports; delete some first"}), "too many delivered reports; delete some first. Nothing is lost"),
+                ((503, {}), "HTTP 503. Nothing is lost: the same command sends it again"), (OSError("down %s" % self.TOKEN), "the Hub cannot be reached"),
+                (transport.RunnerTokenInvalidError(transport.RUNNER_TOKEN_INVALID_MESSAGE), "Run 'infergrade pair' to re-pair"),
+                ((200, {}), "the Hub did not confirm the report"), ((200, {"status": "completed", "job_id": "xjob-00000001", "report_sha256": "0" * 64}), "the Hub did not confirm the report")):
+            with self.subTest(words=words):
+                self.answer = answer
+                self.refused(words, asked=True)
+        self.answer = (200, {"status": "completed", "job_id": "xjob-00000009", "report_sha256": "0" * 64, "already_delivered": True, "page": "https://elsewhere.example/"})
+        code, out, _ = self.deliver()  # kept before, from a report that was written at another time
+        self.assertEqual((code, "has this report already: result xjob-00000009" in out, "elsewhere" in out), (0, True, False))
 
 
 class RealRunWords(unittest.TestCase):

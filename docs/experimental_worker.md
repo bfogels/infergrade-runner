@@ -350,8 +350,11 @@ end: what follows a folder, such as the name of a project, goes with it. That co
 file leads to, other spellings of a folder (other case, `%20` or a backslash for a space, `~name`), a path that
 holds the user's name as a folder, and a path whose beginning another program's output was cut off in. The
 user's name and the machine's name alone go where they stand as a word. Links to the web stay. What was sent is `result.json` in the job's folder.
-The text report and the page end with a line that says the report stays on this machine. That line is from before
-a job could send one, and it is true of those two files.
+The text report and the page stay on this machine.
+
+A run that somebody started by hand has no job. `infergrade capability-index deliver --output <run folder>` sends its report
+afterwards, with the same paths and names taken out: see
+[Send a finished run to the Hub](capability_index_run.md#send-a-finished-run-to-the-hub). A job's own run does not need it.
 
 For the other job types, the lane's own report: the model label, digests of the model and server files, context
 size and GPU layers, all settings, counts, timings, item ids and a memory summary. For an

@@ -12,7 +12,7 @@ The script only calls this module, which is part of the package. From an install
 One command asks one model the index's components and writes `index-report.txt`. Questions, prompts,
 answer reading and grading are the pinned public harnesses' own (EvalScope and Inspect). This command
 only starts the pinned llama-server, hands each panel to the public benchmark lane and adds up what the
-lane reports. The same command again continues a stopped run. The run itself uploads nothing.
+lane reports. The same command again continues a stopped run. The run itself uploads nothing; `deliver` sends a finished one.
 See docs/capability_index_run.md.
 """
 
@@ -177,7 +177,7 @@ MOST_FIRST = 3  # how many caveats stand with the index number. The rest is unde
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
-STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job sends the report there."
+STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there."
 SHARED_ONLY = ("Where two runs asked other panels of a benchmark, the index and the scores in the table are each run's own, over all the questions it asked, "
                "and the differences are over the questions that both asked. So such a difference is not the difference of the two numbers in the table")
 NOT_MATCHED = "No benchmark was asked and graded under the same conditions in any two of these runs, so no difference is given and no run is named as higher"
@@ -2905,7 +2905,15 @@ def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Option
     return problems
 
 
+RUNNING = ".running.lock"  # in the run's folder, held as long as a run works in it. `deliver` sends no folder that is still being written
+
+
 def run(args: argparse.Namespace) -> int:
+    with contextlib.ExitStack() as held:
+        return _run(args, held)
+
+
+def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     def say(text: str) -> None:
         print(text, flush=True)
 
@@ -2933,6 +2941,7 @@ def run(args: argparse.Namespace) -> int:
     if no_python:
         raise IndexError_(no_python)
     output.mkdir(parents=True, exist_ok=True)
+    held.enter_context(file_lock(output / RUNNING, shared=True))  # shared: it keeps no other run out, and never did
     say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], args.tier, kind, at_once_words({"slots": slots, "at_once": by_memory}), output))
     unprepared = prepare(panels, say, cache, python=args.python)
     missing = [name for name in panels if name in unprepared and name not in done]
@@ -3724,6 +3733,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                                                                           "Times measured this way are no timing evidence.")
     shown = commands.add_parser("report")
     shown.add_argument("--output", required=True)
+    sent = commands.add_parser("deliver", help="Send the report of a finished run to the paired Hub.")
+    sent.add_argument("--output", required=True, help="Folder of the finished run.")
+    sent.add_argument("--api-url", help="Defaults to the paired Hub.")
     both = commands.add_parser("compare", help="Set the reports of several models side by side, with paired differences.")
     both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits.")
     both.add_argument("--json", help="Also write the differences to this file.")
@@ -3734,13 +3746,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
 
 
+def deliver(args: argparse.Namespace) -> int:
+    from infergrade import capability_index_deliver  # it needs the pairing and the network, which nothing else here does
+
+    return capability_index_deliver.deliver(args, sys.modules[__name__])
+
+
 def command(args: argparse.Namespace) -> int:
     if args.index_command == "describe":
         print(definition.described(DEFINITION))
         return 0
     try:
         with orderly_stop():
-            return {"plan": plan, "run": run, "report": report, "compare": compare, "pool": pool}[args.index_command](args)
+            return {"plan": plan, "run": run, "report": report, "deliver": deliver, "compare": compare, "pool": pool}[args.index_command](args)
     except (IndexError_, lane.HarnessError, packet.PacketError) as error:
         print("capability index: %s" % error, file=sys.stderr)
         return 2

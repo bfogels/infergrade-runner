@@ -12,6 +12,9 @@ incremental changes only — see the git history.
   `infergrade experimental-worker --capability-index --files DIR` runs such jobs without a setup file and tells the Hub
   which options, built-in models, memory and free disk the machine has. Jobs without the new fields run as before.
   See [the experimental worker](docs/experimental_worker.md#a-model-that-the-job-names).
+- **Send a finished capability index run to the Hub.** `infergrade capability-index deliver --output <run folder>` sends the
+  report of a run made by hand to the paired Hub, without local folders or your user name. Delivering it twice keeps it once.
+  The Hub must support it. See [the guide](docs/capability_index_run.md#send-a-finished-run-to-the-hub).
 
 ## 0.4.1 (contract 0.3.43)
 
