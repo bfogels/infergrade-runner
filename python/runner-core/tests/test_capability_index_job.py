@@ -105,6 +105,7 @@ class StandInRun(Worker):
         self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
         self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS=index.TIERS, main=self.main,
                                    VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0, watched=index.watched, accelerator=lambda: "cpu",
+                                   machine=lambda kind: {"accelerator": kind, "system": "Linux", "chip": None, "gpus": []},
                                    UNSETTLED=index.UNSETTLED, NOTHING_ELSE=index.NOTHING_ELSE)
         patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
         patch.start()
@@ -307,7 +308,7 @@ class StandInRun(Worker):
         self.run.MODELS = {name: {"label": model["label"], "sha256": model["sha256"], "bytes": model["size_bytes"], "sampler": model["sampler"], "file": name + ".gguf",
                                   "url": LINK["url"]} for name, model in options["builtin_models"].items()}
         self.assertEqual(list(self.run.TIERS), one["tiers"])
-        self.run.accelerator = lambda: "metal"
+        self.run.accelerator, self.run.machine = lambda: "metal", lambda kind: {**options["machine"], "os": None, "python": "3.12.1"}
         holds = mock.patch.object(index_job.metal_memory, "recommended_working_set", return_value=options["model_memory_bytes"])
         holds.start()
         self.addCleanup(holds.stop)
@@ -354,7 +355,7 @@ class StandInRun(Worker):
         with mock.patch.object(index_job, "_free_bytes", side_effect=lambda place: {self.work / "state" / index_job.FILES: 5, self.work / "big": 7}[place]):
             self.once(hub)
             said = hub.offer["capability_index"]["options"]
-            self.assertEqual(said, {"batch": 10, "slots": 16, "model_fetch": False, "ready": False, "builtin_identity": True, "free_disk_bytes": 5, "memory_bytes": 36 * 2**30, "model_memory_bytes": 36 * 2**30, "builtin_models": {
+            self.assertEqual(said, {"batch": 10, "slots": 16, "model_fetch": False, "ready": False, "builtin_identity": True, "free_disk_bytes": 5, "memory_bytes": 36 * 2**30, "model_memory_bytes": 36 * 2**30, "machine": {"accelerator": "cpu", "system": "Linux", "gpus": []}, "builtin_models": {
                 name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]} for name, model in index.MODELS.items()}})
             self.once(hub, machine=index_job.Machine(self.work / "big", True))
             self.assertEqual(hub.offer["capability_index"]["options"], {**said, "model_fetch": True, "ready": True, "free_disk_bytes": 7})
@@ -364,10 +365,27 @@ class StandInRun(Worker):
             self.assertEqual((hub.offer["ready"], hub.offer["setups"], hub.offer["capability_index"]["options"]["ready"]), ([], ["small-q4"], False))
         self.assertNotIn(str(self.work), json.dumps(hub.offer))
         self.run.memory_gb = lambda: None  # not known, so not said
+        self.run.machine = mock.Mock(side_effect=OSError)
         with mock.patch.object(index_job.shutil, "disk_usage", side_effect=OSError):
             self.once(hub)
         self.assertEqual(set(hub.offer["capability_index"]["options"]), {"batch", "slots", "model_fetch", "ready", "builtin_identity", "builtin_models"})
         self.assertGreater(index_job._free_bytes(self.work / "not" / "made" / "yet"), 0)  # the disk it will be on
+
+    def test_a_claim_describes_the_machine_as_a_report_does(self):
+        cards = [{"index": "0", "name": "NVIDIA GeForce RTX 4090", "memory.total": "24564", "driver_version": "570.1", "serial": "never asked", "memory.free": "24000"}] * 2
+        for kind, chip, seen in (("cuda", "", {"system": "Linux", "machine": "x86_64", "os": "Ubuntu 24.04", "gpus": cards}), ("metal", "Apple M5 Max\n", {"system": "Darwin", "machine": "arm64", "os": None, "gpus": []})):
+            self.run.machine, self.run.accelerator = lambda kind: index.machine(kind), lambda: kind  # noqa: B023 - the code that fills a report's setup.machine
+            with mock.patch.object(index.packet, "inventory", return_value={**seen, "cpu_count": 18, "python": "3.12.1", "glibc": "2.39", "docker": True, "topology": []}) as looked, \
+                    mock.patch.object(index.packet, "command_output", return_value=chip):
+                in_a_report = index.machine(kind)
+                said = index_job.options(self.run, index_job.Machine(), False)["machine"]
+                self.assertEqual({**in_a_report, **said}, in_a_report)
+                self.assertEqual(set(in_a_report) - set(said), {"python", "chip"} if kind == "cuda" else {"python", "os"})
+                self.assertEqual(said["gpus"], [{"index": "0", "name": "NVIDIA GeForce RTX 4090", "memory.total": "24564", "driver_version": "570.1"}] * 2 if kind == "cuda" else [])
+                index_job.options(self.run, index_job.Machine(), False)
+                self.assertEqual(looked.call_count, 2)  # the report's here, and one for all claims
+        self.run.machine = lambda kind: {}
+        self.assertNotIn("machine", index_job.options(self.run, index_job.Machine(), False))
 
     def test_a_claim_says_how_much_memory_a_model_is_loaded_into(self):
         card = lambda number, mib: CARD(uuid="GPU-%08d-0000-0000-0000-000000000000" % number, index=number, memory_mib=mib)  # noqa: E731

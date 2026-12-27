@@ -21,6 +21,7 @@ See docs/experimental_worker.md.
 from __future__ import annotations
 
 import contextlib
+import copy
 import importlib
 import io
 import os
@@ -220,18 +221,36 @@ def model_memory_bytes(run: Any) -> Optional[int]:
     return None
 
 
+_SEEN: Dict[Any, Dict[str, Any]] = {}  # by the function that looked: it starts several programs, and a worker asks the Hub every few seconds
+
+
+def hardware(run: Any) -> Dict[str, Any]:
+    """This machine as a report's `setup.machine` describes it, from the function that writes that, without Python's version and without what is not known.
+
+    It has no name of the machine or of a person, and no serial number. Which card or processor a benchmark's server used is read from that
+    server's log, so a row's own `machine` cannot be said here.
+    """
+    with contextlib.suppress(RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        if run.machine not in _SEEN:
+            seen = run.machine(run.accelerator())
+            _SEEN[run.machine] = {name: value for name, value in seen.items() if name != "python" and value is not None}
+        return copy.deepcopy(_SEEN[run.machine])
+    return {}
+
+
 def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
     """What a job may ask of this worker beside an index, a tier and a setup, and what helps to choose a model for it.
 
     `ready` is for jobs that name their model what the claim's list `ready` is for setups: whether one could start now.
     `builtin_identity`: a job may name a built-in model's SHA-256 beside its name, and is refused here where that is another file.
     """
+    described = hardware(run)
     memory, free, holds = run.memory_gb(), _free_bytes(machine.files) if machine.files else None, model_memory_bytes(run)
     return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
             "builtin_identity": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
                                for name, model in sorted(run.MODELS.items())},
             **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)}),
-            **({} if holds is None else {"model_memory_bytes": holds})}
+            **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {})}
 
 
 def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine(), ready: bool = False) -> Dict[str, Any]:

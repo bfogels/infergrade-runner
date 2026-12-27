@@ -379,7 +379,7 @@ class Installed(unittest.TestCase):
         self.assertIn(index_job.JOB_TYPE, said["types"])
         options = said["claim"]["capability_index"].pop("options")  # the copy carries the panel of every batch
         self.assertEqual((options["batch"], options["slots"], options["model_fetch"], sorted(options["builtin_models"])), (10, 16, False, sorted(index.MODELS)))
-        machine = ("free_disk_bytes", "memory_bytes")  # `offer` alone was given no folder, and the probe replaced the memory after it
+        machine = ("free_disk_bytes", "memory_bytes", "model_memory_bytes", "machine")  # `offer` alone was given no folder, and the probe replaced the memory after it
         self.assertEqual({key: value for key, value in said["offer"]["capability_index"].pop("options").items() if key not in machine},
                          {key: value for key, value in options.items() if key not in machine})
         self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},
