@@ -201,7 +201,7 @@ what ran out of room begins a new count, of those questions only, so both number
 ```
 
 `asking` counts from 1, `reply_limit` is the limit of this asking in tokens, and `cut_off_at` the limit at which the replies that are asked again were cut off.
-All three are absent on the first asking. A Hub that does not know them ignores them. 
+All three are absent on the first asking. A Hub that does not know them ignores them.
 
 Before the first question `progress` is a stage, with none of the fields above. While the model or the server is fetched it says how much of the file is
 there, as `"fetching_model"` or `"fetching_server"`, and otherwise `"preparing"`:
@@ -304,7 +304,8 @@ Either a built-in model of the index run, by its name and SHA-256, or one GGUF f
   size and SHA-256 is used under whatever name it has. A file with other content is never written over: the model then gets a name with
   a number behind it, `-2` to `-9`, and if all are taken the job fails. An unfinished download has part of its SHA-256 in its name and is continued only for that very file.
   A finished one gets its name in one step that fails if somebody took the name meanwhile. On a disk without hard links and without such a rename, as exFAT on macOS, that is a copy,
-  so for that moment the disk needs room for the file twice. If the copy does not fit, the download is kept and the job fails with that reason in this worker's output.
+  so for that moment the disk needs room for the file twice. If it has none the download is kept and nothing is copied. If the copy breaks off, the job fails, and an empty or incomplete file stays
+  under the name: this worker's output says where, and you can remove it. It is never used as the model and never removed for you, because somebody else's file could have taken the name.
   A job whose model does not fit on the disk fails before anything is fetched. Nothing deletes a fetched model.
 - Hugging Face is asked without an account, so a model behind a licence gate cannot be fetched.
 - A label, a link and a sampler source are all that a job can say about the model. The server is the pinned one, as for a setup.

@@ -119,20 +119,62 @@ class PlaceFileTests(unittest.TestCase):
                 with mock.patch.object(place_file.sys, "platform", system):
                     self.assertFalse(place_file.rename_exclusive(self.source, self.target))
 
-    def test_a_copy_that_fails_removes_what_it_made_and_nothing_else(self):
-        for failing in (mock.patch.object(place_file.shutil, "copyfileobj", side_effect=OSError(errno.ENOSPC, "full")), mock.patch.object(place_file.pinned_files, "is_this_file", return_value=False),
-                        mock.patch.object(place_file.shutil, "copyfileobj", side_effect=KeyboardInterrupt)):
-            with self.way("copy"), failing, self.assertRaises((OSError, KeyboardInterrupt)):
+    def test_a_copy_that_breaks_off_stays_and_says_so(self):
+        for why, failing in (("full", mock.patch.object(place_file.shutil, "copyfileobj", side_effect=OSError(errno.EIO, "full"))),
+                             ("what was written is not what was copied", mock.patch.object(place_file, "_is_whole", return_value=False))):
+            with self.subTest(why), self.way("copy"), failing, self.assertRaises(place_file.IncompleteCopy) as caught:
                 self.place()
-            self.assertEqual((list(self.folder.iterdir()), self.source.read_bytes()), ([self.source], DATA))
-
-        def replaced(*_args):  # somebody puts another file in the place of the one that is being written
+            self.assertEqual((caught.exception.strerror, caught.exception.filename), (why, str(self.target)))
+            self.assertEqual((self.target.read_bytes(), self.source.read_bytes()), (b"", DATA))  # emptied, and the download is kept
+            self.assertFalse(place_file.pinned_files.is_this_file(self.target, SHA, len(DATA)))
+            with self.assertRaises(FileExistsError):  # and it is another file for the next try
+                self.place()
             self.target.unlink()
+        with self.way("copy"), mock.patch.object(place_file.shutil, "copyfileobj", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.place()
+        self.assertEqual((self.target.read_bytes(), self.source.read_bytes()), (b"", DATA))
+
+    def test_a_file_that_replaces_a_broken_copy_is_never_touched(self):
+        def comes():
+            self.target.unlink(missing_ok=True)
             self.target.write_bytes(OTHER)
+
+        def early(*_args):  # while the copy is written
+            comes()
             raise OSError(errno.EIO, "broken")
-        with self.way("copy"), mock.patch.object(place_file.shutil, "copyfileobj", replaced), self.assertRaises(OSError):
+        real = os.ftruncate
+
+        def late(number, length):  # after the copy failed and was looked at, before anything that could still follow
+            comes()
+            return real(number, length)
+
+        def last(number):  # after everything but the end of the descriptor
+            comes()
+            return close(number)
+        close = os.close
+        broken = mock.patch.object(place_file.shutil, "copyfileobj", side_effect=OSError(errno.EIO, "broken"))
+        for name, hooks in (("early", (mock.patch.object(place_file.shutil, "copyfileobj", early),)), ("late", (broken, mock.patch.object(place_file.os, "ftruncate", late))),
+                            ("last", (broken, mock.patch.object(place_file.os, "close", last)))):
+            with self.subTest(name), self.way("copy"), contextlib.ExitStack() as stack, self.assertRaises(OSError) as caught:
+                for hook in hooks:
+                    stack.enter_context(hook)
+                self.place()
+            self.assertEqual(caught.exception.strerror, "broken")
+            self.assertEqual((self.target.read_bytes(), self.source.read_bytes()), (OTHER, DATA))
+            self.target.unlink()
+        with self.way("copy"), mock.patch.object(place_file, "_is_whole", side_effect=lambda *_args: comes() or True), self.assertRaises(FileExistsError):  # after a whole copy
             self.place()
         self.assertEqual((self.target.read_bytes(), self.source.read_bytes()), (OTHER, DATA))
+
+    def test_nothing_is_begun_where_the_disk_has_no_room_for_a_second_copy(self):
+        with self.way("copy"), mock.patch.object(place_file.shutil, "disk_usage", return_value=mock.Mock(free=len(DATA) - 1)), self.assertRaisesRegex(OSError, "room for the file twice"):
+            self.place()
+        self.assertEqual(list(self.folder.iterdir()), [self.source])
+
+    def test_the_module_removes_no_name_but_the_finished_downloads_own(self):
+        import inspect
+        import re
+        self.assertEqual(set(re.findall(r"(\w+(?:\.\w+)?)\.?(?:unlink|remove|rmtree|replace)\(", inspect.getsource(place_file))), {"source"})
 
 
 if __name__ == "__main__":

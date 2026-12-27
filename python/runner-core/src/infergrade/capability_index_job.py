@@ -54,7 +54,8 @@ _WRONG_SHA = "model.sha256 must be the 64 hexadecimal digits of the file's SHA-2
 _MODEL_URL = re.compile(r"https://huggingface\.co/[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*/resolve/[0-9a-f]{40}/(?:[\w+-][\w.+-]*/)*[\w+-][\w.+-]*\.gguf", re.ASCII)
 _ONE_OF_SEVERAL = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.ASCII)
 # The run's own sentences for what is known here, by a part of them, and the fixed words the Hub gets instead.
-_KNOWN = (("need Python", "the benchmark tools need a newer Python than this machine has"),
+_KNOWN = (("an incomplete copy was left", "a fetched file could not be copied to its place on this machine's disk"),
+          ("need Python", "the benchmark tools need a newer Python than this machine has"),
           ("cannot make an environment", "the Python on this machine cannot make an environment for the benchmark tools"),
           ("is not the one its sha256 names", "the model file is not the one the setup names"),
           ("there is no model file", "the model file of the setup is not there"),
@@ -636,7 +637,7 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     known: List[Tuple[str, str]] = []
     if setup is None:
         setup = fetched_setup(job, index, files_folder(folder.parent, machine))
-        known = [("could not fetch %s:" % setup["model"]["file"], "the model file could not be fetched"),
+        known = [_KNOWN[0], ("could not fetch %s:" % setup["model"]["file"], "the model file could not be fetched"),
                  ("%s is not the pinned file" % setup["model"]["file"], "the fetched model file is not the one its sha256 names")]
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)

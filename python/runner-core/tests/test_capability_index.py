@@ -3094,6 +3094,28 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertIn("m.gguf is not the pinned file. What was fetched of it was removed", fetch(Answer(b"x" * size)))
         self.assertFalse(partial.exists())
 
+    def test_a_copy_that_broke_off_is_said_and_never_read_as_the_file(self):
+        import hashlib
+        whole, folder, said = b"the file that is wanted", self.root / "files", []
+        sha, size, target = hashlib.sha256(whole).hexdigest(), len(whole), folder / "m.gguf"
+        folder.mkdir()
+        kept = folder / ("m-%s.gguf.partial" % sha[:12])
+        kept.write_bytes(whole)  # the finished download, so nothing is asked of the network
+        place = index.place_file
+        with mock.patch.object(index.urllib.request, "urlopen", side_effect=AssertionError("asked the network")), mock.patch.object(place.os, "link", side_effect=OSError(errno.ENOTSUP, "no")), \
+                mock.patch.object(place, "rename_exclusive", return_value=False):
+            with mock.patch.object(place.shutil, "copyfileobj", side_effect=OSError(errno.EIO, "Input/output error")), self.assertRaises(index.IndexError_) as refused:
+                index.fetched("https://example.com/m", target, sha, size, said.append)
+            words = str(refused.exception)
+            self.assertEqual(words, "could not fetch m.gguf: an incomplete copy was left at %s (Input/output error). It is never used as the file. Remove it and run the command again; the download is kept as %s" % (target, kept.name))
+            self.assertEqual((target.read_bytes(), kept.read_bytes()), (b"", whole))
+            with self.assertRaisesRegex(index.IndexError_, "there is another file named m.gguf where it should go. It was left as it is; move it away"):
+                index.fetch("https://example.com/m", target, sha, size, said.append)
+            # A run with another name left takes that one, from the download that was kept, and says what lies there.
+            found = index.fetched("https://example.com/m", target, sha, size, said.append)
+        self.assertEqual((found.name, found.read_bytes(), target.read_bytes(), kept.exists()), ("m-%s.gguf" % sha[:12], whole, b"", False))
+        self.assertIn("%s holds other data and is left as it is, so the file gets the name %s. If it is left from a copy that broke off, remove it" % (target, found.name), said)
+
     def test_every_download_says_how_far_it_is_to_whoever_watches(self):
         import hashlib
         whole, folder, heard = b"0123456789" * 300_000, self.root / "files", []
@@ -3155,8 +3177,8 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             (folder / name).write_bytes(data)
         (folder / ("m-%s-2.gguf" % sha[:12])).symlink_to(folder / "nowhere")  # a name is taken also by a link to nothing
         third = "m-%s-3.gguf" % sha[:12]
-        # What was begun of this very file is continued. Nothing else that lies there is touched, read as a part or removed.
-        (folder / (third + ".partial")).write_bytes(whole[:5])
+        # What was begun of this very file is continued, whichever name it gets. Nothing else that lies there is touched, read as a part or removed.
+        (folder / ("m-%s.gguf.partial" % sha[:12])).write_bytes(whole[:5])
         self.assertEqual((get(), asked), (third, ["bytes=5-"]))
         self.assertEqual({name: (folder / name).read_bytes() for name in others}, others)
         self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*others, "m-%s-2.gguf" % sha[:12], third]))

@@ -19,11 +19,16 @@ def is_this_file(path: Path, sha256: str, size: int) -> bool:
     return path.is_file() and path.stat().st_size == size and _sha256_file(path) == sha256
 
 
+def _parts(name: str, sha256: str) -> Tuple[str, str]:
+    """The name with the first 12 digits of the SHA-256 at its end, and what comes behind that: `.gguf`."""
+    end = ".tar.gz" if name.endswith(".tar.gz") else os.path.splitext(name)[1]
+    stem, mark = name[:len(name) - len(end)], sha256[:12]
+    return (stem[:stem.index(mark) + len(mark)] if mark in stem else "%s-%s" % (stem, mark)), end
+
+
 def _names(name: str, sha256: str) -> List[str]:
     """The wished name, then the same with the first 12 digits of the SHA-256, then with a number behind them."""
-    end = ".tar.gz" if name.endswith(".tar.gz") else os.path.splitext(name)[1]
-    stem = name[:len(name) - len(end)]
-    marked = stem if sha256[:12] in stem else "%s-%s" % (stem, sha256[:12])
+    marked, end = _parts(name, sha256)
     return list(dict.fromkeys([name, marked + end, *("%s-%d%s" % (marked, number, end) for number in range(2, MOST_NAMES))]))
 
 
@@ -35,5 +40,6 @@ def place_for(wished: Path, sha256: str, size: int) -> Tuple[Optional[Path], boo
 
 
 def partial_of(target: Path, sha256: str) -> Path:
-    """Where an unfinished download of this very file lies. The SHA-256 is in the name, so that another file's is never continued, cut or removed."""
-    return target.with_name("%s%s.partial" % (target.name, "" if sha256[:12] in target.name else "." + sha256[:12]))
+    """Where an unfinished download of this very file lies: one place for all the names that it could get. The SHA-256 is in the name, so that another
+    file's is never continued, cut or removed."""
+    return target.with_name("%s%s.partial" % _parts(target.name, sha256))

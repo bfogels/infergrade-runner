@@ -6,8 +6,10 @@ only if there is none (`O_EXCL`), which is filled and read back.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -52,31 +54,53 @@ def rename_exclusive(source: Path, target: Path) -> bool:
     raise OSError(number, os.strerror(number), str(target))  # FileExistsError where the name is taken
 
 
+class IncompleteCopy(OSError):
+    """A copy broke off. What this call made is left at `filename`, emptied where that was possible. A person has to remove it."""
+
+
+def _is_whole(made: int, sha256: str, size: int) -> bool:
+    """Whether the file behind this descriptor is the wanted one, read back through the descriptor and not by its name."""
+    digest = hashlib.sha256()
+    os.lseek(made, 0, os.SEEK_SET)
+    for block in iter(lambda: os.read(made, 1 << 20), b""):
+        digest.update(block)
+    return os.fstat(made).st_size == size and digest.hexdigest() == sha256
+
+
 def _copy_exclusive(source: Path, target: Path, sha256: str, size: int) -> None:
-    """A copy under a name that nobody has. What this call created is removed again if it does not become the file, and nothing else ever is."""
-    made = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
-    held, whole = os.dup(made), False  # as long as it is open, no other file gets this one's number
+    """A copy under a name that nobody has. Everything after its creation goes through the descriptor.
+
+    If it does not become the file it is emptied through the descriptor and stays. It is not removed: only a name can be removed, and
+    between any look at the name and its removal somebody else's file can have taken it.
+    """
+    if shutil.disk_usage(target.parent).free < size:
+        raise OSError(errno.ENOSPC, "this disk makes no links, so for a moment it needs room for the file twice")
+    made, whole = os.open(target, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644), False
     try:
-        with os.fdopen(made, "wb") as there, source.open("rb") as here:
+        with os.fdopen(os.dup(made), "wb") as there, source.open("rb") as here:
             shutil.copyfileobj(here, there, 1 << 20)
             there.flush()
             os.fsync(there.fileno())
-        if not pinned_files.is_this_file(target, sha256, size):
-            raise OSError(errno.EIO, "the copy is not the file")
-        whole = True
+        whole = _is_whole(made, sha256, size)
+        if not whole:
+            raise OSError(errno.EIO, "what was written is not what was copied")
+        if not os.path.samestat(os.lstat(target), os.fstat(made)):  # somebody put another file there since
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
+    except FileExistsError:
+        raise
+    except OSError as error:
+        raise IncompleteCopy(error.errno, error.strerror or type(error).__name__, str(target)) from error
     finally:
-        try:
-            ours = not whole and os.path.samestat(os.lstat(target), os.fstat(held))
-        except OSError:
-            ours = False
-        os.close(held)
-        if ours:
-            os.unlink(target)
+        if not whole:
+            with contextlib.suppress(OSError):
+                os.ftruncate(made, 0)
+        os.close(made)
     source.unlink()
 
 
 def place(source: Path, target: Path, sha256: str, size: int) -> None:
-    """Move the finished file to its name. FileExistsError if other data has that name, which then stays as it is. Any other OSError: nothing was moved.
+    """Move the finished file to its name. FileExistsError if other data has that name, which then stays as it is. IncompleteCopy if something
+    is left there that is not the file. Any other OSError: nothing was moved.
 
     If the same file came to that name meanwhile, that is as good, and the source is removed.
     """

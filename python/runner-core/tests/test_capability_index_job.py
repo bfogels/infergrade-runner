@@ -894,6 +894,8 @@ class StandInRun(Worker):
         python = ("the benchmark tools (EvalScope) need Python 3.11 to 3.13 to be installed, and the Python that runs this command is 3.10. "
                   "Install one and run this again, or give the path of one that is there: --python /path/to/python3.13")
         for sentence, reason in ((python, "the benchmark tools need a newer Python than this machine has"),
+                                 ("could not fetch x.gguf: an incomplete copy was left at /srv/models/x.gguf (Input/output error). It is never used as the file",
+                                  "a fetched file could not be copied to its place on this machine's disk"),
                                  ("there is no model file at /srv/models/secret.gguf", "the model file of the setup is not there"),
                                  ("the model file is not the one its sha256 names", "the model file is not the one the setup names"),
                                  ("could not fetch server.tar.gz: /srv/private timed out", "the capability index run could not start")):

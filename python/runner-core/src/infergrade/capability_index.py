@@ -382,12 +382,18 @@ def _bytes_to_take(response: Any, have: int, size: int, name: str) -> Tuple[int,
     return 0, size
 
 
+INCOMPLETE_COPY = "an incomplete copy"
+
+
 def _put_in_place(partial: Path, target: Path, sha256: Optional[str] = None, size: Optional[int] = None) -> None:
     """Give the finished download its name, without ever writing over what somebody put there meanwhile (`place_file`)."""
     try:
         place_file.place(partial, target, sha256 or sha256_of(partial), partial.stat().st_size if size is None else size)
     except FileExistsError:
         raise IndexError_("another program wrote %s while it was fetched. That file was left as it is; run the command again" % target.name) from None
+    except place_file.IncompleteCopy as error:
+        raise IndexError_("could not fetch %s: %s was left at %s (%s). It is never used as the file. Remove it and run the command again; the download is kept as %s" % (
+            target.name, INCOMPLETE_COPY, target, error.strerror, partial.name)) from error
     except OSError as error:
         raise IndexError_("could not fetch %s: it is here and could not be given its name (%s). It is kept as %s; run the command again" % (
             target.name, error.strerror or type(error).__name__, partial.name)) from error
@@ -478,6 +484,8 @@ def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str],
     if there:
         say("using the %s already in %s" % ("server" if stage == SERVER else "model file", target.parent))
     else:
+        if target.name != wished.name and os.path.lexists(wished):
+            say("%s holds other data and is left as it is, so the file gets the name %s. If it is left from a copy that broke off, remove it" % (wished, target.name))
         listener = watching or (lambda stage, there, whole: None)
         try:
             fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
