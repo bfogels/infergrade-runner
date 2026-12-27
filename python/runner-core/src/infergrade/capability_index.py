@@ -2343,7 +2343,14 @@ def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     summary = build_report(output, setup, notes)
     write_json_atomic(str(output / "index-report.json"), summary)
     write_text_whole(output / "index-report.txt", text_report(summary))
-    write_text_whole(output / "index-report.html", capability_index_html.page(summary))
+    try:
+        page = capability_index_html.page(summary)
+    except Exception as error:  # a fault in the page alone: the other two reports hold every figure, and the benchmarks still to come are worth hours
+        with contextlib.suppress(OSError):
+            (output / "index-report.html").unlink()  # an earlier page would show earlier figures
+        print("index-report.html could not be written (%s: %s). The text and JSON reports hold every figure." % (type(error).__name__, error), file=sys.stderr)
+        return summary
+    write_text_whole(output / "index-report.html", page)
     return summary
 
 

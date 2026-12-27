@@ -5,6 +5,12 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- Capability index: **a benchmark that broke off before its first reply no longer ends the run.** The HTML report failed on it and
+  stopped the run. It now shows no figure and says why, as the text report does. If the page cannot be drawn for another reason, the
+  run says so, keeps the text and JSON reports, and goes on.
+
 ## 0.4.0 (contract 0.3.43)
 
 - Use the [capability index](docs/capability_index_run.md#from-an-installed-runner)
