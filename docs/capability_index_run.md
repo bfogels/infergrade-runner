@@ -810,7 +810,8 @@ and pass that as `--model`:
  "cards": "0"}
 ```
 
-Give `"url"`, `"sha256"` and `"bytes"` in place of `"path"` to have the file fetched and checked. The sampler has
+Give `"url"`, `"sha256"` and `"bytes"` in place of `"path"` to have the file fetched and checked. At most `bytes` bytes are written, and
+where other data has the file's name in the `--files` folder, it stays and the fetched file gets part of its SHA-256 into its name. The sampler has
 to be quoted from the model card at a fixed revision: settings the card does not name are switched off, not left
 to the server. The report keeps both: `setup.model.sampler` is what the card says, `setup.model.sampler_sent` every
 setting that was sent. Where the makers say top-k is off, as for Spark X2.6, it stays off, although `llama-server` is

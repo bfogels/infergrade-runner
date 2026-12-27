@@ -1263,6 +1263,21 @@ class RealRun(RealRunHere):
             self.assertEqual((outcome["status"], outcome["reason"], hub.status, bodies, self.asked),
                              ("failed", "the fetched model file is not the one its sha256 names", "failed", [], []))
             self.assertEqual(sorted(path.name for path in place.glob("*.gguf*")), ["somebody's.gguf"])
+            # Both names that a linked file could get hold other data: they stay as they are, and the model gets a third name.
+            third, taken = self.linked(b"GGUF, a third model"), {}
+            for end in ("", "-2"):
+                taken[place / ("Example-Model-Q4_K_M-%s%s.gguf" % (third["sha256"][:12], end))] = b"somebody's own data" + end.encode()
+            for path, data in taken.items():
+                path.write_bytes(data)
+            serves[0] = b"GGUF, a third model"
+            self.assertEqual(run(self.by_model(third, index.INDEX))[0]["status"], "completed")
+            self.assertEqual({path: path.read_bytes() for path in taken}, taken)
+            self.assertEqual({request["model"]["path"] for _, _, request in self.asked}, {str(place / ("Example-Model-Q4_K_M-%s-3.gguf" % third["sha256"][:12]))})
+            # A job that declares fewer bytes than the file has: no more than those are written, and the job fails.
+            small = {**self.linked(b"GGUF, a model with a wrong size"), "size_bytes": 4}
+            serves[0], before = b"x" * 65536, sorted(place.iterdir())
+            self.assertEqual(run(self.by_model(small, index.INDEX))[0]["reason"], "the fetched model file is not the one its sha256 names")
+            self.assertEqual(sorted(place.iterdir()), before)
         with mock.patch.object(index, "fetch", REAL_FETCH), mock.patch.object(index.urllib.request, "urlopen", side_effect=OSError("no network")), mock.patch.object(index.time, "sleep"):
             self.assertEqual(run(self.by_model(other, index.INDEX))[0]["reason"], "the model file could not be fetched")
 

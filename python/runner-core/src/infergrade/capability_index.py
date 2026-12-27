@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import http.client
 import importlib
 import itertools
 import json
@@ -50,6 +51,7 @@ from infergrade import capability_index_html  # noqa: E402
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
+from infergrade import pinned_files  # noqa: E402 - where a fetched file goes beside other people's
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
 from infergrade import public_harness_bfcl as bfcl  # noqa: E402
@@ -353,47 +355,114 @@ def sha256_of(path: Path) -> str:
     return lane._sha256_file(path)
 
 
-def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None]) -> None:
-    """Get one pinned file. A broken connection continues where it stopped. The digest decides."""
-    if target.is_file() and target.stat().st_size == size and sha256_of(target) == sha256:
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    partial, tries = target.with_name(target.name + ".partial"), 0
-    say("fetching %s, %.1f GB" % (target.name, size / 1e9))
-    while True:
-        have = partial.stat().st_size if partial.is_file() else 0
-        if have >= size:
-            break
-        error: Any = None
-        try:
-            request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
-            with urllib.request.urlopen(request, timeout=60) as response, partial.open("ab" if have and response.status == 206 else "wb") as handle:
-                shown = time.monotonic()
-                while True:
-                    block = response.read(1 << 20)
-                    if not block:
-                        break
-                    handle.write(block)
-                    if time.monotonic() - shown > 30:
-                        shown = time.monotonic()
-                        say("  %s: %.1f of %.1f GB" % (target.name, handle.tell() / 1e9, size / 1e9))
-        except (OSError, urllib.error.URLError) as failed:
-            error = failed
-        # A pass that left no more of the file than there was is a failed try, whatever the server answered: one that ignores the
-        # range and sends a short page again and again would otherwise be asked without end and without a pause.
-        now = partial.stat().st_size if partial.is_file() else 0
-        if error is None and now > have:
-            tries = 0
-            continue
-        tries += 1
-        if tries > 8:
-            raise IndexError_("could not fetch %s: %s" % (target.name, error or "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
-                format(now, ","), format(size, ",")))) from error
-        time.sleep(min(60, 5 * tries))
-    if partial.stat().st_size != size or sha256_of(partial) != sha256:
+class _Refused(IndexError_):
+    """The server's answer cannot be a part of the pinned file. Trying again would bring the same."""
+
+
+def _bytes_to_take(response: Any, have: int, size: int, name: str) -> Tuple[int, int]:
+    """Where in the file this answer begins and how many bytes of it may be written, from its status and headers. Refused if it cannot be the pinned file's.
+
+    A server may ignore the range that it was asked for and send the whole file (200): then the download begins again at 0.
+    """
+    headers = getattr(response, "headers", None) or {}
+    length = headers.get("Content-Length")
+    length = int(length) if str(length or "").strip().isdecimal() else None
+    if response.status == 206:
+        found = re.fullmatch(r"\s*bytes (\d+)-(\d+)/(\d+|\*)\s*", str(headers.get("Content-Range") or ""), re.IGNORECASE)
+        first, last = (int(found.group(1)), int(found.group(2))) if found else (-1, -1)
+        if not have or not found or first != have or not first <= last < size or found.group(3) not in ("*", str(size)) or length not in (None, last - first + 1):
+            raise _Refused("could not fetch %s: the server sent another part of a file than the one that was asked for" % name)
+        return have, last - first + 1
+    if response.status != 200:
+        raise OSError("the server answered with HTTP %s" % response.status)
+    if length not in (None, size):
+        raise _Refused("%s is not the pinned file: the server's has %s bytes, and the pinned one %s. Is the link the file itself, and not a page about it?" % (
+            name, format(length, ","), format(size, ",")))
+    return 0, size
+
+
+def _put_in_place(partial: Path, target: Path) -> None:
+    """Give the finished download its name, without writing over what somebody put there meanwhile."""
+    taken = IndexError_("another program wrote %s while it was fetched. That file was left as it is; run the command again" % target.name)
+    try:
+        os.link(partial, target)  # fails where the name is taken, which a rename does not
+    except FileExistsError:
+        raise taken from None
+    except OSError:  # a disk without hard links, such as exFAT
+        if os.path.lexists(target):
+            raise taken from None
+        partial.rename(target)
+    else:
         partial.unlink()
-        raise IndexError_("%s is not the pinned file; it was removed, run the command again" % target.name)
-    partial.replace(target)
+
+
+def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None]) -> None:
+    """Get one pinned file. A broken connection continues where it stopped. The digest decides.
+
+    No more than `size` bytes are ever written, whatever the server sends. An answer that cannot be the file is refused, and what was fetched
+    is removed. A file at `target` with other content is refused and left as it is: `pinned_files.place_for` finds a free name first.
+    """
+    if pinned_files.is_this_file(target, sha256, size):
+        return
+    if os.path.lexists(target):
+        raise IndexError_("there is another file named %s where it should go. It was left as it is; move it away, or choose another folder" % target.name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial, tries = pinned_files.partial_of(target, sha256), 0
+    if os.path.lexists(partial) and (partial.is_symlink() or not partial.is_file()):
+        raise IndexError_("%s is no file that a download could continue. It was left as it is; move it away" % partial.name)
+    say("fetching %s, %.1f GB" % (target.name, size / 1e9))
+    try:
+        while True:
+            have = partial.stat().st_size if partial.is_file() else 0
+            if have >= size:
+                break
+            error: Any = None
+            try:
+                request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    start, left = _bytes_to_take(response, have, size, target.name)
+                    with partial.open("ab" if start else "wb") as handle:
+                        shown = time.monotonic()
+                        while True:
+                            block = response.read(min(1 << 20, left + 1))  # one more than may come, to notice it
+                            if len(block) > left:
+                                raise _Refused("%s is not the pinned file: the server sends more than its %s bytes" % (target.name, format(size, ",")))
+                            if not block:
+                                break
+                            handle.write(block)
+                            left -= len(block)
+                            if time.monotonic() - shown > 30:
+                                shown = time.monotonic()
+                                say("  %s: %.1f of %.1f GB" % (target.name, handle.tell() / 1e9, size / 1e9))
+            except (OSError, http.client.HTTPException) as failed:
+                error = failed
+            # A pass that left no more of the file than there was is a failed try, whatever the server answered: one that ignores the
+            # range and sends a short page again and again would otherwise be asked without end and without a pause.
+            now = partial.stat().st_size if partial.is_file() else 0
+            if error is None and now > have:
+                tries = 0
+                continue
+            tries += 1
+            if tries > 8:
+                raise IndexError_("could not fetch %s: %s" % (target.name, error or "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
+                    format(now, ","), format(size, ",")))) from error
+            time.sleep(min(60, 5 * tries))
+        if not pinned_files.is_this_file(partial, sha256, size):
+            raise _Refused("%s is not the pinned file" % target.name)
+    except _Refused as refused:
+        partial.unlink(missing_ok=True)
+        raise IndexError_("%s%s What was fetched of it was removed; run the command again" % (refused, "" if str(refused).endswith("?") else ".")) from None
+    _put_in_place(partial, target)
+
+
+def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str], None]) -> Path:
+    """The pinned file, fetched if it is not there, under the wished name or another where that one holds other data. Called under the lock for fetching."""
+    target, there = pinned_files.place_for(wished, sha256, size)
+    if target is None:
+        raise IndexError_("%s has no free name in its folder: other files have all that it could get. Move them away, or choose another folder" % wished.name)
+    if not there:
+        fetch(url, target, sha256, size, say)
+    return target
 
 
 def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[str], None]) -> Dict[str, str]:
@@ -403,8 +472,7 @@ def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[s
             raise IndexError_("there is no server binary at %s" % path)
         return {"server": str(path), "server_sha256": sha256_of(path), "runtime": batches.CUSTOM_SERVER}
     pin = runtime_pin(kind)
-    archive = files / (RUNTIMES[kind] + ".tar.gz")
-    fetch(pin["url"], archive, pin["sha256"], pin["size_bytes"], say)
+    archive = fetched(pin["url"], files / (RUNTIMES[kind] + ".tar.gz"), pin["sha256"], pin["size_bytes"], say)
     server = unpacked_server(archive, files / RUNTIMES[kind], pin["sha256"])
     return {"server": str(server), "server_sha256": sha256_of(server), "runtime": RUNTIMES[kind]}
 
@@ -488,9 +556,7 @@ def model_file(model: Dict[str, Any], files: Path, say: Callable[[str], None]) -
         if model.get("sha256") not in (None, digest):
             raise IndexError_("the model file is not the one its sha256 names")
         return str(path), digest
-    target = files / model["file"]
-    fetch(model["url"], target, model["sha256"], model["bytes"], say)
-    return str(target), model["sha256"]
+    return str(fetched(model["url"], files / model["file"], model["sha256"], model["bytes"], say)), model["sha256"]
 
 
 def machine(kind: str) -> Dict[str, Any]:

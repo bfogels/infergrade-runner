@@ -19,6 +19,8 @@ incremental changes only — see the git history.
   and the next worker continued it. No worker takes a job until a person ends the hold with `experimental-worker --clear-hold`. See `docs/experimental_worker.md`.
 - Experimental worker: **it says what it does.** It names its Hub and what it offers when it starts, each job when it is taken and when it ends, and
   that it waits, at most every five minutes. For a capability index job it also tells the Hub how many questions of which benchmark are answered.
+- **Downloads of the capability index stay within their size and write over nothing.** A fetched model or server never takes more bytes than its pin or the job says, a continued download
+  takes only the part it asked for, and a file with the same name and other content is left alone. A download of a built-in model that an earlier version left unfinished begins again.
 - **A reason that names something of your machine is not sent.** In the report of a capability index job and in one sent by `deliver`, a sentence of another program that holds a path, your user
   name or the machine's name is replaced whole by fixed words. Before, a path with a space in it could be sent in part, and a user name such as `quick` changed the report's tier.
 - **The pairing's token stays with its Hub.** Runner sends it only to the scheme, host and port that it was paired with. With another `--api-url`, `start`, `worker`,

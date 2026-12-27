@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -2980,8 +2980,8 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         page, asked, naps = b"<html>a page about a model, not its file</html>", [], []
 
         class Answer:
-            def __init__(self, body, status=200):
-                self.body, self.status = [body, b""], status
+            def __init__(self, body, status=200, **headers):
+                self.body, self.status, self.headers = [body, b""], status, {name.replace("_", "-"): value for name, value in headers.items()}
 
             def __enter__(self):
                 return self
@@ -3005,7 +3005,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertFalse(target.exists())
         # A file that comes in pieces is still fetched: every pass that brings more is no failed try.
         whole, parts, naps, target = b"0123456789" * 3, [], [], self.root / "files" / "other.gguf"
-        pieces = [Answer(whole[:10]), OSError("connection reset"), Answer(whole[10:20], 206), Answer(whole[20:], 206)]
+        pieces = [Answer(whole[:10]), OSError("connection reset"), Answer(whole[10:20], 206, Content_Range="bytes 10-19/30"), Answer(whole[20:], 206, Content_Range="bytes 20-29/30")]
 
         def in_pieces(request, timeout=None):
             parts.append(request.headers.get("Range"))
@@ -3017,6 +3017,137 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         with mock.patch.object(index.urllib.request, "urlopen", in_pieces), mock.patch.object(index.time, "sleep", naps.append):
             index.fetch("https://huggingface.co/ORG/M/resolve/main/other.gguf", target, hashlib.sha256(whole).hexdigest(), len(whole), lambda line: None)
         self.assertEqual((target.read_bytes(), parts, naps), (whole, [None, "bytes=10-", "bytes=10-", "bytes=20-"], [5]))
+
+    def test_a_download_writes_no_byte_more_than_the_file_has_and_takes_only_the_part_it_asked_for(self):
+        import hashlib
+        from http.client import IncompleteRead
+        whole, written, asked = b"0123456789" * 3000, [], []
+        sha, size, folder = hashlib.sha256(whole).hexdigest(), len(whole), self.root / "files"
+        folder.mkdir()
+        target = folder / "m.gguf"
+        partial = index.pinned_files.partial_of(target, sha)
+
+        class Answer(io.BytesIO):
+            def __init__(self, body, status=200, breaks=False, **headers):
+                super().__init__(body)
+                self.status, self.breaks, self.headers = status, breaks, {name.replace("_", "-"): value for name, value in headers.items()}
+
+            def read(self, count=-1):
+                got = super().read(count)
+                if not got and self.breaks:
+                    raise IncompleteRead(b"")
+                return got
+
+        remove = Path.unlink
+
+        def removed(path, *args, **kwargs):
+            if path.exists():
+                written.append(path.stat().st_size)
+            return remove(path, *args, **kwargs)
+
+        def fetch(*answers, begun=None, size=size, sha=sha):
+            written.clear()
+            asked.clear()
+            answers = list(answers)
+            if begun is not None:
+                index.pinned_files.partial_of(target, sha).write_bytes(begun)
+
+            def urlopen(request, timeout=None):
+                asked.append(request.headers.get("Range"))
+                return answers.pop(0)
+            with mock.patch.object(index.urllib.request, "urlopen", urlopen), mock.patch.object(index.time, "sleep"), mock.patch.object(Path, "unlink", removed):
+                try:
+                    index.fetch("https://huggingface.co/ORG/M/resolve/main/m.gguf", target, sha, size, lambda line: None)
+                except index.IndexError_ as error:
+                    self.assertEqual((list(folder.iterdir()), answers), ([], []))  # nothing is left, and nothing was tried again
+                    return str(error)
+            self.assertEqual((target.read_bytes(), list(folder.iterdir())), (whole, [target]))
+            target.unlink()
+            return None
+
+        # The size that a job declares is all that is ever written, with a length in the answer and without one, also when a download is continued.
+        for more in ({}, {"Content_Length": "65536"}):
+            self.assertIn("m.gguf is not the pinned file: the server", fetch(Answer(b"x" * 65536, **more), size=4))
+            self.assertTrue(all(count <= 4 for count in written), written)
+        self.assertIn("sends more than its 30,000 bytes", fetch(Answer(whole[10:] + b"x", 206, Content_Range="bytes 10-29999/30000"), begun=whole[:10]))
+        self.assertTrue(all(count <= size for count in written), written)
+        self.assertIn("has 9 bytes, and the pinned one 30,000", fetch(Answer(b"x" * 9, Content_Length="9")))
+        self.assertIsNone(fetch(Answer(whole)))
+        self.assertIsNone(fetch(Answer(whole, Content_Length="30000")))
+        # A continued download: the rest, in one part or in several, and the whole file from a server that ignores the range.
+        rest = Answer(whole[10:], 206, Content_Range="bytes 10-29999/30000", Content_Length="29990")
+        self.assertEqual((fetch(rest, begun=whole[:10]), asked), (None, ["bytes=10-"]))
+        self.assertIsNone(fetch(Answer(whole[10:20], 206, Content_Range="bytes 10-19/*"), Answer(whole[20:], 206, Content_Range="bytes 20-29999/30000"), begun=whole[:10]))
+        self.assertIsNone(fetch(Answer(whole), begun=b"other bytes that must not stay in front"))
+        self.assertIsNone(fetch(Answer(whole[:500], breaks=True), Answer(whole[500:], 206, Content_Range="bytes 500-29999/30000")))
+        self.assertEqual(asked, [None, "bytes=500-"])
+        # Any other part than the one that was asked for is refused, and so is a part where none was asked for.
+        for headers in ({"Content_Range": "bytes 0-29999/30000"}, {"Content_Range": "bytes 11-29999/30000"}, {"Content_Range": "bytes 10-30000/30001"}, {"Content_Range": "bytes 10-29999/40000"},
+                        {"Content_Range": "bytes 10-5/30000"}, {"Content_Range": "bytes 10-29999/30000", "Content_Length": "7"}, {}):
+            self.assertIn("could not fetch m.gguf: the server sent another part", fetch(Answer(whole[10:], 206, **headers), begun=whole[:10]))
+        self.assertIn("another part", fetch(Answer(whole, 206, Content_Range="bytes 0-29999/30000")))
+        # The right number of other bytes: the digest decides.
+        self.assertIn("m.gguf is not the pinned file. What was fetched of it was removed", fetch(Answer(b"x" * size)))
+        self.assertFalse(partial.exists())
+
+    def test_a_download_writes_over_no_other_file_and_continues_only_its_own(self):
+        import hashlib
+        whole, folder, asked = b"the file that is wanted", self.root / "files", []
+        sha, size = hashlib.sha256(whole).hexdigest(), len(whole)
+        folder.mkdir()
+
+        def urlopen(request, timeout=None):
+            asked.append(request.headers.get("Range"))
+            answer = io.BytesIO(whole)
+            answer.status, answer.headers = 200, {"Content-Length": str(size)}
+            if asked[-1]:
+                have = int(asked[-1][6:-1])
+                answer.seek(have)
+                answer.status, answer.headers = 206, {"Content-Range": "bytes %d-%d/%d" % (have, size - 1, size)}
+            return answer
+
+        def get(name="m.gguf"):
+            with mock.patch.object(index.urllib.request, "urlopen", urlopen), mock.patch.object(index.time, "sleep"):
+                path = index.fetched("https://huggingface.co/ORG/M/resolve/main/m.gguf", folder / name, sha, size, lambda line: None)
+            self.assertEqual(path.read_bytes(), whole)
+            return path.name
+        others = {"m.gguf": b"somebody's own", "m-%s.gguf" % sha[:12]: b"x" * size, "m.gguf.partial": b"another download", "m.gguf.%s.partial" % ("0" * 12): b"a third one"}
+        for name, data in others.items():
+            (folder / name).write_bytes(data)
+        (folder / ("m-%s-2.gguf" % sha[:12])).symlink_to(folder / "nowhere")  # a name is taken also by a link to nothing
+        third = "m-%s-3.gguf" % sha[:12]
+        # What was begun of this very file is continued. Nothing else that lies there is touched, read as a part or removed.
+        (folder / (third + ".partial")).write_bytes(whole[:5])
+        self.assertEqual((get(), asked), (third, ["bytes=5-"]))
+        self.assertEqual({name: (folder / name).read_bytes() for name in others}, others)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*others, "m-%s-2.gguf" % sha[:12], third]))
+        self.assertEqual((get(), len(asked)), (third, 1))  # it is there now, and nothing is fetched
+        # A file of another program that appears under the name while it is fetched is left alone too.
+        (folder / third).unlink()
+        real = index.pinned_files.is_this_file
+
+        def late(path, *args):
+            if path.name.endswith(".partial"):
+                (folder / third).write_bytes(b"just now")
+            return real(path, *args)
+        for no_links in (False, True):
+            with self.subTest(no_links=no_links), mock.patch.object(index.pinned_files, "is_this_file", late), self.assertRaisesRegex(index.IndexError_, "another program wrote %s" % third), \
+                    mock.patch.object(index.os, "link", side_effect=OSError("no hard links here")) if no_links else nullcontext():
+                get()
+            self.assertEqual((folder / third).read_bytes(), b"just now")
+            (folder / third).unlink()
+        with mock.patch.object(index.os, "link", side_effect=OSError("no hard links here")):
+            self.assertEqual(get(), third)  # and on a disk without them
+        # With every name taken it says so, and fetches nothing.
+        (folder / third).write_bytes(b"other")
+        for number in range(4, index.pinned_files.MOST_NAMES):
+            (folder / ("m-%s-%d.gguf" % (sha[:12], number))).write_bytes(b"other")
+        asked.clear()
+        with self.assertRaisesRegex(index.IndexError_, "m.gguf has no free name"):
+            get()
+        with self.assertRaisesRegex(index.IndexError_, "there is another file named m.gguf where it should go"):
+            index.fetch("https://huggingface.co/ORG/M/resolve/main/m.gguf", folder / "m.gguf", sha, size, lambda line: None)
+        self.assertEqual((asked, (folder / "m.gguf").read_bytes()), ([], b"somebody's own"))
 
     def test_the_text_and_the_page_of_a_report_are_put_in_place_whole_or_not_at_all(self):
         self.assertEqual(self.call()[0], 0)

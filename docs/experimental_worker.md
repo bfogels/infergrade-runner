@@ -277,10 +277,12 @@ Either a built-in model of the index run, by its name, or one GGUF file by its l
   names one. A linked model may hold a `sampler` of its own, and then it must be the job's.
 - **What is refused:** another host, a branch or a short revision in place of the full commit, a file that is no
   GGUF or one part of several, a link with a query, a path, a `file://` link, and a model without its SHA-256 or size.
-- **Fetching** is the index run's own: a broken download continues, and the SHA-256 decides. A file with another
-  SHA-256 is removed and the job fails. A linked file is stored under its name with the first 12 digits of
+- **Fetching** is the index run's own: a broken download continues, and the SHA-256 decides. No more bytes are written than the job's `size_bytes`, whatever the
+  server sends. An answer with another length, or with another part of the file than was asked for, is refused. What does not have the size and the SHA-256
+  is removed and the job fails. A linked file is stored under its name with the first 12 digits of
   its SHA-256, because many repositories name their files alike. A GGUF file in the folder with the right
-  size and SHA-256 is used under whatever name it has, and a file with other content is never written over.
+  size and SHA-256 is used under whatever name it has. A file with other content is never written over: the model then gets a name with
+  a number behind it, `-2` to `-9`, and if all are taken the job fails. An unfinished download has part of its SHA-256 in its name and is continued only for that very file.
   A job whose model does not fit on the disk fails before anything is fetched. Nothing deletes a fetched model.
 - Hugging Face is asked without an account, so a model behind a licence gate cannot be fetched.
 - A label, a link and a sampler source are all that a job can say about the model. The server is the pinned one, as for a setup.

@@ -32,7 +32,7 @@ import sys
 import urllib.parse
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, pinned_files, public_harness as lane
 from .atomic_json import write_json_atomic
 from .paths import runner_root
 
@@ -300,12 +300,10 @@ def fetched_setup(job: Mapping[str, Any], index: Any, place: Path) -> Dict[str, 
     """The model that a job names, in the words of the run's own model file: a link, its size and SHA-256, and the file's name in `place`.
 
     The run fetches it and checks it by its SHA-256, or finds it there already. A file that is there under another name is
-    used as it is. A linked file gets part of its SHA-256 into its name, because many repositories name their files alike.
+    used as it is. A linked file gets part of its SHA-256 into its name, because many repositories name their files alike. The run
+    decides the name again when it has the folder's lock, by the same rule (`pinned_files`), and writes over no other file.
     """
     named = job["model"]
-
-    def by_digest(name: str) -> str:
-        return "%s-%s.gguf" % (name[:-len(".gguf")][:150], model["sha256"][:12])
 
     if "builtin" in named:
         if named["builtin"] not in index.MODELS:
@@ -315,16 +313,17 @@ def fetched_setup(job: Mapping[str, Any], index: Any, place: Path) -> Dict[str, 
             raise lane.HarnessError("the job's sampler is not the one this Runner's built-in model names")
     else:
         model = {"label": named["label"], "url": named["url"], "sha256": named["sha256"], "bytes": named["size_bytes"]}
-        model["file"] = by_digest(named["url"].rsplit("/", 1)[1])
+        model["file"] = "%s-%s.gguf" % (named["url"].rsplit("/", 1)[1][:-len(".gguf")][:150], model["sha256"][:12])
     own = place / model["file"]
-    here = next((path for path in (own, *sorted(place.glob("*.gguf"))) if path.is_file() and path.stat().st_size == model["bytes"]
-                 and lane._sha256_file(path) == model["sha256"]), None)
+    here = next((path for path in (own, *sorted(place.glob("*.gguf"))) if pinned_files.is_this_file(path, model["sha256"], model["bytes"])), None)
     if here:
         model["file"] = here.name
         return {"model": model}
-    if own.exists():  # another file of a built-in model's name is somebody's own, and the run would write over it
-        model["file"] = by_digest(model["file"])
-    begun, free = place / (model["file"] + ".partial"), _free_bytes(place)  # the run continues what was begun
+    target, _there = pinned_files.place_for(own, model["sha256"], model["bytes"])
+    if target is None:
+        raise lane.HarnessError("other files have every name that the model file could get")
+    model["file"] = target.name
+    begun, free = pinned_files.partial_of(target, model["sha256"]), _free_bytes(place)  # the run continues what was begun
     if free is not None and free < model["bytes"] - (begun.stat().st_size if begun.is_file() else 0):
         raise lane.HarnessError("there is not enough free disk for the model file")
     return {"model": model}
