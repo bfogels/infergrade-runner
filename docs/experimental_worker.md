@@ -192,7 +192,15 @@ capability index job that message also says how far the run is, as the run itsel
 
 `component` is the benchmark being asked, by its name in the index's definition, and `done` how many of the run's
 `components` came before it. `answered` and `of` count the asking that is going on: a benchmark that asks again
-what ran out of room begins a new count, of those questions only, so both numbers can go down. `progress` is left out while the run
+what ran out of room begins a new count, of those questions only, so both numbers can go down. From the second asking on, three fields more say why:
+
+```json
+{"component": "gpqa_diamond", "answered": 1, "of": 25, "done": 1, "components": 4,
+ "asking": 2, "reply_limit": 32768, "cut_off_at": 8192}
+```
+
+`asking` counts from 1, `reply_limit` is the limit of this asking in tokens, and `cut_off_at` the limit at which the replies that are asked again were cut off.
+All three are absent on the first asking. A Hub that does not know them ignores them. `progress` is left out while the run
 prepares and for other job types. A Hub that does not know the field ignores it. If one refuses it (HTTP 400 or 422), the worker sends the
 same message without it at once, leaves it out for the rest of that claim and says so once.
 

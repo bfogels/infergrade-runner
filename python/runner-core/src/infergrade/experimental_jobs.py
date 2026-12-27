@@ -552,7 +552,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
                 if job["type"] == "public-benchmark" and any(folder.glob("run-*/run.json")):
                     raise JobError("The earlier panel has no saved GPU selection. Queue it again.")
                 write_json_atomic(str(saved), key, durable=True)
-        run_says = index_job.Progress(say) if job["type"] == index_job.JOB_TYPE else say
+        run_says = index_job.Progress(say, folder / "index" / "runs") if job["type"] == index_job.JOB_TYPE else say
         with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop, lambda: cleanup_hold.present(state, cache), lambda: getattr(run_says, "now", None), say):
             report = run_job(job, folder, setups, cache, run_says, machine)
         if stop.reason == "denied":

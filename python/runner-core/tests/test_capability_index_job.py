@@ -726,9 +726,38 @@ class StandInRun(Worker):
         self.run.main = talks
         self.assertEqual(self.once(hub)["status"], "completed")
         at = {"component": "gpqa_diamond", "done": 1, "components": 4}
-        self.assertEqual(seen, [None, {**at, "answered": 0, "of": questions}, {**at, "answered": 31, "of": 50}, {**at, "answered": 31, "of": 50},
-                                {**at, "answered": 3, "of": 21}, None, None])
+        self.assertEqual(seen, [None, {**at, "answered": 0, "of": questions}, {**at, "answered": 31, "of": 50}, {**at, "answered": 0, "of": 21},
+                                {**at, "answered": 3, "of": 21}, None, None])  # the lane left no record here that says which asking it is
         self.assertIn("   31 of 50 items answered", self.said)
+
+    def test_progress_says_which_asking_it_is_from_the_lanes_own_record(self):
+        self.run.COMPONENTS, runs = index.COMPONENTS, self.work / "runs"
+        progress, panel = index_job.Progress(self.said.append, runs), index.TIERS["quick"]["gpqa_diamond"]
+        at = {"component": "gpqa_diamond", "done": 0, "components": 4}
+        self.assertIsNone(progress("[1 of 4] GPQA Diamond, %s" % panel))
+        (runs / "gpqa_diamond").mkdir(parents=True)
+        (runs / "gpqa_diamond/run.json").write_text(json.dumps({"identity": {lane.ESCALATION: {"escalates": True, "limits": [8192, 16384, 32768]}}}))
+        for line, now in (("   reply limit 8192: 50 of 50 items", {"answered": 0, "of": 50}), ("   47 of 50 items answered", {"answered": 47, "of": 50}),
+                          ("   reply limit 16384: 25 of 50 items, 4 at once", {"answered": 0, "of": 25, "asking": 2, "reply_limit": 16384, "cut_off_at": 8192}),
+                          ("   1 of 25 items answered", {"answered": 1, "of": 25, "asking": 2, "reply_limit": 16384, "cut_off_at": 8192}),
+                          ("   reply limit 32768: 9 of 50 items, 2 at once", {"answered": 0, "of": 9, "asking": 3, "reply_limit": 32768, "cut_off_at": 16384}),
+                          ("   reply limit 5: 9 of 50 items", {"answered": 0, "of": 9})):  # a limit that the record does not have
+            progress(line)
+            self.assertEqual(progress.now, {**at, **now})
+        # A job that is continued begins with the asking it had reached. The next benchmark is at its first.
+        progress("[1 of 4] GPQA Diamond, %s" % panel)
+        progress("   reply limit 32768: 9 of 50 items, 2 at once")
+        self.assertEqual(progress.now["asking"], 3)
+        progress("[2 of 4] IFBench, %s" % index.TIERS["quick"]["ifbench"])
+        self.assertFalse({"asking", "reply_limit", "cut_off_at"} & set(progress.now))
+
+    def test_the_lane_says_a_limit_in_the_words_that_progress_listens_for(self):
+        """The line is the lane's own (`public_harness_escalate.run_locked`), and so is the record. Another wording must fail here."""
+        import inspect
+        from infergrade import public_harness_escalate as escalate
+        self.assertIn('say("reply limit %d: %d of %d items%s" % (limit, len(asks), len(whole["item_ids"]), ", %d at once" % at_once', inspect.getsource(escalate.run_locked))
+        for words in ("reply limit %d: %d of %d items" % (8192, 5, 50), "reply limit %d: %d of %d items, %d at once" % (8192, 5, 50, 4)):
+            self.assertTrue(index_job.Progress._LIMIT.fullmatch("   " + words))
 
     def test_an_older_hub_that_refuses_the_progress_field_does_not_lose_the_job(self):
         hub, main, enough = FakeHub(JOB), self.run.main, threading.Event()
