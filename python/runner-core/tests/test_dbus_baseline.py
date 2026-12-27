@@ -17,7 +17,7 @@ class DesktopDBusTests(unittest.TestCase):
         packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
         reviewed = {
             ("notify-rust", "4.19.0"), ("tauri-plugin-single-instance", "2.5.5"),
-            ("zbus", "6.8.0"), ("zbus_macros", "6.8.0"),
+            ("zbus", "6.9.0"), ("zbus_macros", "6.9.0"),
             ("zbus", "5.19.0"), ("zbus_macros", "5.19.0"), ("zbus_names", "4.3.4"),
             ("zvariant", "5.15.0"), ("zvariant_derive", "5.15.0"),
         }
@@ -34,7 +34,7 @@ class DesktopDBusTests(unittest.TestCase):
             for dep in pkg.get("dependencies", []) if dep.split()[0] == "zbus"
         }
         self.assertEqual(consumers, {
-            ("notify-rust", "zbus 6.8.0"),
+            ("notify-rust", "zbus 6.9.0"),
             ("tauri-plugin-single-instance", "zbus 5.19.0"),
         })
         self.assertEqual(actual, reviewed, "Review the three maintenance exceptions in deny.toml")
