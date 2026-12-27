@@ -711,10 +711,34 @@ class StandInRun(Worker):
             return main(words)
         self.run.main = talks
         self.assertEqual(self.once(hub)["status"], "completed")
-        at = {"component": "gpqa_diamond", "components_done": 1, "components": 4}
-        self.assertEqual(seen, [None, {**at, "answered": 0, "questions": questions}, {**at, "answered": 31, "questions": 50}, {**at, "answered": 31, "questions": 50},
-                                {**at, "answered": 3, "questions": 21}, None, None])
+        at = {"component": "gpqa_diamond", "done": 1, "components": 4}
+        self.assertEqual(seen, [None, {**at, "answered": 0, "of": questions}, {**at, "answered": 31, "of": 50}, {**at, "answered": 31, "of": 50},
+                                {**at, "answered": 3, "of": 21}, None, None])
         self.assertIn("   31 of 50 items answered", self.said)
+
+    def test_an_older_hub_that_refuses_the_progress_field_does_not_lose_the_job(self):
+        hub, main, enough = FakeHub(JOB), self.run.main, threading.Event()
+        self.run.COMPONENTS = index.COMPONENTS
+        act, beats = hub.act, []
+
+        def older(action, claim, payload):
+            if action == "heartbeat":
+                beats.append(set(payload))
+                if len(beats) > 1 and "progress" not in beats[-1] and any("progress" in beat for beat in beats[:-2]):
+                    enough.set()
+                if set(payload) != {"claim_id"}:
+                    return 400, {"detail": "unknown field: progress"}
+            return act(action, claim, payload)
+        hub.act = older
+
+        def asks(words):
+            print("[1 of 4] GPQA Diamond, %s" % index.TIERS["quick"]["gpqa_diamond"])
+            self.assertTrue(enough.wait(10))
+            return main(words)
+        self.run.main = asks
+        self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        self.assertEqual(sum("progress" in beat for beat in beats), 1)
+        self.assertEqual(sum("does not take how far a run is" in line for line in self.said), 1)
 
     def test_a_hold_that_cannot_be_read_holds(self):
         (self.work / "state").mkdir()
@@ -1307,7 +1331,7 @@ class RealRun(RealRunHere):
         for line in self.said:
             heard(line)
         total = next(int(re.match(r"\[1 of (\d+)\]", line).group(1)) for line in self.said if line.startswith("[1 of "))
-        self.assertEqual((heard.now["component"], heard.now["components_done"], heard.now["components"]), (second, 1, total))
+        self.assertEqual((heard.now["component"], heard.now["done"], heard.now["components"]), (second, 1, total))
         with self.assertRaises(jobs.OnHold):
             self.once(hub)
         cleanup_hold.clear(self.work / "state", self.work / "cache")

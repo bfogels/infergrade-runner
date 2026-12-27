@@ -180,14 +180,14 @@ capability index job that message also says how far the run is, as the run itsel
 
 ```json
 {"claim_id": "<32 hexadecimal digits>",
- "progress": {"component": "gpqa_diamond", "answered": 31, "questions": 50, "components_done": 1, "components": 4}}
+ "progress": {"component": "gpqa_diamond", "answered": 31, "of": 50, "done": 1, "components": 4}}
 ```
 
-`component` is the benchmark being asked, by its name in the index's definition, and `components_done` how many of the run's
-`components` came before it. `answered` and `questions` count the asking that is going on: a benchmark that asks again
+`component` is the benchmark being asked, by its name in the index's definition, and `done` how many of the run's
+`components` came before it. `answered` and `of` count the asking that is going on: a benchmark that asks again
 what ran out of room begins a new count, of those questions only, so both numbers can go down. `progress` is left out while the run
 prepares and for other job types. A Hub that does not know the field ignores it. If one refuses it (HTTP 400 or 422), the worker sends the
-same message without it at once, and leaves it out for the rest of that job.
+same message without it at once, leaves it out for the rest of that claim and says so once.
 
 **Beside the normal listener.** `infergrade start`, also when Desktop runs it, and this worker can be
 on at the same time. Only one of them runs a benchmark at once. While a measurement runs, the listener takes no

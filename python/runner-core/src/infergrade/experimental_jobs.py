@@ -336,15 +336,16 @@ class Queue:
 
 @contextlib.contextmanager
 def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Callable[[], bool] = lambda: False,
-                progress: Callable[[], Optional[Mapping[str, Any]]] = lambda: None):
+                progress: Callable[[], Optional[Mapping[str, Any]]] = lambda: None, say: Callable[[str], None] = lambda line: None):
     """Renew the lease. If the Hub says the claim is over, or someone stops this worker, stop the run.
 
     The lanes handle Ctrl-C themselves while they run, and may finish anyway. The wake-up
     socket hears every signal, so a request to stop is never lost. A hold that another worker of this machine wrote
     meanwhile (`held`) stops the run like a Ctrl-C. A heartbeat also says how far the run is, where `progress` knows it.
-    A Hub that refuses that field gets the same heartbeat without it, and none with it again for this job.
+    A Hub that refuses that field gets the same heartbeat without it, and none with it again for this claim, which is
+    said once, after the run: while it runs, its own lines are being caught.
     """
-    done, (ear, mouth) = threading.Event(), socket.socketpair()
+    done, (ear, mouth), refused = threading.Event(), socket.socketpair(), threading.Event()
     ear.setblocking(False)
     mouth.setblocking(False)
 
@@ -359,7 +360,7 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
         return queue.call("/%s/heartbeat" % job_id, {"claim_id": claim_id, **more})[0]
 
     def beat() -> None:
-        last, takes_progress = time.monotonic(), True
+        last = time.monotonic()
         while not done.wait(min(1.0, HEARTBEAT_SECONDS)):
             listen()
             if stop.reason is None and held():
@@ -369,10 +370,10 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
             elif time.monotonic() - last >= HEARTBEAT_SECONDS:
                 last = time.monotonic()
                 with contextlib.suppress(Unreachable):
-                    now = progress() if takes_progress else None
+                    now = None if refused.is_set() else progress()
                     status = heartbeat({"progress": dict(now)} if now else {})
                     if now and status in (400, 422):
-                        takes_progress = False
+                        refused.set()
                         status = heartbeat({})
                     if status in (401, 403):
                         stop.request("denied")
@@ -398,6 +399,8 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
         mouth.close()
         for number, handler in before.items():
             signal.signal(number, handler)
+        if refused.is_set():
+            say("this Hub does not take how far a run is, so it was told only that the job was held")
 
 
 # What the worker says ---------------------------------------------------------------------------
@@ -543,7 +546,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
                     raise JobError("The earlier panel has no saved GPU selection. Queue it again.")
                 write_json_atomic(str(saved), key, durable=True)
         run_says = index_job.Progress(say) if job["type"] == index_job.JOB_TYPE else say
-        with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop, lambda: cleanup_hold.present(state, cache), lambda: getattr(run_says, "now", None)):
+        with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop, lambda: cleanup_hold.present(state, cache), lambda: getattr(run_says, "now", None), say):
             report = run_job(job, folder, setups, cache, run_says, machine)
         if stop.reason == "denied":
             return "unconfirmed", "worker access refused"

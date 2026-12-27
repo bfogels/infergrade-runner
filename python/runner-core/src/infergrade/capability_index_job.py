@@ -382,10 +382,10 @@ class Progress:
         if begins:
             self.now = None  # the last benchmark's numbers are not this one's
             component = {spec["name"]: key for key, spec in index_run().COMPONENTS.items()}[begins.group(3)]
-            self.now = {"component": component, "answered": 0, "questions": len(lane.load_panel(begins.group(4))["item_ids"]),
-                        "components_done": int(begins.group(1)) - 1, "components": int(begins.group(2))}
+            self.now = {"component": component, "answered": 0, "of": len(lane.load_panel(begins.group(4))["item_ids"]),
+                        "done": int(begins.group(1)) - 1, "components": int(begins.group(2))}
         elif answered and self.now:
-            self.now = {**self.now, "answered": int(answered.group(1)), "questions": int(answered.group(2))}
+            self.now = {**self.now, "answered": int(answered.group(1)), "of": int(answered.group(2))}
 
 
 def _fixed(sentence: str, otherwise: str, known: Iterable[Tuple[str, str]] = ()) -> str:

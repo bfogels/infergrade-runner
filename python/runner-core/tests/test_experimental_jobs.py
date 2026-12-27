@@ -510,7 +510,7 @@ class ExperimentalJobTests(unittest.TestCase):
         self.assertEqual((lines[0], lines[-1]), ("job job-00000001", "failed job job-00000001: this Runner does not support that kind of job"))
 
     def test_a_hub_that_refuses_progress_keeps_the_claim_alive_without_it(self):
-        queue, sent, enough, progress = jobs.Queue("http://127.0.0.1:1"), [], threading.Event(), {"component": "ifbench", "answered": 3, "questions": 30}
+        queue, sent, enough, progress = jobs.Queue("http://127.0.0.1:1"), [], threading.Event(), {"component": "ifbench", "answered": 3, "of": 30, "done": 0, "components": 4}
 
         def call(_path, payload):
             sent.append(payload)
@@ -522,10 +522,12 @@ class ExperimentalJobTests(unittest.TestCase):
             with self.subTest(refuses=refuses):
                 sent.clear()
                 enough.clear()
-                with jobs._kept_alive(queue, "job-00000001", "a" * 32, jobs.Stop(), progress=lambda: progress):
+                said = []
+                with jobs._kept_alive(queue, "job-00000001", "a" * 32, jobs.Stop(), progress=lambda: progress, say=said.append):
                     self.assertTrue(enough.wait(10))
                 self.assertEqual(["progress" in payload for payload in sent[:4]], expected)
                 self.assertEqual({payload["claim_id"] for payload in sent}, {"a" * 32})
+                self.assertEqual(len(said), 1 if refuses else 0)
         self.assertEqual({number: signal.getsignal(number) for number in before}, before)
 
     def test_setup_files_are_checked_before_anything_is_claimed(self):
