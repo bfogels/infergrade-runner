@@ -68,4 +68,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         smoke()
     else:
+        private = Path(sys.prefix).resolve().parent / "python-runtime"
+        if private.is_symlink() or Path(sys.base_prefix).resolve() != private:
+            raise RuntimeError("The smoke test did not use a private copy of the bundled Python")
         {"inspect": inspect_reply, "evalscope": evalscope_reply}[sys.argv[1]]()
