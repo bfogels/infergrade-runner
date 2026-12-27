@@ -75,6 +75,16 @@ class PairingTests(unittest.TestCase):
         self.assertIsNone(load_runner_profile())
         self.assertFalse(clear_runner_profile())
 
+    def test_a_token_from_the_environment_goes_before_that_of_the_profile(self):
+        save_runner_profile({"api_url": "http://localhost:8000", "access_token": "paired-token"})
+        with mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": "", "INFERGRADE_API_TOKEN": ""}):
+            self.assertEqual(resolve_runner_api_token(None), "paired-token")
+            os.environ["INFERGRADE_API_TOKEN"] = "legacy-token"
+            self.assertEqual(resolve_runner_api_token(None), "legacy-token")
+            os.environ["INFERGRADE_HUB_TOKEN"] = "hub-token"
+            self.assertEqual(resolve_runner_api_token(None), "hub-token")
+            self.assertEqual(resolve_runner_api_token("explicit-token"), "explicit-token")
+
     def test_runner_api_credential_source_matches_transport_precedence(self):
         save_runner_profile({"api_url": "http://localhost:8000", "access_token": "paired-token"})
         with mock.patch.dict(

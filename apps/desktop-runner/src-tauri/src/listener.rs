@@ -6,7 +6,7 @@
 
 use crate::{
     background, hf_credentials, load_runner_profile, load_runner_token_value, pairing_held_still,
-    runner_config_dir, runner_token_available, SIDECAR_BINARY_NAME,
+    runner_config_dir, runner_token_available, shown_profile, SIDECAR_BINARY_NAME,
 };
 use infergrade_runner_engine::{build_listener_start_plan, redact_listener_text};
 use serde_json::{json, Value};
@@ -172,7 +172,11 @@ pub(crate) fn listener_start_plan(
     api_url: String,
     typed_token_present: bool,
 ) -> Result<Value, String> {
-    let profile = load_runner_profile()?;
+    let profile = if typed_token_present {
+        load_runner_profile()?
+    } else {
+        shown_profile()?
+    };
     let token_available = runner_token_available()?;
     build_listener_start_plan(
         &api_url,
@@ -254,7 +258,8 @@ fn listener_start_arguments(plan: &Value, api_url: &str) -> Result<Vec<String>, 
     Ok(args)
 }
 
-/// What a listener starts with: its plan, the saved profile and the token for it.
+/// What a listener starts with: its plan, its profile and its token. With the
+/// saved pairing all three are the app's own, whoever wrote the saved profile.
 /// A typed token goes where it is pointed. The saved one opens for its own Hub.
 pub(crate) fn listener_connection(
     api_url: &str,
@@ -262,12 +267,14 @@ pub(crate) fn listener_connection(
 ) -> Result<(Value, Option<Value>, Option<String>), String> {
     // Released on return, before the listener is started.
     let _pairing_guard = pairing_held_still()?;
-    let profile = load_runner_profile()?;
+    let saved = load_runner_profile()?;
     let typed_token_present = !typed_token.is_empty();
-    let stored_token = if typed_token_present {
-        None
+    let (profile, stored_token) = if typed_token_present {
+        (saved, None)
     } else {
-        load_runner_token_value()?
+        let token = load_runner_token_value()?;
+        let profile = token.as_ref().map(|token| token.profile(saved.as_ref()));
+        (profile, token)
     };
     let plan = build_listener_start_plan(
         api_url,
@@ -275,9 +282,6 @@ pub(crate) fn listener_connection(
         profile.as_ref(),
         stored_token.is_some() || typed_token_present && runner_token_available()?,
     )?;
-    if plan["can_start"] != true {
-        return Err("Pair this machine before starting the local Runner listener.".to_string());
-    }
     let token = if typed_token_present {
         Some(typed_token.to_string())
     } else {
@@ -286,6 +290,9 @@ pub(crate) fn listener_connection(
             .transpose()
             .map_err(|error| error.message().to_string())?
     };
+    if plan["can_start"] != true {
+        return Err("Pair this machine before starting the local Runner listener.".to_string());
+    }
     Ok((plan, profile, token))
 }
 

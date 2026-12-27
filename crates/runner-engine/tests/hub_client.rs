@@ -395,7 +395,7 @@ async fn a_request_with_a_token_follows_no_redirect() {
             other.set_nonblocking(true).expect("nonblocking");
             let there = format!("http://{}/there", other.local_addr().expect("address"));
             let (api_url, received) = spawn_redirect_server(status, there);
-            let token = PairedToken::new("paired_secret", Some(&api_url)).expect("token");
+            let token = PairedToken::new("paired_secret", &api_url, "runner_1").expect("token");
             let request = if upload {
                 let bundle = json!({"manifest": {}, "results": []});
                 build_run_bundle_upload_request(&api_url, "run_1", bundle, None)

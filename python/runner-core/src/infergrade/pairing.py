@@ -68,9 +68,13 @@ def resolve_runner_api_url(api_url: Optional[str] = None) -> Optional[str]:
 
 
 def resolve_runner_api_token(api_token: Optional[str] = None) -> Optional[str]:
-    """Resolve the Hub token from the explicit value or the paired runner profile."""
-    if api_token:
-        return str(api_token).strip()
+    """Resolve the Hub token from the explicit value, the environment or the paired runner profile, as every request does.
+
+    The desktop app hands its own token over in the environment, beside a profile that can hold the command line's.
+    """
+    given = str(api_token or env_value("INFERGRADE_HUB_TOKEN") or env_value("INFERGRADE_API_TOKEN") or "").strip()
+    if given:
+        return given
     profile = load_runner_profile() or {}
     return str(profile.get("access_token") or "").strip() or None
 

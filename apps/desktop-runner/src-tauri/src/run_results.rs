@@ -1,7 +1,6 @@
 //! On-demand result choices for this exact paired machine; Hub owns chart qualification.
 use infergrade_runner_engine::{
-    build_hub_json_request, execute_hub_json_request, normalize_api_url, profile_string,
-    runner_id_from_profile, validate_hub_path_id, HubMethod, PairedToken,
+    build_hub_json_request, execute_hub_json_request, validate_hub_path_id, HubMethod, PairedToken,
 };
 use serde_json::{json, Value};
 fn validate_target(watch: &Value, run_id: &str, runner_id: &str) -> Result<(), String> {
@@ -119,49 +118,35 @@ pub async fn desktop_run_results(run_id: String) -> Result<Value, String> {
     desktop_run_results_expected(run_id, None).await
 }
 fn require_expected_connection(
-    api: &str,
-    runner: &str,
     token: &PairedToken,
-    expected: Option<&(String, String, PairedToken)>,
+    expected: Option<&PairedToken>,
 ) -> Result<(), String> {
-    if expected.is_some_and(|value| value.0 != api || value.1 != runner || &value.2 != token) {
+    if expected.is_some_and(|expected| expected != token) {
         return Err("Runner connection changed before result verification".into());
     }
     Ok(())
 }
 pub(crate) async fn desktop_run_results_expected(
     run_id: String,
-    expected: Option<(String, String, PairedToken)>,
+    expected: Option<PairedToken>,
 ) -> Result<Value, String> {
     validate_hub_path_id(&run_id, "run_id").map_err(|_| "Invalid Hub job identity")?;
     let (api, runner, token) = {
         let _guard = super::PAIRING_STATE_LOCK.read().await;
-        let profile = super::load_runner_profile()?.ok_or("Connect this Runner to view results")?;
-        let api = normalize_api_url(
-            &profile_string(Some(&profile), "api_url").ok_or("Pairing is missing the Hub URL")?,
-        )?;
-        let runner = runner_id_from_profile(Some(&profile));
-        validate_hub_path_id(&runner, "runner_id")
-            .map_err(|_| "Pairing has an invalid machine identity")?;
         let token =
             super::load_runner_token_value()?.ok_or("Connect this Runner to view results")?;
-        (api, runner, token)
+        let runner = token.runner_id().to_string();
+        validate_hub_path_id(&runner, "runner_id")
+            .map_err(|_| "Pairing has an invalid machine identity")?;
+        (token.hub().to_string(), runner, token)
     };
-    require_expected_connection(&api, &runner, &token, expected.as_ref())?;
+    require_expected_connection(&token, expected.as_ref())?;
     let watch = fetch(&api, &token, &format!("/v1/runs/{run_id}/watch")).await?;
     validate_target(&watch, &run_id, &runner)?;
     let body = fetch(&api, &token, &format!("/v1/runs/{run_id}/results")).await?;
     let mut result = project(&body, &run_id)?;
     let _guard = super::PAIRING_STATE_LOCK.read().await;
-    let current =
-        super::load_runner_profile()?.ok_or("Runner connection changed. Refresh results")?;
-    if runner_id_from_profile(Some(&current)) != runner
-        || profile_string(Some(&current), "api_url")
-            .and_then(|v| normalize_api_url(&v).ok())
-            .as_deref()
-            != Some(api.as_str())
-        || super::load_runner_token_value()?.as_ref() != Some(&token)
-    {
+    if super::load_runner_token_value()?.as_ref() != Some(&token) {
         return Err("Runner connection changed. Refresh results".into());
     }
     result["api_url"] = json!(api);
@@ -173,31 +158,21 @@ mod tests {
     use super::*;
     #[test]
     fn original_connection_is_required_before_any_result_verification() {
-        let api = "https://api.infergrade.com".to_string();
-        let token = |secret: &str| PairedToken::new(secret, Some(&api)).unwrap();
-        let original = (api.clone(), "runner_A".to_string(), token("token_A"));
-        assert!(require_expected_connection(
-            &original.0,
-            "runner_B",
-            &token("token_B"),
-            Some(&original)
-        )
-        .is_err());
+        let connection =
+            |secret: &str, api: &str, runner: &str| PairedToken::new(secret, api, runner).unwrap();
+        let api = "https://api.infergrade.com";
+        let original = connection("token_A", api, "runner_A");
+        let expected =
+            |current: &PairedToken| require_expected_connection(current, Some(&original));
         // Returning to A later cannot retroactively admit a verification made under B.
-        assert!(require_expected_connection(
-            &original.0,
-            "runner_A",
-            &token("token_A"),
-            Some(&original)
-        )
-        .is_ok());
-        assert!(require_expected_connection(
-            &original.0,
-            "runner_A",
-            &token("rotated_token"),
-            Some(&original)
-        )
-        .is_err());
+        assert!(expected(&connection("token_A", api, "runner_A")).is_ok());
+        for other in [
+            connection("token_B", api, "runner_B"),
+            connection("rotated_token", api, "runner_A"),
+            connection("token_A", "https://other.example", "runner_A"),
+        ] {
+            assert!(expected(&other).is_err());
+        }
     }
     #[test]
     fn explicit_target_is_authoritative_and_completed_job_is_required() {
@@ -256,7 +231,7 @@ mod tests {
         ));
         let runner = profile["runner_id"].as_str().unwrap();
         let token = profile["access_token"].as_str().unwrap();
-        let paired = PairedToken::new(token, Some(api)).unwrap();
+        let paired = PairedToken::new(token, api, runner).unwrap();
         let run = "run_benchmark_qwen_qwen3_5_0_8b_07b69856_e0a18fd4";
         let watch = fetch(api, &paired, &format!("/v1/runs/{run}/watch"))
             .await

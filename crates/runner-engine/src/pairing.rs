@@ -73,17 +73,11 @@ where
             format!("Hub pairing response included an invalid runner profile: {error}"),
         )
     })?;
-    let access_token = profile
-        .access_token
-        .as_deref()
-        .and_then(|token| PairedToken::new(token, Some(&profile.api_url)))
-        .map(|token| token.of_runner(&profile.runner_id))
-        .ok_or_else(|| {
-            RunnerError::new(
-                "pairing_token_missing",
-                "Hub pairing response did not include a runner token.",
-            )
-        })?;
+    let access_token = PairedToken::new(
+        profile.access_token.as_deref().unwrap_or_default(),
+        &profile.api_url,
+        &profile.runner_id,
+    )?;
 
     // Persist the secret first so a keyring failure cannot leave a new Hub
     // destination paired with an older Hub's token. If profile persistence

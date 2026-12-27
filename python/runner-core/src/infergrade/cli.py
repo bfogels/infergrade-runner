@@ -32,6 +32,7 @@ from infergrade.observed_runtime import (
 from infergrade.observed_quick_suite import run_observed_quick_suite
 from infergrade.pairing import (
     clear_runner_profile,
+    load_runner_profile,
     preferred_local_execution_mode,
     resolve_runner_api_token,
     resolve_runner_api_url,
@@ -720,9 +721,13 @@ def _resolve_pair_code(args) -> str:
 
 
 def _exit_for_invalid_runner_token(exc: RunnerTokenInvalidError) -> None:
-    """Clear stale pairing state after Hub rejects the saved runner token."""
+    """Clear stale pairing state after Hub rejects the saved runner token.
+
+    A profile that holds another token than the one from the environment is another pairing, and stays.
+    """
     profile_path = runner_profile_path()
-    removed = clear_runner_profile()
+    saved = str((load_runner_profile() or {}).get("access_token") or "").strip()
+    removed = clear_runner_profile() if not saved or saved == resolve_runner_api_token() else False
     suffix = " Cleared saved runner profile at %s." % profile_path if removed else ""
     raise SystemExit("%s%s" % (str(exc), suffix))
 

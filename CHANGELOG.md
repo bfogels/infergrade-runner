@@ -39,9 +39,10 @@ incremental changes only — see the git history.
 - **Desktop app: the pairing's token stays with its Hub.** The app sends it only to the scheme, host and port that it was paired with.
   The connection check, the check of an assigned run and its retry took the address from the window and did not compare it. With another
   address they now stop with one sentence before anything is sent. No request with a token follows a redirect, also in the Rust command line.
-  A saved pairing that does not name its Hub uploads nothing until you pair again. The app now keeps the Hub's address with the token in the system's
-  credential store. If `infergrade pair` or another program has since saved a connection to another Hub, the app sends nothing and asks you to pair again.
-  A connection that an earlier version saved for another Hub than the official one must be paired once more, because it does not say which Hub issued its token.
+  The app now keeps its token, its Hub and its runner together in the system's credential store.
+- **The desktop app and the command line can be paired side by side.** `infergrade pair` no longer changes which runner the app is, and pairing or disconnecting the app no longer
+  removes the command line's pairing. `INFERGRADE_HUB_TOKEN` goes before a saved pairing in `start` and `worker` too, as in every other command.
+- **A connection that an earlier version of the app saved for another Hub than the official one must be paired once more**, because it does not say which Hub issued its token.
 
 ## 0.4.1 (contract 0.3.43)
 

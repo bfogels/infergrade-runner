@@ -50,7 +50,7 @@ fn reset_pairing_clears_profile_and_token_through_store_traits() {
     profiles.save_profile(&profile()).unwrap();
     tokens
         .save_runner_token(
-            &PairedToken::new("qbhr_secret", Some("https://api.infergrade.com")).unwrap(),
+            &PairedToken::new("qbhr_secret", "https://api.infergrade.com", "runner_123").unwrap(),
         )
         .unwrap();
 

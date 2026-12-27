@@ -5,11 +5,10 @@
 //! gets sentences from the list below and numbers, never the text that a process printed.
 use crate::{
     background::WorkGuard,
-    load_runner_profile, load_runner_token_value, pairing_held_still,
+    load_runner_token_value, pairing_held_still,
     private_benchmark::{child_environment, interrupt},
     runner_config_dir, SIDECAR_BINARY_NAME,
 };
-use infergrade_runner_engine::profile_string;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -523,17 +522,13 @@ pub(crate) async fn check_desktop_experiments(
 pub(crate) fn worker_connection() -> Result<(String, String), String> {
     // Released on return, before the worker is started.
     let _pairing_guard = pairing_held_still()?;
-    let profile = load_runner_profile()?;
-    let stored = load_runner_token_value()?;
-    let (Some(api_url), Some(stored)) = (profile_string(profile.as_ref(), "api_url"), stored)
-    else {
-        return Err("Pair this machine first.".into());
-    };
-    let token = stored
+    let token = load_runner_token_value()?.ok_or("Pair this machine first.")?;
+    let api_url = token.hub().to_string();
+    let secret = token
         .for_hub(&api_url)
         .map_err(|error| error.message().to_string())?
         .to_string();
-    Ok((api_url, token))
+    Ok((api_url, secret))
 }
 
 #[tauri::command]

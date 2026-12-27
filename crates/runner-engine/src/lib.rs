@@ -24,7 +24,9 @@ pub use hub_client::{
     build_run_completion_request, execute_hub_json_request, hub_api_url, send_hub_json_request,
     shared_hub_client, validate_hub_path_id, HubJsonRequest, HubJsonResponse, HubMethod,
 };
-pub use paired_token::{load_paired_token, same_hub_origin, PairedToken};
+pub use paired_token::{
+    load_paired_token, read_paired_token, same_hub_origin, PairedToken, StoredToken,
+};
 pub use pairing::{
     build_pairing_redeem_request, complete_pairing_response, pairing_status_payload,
     reset_pairing_state, PairingCompletion, PairingInput, PairingRedeemRequest,
