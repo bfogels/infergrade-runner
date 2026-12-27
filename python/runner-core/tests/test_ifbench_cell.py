@@ -8,7 +8,7 @@ from infergrade import ifbench_cell as pilot
 
 ROWS = [{"key": str(i), "prompt": "private-question-%s" % i, "instruction_id_list": ["rule"], "kwargs": [{"n": i}]}
         for i in range(300)]
-SECRET = "private-answer"
+FIXTURE_ANSWER = "private-answer"
 
 
 def hardware(index):
@@ -27,7 +27,7 @@ def exchange(req, row):
     body = dict(model=req["model"]["label"], messages=[{"role": "user", "content": row["prompt"]}],
                 **generation.pop("extra_body"), **generation)
     reply = {"usage": {"prompt_tokens": 5, "completion_tokens": 3},
-             "choices": [{"message": {"content": SECRET, "reasoning_content": "hidden"}, "finish_reason": "stop"}]}
+             "choices": [{"message": {"content": FIXTURE_ANSWER, "reasoning_content": "hidden"}, "finish_reason": "stop"}]}
     return body, reply
 
 
@@ -50,7 +50,7 @@ def synthetic(folder, req, panel, rows, home, index, prior, expected, deadline, 
         if i >= first:
             (folder / "wire" / ("%03d.json" % i)).write_text(json.dumps({"body": body, "reply": reply, "template_tokens": 5}))
         message = {"role": "assistant", "content": [{"type": "reasoning", "reasoning": "hidden"},
-                                                     {"type": "text", "text": SECRET}]}
+                                                     {"type": "text", "text": FIXTURE_ANSWER}]}
         both = {"index": i, "messages": body["messages"] + [message]}
         output = {"usage": {"input_tokens": 5, "output_tokens": 3}, "time": 0.001,
                   "choices": [{"stop_reason": "stop", "message": message}]}
@@ -122,7 +122,7 @@ class Cell(unittest.TestCase):
 
     def test_ambiguous_draw_cannot_repeat(self):
         def interrupted(folder, *args):
-            (folder / "wire/000.json").write_text(json.dumps({"body": {"prompt": SECRET}}))
+            (folder / "wire/000.json").write_text(json.dumps({"body": {"prompt": FIXTURE_ANSWER}}))
             return "deadline"
 
         for adapter in (interrupted, self.fail):
@@ -133,7 +133,7 @@ class Cell(unittest.TestCase):
         cost = pilot.interrupted_cost(self.root, self.req, {}, self.panel, ROWS)
         self.assertEqual(cost["seconds_charged"], receipt["seconds"])
         self.assertIsNone(cost["answered"])
-        self.assertNotIn(SECRET, json.dumps(cost))
+        self.assertNotIn(FIXTURE_ANSWER, json.dumps(cost))
         (self.root / "attempts/try1/private/wire/000.json").write_text("{}")
         with self.assertRaises(pilot.Refused):
             pilot.interrupted_cost(self.root, self.req, {}, self.panel, ROWS)
@@ -257,7 +257,7 @@ class Cell(unittest.TestCase):
             pred = folder / "harness/predictions" / req["model"]["label"] / "ifbench_default.jsonl"
             pred.parent.mkdir(parents=True)
             choice = {"message": {"content": [{"type": "reasoning", "reasoning": "hidden"},
-                                              {"type": "text", "text": SECRET}]}, "stop_reason": "stop"}
+                                              {"type": "text", "text": FIXTURE_ANSWER}]}, "stop_reason": "stop"}
             output = {"choices": [choice], "usage": {"input_tokens": 5, "output_tokens": 3}, "time": 0.001}
             pred.write_text(json.dumps({"index": 0, "messages": body["messages"], "metadata": ROWS[0],
                                         "model_output": output}) + "\n")
@@ -345,12 +345,12 @@ class Cell(unittest.TestCase):
                 stages.append("authors")
                 self.assertIn("run_eval.py", command[1])
                 self.assertEqual(pilot.lane._jsonl(scratch / "replies.jsonl"),
-                                 [dict(prompt=row["prompt"], response=SECRET) for row in ROWS])
+                                 [dict(prompt=row["prompt"], response=FIXTURE_ANSWER) for row in ROWS])
                 (scratch / "official").mkdir()
                 for name in ("loose", "strict"):
                     path = scratch / "official" / f"replies-eval_results_{name}.jsonl"
                     path.write_text("".join(json.dumps(dict(
-                        prompt=row["prompt"], response=SECRET, instruction_id_list=row["instruction_id_list"],
+                        prompt=row["prompt"], response=FIXTURE_ANSWER, instruction_id_list=row["instruction_id_list"],
                         follow_instruction_list=[bool(i % 2)], follow_all_instructions=bool(i % 2)))
                         + "\n" for i, row in enumerate(ROWS)))
 
@@ -423,14 +423,14 @@ class Cell(unittest.TestCase):
                 check(reference.replace(before, after))
 
     def test_authors_output_is_bound_to_answer_and_rules(self):
-        output = dict(prompt=ROWS[0]["prompt"], instruction_id_list=["rule"], response=SECRET,
+        output = dict(prompt=ROWS[0]["prompt"], instruction_id_list=["rule"], response=FIXTURE_ANSWER,
                       follow_instruction_list=[False], follow_all_instructions=False)
-        pilot.lane._check_author_output(output, ROWS[0], SECRET)
+        pilot.lane._check_author_output(output, ROWS[0], FIXTURE_ANSWER)
         for change in (dict(response="other"), dict(instruction_id_list=["other"]),
                        dict(follow_instruction_list=[0]), dict(follow_instruction_list=[]),
                        dict(follow_all_instructions=0), dict(follow_all_instructions=True)):
             with self.subTest(change=change), self.assertRaises(pilot.lane.HarnessError):
-                pilot.lane._check_author_output(dict(output, **change), ROWS[0], SECRET)
+                pilot.lane._check_author_output(dict(output, **change), ROWS[0], FIXTURE_ANSWER)
 
     def test_official_jsonl_is_strict_without_changing_interrupted_logs(self):
         path = self.root / "grades.jsonl"
@@ -484,4 +484,4 @@ class Cell(unittest.TestCase):
         self.assertEqual(bundle["result"]["strict_passed"], 150)
         self.assertEqual(bundle, invoke([]))
         scorer.assert_called_once()
-        self.assertNotIn(SECRET, json.dumps(bundle))
+        self.assertNotIn(FIXTURE_ANSWER, json.dumps(bundle))

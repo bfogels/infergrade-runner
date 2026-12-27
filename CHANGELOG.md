@@ -5,12 +5,24 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
-## Unreleased
+## 0.4.0 (contract 0.3.43)
 
-- Experimental, benchmark lane: **on macOS, Runner ends what a LiveCodeBench program leaves running.** Until now it only named the
-  PIDs. The kernel is given the PID and its version in one call, so a PID that went to another process is never signalled. The problem still
-  has no grade. If Runner cannot be sure that everything ended, it stops: LiveCodeBench has no score, and an index run or a batch starts nothing
-  else, names the PIDs and ends with 3. The same command continues. On a Mac without that call no program is started. See `docs/livecodebench.md`.
+- Use the [capability index](docs/capability_index_run.md#from-an-installed-runner)
+  from the Runner command line to plan a run, resume it, inspect a report, or
+  compare runs. Start with `infergrade capability-index describe`. This release
+  uses candidate.16. Earlier candidate entries below describe its development.
+- Reconnect from Home, follow a running benchmark across a reload, and see
+  what to do after a failure.
+- Agent tasks that need Unix sockets require Linux or macOS. Other Runner
+  commands can start on Windows without Unix sockets.
+
+### Detailed changes
+
+- On macOS, Runner checks for processes left by LiveCodeBench programs and tries to stop
+  them using their process identity. A detected leftover costs that problem its grade.
+  If cleanup is uncertain, Runner stops the run or batch with exit code 3 and saves a
+  partial report. Check that the affected processes have ended before resuming. See
+  [cleanup and its limits](docs/livecodebench.md#what-a-program-leaves-running-on-macos).
 - Experimental, capability index: **SIGTERM and Ctrl-C end a run, however the benchmark in progress ended.** A signal that also
   ended the harness, or that came while a benchmark was made ready, was lost before and the run went on. The same command continues.
 - Experimental, benchmark lane: **code that a model wrote runs only in a sandbox.** LiveCodeBench's
@@ -261,8 +273,9 @@ incremental changes only — see the git history.
   2026 is kept in `runtime/capability_index/citations/`. See `docs/benchmark_citations.md`.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
-  works from Home. The app removes or replaces a saved connection only after you say yes,
-  unless nothing is saved.
+  works from Home. The app asks before it removes or replaces a saved connection. If only a
+  token that the Hub rejected is left and nothing is listening, pasting a valid code replaces
+  it without asking.
 - A running benchmark stays on screen when the desktop app's page loads again. Home looks
   for your accepted results again once the saved connection can be read.
 - Keeps the reason for a failed run on the desktop app's Home, with its repair button, until

@@ -440,56 +440,66 @@ class Confined(object):
 
     # ---- network
 
-    def test_cannot_connect_out_by_tcp(self):
-        listener = socket.socket()
-        self.addCleanup(listener.close)
-        listener.bind(("0.0.0.0", 0))
-        listener.listen(8)
-        port = listener.getsockname()[1]
-        addresses = {"loopback": "127.0.0.1", "elsewhere": "192.0.2.1"}
-        if host_address():
-            addresses["host"] = host_address()
-        # Outside the confinement the listener can be reached: the test means something.
+    def network_targets(self, kind):
+        # Only expose the addresses being tested. Each socket has its own ephemeral port.
+        addresses = {"loopback": "127.0.0.1"}
+        host = host_address()
+        if host:
+            self.assertNotEqual(host, "0.0.0.0")
+            addresses["host"] = host
+        sockets = []
+        targets = {}
         for name, address in addresses.items():
-            if name != "elsewhere":
-                socket.create_connection((address, port), timeout=5).close()
-                listener.accept()[0].close()
+            handle = socket.socket(socket.AF_INET, kind)
+            self.addCleanup(handle.close)
+            handle.bind((address, 0))
+            targets[name] = handle.getsockname()
+            sockets.append(handle)
+        targets["elsewhere"] = ("192.0.2.1", targets["loopback"][1])
+        return targets, sockets
+
+    def test_cannot_connect_out_by_tcp(self):
+        targets, listeners = self.network_targets(socket.SOCK_STREAM)
+        for listener in listeners:
+            listener.listen(8)
+            socket.create_connection(listener.getsockname(), timeout=5).close()
+            listener.accept()[0].close()
         results = self.inside(
             """
 import socket
 def connect(address):
     with socket.socket() as handle:
         handle.settimeout(4)
-        handle.connect((address, given["port"]))
-for name, address in given["addresses"].items():
+        handle.connect(tuple(address))
+for name, address in given["targets"].items():
     results[name] = attempt(connect, address)
 """,
-            {"addresses": addresses, "port": port},
+            {"targets": targets},
         )
-        self.assertRefused(results, *addresses)
+        self.assertRefused(results, *targets)
         # No route at all, not a packet that went unanswered.
         self.assertNotIn("timed out", results["elsewhere"])
-        listener.setblocking(False)
-        with self.assertRaises(BlockingIOError):
-            listener.accept()
+        for listener in listeners:
+            listener.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                listener.accept()
 
     def test_cannot_send_by_udp_or_other_protocols(self):
-        receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.addCleanup(receiver.close)
-        receiver.bind(("0.0.0.0", 0))
-        port = receiver.getsockname()[1]
-        addresses = {"loopback": "127.0.0.1", "elsewhere": "192.0.2.1"}
-        if host_address():
-            addresses["host"] = host_address()
+        targets, receivers = self.network_targets(socket.SOCK_DGRAM)
+        for receiver in receivers:
+            receiver.settimeout(1)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                sender.sendto(b"control", receiver.getsockname())
+                self.assertEqual(receiver.recvfrom(16)[0], b"control")
         results = self.inside(
             """
 import socket
 def send(address):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as handle:
-        handle.sendto(b"leak", (address, given["port"]))
+        handle.sendto(b"leak", tuple(address))
 def make(*kind):
     socket.socket(*kind).close()
-for name, address in given["addresses"].items():
+for name, address in given["targets"].items():
     results[name] = attempt(send, address)
 results["raw"] = attempt(make, socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
 results["packet"] = attempt(make, socket.AF_PACKET, socket.SOCK_RAW)
@@ -501,12 +511,12 @@ def is_up(name):
 if given["level"] == "full":
     results["interfaces up"] = [name for _, name in socket.if_nameindex() if is_up(name)]
 """,
-            {"addresses": addresses, "port": port},
+            {"targets": targets},
         )
-        self.assertRefused(results, "elsewhere", "raw", "packet", *(["host"] if "host" in addresses else []))
-        receiver.settimeout(1)
-        with self.assertRaises(socket.timeout):
-            receiver.recvfrom(16)
+        self.assertRefused(results, "elsewhere", "raw", "packet", *(["host"] if "host" in targets else []))
+        for receiver in receivers:
+            with self.assertRaises(socket.timeout):
+                receiver.recvfrom(16)
         if self.level == "full":
             # A kernel may add unconfigured tunnel devices to a new namespace; none of them is up.
             self.assertEqual(results["interfaces up"], ["lo"])
