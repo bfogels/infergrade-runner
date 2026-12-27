@@ -104,7 +104,7 @@ class StandInRun(Worker):
         super().setUp()
         self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
         self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS=index.TIERS, main=self.main,
-                                   VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0, watched=index.watched,
+                                   VERSION="infergrade.capability_index_run.stand_in", DEFINITION=index.DEFINITION, MODELS=copy.deepcopy(index.MODELS), memory_gb=lambda: 36.0, watched=index.watched, accelerator=lambda: "cpu",
                                    UNSETTLED=index.UNSETTLED, NOTHING_ELSE=index.NOTHING_ELSE)
         patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
         patch.start()
@@ -307,6 +307,10 @@ class StandInRun(Worker):
         self.run.MODELS = {name: {"label": model["label"], "sha256": model["sha256"], "bytes": model["size_bytes"], "sampler": model["sampler"], "file": name + ".gguf",
                                   "url": LINK["url"]} for name, model in options["builtin_models"].items()}
         self.assertEqual(list(self.run.TIERS), one["tiers"])
+        self.run.accelerator = lambda: "metal"
+        holds = mock.patch.object(index_job.metal_memory, "recommended_working_set", return_value=options["model_memory_bytes"])
+        holds.start()
+        self.addCleanup(holds.stop)
         machine = index_job.Machine(model_fetch=options["model_fetch"])
         free = mock.patch.object(index_job, "_free_bytes", return_value=options["free_disk_bytes"])
         free.start()
@@ -350,7 +354,7 @@ class StandInRun(Worker):
         with mock.patch.object(index_job, "_free_bytes", side_effect=lambda place: {self.work / "state" / index_job.FILES: 5, self.work / "big": 7}[place]):
             self.once(hub)
             said = hub.offer["capability_index"]["options"]
-            self.assertEqual(said, {"batch": 10, "slots": 16, "model_fetch": False, "ready": False, "builtin_identity": True, "free_disk_bytes": 5, "memory_bytes": 36 * 2**30, "builtin_models": {
+            self.assertEqual(said, {"batch": 10, "slots": 16, "model_fetch": False, "ready": False, "builtin_identity": True, "free_disk_bytes": 5, "memory_bytes": 36 * 2**30, "model_memory_bytes": 36 * 2**30, "builtin_models": {
                 name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]} for name, model in index.MODELS.items()}})
             self.once(hub, machine=index_job.Machine(self.work / "big", True))
             self.assertEqual(hub.offer["capability_index"]["options"], {**said, "model_fetch": True, "ready": True, "free_disk_bytes": 7})
@@ -364,6 +368,30 @@ class StandInRun(Worker):
             self.once(hub)
         self.assertEqual(set(hub.offer["capability_index"]["options"]), {"batch", "slots", "model_fetch", "ready", "builtin_identity", "builtin_models"})
         self.assertGreater(index_job._free_bytes(self.work / "not" / "made" / "yet"), 0)  # the disk it will be on
+
+    def test_a_claim_says_how_much_memory_a_model_is_loaded_into(self):
+        card = lambda number, mib: CARD(uuid="GPU-%08d-0000-0000-0000-000000000000" % number, index=number, memory_mib=mib)  # noqa: E731
+        found, main, metal = [card(0, 24564), card(1, 24564), card(2, 12288)], 36 * 2**30, 28991029248
+        two = {"devices": [{"uuid": found[0].uuid}, {"uuid": found[2].uuid}]}
+        for kind, working_set, visible, policy, inventory, wanted in (
+                ("metal", metal, None, None, None, metal), ("metal", None, None, None, None, main), ("cpu", metal, None, None, None, main),
+                ("cuda", metal, None, None, found, (24564 * 2 + 12288) * 2**20), ("cuda", None, None, two, found, (24564 + 12288) * 2**20), ("cuda", None, "1", two, found, 24564 * 2**20),
+                ("cuda", None, "%s,%s" % (found[2].uuid, found[1].uuid), None, found, (24564 + 12288) * 2**20), ("cuda", None, "", None, found, None), ("cuda", None, "7", None, found, None),
+                ("cuda", None, None, {"devices": [{"uuid": "GPU-gone"}]}, found, None), ("cuda", None, None, None, RuntimeError("no nvidia-smi"), None), (None, metal, None, None, None, None)):
+            with self.subTest(kind=kind, visible=visible, wanted=wanted), mock.patch.dict(os.environ), \
+                    mock.patch.object(index_job.metal_memory, "recommended_working_set", return_value=working_set), mock.patch.object(index_job.cuda_device_policy, "load_policy", return_value=policy), \
+                    mock.patch.object(index_job.cuda_device_policy, "inventory", side_effect=inventory if isinstance(inventory, Exception) else None, return_value=inventory):
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                if visible is not None:
+                    os.environ["CUDA_VISIBLE_DEVICES"] = visible
+                self.run.accelerator = mock.Mock(return_value=kind) if kind else mock.Mock(side_effect=index.IndexError_("another kind of machine"))
+                self.assertEqual(index_job.model_memory_bytes(self.run), wanted)
+                said = index_job.options(self.run, index_job.Machine(), False)
+                self.assertEqual((said.get("model_memory_bytes"), "model_memory_bytes" in said, said["memory_bytes"]), (wanted, wanted is not None, main))
+        with mock.patch.object(index_job.metal_memory.platform, "system", return_value="Linux"):
+            self.assertIsNone(index_job.metal_memory.recommended_working_set.__wrapped__())
+        with mock.patch.object(index_job.metal_memory.platform, "system", return_value="Darwin"), mock.patch.object(index_job.metal_memory.ctypes, "CDLL", side_effect=OSError("no Metal")):
+            self.assertIsNone(index_job.metal_memory.recommended_working_set.__wrapped__())
 
     def test_a_worker_without_setups_offers_the_index_alone_and_runs_a_job_that_names_its_model(self):
         self.setups, machine = {}, index_job.Machine(self.work / "files", True)

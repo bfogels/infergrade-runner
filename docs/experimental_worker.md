@@ -382,7 +382,7 @@ asks for work and names `capability-index`, its request also carries `capability
    "options": {"batch": 10, "slots": 16, "model_fetch": true, "ready": true, "builtin_identity": true,
                "builtin_models": {"spark-x2.6-4b": {"label": "spark-x2.6-4b-q4_k_m", "sha256": "<sha256>", "size_bytes": 2600225280,
                                                     "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0}, "source": "https://..."}}},
-               "free_disk_bytes": 500000000000, "memory_bytes": 38654705664}}}
+               "free_disk_bytes": 500000000000, "memory_bytes": 38654705664, "model_memory_bytes": 28991029248}}}
 ```
 
 - `report_format` is the name of the format this Runner's run writes its report in, the report's own `version`.
@@ -400,7 +400,9 @@ asks for work and names `capability-index`, its request also carries `capability
   that leaves it out and refuses every job with that field, so a Hub that names the file gives such a worker no job for a built-in model.
   `builtin_models` are the ones this Runner knows, also where it may not fetch them. `free_disk_bytes` is the free disk where
   fetched models go and `memory_bytes` the machine's main memory. Either is left out if it is not known, and neither decides
-  whether a job fits: a model may be there already. The graphics cards' memory is not in it.
+  whether a job fits: a model may be there already. `model_memory_bytes` is the memory that a model is loaded into: on a Mac what
+  Metal lets a model use, on NVIDIA cards the whole memory of the cards that a job would use, and without a card the main memory. On a Mac where Metal's figure cannot be read it is the main memory too.
+  It is left out if it is not known. A model needs room for its context beside its file, so a file that is smaller can still not fit.
 
 **Older and newer sides.** A job is a closed list of fields, so a Runner from before `options` refuses a job that has
 `batch`, `slots` or `model`, and a Hub from before them refuses to queue one. `job_version` therefore stays 1: a Hub hands such
@@ -425,7 +427,7 @@ index". Nothing runs.
 This is the one thing of the setup file beside the names that the Hub learns before a report: which setups allow
 the index, and for a setup that names a sampler its settings and the link to the model card, which names the
 model's repository. No file, folder, digest or server setting of a setup is in it. Of the machine the claim says how much
-memory it has and how much disk is free.
+memory it has, how much of it a model can use and how much disk is free.
 
 ## What is sent back
 

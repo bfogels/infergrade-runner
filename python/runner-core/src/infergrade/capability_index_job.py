@@ -32,7 +32,7 @@ import sys
 import urllib.parse
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, pinned_files, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, metal_memory, pinned_files, public_harness as lane
 from .atomic_json import write_json_atomic
 from .paths import runner_root
 
@@ -198,17 +198,40 @@ def _free_bytes(folder: Path) -> Optional[int]:
         return None
 
 
+def model_memory_bytes(run: Any) -> Optional[int]:
+    """The memory that a model of this worker is loaded into, or None where this machine does not say.
+
+    On a Mac it is what Metal lets a model use, and where that cannot be read the main memory. On NVIDIA cards it is the whole memory of the cards a job
+    would use: those that CUDA_VISIBLE_DEVICES or the saved selection names, otherwise all. Without a card it is the main memory.
+    """
+    with contextlib.suppress(lane.HarnessError, RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        kind = run.accelerator()
+        if kind == "cuda":
+            found, policy = cuda_device_policy.inventory(), None
+            if "CUDA_VISIBLE_DEVICES" in os.environ:
+                by_number = {str(card.index): card.memory_mib for card in found}
+                chosen = [by_number[number] for number in dict.fromkeys((cards() or "").split(","))]
+            else:
+                policy, by_uuid = cuda_device_policy.load_policy(), {card.uuid: card.memory_mib for card in found}
+                chosen = [by_uuid[device["uuid"]] for device in policy["devices"]] if policy else list(by_uuid.values())
+            return sum(chosen) * 2**20 or None
+        memory = run.memory_gb()
+        return (metal_memory.recommended_working_set() if kind == "metal" else None) or (None if memory is None else round(memory * 2**30))
+    return None
+
+
 def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
     """What a job may ask of this worker beside an index, a tier and a setup, and what helps to choose a model for it.
 
     `ready` is for jobs that name their model what the claim's list `ready` is for setups: whether one could start now.
     `builtin_identity`: a job may name a built-in model's SHA-256 beside its name, and is refused here where that is another file.
     """
-    memory, free = run.memory_gb(), _free_bytes(machine.files) if machine.files else None
+    memory, free, holds = run.memory_gb(), _free_bytes(machine.files) if machine.files else None, model_memory_bytes(run)
     return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
             "builtin_identity": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
                                for name, model in sorted(run.MODELS.items())},
-            **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)})}
+            **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)}),
+            **({} if holds is None else {"model_memory_bytes": holds})}
 
 
 def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine(), ready: bool = False) -> Dict[str, Any]:
