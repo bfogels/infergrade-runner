@@ -3900,7 +3900,7 @@ mod tests {
                         let one = pairings.iter().any(|(a, b, c)| {
                             *a == hub && *b == token && runner.is_none_or(|runner| runner == *c)
                         });
-                        assert!(one, "{hub} with {token} for {runner:?}");
+                        assert!(one, "a mixture for {hub} and {runner:?}");
                     };
                     match experiments::worker_connection() {
                         Ok((hub, token)) => {
