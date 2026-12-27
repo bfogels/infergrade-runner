@@ -1144,7 +1144,10 @@ def _plain_command(request: Mapping[str, Any], port: int, slots: int) -> List[st
             # An experiment, off unless asked for: one shared KV cache, each slot still held to its own context. With a cache per slot llama.cpp
             # puts only neighbouring slots into one step (llama-batch.cpp, split_equal: "accept only increasing sequence ids"), so busy slots
             # with idle ones between them cost a step each.
-            *(["-kvu", "--kv-unified-per-slot", str(server["context_tokens"])] if os.environ.get("INFERGRADE_EXPERIMENT_KV_UNIFIED") == "1" else [])]
+            *(["-kvu", "--kv-unified-per-slot", str(server["context_tokens"])] if os.environ.get("INFERGRADE_EXPERIMENT_KV_UNIFIED") == "1" else []),
+            # An experiment too: the physical batch size (llama-server's -ub, 512 by default). With the shared cache the compute buffer was seen to
+            # grow with it far faster than in proportion. Only digits are taken.
+            *(["-ub", os.environ["INFERGRADE_EXPERIMENT_UBATCH"]] if os.environ.get("INFERGRADE_EXPERIMENT_UBATCH", "").isdigit() else [])]
 
 
 def _base_env(extra: Mapping[str, str]) -> Dict[str, str]:
