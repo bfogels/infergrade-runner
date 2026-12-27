@@ -162,6 +162,15 @@ class BenchError(RuntimeError):
         self.attempts = list(attempts or [])
 
 
+class BenchDeferred(BenchError):
+    """macOS reported elevated memory pressure at a readiness checkpoint; nothing further was launched."""
+
+    def __init__(self, message: str, stage: str, checkpoints: List[Dict[str, Any]]):
+        super().__init__(message)
+        self.stage = stage
+        self.checkpoints = list(checkpoints)
+
+
 class RuntimeUnavailable(BenchError):
     """The pinned, verified benchmark tool is not available; nothing was measured."""
 
@@ -964,14 +973,113 @@ def capture_machine_state(capture: Optional[Callable[..., Optional[str]]] = None
         state["load_average_1m"] = None
     if platform.system() == "Darwin":
         pressure = capture(["memory_pressure"], 10.0)
-        match = re.search(r"free percentage:\s*(\d+)%", pressure or "")
+        match = re.search(r"free percentage:\s*([0-9]{1,3})%", pressure or "")
         state["memory_free_percent"] = int(match.group(1)) if match else None
         swap = capture(["sysctl", "-n", "vm.swapusage"])
-        match = re.search(r"used = ([\d.]+)M", swap or "")
+        match = re.search(r"used = ([0-9]{1,12}(?:\.[0-9]{1,6})?)M", swap or "")
         state["swap_used_mib"] = float(match.group(1)) if match else None
         power = capture(["pmset", "-g", "batt"]) or ""
         state["power_source"] = "ac" if "AC Power" in power else "battery" if "Battery Power" in power else None
+        state["memory_pressure_level"] = parse_pressure_level(capture(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"]))
     return state
+
+
+def parse_pressure_level(text: Optional[str]) -> Optional[int]:
+    """1-3 ASCII digits only. Superscripts, other scripts' digits, huge digit strings or noise give None."""
+    match = re.fullmatch(r"\s*([0-9]{1,3})\s*", text or "")
+    return int(match.group(1)) if match else None
+
+
+# --------------------------------------------------------------------------
+# Readiness checkpoints (macOS kernel memory pressure)
+
+READINESS_POLICY = "macos_memory_pressure_checkpoints_v1"
+# kern.memorystatus_vm_pressure_level reports 1 (normal), 2 (warning) or 4 (critical).
+PRESSURE_LEVELS = {1: "normal", 2: "warning", 4: "critical"}
+READINESS_STAGES = {"before_hashing": "before hashing the model file",
+                    "before_model_load": "after hashing, before loading the model"}
+READINESS_MONITORS = ("macOS kernel memory pressure level before hashing, after hashing and immediately before "
+                      "every model-bearing child launch, including GPU-layer fallbacks (defers when warning or critical)",
+                      "memory free percentage, swap used and power source at each checkpoint (recorded only)")
+READINESS_NOT_MONITORED = ("pressure while a model child is running",
+                           "GPU memory, thermal state or other processes",
+                           "memory pressure on Linux or Windows")
+
+
+def _stage_phrase(stage: str, checkpoint: Optional[Dict[str, Any]] = None) -> str:
+    if stage in ("before_load_probe", "before_measurement") and checkpoint:
+        layers = checkpoint.get("n_gpu_layers")
+        if layers is not None and layers >= FULL_OFFLOAD_LAYERS:
+            layers = "all"
+        what = "load probe" if stage == "before_load_probe" else "measurement"
+        return "before the run %s %s%s" % (checkpoint.get("run"), what,
+                                           " (%s GPU layers)" % layers if stage == "before_load_probe" else "")
+    return READINESS_STAGES.get(stage, stage)
+
+
+def _plain_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, int):
+        return value if -10**15 <= value <= 10**15 else None  # never converted to float
+    return value if math.isfinite(value) and abs(value) <= 1e15 else None
+
+
+def assess_readiness(state: Dict[str, Any], stage: str, previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """One checkpoint from a machine-state sample. Only an explicit warning or critical level is `elevated`.
+
+    `not_monitored`: the sample has no pressure field (non-macOS, or a capture without it).
+    `unknown`: the field is present but unavailable, unreadable or an unsupported value. Neither is a pass.
+    """
+    checkpoint: Dict[str, Any] = {"stage": stage}
+    if not isinstance(state, dict):
+        state = {"memory_pressure_level": None}  # an unreadable sample is unknown, never a pass
+    if "memory_pressure_level" not in state:
+        checkpoint["pressure"] = "not_monitored"
+    else:
+        level = state["memory_pressure_level"]
+        if type(level) is not int or level not in PRESSURE_LEVELS:
+            checkpoint["pressure"] = "unknown"
+        elif level == 1:
+            checkpoint["pressure"] = "normal"
+        else:
+            checkpoint["pressure"] = "elevated"
+            checkpoint["level"] = PRESSURE_LEVELS[level]
+    for key in ("memory_free_percent", "swap_used_mib"):
+        checkpoint[key] = _plain_number(state.get(key))
+    power = state.get("power_source")
+    checkpoint["power_source"] = power if isinstance(power, str) and power in ("ac", "battery") else None
+    if previous is not None:
+        for key, out in (("memory_free_percent", "free_percent_change"), ("swap_used_mib", "swap_used_change_mib")):
+            now, before = checkpoint[key], previous.get(key)
+            checkpoint[out] = round(now - before, 1) if now is not None and before is not None else None
+    return checkpoint
+
+
+_STATE_NUMBERS = ("load_average_1m", "memory_free_percent", "swap_used_mib")
+
+
+def _state_snapshot(raw: Any) -> Dict[str, Any]:
+    """The recorded machine_state: legacy keys and values kept, known numbers bounded, never fatal to render."""
+    if not isinstance(raw, dict):
+        return {}
+    snapshot = dict(raw)
+    for key in _STATE_NUMBERS:
+        if key in snapshot:
+            snapshot[key] = _plain_number(snapshot[key])
+    if "memory_pressure_level" in snapshot:
+        level = snapshot["memory_pressure_level"]
+        snapshot["memory_pressure_level"] = level if type(level) is int and 0 <= level <= 999 else None
+    return snapshot
+
+
+def readiness_deferral(checkpoint: Dict[str, Any], runs_completed: int) -> str:
+    message = ("Bench deferred %s: macOS reports %s memory pressure. Nothing %s." % (
+        _stage_phrase(checkpoint["stage"], checkpoint), checkpoint["level"],
+        "more was launched. No result was recorded" if runs_completed == 0
+        else "more was launched, and the %s completed run%s not reported" % (
+            runs_completed, " was" if runs_completed == 1 else "s were")))
+    return message
 
 
 # --------------------------------------------------------------------------
@@ -1038,8 +1146,11 @@ def _stderr_hint(text: str, limit: int = 160) -> Optional[str]:
 
 class _Bench:
     def __init__(self, options: BenchOptions, binary: str, metadata: Dict[str, Any], depths: List[int],
-                 context: int, runner: Callable[..., ChildResult], progress: Callable[[str], None]):
+                 context: int, runner: Callable[..., ChildResult], progress: Callable[[str], None],
+                 gate: Optional[Callable[..., None]] = None):
         self.options = options
+        # Called immediately before each model-bearing child. It may raise BenchDeferred; it never cancels a child.
+        self.gate = gate or (lambda stage, run, n_gpu_layers: None)
         self.binary = binary
         self.depths = depths
         self.context = context
@@ -1073,8 +1184,9 @@ class _Bench:
         """Probe then measure at the same placement; step down only on allocation failure."""
         prompts, warmups = batched_measure_prompts(self.depths, self.options.repetitions)
         for layers in candidates:
-            self.progress("Run %d: load probe with %s GPU layers" % (run_index + 1, "all" if layers >= FULL_OFFLOAD_LAYERS else layers))
             command = batched_command(self.binary, self.model, self.options, self.context, layers, [PROBE_PROMPT_TOKENS], 1)
+            self.gate("before_load_probe", run_index + 1, layers)  # announce only launches that pass the gate
+            self.progress("Run %d: load probe with %s GPU layers" % (run_index + 1, "all" if layers >= FULL_OFFLOAD_LAYERS else layers))
             probe = self.runner(command, "probe-r%d-ngl%d" % (run_index + 1, layers))
             probe_log = parse_runtime_log(probe.stderr)
             probe_rows = parse_batched_jsonl(probe.stdout)
@@ -1082,8 +1194,9 @@ class _Bench:
                 self._stop_unless_allocation("load probe", self._attempt("probe", layers, probe, probe_log), probe)
                 continue
             _validate_row(probe_rows[0], PROBE_PROMPT_TOKENS, 1)
-            self.progress("Run %d: measuring %s filled tokens" % (run_index + 1, ", ".join("{:,}".format(d) for d in self.depths)))
             command = batched_command(self.binary, self.model, self.options, self.context, layers, prompts, self.options.n_gen)
+            self.gate("before_measurement", run_index + 1, layers)
+            self.progress("Run %d: measuring %s filled tokens" % (run_index + 1, ", ".join("{:,}".format(d) for d in self.depths)))
             result = self.runner(command, "measure-r%d-ngl%d" % (run_index + 1, layers))
             log = parse_runtime_log(result.stderr)
             if result.returncode != 0 or result.timed_out:
@@ -1156,12 +1269,32 @@ def run_bench(
     runtime = runtime_resolver(options)
     stages["runtime_verification_s"] = round(time.monotonic() - stage, 3)
 
-    state_start = state_capture()
+    def sample() -> Any:
+        # An optional diagnostic: a failing or malformed sample is recorded as unknown, never fatal.
+        try:
+            return state_capture()
+        except Exception:  # noqa: BLE001
+            return None
+
+    raw_start = sample()
+    state_start = _state_snapshot(raw_start)
+    readiness: List[Dict[str, Any]] = []
+
+    def check_readiness(stage: str, state: Any, runs_completed: int = 0, **where: Any) -> None:
+        checkpoint = assess_readiness(state, stage, readiness[-1] if readiness else None)
+        checkpoint.update(where)
+        readiness.append(checkpoint)
+        if checkpoint["pressure"] == "elevated":
+            raise BenchDeferred(readiness_deferral(checkpoint, runs_completed), stage, readiness)
+
+    check_readiness("before_hashing", raw_start)
     fingerprint = _file_fingerprint(str(model))
     stage = time.monotonic()
     progress("Hashing the model file (sha256)")
     file_sha256, size = sha256_file(str(model), progress)
     stages["hash_s"] = round(time.monotonic() - stage, 3)
+    # A fresh observation after the heavy read and before any child: hashing can itself change memory state.
+    check_readiness("before_model_load", sample())
 
     runs: List[Dict[str, Any]] = []
     hardware = hardware_capture()
@@ -1175,7 +1308,10 @@ def run_bench(
         nonprimary = _is_nonprimary(runtime)
         if nonprimary:
             _require_confirmed_version(runtime_version, runtime["identity"].get("build"))
-        bench = _Bench(options, runtime["binary_path"], metadata, depths, context, runner, progress)
+        def gate(stage: str, run: int, n_gpu_layers: int) -> None:
+            check_readiness(stage, sample(), runs_completed=len(runs), run=run, n_gpu_layers=n_gpu_layers)
+
+        bench = _Bench(options, runtime["binary_path"], metadata, depths, context, runner, progress, gate)
         for run_index in range(options.repeat):
             # Later runs are pinned to run 1's placement so run-to-run spread compares like with like.
             candidates = bench.candidates if run_index == 0 else [runs[0]["n_gpu_layers"]]
@@ -1191,7 +1327,8 @@ def run_bench(
     if not hardware.get("gpu"):
         hardware["gpu"] = runs[0]["device"]
     return _build_record(options, metadata, file_sha256, size, model.name, runtime, runtime_version, hardware,
-                         depths, skipped, context, runs, bench.attempts, stages, state_start, state_capture(), started)
+                         depths, skipped, context, runs, bench.attempts, stages, state_start, _state_snapshot(sample()), started,
+                         readiness=readiness)
 
 
 def _run_summary(run_index: int, layers: int, probe: ChildResult, probe_log: Dict[str, Any],
@@ -1364,7 +1501,8 @@ def catalog_expiry_warning(identity: Dict[str, Any]) -> Optional[str]:
 
 
 def _build_record(options, metadata, file_sha256, size, filename, runtime, runtime_version, hardware, depths,
-                  skipped, context, runs, attempts, stages, state_start, state_end, started) -> Dict[str, Any]:
+                  skipped, context, runs, attempts, stages, state_start, state_end, started,
+                  readiness=None) -> Dict[str, Any]:
     for run in runs[1:]:
         for name, value in run["reported"].items():
             if value != runs[0]["reported"][name]:
@@ -1520,6 +1658,10 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
             "runtime_buffers_note": "Reported by llama.cpp; listed separately and never added to the process figures.",
         },
         "machine_state": {"start": state_start, "end": state_end},
+        **({"readiness": {"policy": READINESS_POLICY, "checkpoints": readiness,
+                          "monitors": list(READINESS_MONITORS), "not_monitored": list(READINESS_NOT_MONITORED),
+                          "note": "No elevated pressure at a checkpoint is not a guarantee that a run fits."}}
+           if readiness is not None else {}),
         "repeat": {
             "runs": len(runs),
             "per_run": [{k: v for k, v in r.items() if k not in ("memory_method", "reported")} for r in runs],
@@ -1680,6 +1822,25 @@ def _spread_lines(record: Dict[str, Any], within: bool) -> List[str]:
     return lines
 
 
+def _readiness_line(readiness: Optional[Dict[str, Any]]) -> Optional[str]:
+    checkpoints = (readiness or {}).get("checkpoints") or []
+    if not checkpoints:
+        return None  # legacy record
+    states = {c.get("pressure") for c in checkpoints}
+    launches = sum(c.get("stage") in ("before_load_probe", "before_measurement") for c in checkpoints)
+    where = ", ".join(READINESS_STAGES[c["stage"]] for c in checkpoints if c.get("stage") in READINESS_STAGES)
+    if launches:
+        where += " and before each of %d model launch%s" % (launches, "" if launches == 1 else "es")
+    if states == {"normal"}:
+        verdict = "macOS memory pressure normal at %s" % _plural(len(checkpoints), "check")
+    elif states == {"not_monitored"}:
+        return "Readiness     memory pressure not monitored on this platform."
+    else:
+        unknown = sum(c.get("pressure") != "normal" for c in checkpoints)
+        verdict = "memory pressure unknown at %d of %s" % (unknown, _plural(len(checkpoints), "check"))
+    return "Readiness     %s (%s). Not monitored while the model runs; not a guarantee." % (verdict, where)
+
+
 def render_summary(record: Dict[str, Any], width: Optional[int] = None) -> str:
     """Plain-text summary. width=None gives one logical line per item. The CLI wraps at SUMMARY_WIDTH."""
     file_info = record["file"]
@@ -1796,6 +1957,9 @@ def render_summary(record: Dict[str, Any], width: Optional[int] = None) -> str:
         start.get("load_average_1m"), end.get("load_average_1m"), start.get("power_source") or "unknown",
         start.get("memory_free_percent") if start.get("memory_free_percent") is not None else "?",
         _fmt(start.get("swap_used_mib"), 0)))
+    readiness_line = _readiness_line(record.get("readiness"))
+    if readiness_line:
+        lines.append(readiness_line)
     stages = record.get("stage_seconds") or {}
     for run in stages.get("runs", []):
         lines.append("%-14sload probe %ss, measure %ss. Tool-reported: warmup %ss, %s." % (
@@ -1884,6 +2048,13 @@ class _Terminated(KeyboardInterrupt):
 
 EXIT_INTERRUPTED = 130  # SIGINT / Ctrl-C (128 + 2)
 EXIT_TERMINATED = 143  # SIGTERM (128 + 15)
+EXIT_DEFERRED = 75  # EX_TEMPFAIL: elevated memory pressure at a readiness checkpoint; safe to retry later
+RECHECK_GUIDANCE = (
+    "Wait until memory pressure returns to normal (Activity Monitor > Memory shows the pressure graph in green).",
+    "If you choose, finish or pause other memory-heavy work first. Bench never closes apps or changes settings.",
+    "Then run the same command again. Bench checks again before hashing, after hashing and immediately before "
+    "each model launch.",
+)
 
 
 def _raise_terminated(signum, frame):
@@ -1917,6 +2088,12 @@ def cli_main(args: Any, run: Callable[..., Dict[str, Any]] = run_bench) -> int:
     except KeyboardInterrupt as exc:
         print("Interrupted. The benchmark child was stopped and no result was reported.", file=sys.stderr)
         return EXIT_TERMINATED if isinstance(exc, _Terminated) else EXIT_INTERRUPTED
+    except BenchDeferred as exc:
+        print(str(exc), file=sys.stderr)
+        print("To recheck safely:", file=sys.stderr)
+        for line in RECHECK_GUIDANCE:
+            print("  - %s" % line, file=sys.stderr)
+        return EXIT_DEFERRED
     except RuntimeUnavailable as exc:
         print("Bench cannot run: the pinned, verified benchmark tool is unavailable. %s" % exc, file=sys.stderr)
         if exc.guidance:

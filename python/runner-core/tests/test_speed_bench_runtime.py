@@ -12,6 +12,11 @@ sys.path.insert(0, "python/runner-core/src")
 
 from infergrade import runtime_locks  # noqa: E402
 from infergrade import speed_bench_runtime as sbr  # noqa: E402
+from own_harness_cache import use_own_harness_cache  # noqa: E402
+
+
+def setUpModule():
+    use_own_harness_cache()
 
 
 def _sha(path):

@@ -1,0 +1,8 @@
+{
+ "schema_version": "infergrade.public_panel.experimental_v1",
+ "panel_id": "gpqa-diamond-100-v1",
+ "first_of": "gpqa-diamond-198-v1",
+ "count": 100,
+ "selection_rule": "The first 100 items of gpqa-diamond-198-v1.",
+ "floor": 0.25
+}

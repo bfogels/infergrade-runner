@@ -14,6 +14,7 @@ export function devicePairingController({invoke,openExternal,onIssued,onStatus,o
     try{
       const response=await invoke('begin_runner_device_pairing',{apiUrl,label:label||null});
       if(current!==generation)return;
+      let trouble='';
       issued=response;onIssued(response);onStatus('Approve this code in your browser.');
       try{await open();}catch{onStatus('Open the connection page below to approve this code.');}
       let interval=response.interval;
@@ -24,14 +25,15 @@ export function devicePairingController({invoke,openExternal,onIssued,onStatus,o
         if(Date.now()>=deadline)break;
         let result;
         try{result=await invoke('poll_runner_device_pairing',{sessionId:response.session_id});}
-        catch(error){if(current!==generation)return;onStatus(String(error?.message||error));continue;}
+        catch(error){if(current!==generation)return;trouble=String(error?.message||error);onStatus(trouble,{waiting:true});continue;}
         if(current!==generation)return;
         if(result.status==='paired'){completing=true;issued=null;onCompleting?.(true);await onPaired(result.pairing);return;}
         if(result.status==='denied'){onStatus('Connection declined. Start again when you are ready.');return;}
-        if(result.status==='canceled'){onStatus('This connection stopped. Start again.');return;}
+        // The native side lets go of a code once its answer could not be saved. Then this is why, and not that it stopped.
+        if(result.status==='canceled'){onStatus(trouble||'This connection stopped. Start again.');return;}
         if(result.status==='expired'){onStatus('This code expired. Start again for a new code.');return;}
         if(result.status!=='pending')throw new Error('Hub returned an unexpected connection status.');
-        interval=result.interval||interval;
+        interval=result.interval||interval;trouble='';
         onStatus('Approve this code in your browser.');
       }
       if(current===generation)onStatus('This code expired. Start again for a new code.');

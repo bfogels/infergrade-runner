@@ -1,0 +1,257 @@
+{
+ "schema_version": "infergrade.performance_workload.experimental_v1",
+ "workload_id": "contract-chat-30-8k-v1",
+ "source": "cuad",
+ "file": "CUAD_v1.json",
+ "file_sha256": "ed0b77d85bdf4014d7495800e8e4a70565b48ee6f8a2e5dca9cf8655dbf10eae",
+ "selection_rule": "From each contract, the 3 annotated categories with at least one answer whose sha256 of 'contract-chat-v1:<question id>' is smallest, in that order: the first question, its follow-up, and the question asked when the contract is opened as a new document. Of the contracts whose follow-up request has 5000 to 6700 o200k_base tokens, without the mark and chat template, the 30 whose sha256 of 'contract-chat-30-8k-v1:<title>' is smallest, in that order. The new document of each conversation is the contract of the next one. Fixed before any model was run on this workload.",
+ "window_tokens": 8192,
+ "tokenizer": "o200k_base",
+ "request_tokens": {
+  "shortest": 4962,
+  "longest": 6593,
+  "all": 517227
+ },
+ "contracts": [
+  {
+   "title": "ETELOS,INC_03_09_2004-EX-10.8-DISTRIBUTOR AGREEMENT",
+   "categories": [
+    "Notice Period To Terminate Renewal",
+    "Renewal Term",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "CCAINDUSTRIESINC_04_14_2014-EX-10.1-OUTSOURCING AGREEMENT",
+   "categories": [
+    "Renewal Term",
+    "Revenue/Profit Sharing",
+    "Notice Period To Terminate Renewal"
+   ]
+  },
+  {
+   "title": "Principal Life Insurance Company - Broker Dealer Marketing and Servicing Agreement",
+   "categories": [
+    "Insurance",
+    "Governing Law",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "ABILITYINC_06_15_2020-EX-4.25-SERVICES AGREEMENT",
+   "categories": [
+    "Parties",
+    "Termination For Convenience",
+    "Anti-Assignment"
+   ]
+  },
+  {
+   "title": "CORALGOLDRESOURCES,LTD_05_28_2020-EX-4.1-CONSULTING AGREEMENT",
+   "categories": [
+    "No-Solicit Of Employees",
+    "Ip Ownership Assignment",
+    "Expiration Date"
+   ]
+  },
+  {
+   "title": "HALITRON,INC_03_01_2005-EX-10.15-SPONSORSHIP AND DEVELOPMENT AGREEMENT",
+   "categories": [
+    "Parties",
+    "Anti-Assignment",
+    "Exclusivity"
+   ]
+  },
+  {
+   "title": "GWG HOLDINGS, INC. - ORDERLY MARKETING AGREEMENT",
+   "categories": [
+    "Expiration Date",
+    "Governing Law",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "EuromediaHoldingsCorp_20070215_10SB12G_EX-10.B(01)_525118_EX-10.B(01)_Content License Agreement",
+   "categories": [
+    "Agreement Date",
+    "Document Name",
+    "Parties"
+   ]
+  },
+  {
+   "title": "SimplicityEsportsGamingCompany_20181130_8-K_EX-10.1_11444071_EX-10.1_Franchise Agreement",
+   "categories": [
+    "Agreement Date",
+    "Ip Ownership Assignment",
+    "Exclusivity"
+   ]
+  },
+  {
+   "title": "TALCOTTRESOLUTIONLIFEINSURANCECO-SEPARATEACCOUNTTWELVE_04_30_2020-EX-99.8(L)-SERVICE AGREEMENT",
+   "categories": [
+    "Parties",
+    "Document Name",
+    "Termination For Convenience"
+   ]
+  },
+  {
+   "title": "TEARDROPGOLFCO_10_23_1996-EX-10.12-ENDORSEMENT AGREEMENT",
+   "categories": [
+    "Revenue/Profit Sharing",
+    "Anti-Assignment",
+    "License Grant"
+   ]
+  },
+  {
+   "title": "ADIANUTRITION,INC_04_01_2005-EX-10.D2-RESELLER AGREEMENT",
+   "categories": [
+    "Non-Transferable License",
+    "Covenant Not To Sue",
+    "Cap On Liability"
+   ]
+  },
+  {
+   "title": "SPARKLINGSPRINGWATERHOLDINGSLTD_07_03_2002-EX-10.13-SOFTWARE LICENSE AND MAINTENANCE AGREEMENT",
+   "categories": [
+    "Irrevocable Or Perpetual License",
+    "Expiration Date",
+    "Warranty Duration"
+   ]
+  },
+  {
+   "title": "GentechHoldingsInc_20190808_1-A_EX1A-6 MAT CTRCT_11776814_EX1A-6 MAT CTRCT_Distributor Agreement",
+   "categories": [
+    "Effective Date",
+    "Renewal Term",
+    "Price Restrictions"
+   ]
+  },
+  {
+   "title": "DRIVENDELIVERIES,INC_05_22_2020-EX-10.4-CONSULTING AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Agreement Date",
+    "License Grant"
+   ]
+  },
+  {
+   "title": "ICORECONNECTINC_10_13_2010-EX-7.1-Strategic Alliance Agreement",
+   "categories": [
+    "Effective Date",
+    "Notice Period To Terminate Renewal",
+    "Audit Rights"
+   ]
+  },
+  {
+   "title": "CcRealEstateIncomeFundadv_20181205_POS 8C_EX-99.(H)(3)_11447739_EX-99.(H)(3)_Marketing Agreement",
+   "categories": [
+    "Effective Date",
+    "Termination For Convenience",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "SLOVAKWIRELESSFINANCECOBV_03_28_2001-EX-4.(B)(II).3-Maintenance and support contract for SICAP(R) modules",
+   "categories": [
+    "Notice Period To Terminate Renewal",
+    "Effective Date",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "BNCMORTGAGEINC_05_17_1999-EX-10.4-LICENSING AND WEB SITE HOSTING AGREEMENT",
+   "categories": [
+    "Renewal Term",
+    "License Grant",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "LOOKSMARTLTD_07_20_2012-EX-99.(D)(I)-SPONSORSHIP AGREEMENT",
+   "categories": [
+    "Parties",
+    "Expiration Date",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "GridironBionutrientsInc_20171206_8-K_EX-10.1_10972555_EX-10.1_Endorsement Agreement",
+   "categories": [
+    "Effective Date",
+    "Anti-Assignment",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "WARNERCHILCOTTPLC_12_31_2003-EX-4.36-DEVELOPMENT AGREEMENT",
+   "categories": [
+    "Governing Law",
+    "Effective Date",
+    "Parties"
+   ]
+  },
+  {
+   "title": "OMINTO,INC_03_29_2004-EX-10-RESELLER AGREEMENT",
+   "categories": [
+    "License Grant",
+    "Expiration Date",
+    "Renewal Term"
+   ]
+  },
+  {
+   "title": "CHERRYHILLMORTGAGEINVESTMENTCORP_09_26_2013-EX-10.1-Strategic Alliance Agreement",
+   "categories": [
+    "Agreement Date",
+    "Document Name",
+    "Expiration Date"
+   ]
+  },
+  {
+   "title": "ASHWORTHINC_01_29_1999-EX-10.(D)-PROMOTION AGREEMENT AND NANTZ COMMUNICATIONS, INC.",
+   "categories": [
+    "License Grant",
+    "Insurance",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "CHAPARRALRESOURCESINC_03_30_2000-EX-10.66-TRANSPORTATION CONTRACT",
+   "categories": [
+    "Expiration Date",
+    "Volume Restriction",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "SONUSCORP_03_12_1997-EX-10.11-SPONSORSHIP AGREEMENT",
+   "categories": [
+    "Parties",
+    "Document Name",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "HEALTHGATEDATACORP_11_24_1999-EX-10.1-HOSTING AND MANAGEMENT AGREEMENT - Escrow Agreement",
+   "categories": [
+    "Governing Law",
+    "Cap On Liability",
+    "Termination For Convenience"
+   ]
+  },
+  {
+   "title": "IntegrityMediaInc_20010329_10-K405_EX-10.17_2373875_EX-10.17_Co-Branding Agreement",
+   "categories": [
+    "License Grant",
+    "Agreement Date",
+    "Volume Restriction"
+   ]
+  },
+  {
+   "title": "STWRESOURCESHOLDINGCORP_08_06_2014-EX-10.1-COOPERATION AGREEMENT",
+   "categories": [
+    "Minimum Commitment",
+    "Revenue/Profit Sharing",
+    "Expiration Date"
+   ]
+  }
+ ]
+}

@@ -29,10 +29,35 @@ def main() -> int:
         score_version=args.score_version,
         benchmark_id=args.benchmark_id,
     )
-    target_id = args.score_version or next(
-        (item.get("score_version") for item in observations if item.get("benchmark_id") == args.benchmark_id),
-        "benchmark:%s:unknown" % args.benchmark_id,
-    )
+    if args.score_version:
+        target_id = args.score_version
+    else:
+        # Only admitted, scored observations can choose the version; rejected or withheld rows never do.
+        eligible = {}
+        for item in observations:
+            if (item.get("benchmark_id") == args.benchmark_id
+                    and item.get("admission_status") not in ("rejected", "withheld")
+                    and isinstance(item.get("score_version"), str)):
+                eligible[item["score_version"]] = eligible.get(item["score_version"], 0) + 1
+        if len(eligible) > 1:
+            error = {
+                "error": "ambiguous_benchmark_versions",
+                "benchmark_id": args.benchmark_id,
+                "eligible_version_count": len(eligible),
+                "eligible_versions": [{"score_version": version, "observation_count": eligible[version]}
+                                      for version in sorted(eligible)],
+                "guidance": "Re-run with --score-version set to one of eligible_versions.",
+            }
+            encoded = json.dumps(error, indent=2, sort_keys=True) + "\n"
+            if args.output:
+                with open(args.output, "w", encoding="utf-8") as handle:
+                    handle.write(encoded)
+            else:
+                sys.stdout.write(encoded)
+            sys.stderr.write("ambiguous: %d admitted score versions for %s; use --score-version\n"
+                             % (len(eligible), args.benchmark_id))
+            return 3
+        target_id = next(iter(eligible), "benchmark:%s:unknown" % args.benchmark_id)
     catalog = load_capability_catalog()
     report = audit_capability_observations(
         observations,

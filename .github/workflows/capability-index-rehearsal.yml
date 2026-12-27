@@ -1,0 +1,198 @@
+name: Capability Index Rehearsal
+
+# Runs the capability index command from a clean checkout on a Linux CPU: real downloads, the real
+# harnesses, a real small model with very short replies and two questions at once. Proves that the
+# command works on Linux from start to report. It proves nothing about GPUs, speed or scores.
+# The runs name one fixed reply limit each (--reply-limit), so nothing here escalates a limit: that is the lane's own rehearsal.
+# MRCR is left out: its conversations of 16K to 32K tokens take hours to read on a CPU.
+# tau2 retail is left out too: each reply of a conversation reads the conversation again, and a second model plays the
+# customer on the same processors. LiveCodeBench is left out as well: on this image its programs would be tested in a
+# container that the run builds first (1.5 GB), which nothing here has tried on x86-64 yet.
+# Every `run` here names its components, so that a tier's new component never comes in unasked.
+on:
+  workflow_dispatch:
+  push:
+    branches: [develop-claude]
+    paths:
+      - ".github/workflows/capability-index-rehearsal.yml"
+      - "scripts/capability_index*.py"
+      - "scripts/server_packet_a.py"
+      - "python/runner-core/src/infergrade/capability_index*.py"
+      - "python/runner-core/src/infergrade/packet_a_*.py"
+      - "python/runner-core/src/infergrade/public_harness*.py"
+      - "python/runner-core/src/infergrade/agent_tasks.py"
+      - "runtime/public_harness/**"
+      - "runtime/capability_index/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    name: Quick tier on a CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Plan
+        run: |
+          python3 scripts/capability_index.py plan --model lfm3-1.7b --tier standard
+          # A batch is planned from the panel files alone: the second 50 or 30 questions of each benchmark of
+          # the quick tier. That tier asks no tau2 retail, which the index counts, and the plan has to say so.
+          python3 scripts/capability_index.py plan --model lfm3-1.7b --tier quick --batch 2 | tee "$RUNNER_TEMP/batch.txt"
+          for panel in gpqa-diamond-batch-2-v1 mmlu-pro-compare-batch-2-v1 ifbench-batch-2-v1 livecodebench-v6-batch-2-v1; do
+            grep -q "$panel" "$RUNNER_TEMP/batch.txt" || { echo "the plan does not name $panel"; exit 1; }
+          done
+          if grep -q "tau2-retail-batch" "$RUNNER_TEMP/batch.txt"; then echo "the quick tier planned tau2 retail"; exit 1; fi
+          grep -q "The quick tier does not ask tau2 retail, which the index counts" "$RUNNER_TEMP/batch.txt"
+      - name: Stop the run in the middle of IFBench, its second component
+        run: |
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
+            --components gpqa_diamond,ifbench \
+            --reply-limit gpqa_diamond=64 --reply-limit ifbench=64 --output "$RUNNER_TEMP/index" > "$RUNNER_TEMP/first.log" 2>&1 &
+          run=$!
+          # Stop it once a few IFBench questions are answered, however fast this machine is.
+          for _ in $(seq 1800); do
+            if grep -Eq " ([4-9]|1[0-9]) of 30 items answered" "$RUNNER_TEMP/first.log" || ! kill -0 "$run"; then break; fi
+            sleep 1
+          done
+          kill -TERM "$run"
+          code=0; wait "$run" || code=$?
+          cat "$RUNNER_TEMP/first.log"
+          echo "exit $code"
+          test "$code" = 3
+          sleep 5
+          if pgrep llama-server; then echo "a server was left running"; exit 1; fi
+          test "$(jq -r .state "$RUNNER_TEMP/index/runs/ifbench/run.json")" = incomplete
+      - name: The same command finishes it
+        run: |
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
+            --components gpqa_diamond,ifbench \
+            --reply-limit gpqa_diamond=64 --reply-limit ifbench=64 --output "$RUNNER_TEMP/index"
+          jq -e '.index.complete == true and (.components | length) == 2 and all(.components[]; .state == "complete" and .regrade == "matches")' \
+            "$RUNNER_TEMP/index/index-report.json"
+          # IFBench was continued, not asked again from the start: its report holds both attempts.
+          test "$(jq '.attempts | length' "$RUNNER_TEMP/index/runs/ifbench/report.json")" = 2
+          test -s "$RUNNER_TEMP/index/index-report.html"
+      - name: The report can be written again
+        run: python3 scripts/capability_index.py report --output "$RUNNER_TEMP/index"
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: capability-index-rehearsal
+          path: |
+            ${{ runner.temp }}/index/index-report.txt
+            ${{ runner.temp }}/index/index-report.json
+            ${{ runner.temp }}/index/index-run.json
+          retention-days: 14
+
+  tools:
+    name: Tool use on a CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      # A real model gets the tools through the server's own interface and the harness grades its calls. In a job of
+      # its own, because reading 40 requests with their tools takes a processor about half an hour.
+      - name: BFCL single-turn's forty requests with short replies
+        run: |
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --bfcl-single-turn --components bfcl_single \
+            --reply-limit bfcl_single=384 --output "$RUNNER_TEMP/index"
+          jq -e '(.components | length) == 1 and .components[0].state == "complete" and .components[0].diagnostic == true
+                 and .components[0].regrade == "matches" and .components[0].questions == 40 and .components[0].floor == 0.2' \
+            "$RUNNER_TEMP/index/index-report.json"
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: capability-index-rehearsal-tools
+          path: |
+            ${{ runner.temp }}/index/index-report.txt
+            ${{ runner.temp }}/index/index-report.json
+            ${{ runner.temp }}/index/index-run.json
+          retention-days: 14
+
+  scicode:
+    name: SciCode on a CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      # The coding component needs Docker: it builds the pinned test container and runs the model's code in it.
+      # With replies of 64 tokens no step can pass, so this proves the path and not a score. Only the full tier asks SciCode.
+      - name: SciCode's twenty problems with very short replies
+        run: |
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier full --components scicode \
+            --reply-limit scicode=64 --output "$RUNNER_TEMP/index"
+          jq -e '(.components | length) == 1 and .components[0].state == "complete" and .components[0].diagnostic == true
+                 and .components[0].regrade == "matches" and .components[0].questions == 83 and .components[0].groups == 20' \
+            "$RUNNER_TEMP/index/index-report.json"
+          if docker ps -aq --filter label=infergrade.scicode | grep .; then echo "a test container was left behind"; exit 1; fi
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: capability-index-rehearsal-scicode
+          path: |
+            ${{ runner.temp }}/index/index-report.txt
+            ${{ runner.temp }}/index/index-report.json
+          retention-days: 14
+
+  terminal-bench:
+    name: One Terminal-Bench task on a CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      # Real Harbor, a real task container and a real small model, with three short agent turns. The task cannot be
+      # solved that way: this proves that the index run starts the agent-tasks lane and reads its result back.
+      # Terminal-Bench is the extension: the report holds it in a place of its own and never among the index's components. A small
+      # model can also use up the run's token limit by asking again after replies that were cut off, which proves the same.
+      - name: One task, three turns
+        run: |
+          code=0
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --components terminal_bench \
+            --terminal-bench log-summary-date-ranges --terminal-bench-turns 3 --terminal-bench-free-disk 5 \
+            --reply-limit terminal_bench=1024 --hours 1 \
+            --output "$RUNNER_TEMP/index" || code=$?
+          echo "exit $code"
+          cat "$RUNNER_TEMP/index/index-report.txt"
+          jq -e '.components == [] and .index.value == null and (.extension.components | length) == 1
+                 and (.extension.components[0] | .component == "terminal_bench" and .counted == false and .questions == 1
+                      and ((.problem == null and .answered == 1) or .outcome == "output_token_limit"))' \
+            "$RUNNER_TEMP/index/index-report.json"
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: capability-index-rehearsal-terminal-bench
+          path: |
+            ${{ runner.temp }}/index/index-report.txt
+            ${{ runner.temp }}/index/index-report.json
+            ${{ runner.temp }}/index/runs/terminal_bench/report.json
+          retention-days: 14

@@ -5,7 +5,7 @@ import time
 from contextlib import suppress
 from typing import Any, Callable, Dict, Optional
 
-from infergrade import progress, transport
+from infergrade import one_benchmark, progress, transport
 from infergrade.cache_control import cache_lease_stack, cache_read_lease, request_cache_lease
 from infergrade.cuda_job_choices import apply_job_choice
 from infergrade.doctor import run_doctor
@@ -53,6 +53,8 @@ def execute_run_job(
         try:
             request = job.fetch_request(run_job, simulate)
             leases.enter_context(request_cache_lease(request))
+            if not simulate:
+                leases.enter_context(one_benchmark.alone(job.claim_holds))
             job.preflight()
             result = run_infergrade(request, emit_progress=job.report_progress)
             upload = job.upload_bundle(result)
@@ -60,6 +62,13 @@ def execute_run_job(
         except KeyboardInterrupt:
             job.interrupt()
             raise
+        except _ClaimLost as lost:
+            result = job.drop(str(lost))
+            if lost.__cause__:  # the listener has to stop, as when a claim is refused for this reason
+                raise lost.__cause__
+            return result
+        except one_benchmark.Unconfirmed:
+            return job.drop("Hub did not confirm that it is still assigned to this Runner. Check its status in Hub before retrying.")
         except Exception as exc:
             return job.fail(exc)
         else:
@@ -73,6 +82,10 @@ def execute_run_job(
                 "bundle": result,
                 "upload": upload,
             }
+
+
+class _ClaimLost(Exception):
+    """While it waited, this run was taken from this Runner. Says how."""
 
 
 class _ClaimedJob:
@@ -159,6 +172,34 @@ class _ClaimedJob:
             request.cloud_instance_type = cloud.get("instance_type_id")
         apply_job_choice(request, run_job)
         return request
+
+    def claim_holds(self, reason: str) -> bool:
+        """While another benchmark delays this job, keep its claim and notice when it is cancelled or lost."""
+        self._update("Preparing", description=reason, progress=10, check_name="Wait for other benchmark")
+        try:
+            held = transport.run_claim_held(
+                self.runner.api_url,
+                self.run_id,
+                self.runner.worker_id,
+                message=reason,
+                api_token=self.runner.api_token,
+                run_token=self.run_token,
+            )
+        except transport.RunnerTokenInvalidError as error:
+            raise _ClaimLost("This Runner's pairing is no longer valid.") from error
+        if held is False:
+            raise _ClaimLost("It was cancelled or assigned elsewhere.")
+        return bool(held)
+
+    def drop(self, why: str) -> Dict[str, Any]:
+        """Leave a run that may not be ours as Hub has it. Reporting a failure could end someone else's attempt."""
+        message = "Run %s waited for another benchmark and was not started. %s" % (self.run_id, why)
+        with suppress(Exception):
+            self.runner.report_job("Runner is listening for more work.")
+        self._update("Interrupted", description=message, progress=100, check_name="claim_lost")
+        if self.emit_progress:
+            self.emit_progress(message)
+        return {"claimed": True, "completed": False, "run_id": self.run_id, "error": message}
 
     def preflight(self) -> None:
         """Run non-executing checks. The benchmark engine still has to load the model."""

@@ -726,6 +726,43 @@ def heartbeat_run_job(
     return payload
 
 
+def run_claim_held(
+    api_url: str, run_id: str, worker_id: str, *, message: str, api_token: str = None, run_token: str = None
+) -> Optional[bool]:
+    """Send a heartbeat for a job that waits.
+
+    True: Hub confirmed that this worker holds this run. False: Hub refused, or names another worker. None: no clear answer.
+    """
+    try:
+        status, payload = _json_request(
+            api_url,
+            "/v1/runs/%s/heartbeat" % run_id,
+            method="POST",
+            payload={"worker_id": worker_id, "stage": "waiting_for_benchmark", "message": message},
+            api_token=api_token,
+            run_token=run_token,
+            timeout=30,
+        )
+    except InterruptedError:
+        raise
+    except (OSError, HTTPException, UnicodeDecodeError) as exc:
+        if isinstance(exc, urllib_error.URLError) and isinstance(exc.reason, InterruptedError):
+            raise exc.reason from None
+        return None
+    if 400 <= status < 500 and status not in (408, 425, 429):
+        return False
+    run = payload.get("run") if isinstance(payload, dict) else None
+    if not 200 <= status < 300 or not isinstance(run, dict) or run.get("run_id") != run_id:
+        return None
+    if run.get("status") != "running":
+        return False if isinstance(run.get("status"), str) else None
+    worker = run.get("worker")
+    owner = worker.get("worker_id") if isinstance(worker, dict) else None
+    if not isinstance(owner, str) or not owner:  # Hub always names the owner of a running job
+        return None
+    return owner == worker_id
+
+
 def _completed_run(status: int, payload: Any, run_id: str, bundle_id: str) -> bool:
     run = payload.get("run") if isinstance(payload, dict) else None
     return (200 <= status < 300 and isinstance(run, dict) and run.get("status") == "completed"

@@ -20,6 +20,12 @@ from infergrade.worker.progress import (
     progress_percent,
     runtime_progress_update,
 )
+from own_harness_cache import use_own_harness_cache
+
+
+def setUpModule():
+    use_own_harness_cache()
+
 
 DESKTOP_EVENT_PREFIX = "INFERGRADE_DESKTOP_EVENT "
 

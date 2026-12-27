@@ -13,6 +13,17 @@ test("a llama.cpp update installs the offered build and rechecks the notice afte
 
 const listener = readFileSync(new URL("../src-tauri/src/listener.rs", import.meta.url), "utf8");
 
+test("the window fits a small laptop screen, and its side column can always be reached", () => {
+  // A 1080p screen at 150% leaves about 1280 by 670 points once the taskbar is gone, title bar included.
+  const [main] = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).app.windows;
+  assert.ok(main.minWidth <= 1000 && main.minHeight <= 560, "the smallest window has to fit that screen");
+  // Tauri shrinks a new window to the free part of the screen, but never below the minimum.
+  // The margin is in physical pixels. It leaves room for the title bar, which Tauri does not count on a Mac.
+  assert.ok(main.preventOverflow.height >= 56);
+  const side = readFileSync(new URL("./styles.css", import.meta.url), "utf8").match(/\n\.desktop-side \{([^}]*)\}/)[1];
+  assert.match(side, /overflow-y: auto/);
+});
+
 test("desktop shell permission shapes keep version separate from URL-scoped commands", () => {
   const capability = JSON.parse(
     readFileSync(new URL("../src-tauri/capabilities/default.json", import.meta.url), "utf8")
@@ -103,7 +114,7 @@ test("desktop onboarding exposes paste-code pairing, reset, and bundled runner s
   assert.equal(js.includes("form.elements.hubToken"), false);
   assert.ok(js.includes("typedToken: null"));
   assert.ok(js.includes("typedTokenPresent: false"));
-  assert.ok(js.includes("Connected to your Hub"));
+  assert.ok(helpers.includes("Connected to your Hub"));
   assert.ok(js.includes("Runner profile is saved, but the token is unavailable. Pair again or reset pairing."));
   assert.ok(js.includes("Runner token is saved, but the profile is unavailable. Pair again or reset pairing."));
   assert.ok(rust.includes("fn redeem_runner_pairing"));
@@ -135,7 +146,10 @@ test("desktop pairing keeps successful pairing when automatic start fails", () =
   const js = readFileSync(new URL("./main.js", import.meta.url), "utf8");
 
   assert.ok(js.includes("userSafeStartFailure"));
-  assert.ok(js.includes("Paired. Runner could not start automatically."));
+  // The connection is saved by then. Settings says so before it says what went wrong: see connectionLines.
+  assert.ok(js.includes("listenerTrouble = userSafeStartFailure(text);"));
+  // One place writes the line about the connection, from what is known.
+  assert.doesNotMatch(js, /pairState\.textContent\s*=/);
   assert.ok(js.includes("await startRunner({ confirmStarted: true });"));
   assert.ok(js.includes("Runner exited with code"));
   assert.ok(js.includes("before listening"));
@@ -165,7 +179,16 @@ test("desktop details drawer keeps runtime, logs, and support progressive", () =
   assert.equal(js.includes("form.elements.runtimeId"), false);
   assert.ok(js.includes("Paired through the OS credential store. Tokens stay out of this browser UI."));
   // Disconnect asks its own question, waits for the stop, and goes no further after a no.
-  assert.match(js, /const stopped = await stopRunner\(\{\s*title: "Disconnect this machine\?"[\s\S]{0,400}?\}\);\s*if \(stopped === false\) return;/);
+  // Nothing saved is removed before a yes, whether this machine listens or not.
+  const reset = js.slice(js.indexOf("async function resetPairing("), js.indexOf("async function runDesktopSelfTest("));
+  assert.match(reset, /title: "Disconnect this machine\?"/);
+  assert.match(reset, /const agreed = await askKnowingListener\(question, [\s\S]{0,300}?\);\s*if \(!agreed\) return false;/);
+  assert.ok(reset.indexOf("await askKnowingListener(") < reset.indexOf("await removeConnection("));
+  // One place removes it, and each way there asks first.
+  assert.equal(js.split('invoke("reset_runner_pairing")').length - 1, 1);
+  assert.equal(js.split("await removeConnection(").length - 1, 2);
+  const connect = js.slice(js.indexOf("async function connectRunnerInBrowser("), js.indexOf("async function listenAfterConnecting("));
+  assert.match(connect, /const agreed = await askKnowingListener\([\s\S]{0,900}?if \(!agreed \|\| connecting\(\)\) return;\s*if \(dead && savedConnectionIsDead\(\)\) await removeConnection\(invoke\);/);
   assert.ok(js.includes('invoke("llama_cpp_runtime_plan"'));
   assert.ok(js.includes('invoke("install_managed_llama_cpp_runtime"'));
   assert.ok(js.includes('invoke("remove_selected_llama_cpp_runtime"'));
@@ -384,9 +407,9 @@ test("desktop assignment panel renders real listener progress updates", () => {
 
   assert.ok(js.includes("assignmentTitleFromRunId"));
   assert.ok(js.includes("waitingForListener: !childProcess"));
-  assert.ok(js.includes('assignmentTime.textContent = "Not started"'));
+  assert.ok(js.includes('assignmentTime.textContent = assignmentUnconfirmed(currentAssignmentPhase) ? "" : "Not started"'));
   assert.ok(js.includes("assignmentClockTransition"));
-  assert.ok(js.includes("currentFirstRunUploadRunId() ? renderAssignmentFromHandoff() : renderAssignmentIdle()"));
+  assert.ok(js.includes("currentFirstRunUploadRunId() && !recentCompletion ? renderAssignmentFromHandoff({ idle: true }) : renderAssignmentIdle()"));
   assert.ok(js.includes("renderAssignmentFromHandoff({ force: true })"));
   assert.ok(js.includes("renderAssignmentFromListenerEvent"));
   assert.ok(js.includes("clearFirstRunHandoff({ renderAssignment: false })"));
@@ -394,7 +417,8 @@ test("desktop assignment panel renders real listener progress updates", () => {
   assert.ok(js.includes("Claimed run"));
   assert.ok(js.includes("Runner claimed Hub-assigned work and is preparing local execution."));
   assert.ok(js.includes("Handoff received"));
-  assert.ok(js.includes("Start listening to claim this run"));
+  // What the panel says of a run from Hub is decided, and tested, in desktopHelpers.js.
+  assert.ok(js.includes("savedRunPanel({ listening: Boolean(childProcess), state: hubRun.state(runId), connected: canListen() })"));
   assert.ok(js.includes("install_required_runtime_catalog_target"));
   assert.ok(js.includes('invoke("resume_hub_run"'));
   assert.ok(js.includes("Runtime installed · Hub run requeued"));
@@ -532,4 +556,12 @@ test("every runtime install goes through the one-at-a-time queue", () => {
   // Checking readiness, repairing and starting all wait before deciding what to install.
   assert.equal((main.match(/await runtimeInstallsSettled\(\);/g) || []).length, 3);
   assert.match(main, /setRuntimeActionDisabled\(busy\);\n  renderLocalReadinessChecklist\(\);/);
+});
+
+test("nothing to do in Hub never clears a failed run from the screen, by event or by text", () => {
+  const js = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+  // Both ways in which the worker says that there is nothing to claim use the same rule.
+  assert.equal(js.match(/hubRun\.nothingToClaim\(\);/g).length, 1);
+  assert.equal(js.match(/renderNothingToClaim\(\);/g).length, 2);
+  assert.match(js, /function renderNothingToClaim\(\) \{[\s\S]{0,200}?if \(stoppedRunStays\(\{ phase: currentAssignmentPhase, runId: currentAssignmentRunId \}\)\) return;/);
 });

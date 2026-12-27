@@ -1,0 +1,24 @@
+# How that container runs. Model-written code gets no network, host folder, Docker socket, root or
+# credentials, and what it writes is gone when the problem ends.
+services:
+  default:
+    image: ${INFERGRADE_SCICODE_IMAGE:?}
+    x-local: true
+    pull_policy: never
+    command: ["tail", "-f", "/dev/null"]
+    init: true
+    network_mode: none
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 2
+    mem_limit: 8g
+    memswap_limit: 8g
+    pids_limit: 512
+    tmpfs:
+      - /work:size=2g,mode=1777
+      - /tmp:size=1g,mode=1777
+    stop_grace_period: 1s
+    labels:
+      infergrade.scicode: ${INFERGRADE_SCICODE_RUN:?}

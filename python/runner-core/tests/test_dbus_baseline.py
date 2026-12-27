@@ -16,7 +16,8 @@ class DesktopDBusTests(unittest.TestCase):
             return
         packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
         reviewed = {
-            ("notify-rust", "4.18.2"), ("tauri-plugin-single-instance", "2.5.0"),
+            ("notify-rust", "4.19.0"), ("tauri-plugin-single-instance", "2.5.5"),
+            ("zbus", "6.8.0"), ("zbus_macros", "6.8.0"),
             ("zbus", "5.19.0"), ("zbus_macros", "5.19.0"), ("zbus_names", "4.3.4"),
             ("zvariant", "5.15.0"), ("zvariant_derive", "5.15.0"),
         }
@@ -27,4 +28,13 @@ class DesktopDBusTests(unittest.TestCase):
                 dep.split()[0] in tracked for dep in pkg.get("dependencies", [])
             )
         }
+        # A mixed graph must keep the remaining exception scoped to single-instance.
+        consumers = {
+            (pkg["name"], dep) for pkg in packages
+            for dep in pkg.get("dependencies", []) if dep.split()[0] == "zbus"
+        }
+        self.assertEqual(consumers, {
+            ("notify-rust", "zbus 6.8.0"),
+            ("tauri-plugin-single-instance", "zbus 5.19.0"),
+        })
         self.assertEqual(actual, reviewed, "Review the three maintenance exceptions in deny.toml")

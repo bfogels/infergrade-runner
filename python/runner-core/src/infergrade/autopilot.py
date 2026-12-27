@@ -54,7 +54,8 @@ def run_agent_work_loop(
             emit_progress=emit_progress,
         )
         if result.get("claimed") is not True:
-            raise RuntimeError("Materialized agent run %s was not claimable by this paired runner" % run_id)
+            raise RuntimeError(result.get("held_back_by")
+                               or "Materialized agent run %s was not claimable by this paired runner" % run_id)
         processed += 1
         completed += int(bool(result.get("completed")))
         failed += int(bool(result.get("failed")))

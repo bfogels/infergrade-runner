@@ -104,6 +104,14 @@ Every runnable check should capture:
 
 Docker or Podman can be used for lanes that truly require sandboxing, but native first-run and first local capability answers should not silently become Docker-only.
 
+## Deployment time to first token
+
+For llama.cpp deployment profiles, Runner measures the time from sending a request until the client receives the first nonempty answer content. Whitespace counts. A role, a token counter or reasoning alone does not count. The measurement ends before the app displays the text.
+
+Runner reports the median and 95th percentile only when every successful measured request has a finite, positive observation after rounding to hundredths of a millisecond. Otherwise both fields are empty. Warmup requests do not count.
+
+Earlier records can include estimates from prompt processing and average decoding time without identifying which requests used them. Treat those values as reported times with unknown measurement methods.
+
 ## Claim Boundaries
 
 Local capability artifacts may support narrow statements like:
@@ -122,7 +130,3 @@ They do not support claims like:
 - cross-family quant or model-quality ranking from perplexity alone
 - decision-grade evidence without implemented thresholds and gates
 - public gold evidence without gold controls and maintainer review
-
-## Future Backlog
-
-Adaptive model-vs-model testing, local dollar-cost estimation, broad SWE-bench, LiveCodeBench, runnable GPQA, public leaderboard mechanics, and cloud benchmark execution remain future work. They should not be mixed into the v0.2.7 contract slice.

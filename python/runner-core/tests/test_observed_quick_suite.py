@@ -17,6 +17,11 @@ from infergrade.observed_quick_suite import (
 )
 from infergrade.observed_runtime import OpenAICompatibleClient, ObservedRuntimeProbe, parse_local_endpoint
 from infergrade.reasoning_constraint_stress_v2_qualification import qualification_cases_for_tier
+from own_harness_cache import use_own_harness_cache
+
+
+def setUpModule():
+    use_own_harness_cache()
 
 
 PRIVATE_ENDPOINT = "http://127.0.0.1:18321"

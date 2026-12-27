@@ -1,0 +1,113 @@
+name: Speed Grid Rehearsal
+
+# Runs the speed grid command from a clean checkout on a Linux CPU: real downloads, the real pinned
+# client and server, a real small model, the smallest grid that has both kinds of workload. Proves that
+# the command works on Linux from start to report, that a stopped run continues, and that a cell which
+# cannot fit is named. It proves nothing about GPUs, and its times are no speed evidence.
+on:
+  workflow_dispatch:
+  push:
+    branches: [develop-claude, develop-claude-speed]
+    paths:
+      - ".github/workflows/speed-grid-rehearsal.yml"
+      - "scripts/speed_grid*.py"
+      - "python/runner-core/tests/test_speed_grid.py"
+      - "python/runner-core/src/infergrade/endpoint_performance.py"
+      - "python/runner-core/src/infergrade/context_capacity.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    name: Smallest grid on a CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      GRID: --model lfm3-1.7b --contexts 2048,4096 --parallel 1,2 --quick --reply-tokens 64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: The grid's own tests
+        run: PYTHONPATH=python/runner-core/src python3 -m unittest discover -s python/runner-core/tests -p "test_speed_grid.py"
+      - name: Plan
+        run: python3 scripts/speed_grid.py plan $GRID
+      - name: Stop the run in its second cell
+        run: |
+          python3 scripts/speed_grid.py run $GRID --output "$RUNNER_TEMP/grid" > "$RUNNER_TEMP/first.log" 2>&1 &
+          run=$!
+          # Stop it once the first cell is measured and the second has begun, however fast this machine is.
+          for _ in $(seq 2400); do
+            if grep -q "^\[2 of 4\]" "$RUNNER_TEMP/first.log" || ! kill -0 "$run"; then break; fi
+            sleep 1
+          done
+          sleep 3
+          kill -TERM "$run"
+          code=0; wait "$run" || code=$?
+          cat "$RUNNER_TEMP/first.log"
+          echo "exit $code"
+          test "$code" = 3
+          sleep 5
+          if pgrep llama-server; then echo "a server was left running"; exit 1; fi
+          jq -e '.complete == false and .cells[0].state == "measured" and (.cells[1].state == "stopped" or .cells[1].state == "not_run")' \
+            "$RUNNER_TEMP/grid/speed-grid-report.json"
+          jq -c '.cells["2048x1"]' "$RUNNER_TEMP/grid/speed-grid-run.json" > "$RUNNER_TEMP/first-cell.json"
+      - name: The same command finishes it
+        run: |
+          python3 scripts/speed_grid.py run $GRID --output "$RUNNER_TEMP/grid"
+          cat "$RUNNER_TEMP/grid/speed-grid-report.txt"
+          # Every cell holds a measured value or a stated reason. On this machine all four are measured.
+          jq -e '(.cells | length) == 4 and .complete == true and .measured == 4
+                 and all(.cells[]; (.state == "measured" and .fit == true and .figures.tokens_per_second_total > 0 and .figures.tokens_per_second_one > 0
+                                    and .figures.first_token_ms.p50 > 0 and .figures.answered > 0 and .server_said.kv_cache_mib > 0)
+                                   or ((.reason // "") | length) > 0)' \
+            "$RUNNER_TEMP/grid/speed-grid-report.json"
+          # A contract cell also says how long reading took. The short prompts fill no context, so they do not.
+          jq -e 'all(.cells[] | select(.context == 4096); .workload == "contract-chat-30-4k-v2" and .figures.reading.tokens_per_second > 0 and .figures.reading.full_context_seconds > 0)
+                 and all(.cells[] | select(.context == 2048); .workload == "short-chat-30-v1" and .figures.reading == null)' \
+            "$RUNNER_TEMP/grid/speed-grid-report.json"
+          # A processor is no speed evidence, and the report says so.
+          jq -e '.speed_evidence == false and any(.not_evidence[]; test("processor"))' "$RUNNER_TEMP/grid/speed-grid-report.json"
+          grep -q "NOT SPEED EVIDENCE" "$RUNNER_TEMP/grid/speed-grid-report.txt"
+          # The first cell was not measured again.
+          jq -c '.cells["2048x1"]' "$RUNNER_TEMP/grid/speed-grid-run.json" | cmp - "$RUNNER_TEMP/first-cell.json"
+          test -s "$RUNNER_TEMP/grid/speed-grid-report.html"
+          if pgrep llama-server; then echo "a server was left running"; exit 1; fi
+      - name: The report can be written again
+        run: python3 scripts/speed_grid.py report --output "$RUNNER_TEMP/grid"
+      - name: A cell that cannot fit is named, not measured
+        run: |
+          # The model's whole context for each of 16 requests is one allocation of about 50 GB. Linux refuses at once
+          # what is plainly more than its memory, unless it is set to promise everything.
+          if [ "$(cat /proc/sys/vm/overcommit_memory)" = 1 ]; then echo "::notice::this machine promises any amount of memory, so the step is skipped"; exit 0; fi
+          free -g
+          code=0
+          python3 scripts/speed_grid.py run --model lfm3-1.7b --contexts limit --parallel 16 --quick --cell-minutes 5 --output "$RUNNER_TEMP/too-big" || code=$?
+          echo "exit $code"
+          jq '.cells[0] | {state, fit, reason, server_said}' "$RUNNER_TEMP/too-big/speed-grid-report.json"
+          test "$code" = 0
+          jq -e '(.cells | length) == 1 and .cells[0].state == "did_not_fit" and .cells[0].fit == false and .cells[0].figures == null
+                 and (.cells[0].reason | test("did not fit")) and .measured == 0 and .complete == true' "$RUNNER_TEMP/too-big/speed-grid-report.json"
+          if pgrep llama-server; then echo "a server was left running"; exit 1; fi
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: speed-grid-rehearsal
+          path: |
+            ${{ runner.temp }}/first.log
+            ${{ runner.temp }}/grid/speed-grid-report.txt
+            ${{ runner.temp }}/grid/speed-grid-report.json
+            ${{ runner.temp }}/grid/speed-grid-report.html
+            ${{ runner.temp }}/grid/speed-grid-run.json
+            ${{ runner.temp }}/too-big/speed-grid-report.txt
+            ${{ runner.temp }}/too-big/speed-grid-report.json
+          retention-days: 14

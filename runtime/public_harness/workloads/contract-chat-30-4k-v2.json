@@ -1,0 +1,257 @@
+{
+ "schema_version": "infergrade.performance_workload.experimental_v1",
+ "workload_id": "contract-chat-30-4k-v2",
+ "source": "cuad",
+ "file": "CUAD_v1.json",
+ "file_sha256": "ed0b77d85bdf4014d7495800e8e4a70565b48ee6f8a2e5dca9cf8655dbf10eae",
+ "selection_rule": "From each contract, the 3 annotated categories with at least one answer whose sha256 of 'contract-chat-v1:<question id>' is smallest, in that order: the first question, its follow-up, and the question asked when the contract is opened as a new document. Of the contracts whose follow-up request has 2000 to 3000 o200k_base tokens, without the mark and chat template, in the order of the sha256 of 'contract-chat-30-4k-v2:<title>', the first 30, leaving out any whose text is the same as that of a contract earlier in that order. The new document of each conversation is the contract of the next one. Version 1 held one text twice under two titles. Fixed before any model was run on this workload.",
+ "window_tokens": 4096,
+ "tokenizer": "o200k_base",
+ "request_tokens": {
+  "shortest": 1931,
+  "longest": 2995,
+  "all": 222339
+ },
+ "contracts": [
+  {
+   "title": "OPTIMIZEDTRANSPORTATIONMANAGEMENT,INC_07_26_2000-EX-6.6-DISTRIBUTOR AGREEMENT",
+   "categories": [
+    "Minimum Commitment",
+    "Effective Date",
+    "Termination For Convenience"
+   ]
+  },
+  {
+   "title": "ADUROBIOTECH,INC_06_02_2020-EX-10.7-CONSULTING AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Document Name",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "CANOPETROLEUM,INC_12_13_2007-EX-10.1-Sponsorship Agreement",
+   "categories": [
+    "Anti-Assignment",
+    "Governing Law",
+    "Parties"
+   ]
+  },
+  {
+   "title": "BOLIVARMININGCORP_05_23_2003-EX-2.1-VISP WEB SITE BUILDING AND HOSTING AGREEMENT",
+   "categories": [
+    "Governing Law",
+    "Parties",
+    "No-Solicit Of Customers"
+   ]
+  },
+  {
+   "title": "SPHERE3DCORP_06_24_2020-EX-10.12-CONSULTING AGREEMENT",
+   "categories": [
+    "Post-Termination Services",
+    "Renewal Term",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "SECURIANFUNDSTRUST_05_01_2012-EX-99.28.H.9-NET INVESTMENT INCOME MAINTENANCE AGREEMENT",
+   "categories": [
+    "Parties",
+    "Renewal Term",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "FEDERATEDGOVERNMENTINCOMESECURITIESINC_04_28_2020-EX-99.SERV AGREE-SERVICES AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Audit Rights",
+    "Parties"
+   ]
+  },
+  {
+   "title": "DOMINIADVISORTRUST_02_18_2005-EX-99.(H)(2)-SPONSORSHIP AGREEMENT",
+   "categories": [
+    "Parties",
+    "Termination For Convenience",
+    "Cap On Liability"
+   ]
+  },
+  {
+   "title": "SPORTHALEYINC_09_29_1997-EX-10.2-10-ENDORSEMENT AGREEMENT",
+   "categories": [
+    "Expiration Date",
+    "Governing Law",
+    "Anti-Assignment"
+   ]
+  },
+  {
+   "title": "TURNKEYCAPITAL,INC_07_20_2017-EX-1.1-Strategic Alliance Agreement",
+   "categories": [
+    "Expiration Date",
+    "Agreement Date",
+    "Covenant Not To Sue"
+   ]
+  },
+  {
+   "title": "COOLTECHNOLOGIES,INC_10_25_2017-EX-10.71-Strategic Alliance Agreement",
+   "categories": [
+    "Governing Law",
+    "Agreement Date",
+    "Notice Period To Terminate Renewal"
+   ]
+  },
+  {
+   "title": "VEONEER,INC_02_21_2020-EX-10.11-JOINT VENTURE AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Effective Date",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "ScansourceInc_20190822_10-K_EX-10.39_11793959_EX-10.39_Distributor Agreement",
+   "categories": [
+    "Expiration Date",
+    "Document Name",
+    "Parties"
+   ]
+  },
+  {
+   "title": "CENTRACKINTERNATIONALINC_10_29_1999-EX-10.3-WEB SITE HOSTING AGREEMENT",
+   "categories": [
+    "Expiration Date",
+    "Agreement Date",
+    "Termination For Convenience"
+   ]
+  },
+  {
+   "title": "HUBEIMINKANGPHARMACEUTICALLTD_09_19_2006-EX-10.1-OUTSOURCING AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Audit Rights",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "CHIPMOSTECHNOLOGIESBERMUDALTD_04_18_2016-EX-4.72-Strategic Alliance Agreement",
+   "categories": [
+    "Document Name",
+    "Governing Law",
+    "Parties"
+   ]
+  },
+  {
+   "title": "MARSHALLHOLDINGSINTERNATIONAL,INC_04_14_2004-EX-10.15-ENDORSEMENT AGREEMENT",
+   "categories": [
+    "Document Name",
+    "Governing Law",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "MARTINMIDSTREAMPARTNERSLP_01_23_2004-EX-10.3-TRANSPORTATION SERVICES AGREEMENT",
+   "categories": [
+    "Notice Period To Terminate Renewal",
+    "Effective Date",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "XACCT Technologies, Inc.SUPPORT AND MAINTENANCE AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Notice Period To Terminate Renewal",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "ALCOSTORESINC_12_14_2005-EX-10.26-AGENCY AGREEMENT",
+   "categories": [
+    "Parties",
+    "Termination For Convenience",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "CURAEGISTECHNOLOGIES,INC_05_26_2010-EX-1-CORPORATE SPONSORSHIP AGREEMENT",
+   "categories": [
+    "Document Name",
+    "Parties",
+    "Effective Date"
+   ]
+  },
+  {
+   "title": "FEDERATEDGOVERNMENTINCOMESECURITIESINC_04_28_2020-EX-99.SERV AGREE-SERVICES AGREEMENT_POWEROF",
+   "categories": [
+    "Document Name",
+    "Agreement Date",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "ZtoExpressCaymanInc_20160930_F-1_EX-10.10_9752871_EX-10.10_Transportation Agreement",
+   "categories": [
+    "Expiration Date",
+    "Parties",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "SYKESHEALTHPLANSERVICESINC_04_24_1998-EX-10.14-OUTSOURCING AGREEMENT",
+   "categories": [
+    "Document Name",
+    "Agreement Date",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "Cerus Corporation - FIRST AMEND TO SUPPLY AND MANUFACTURING AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Agreement Date",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "PrudentialBancorpInc_20170606_8-K_EX-10.4_10474434_EX-10.4_Endorsement Agreement",
+   "categories": [
+    "Document Name",
+    "Third Party Beneficiary",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "LohaCompanyltd_20191209_F-1_EX-10.16_11917878_EX-10.16_Supply Agreement",
+   "categories": [
+    "Governing Law",
+    "Document Name",
+    "Warranty Duration"
+   ]
+  },
+  {
+   "title": "ACCELERATEDTECHNOLOGIESHOLDINGCORP_04_24_2003-EX-10.13-JOINT VENTURE AGREEMENT",
+   "categories": [
+    "Parties",
+    "Document Name",
+    "Anti-Assignment"
+   ]
+  },
+  {
+   "title": "MSCIINC_02_28_2008-EX-10.10-",
+   "categories": [
+    "Governing Law",
+    "Cap On Liability",
+    "Effective Date"
+   ]
+  },
+  {
+   "title": "LifewayFoodsInc_20160316_10-K_EX-10.24_9489766_EX-10.24_Endorsement Agreement",
+   "categories": [
+    "Irrevocable Or Perpetual License",
+    "Unlimited/All-You-Can-Eat-License",
+    "Document Name"
+   ]
+  }
+ ]
+}

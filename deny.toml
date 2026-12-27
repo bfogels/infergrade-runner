@@ -13,12 +13,12 @@ db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "warn"
 ignore = [
-  # zbus 6 absorbed these crates. Linux notifications and single-instance
-  # handling still use zbus 5. Reassess both edges on any graph change
+  # zbus 6 absorbed these crates. Linux notifications now use zbus 6.
+  # Single-instance handling still uses zbus 5. Reassess both edges on any graph change
   # (test_dbus_baseline.py). Only standalone maintenance notices are scoped out.
-  { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5, migrate when both desktop integrations support zbus 6" },
-  { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus 5, migrate when both desktop integrations support zbus 6" },
-  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus 5, migrate when both desktop integrations support zbus 6" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5, migrate when single-instance supports zbus 6" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus 5, migrate when single-instance supports zbus 6" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus 5, migrate when single-instance supports zbus 6" },
   # Upstream Tauri 2.x still pulls in GTK3 bindings on Linux. The gtk-rs
   # GTK3 crates were marked unmaintained 2024-03-04. Linux desktop builds are
   # currently preview/partial; revisit once Tauri ships GTK4 wry.

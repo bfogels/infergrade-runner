@@ -75,6 +75,108 @@ print(json.dumps({'selection':selection}))
         return subprocess.run(['bash', str(ROOT / 'scripts/install.sh')], env=self.env,
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
 
+    def built(self, archive=None):
+        """A folder as scripts/package_headless_runner.py writes it, and a curl that only says what it was asked for."""
+        bundle = self.root / 'built'
+        bundle.mkdir()
+        shutil.copyfile(archive or self.archive, bundle / self.archive.name)
+        shutil.copyfile(ROOT / 'scripts/install.sh', bundle / 'install.sh')
+        (bundle / 'SHA256SUMS.headless').write_text(''.join(
+            '%s  %s\n' % (hashlib.sha256((bundle / name).read_bytes()).hexdigest(), name) for name in (self.archive.name, 'install.sh')))
+        shutil.rmtree(self.downloads)  # nothing but the folder can answer for the package
+        self.asked = self.root / 'asked-of-the-real-curl.txt'
+        self.write_executable(self.commands / 'curl', '#!/bin/sh\necho "$@" >> %s\nexit 22\n' % self.asked)
+        self.env.pop('INFERGRADE_VERSION')  # the folder says which version it holds
+        return bundle
+
+    def install_built(self, bundle):
+        return subprocess.run(['bash', str(ROOT / 'scripts/install_built_headless.sh'), str(bundle)], env=self.env,
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+
+    def test_a_package_built_here_is_installed_by_the_same_installer_with_its_checks(self):
+        # This package's native CLI also fetches something of its own while it prepares the runtime, as the real one does.
+        fetching = self.root / 'fetching.tar.gz'
+        with tarfile.open(self.archive) as source, tarfile.open(fetching, 'w:gz') as tar:
+            for member in source.getmembers():
+                data = source.extractfile(member).read()
+                if member.name == 'bin/infergrade-runner':
+                    data = data.replace(b'import json,os,pathlib\n', b"import json,os,pathlib,subprocess\nsubprocess.run(['curl','--fail','https://example.invalid/runtime.tar','-o',os.devnull])\n")
+                    member.size = len(data)
+                tar.addfile(member, io.BytesIO(data))
+        bundle = self.built(fetching)
+        result = self.install_built(bundle)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Installing InferGrade 0.3.64 from %s with its own install.sh. Not a release.' % bundle, result.stdout)
+        command = self.root / 'bin/infergrade'
+        self.assertTrue(command.is_symlink())
+        digest = hashlib.sha256((bundle / self.archive.name).read_bytes()).hexdigest()
+        self.assertEqual(command.resolve(), (self.root / 'install/releases' / ('0.3.64-' + digest) / 'bin/infergrade').resolve())
+        # The package's two files came from the folder. Every other request went to the real curl, here one that only notes it.
+        asked = self.asked.read_text().splitlines()
+        self.assertTrue(asked and all('https://example.invalid/runtime.tar' in line for line in asked), asked)
+        self.assertEqual(self.install_built(bundle).returncode, 0)
+        self.assertNotIn('releases/download', self.asked.read_text())
+
+    def test_a_built_package_that_was_changed_after_packing_is_not_installed(self):
+        bundle = self.built()
+        for name in (self.archive.name, 'install.sh'):
+            with self.subTest(name=name):
+                packed = (bundle / name).read_bytes()
+                (bundle / name).write_bytes(packed + b'\n# changed\n')
+                result = self.install_built(bundle)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(name + ' is not the file whose SHA-256 the packer recorded in SHA256SUMS.headless. Nothing was installed.', result.stderr)
+                self.assertFalse((self.root / 'install').exists() or (self.root / 'bin').exists())
+                (bundle / name).write_bytes(packed)
+        (self.root / 'empty').mkdir()
+        for folder, why in ((self.root / 'empty', 'Expected exactly one'), (self.root / 'no-such-folder', 'usage:')):
+            result = self.install_built(folder)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(why, result.stderr)
+        self.assertFalse(self.asked.exists())  # nothing was fetched for a package that is refused
+
+    def test_an_installed_package_of_these_files_runs_the_capability_index_command_without_a_checkout(self):
+        if not (ROOT / '.git').exists() or shutil.which('git') is None:
+            self.skipTest('not a checkout with git')
+        # As the packer does, the committed files, here the three folders an installed Runner reads. The native CLI is the stand-in of setUp.
+        tracked = subprocess.run(['git', '-C', str(ROOT), 'archive', 'HEAD', 'python/runner-core/src', 'schemas', 'runtime'], stdout=subprocess.PIPE, check=True).stdout
+        archive = self.root / 'whole.tar.gz'
+        with tarfile.open(self.archive) as stand_in, tarfile.open(fileobj=io.BytesIO(tracked)) as source, tarfile.open(archive, 'w:gz') as tar:
+            cli = stand_in.getmember('bin/infergrade-runner')
+            tar.addfile(cli, stand_in.extractfile(cli))
+            for member in source.getmembers():
+                if member.isfile():
+                    data = source.extractfile(member).read()
+                    member.name = 'runner/' + member.name
+                    tar.addfile(member, io.BytesIO(data))
+        result = self.install_built(self.built(archive))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        release, = (self.root / 'install/releases').iterdir()
+        launcher = (release / 'bin/infergrade').read_text()
+        for line in ('export INFERGRADE_RUNNER_ROOT=' + str(release / 'runner'), 'export PYTHONPATH=' + str(release / 'runner/python/runner-core/src')):
+            self.assertIn(line + '\n', launcher)
+        elsewhere = self.root / 'no checkout here'
+        elsewhere.mkdir()
+        clean = {'PATH': '/usr/bin:/bin', 'HOME': str(elsewhere), 'INFERGRADE_HARNESS_CACHE_DIR': str(self.root / 'harness')}  # no PYTHONPATH, no Runner root
+
+        def run(*words):
+            return subprocess.run([str(self.root / 'bin/infergrade'), *words], env=clean, cwd=elsewhere, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+
+        described = run('capability-index', 'describe')
+        self.assertEqual(described.returncode, 0, described.stderr)
+        self.assertRegex(described.stdout.splitlines()[0], r'^capability-index-v[0-9.]+-candidate\.[0-9]+ \(candidate\)$')
+        self.assertIn('usage: infergrade capability-index run', run('capability-index', 'run', '--help').stdout)
+        # What a report of this install would say of itself, asked of the install's own Python as its launcher starts it.
+        probe = ('import sys, infergrade\nfrom infergrade import capability_index as index, capability_index_files as files\n'
+                 'print(index.__file__); print(index.ROOT); print(index.commit()); print(files.missing()); print(infergrade.__version__)')
+        said = subprocess.run([str(release / 'venv/bin/python'), '-c', probe], cwd=elsewhere, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
+                              env=dict(clean, INFERGRADE_RUNNER_ROOT=str(release / 'runner'), PYTHONPATH=str(release / 'runner/python/runner-core/src')))
+        self.assertEqual(said.returncode, 0, said.stderr)
+        module, root, commit, missing, version = said.stdout.splitlines()
+        self.assertEqual((Path(module).resolve(), Path(root).resolve()), ((release / 'runner/python/runner-core/src/infergrade/capability_index.py').resolve(), (release / 'runner').resolve()))
+        self.assertEqual((commit, missing), ('v' + version, '[]'))  # its version, where a checkout says its commit, and every file the run reads
+        self.assertNotIn(str(ROOT), said.stdout)
+
     def test_install_and_repeat_prepare_runtime_and_expose_exact_pair_command(self):
         first = self.install()
         self.assertEqual(first.returncode, 0, first.stderr)

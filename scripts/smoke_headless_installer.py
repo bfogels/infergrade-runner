@@ -16,6 +16,29 @@ import threading
 import time
 
 
+def probe_installed_scorers(output):
+    """Run each packaged benchmark scorer from the installed, read-only release."""
+    releases = list((output / "installation/releases").iterdir())
+    if len(releases) != 1:
+        raise ValueError("Expected one installed release")
+    root = releases[0]
+    bundle = root / "runner/public-evaluators"
+    subprocess.run(["chmod", "-R", "a-w", str(bundle)], check=True)
+    try:
+        result = subprocess.run(
+            [str(root / "venv/bin/python"), "-c",
+             "import json; from infergrade.native_evaluators import EVALUATORS; "
+             "print(json.dumps({name: item.preflight()['protocol_id'] for name, item in EVALUATORS.items()}))"],
+            env={"PATH": "/usr/bin:/bin", "HOME": str(output), "INFERGRADE_RUNNER_ROOT": str(root / "runner"),
+                 "PYTHONPATH": str(root / "runner/python/runner-core/src")},
+            capture_output=True, text=True, timeout=300)
+    finally:
+        subprocess.run(["chmod", "-R", "u+w", str(bundle)], check=True)
+    if result.returncode:
+        raise ValueError("Installed benchmark scorers failed: " + result.stderr[-2000:])
+    return json.loads(result.stdout)
+
+
 def smoke(bundle, output):
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -52,6 +75,7 @@ def smoke(bundle, output):
         (output / (attempt + ".txt")).write_text(result.stdout + result.stderr)
         if result.returncode:
             raise ValueError(attempt + " failed: " + result.stderr[-2000:])
+    scorers = probe_installed_scorers(output)
     listener_ready = threading.Event()
     observed = []
     api_url = ""
@@ -131,7 +155,7 @@ def smoke(bundle, output):
                "pair_and_start": "passed", "device_pair_and_start": "passed",
                "pasted_code_pair_and_start": "passed", "device_approval": "local_fixture_only",
                "observed_paths": observed,
-               "native_readiness_blockers": 0,
+               "native_readiness_blockers": 0, "packaged_scorers": scorers,
                "claim_boundary": "Actual Linux package, system prerequisites, public managed runtime and paired-profile listener against a local HTTP contract fixture. Hosted Hub and NVIDIA execution unverified."}
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))

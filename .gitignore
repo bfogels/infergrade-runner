@@ -31,3 +31,6 @@ python/runner-core/src/infergrade/_native_ifeval_identity.py
 apps/desktop-runner/src-tauri/native-ifeval/*
 !apps/desktop-runner/src-tauri/native-ifeval/.gitkeep
 /runtime/native-ifeval/
+apps/desktop-runner/src-tauri/public-evaluators/*
+!apps/desktop-runner/src-tauri/public-evaluators/.gitkeep
+/runtime/public-evaluators/

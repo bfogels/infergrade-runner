@@ -1,6 +1,6 @@
 import { pageState, setPageState } from "./desktopState.js";
 import { renderPageComponent } from "./desktopNavigation.js";
-import { escapeHtml as e } from "./desktopViews.js";
+import { escapeHtml as e, modelSource } from "./desktopViews.js";
 export function selectableLocalModel(path, discoveredPath = null) {
   return (
     typeof path === "string" &&
@@ -29,7 +29,9 @@ export function renderDiscovery({ payload, pending, error } = {}) {
   const summary = pending
     ? "Checking local files…"
     : error ||
-      `${files.length ? files.length + " local model" + (files.length === 1 ? "" : "s") + " found" : "No local models found"}${payload?.scan_complete === false ? "; some folders could not be fully scanned" : ""}.`;
+      (files.length || folders.length || payload?.scan_complete === false
+        ? `${files.length ? files.length + " local model" + (files.length === 1 ? "" : "s") + " found" : "No local models found"}${payload?.scan_complete === false ? "; some folders could not be fully scanned" : ""}.`
+        : "");
   return `<h2 tabindex="-1" class="sr-only">Local model folders</h2><p data-discovery-status role="status">${e(summary)}</p>${folders.map((folder) => `<div class="discovered-folder" data-model-id="folder:${e(folder)}"><span>${e(folder)}</span><button type="button" data-remove-folder="${e(folder)}" aria-label="Stop scanning ${e(folder)}" ${pending ? "disabled" : ""}>Stop scanning</button></div>`).join("")}<div class="actions"><button type="button" data-discovery-refresh ${error ? "" : "hidden"} ${pending ? "disabled" : ""}>Retry files</button><button type="button" data-discovery-add ${pending ? "disabled" : ""}>Add a folder…</button></div>`;
 }
 export function initModelDiscovery({ invoke, chooseFolder }) {
@@ -62,12 +64,17 @@ export function initModelDiscovery({ invoke, chooseFolder }) {
       setPageState("models", {
         library: { ...pageState("models").library, found: files },
       });
-      setPageState("home", { localModels: files.map((file) => file.name) });
+      setPageState("home", {
+        localUnread: false,
+        localModels: files.map((file) => ({ name: file.name, source: modelSource(file) })),
+      });
     } catch (problem) {
-      if (own === generation)
+      if (own === generation) {
         error =
           problem?.message ||
           "Could not inspect local files; check folder access and retry.";
+        setPageState("home", { localUnread: true });
+      }
     } finally {
       if (own === generation) {
         pending = false;

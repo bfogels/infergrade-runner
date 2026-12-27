@@ -1,0 +1,8 @@
+{
+  "schema_version": "infergrade.public_panel.experimental_v1",
+  "panel_id": "mrcr-8needle-32k-24-v1",
+  "first_of": "mrcr-8needle-32k-v1",
+  "count": 24,
+  "selection_rule": "The first 24 items of mrcr-8needle-32k-v1.",
+  "rows_sha256": "4d19ee2a00366feca9baf4a29b4a179f7d4247f8bfe8ac98574a73c39f0681f3"
+}

@@ -19,9 +19,9 @@ class BenchmarkReadinessTests(unittest.TestCase):
         self.assertEqual(report["native_tier_coverage_contract_count"], 2)
         self.assertEqual(report["verified_static_fixture_manifest_count"], 1)
         self.assertEqual(report["verified_tier_coverage_contract_count"], 4)
-        self.assertEqual(report["declared_selection_digest_algorithm_count"], 14)
+        self.assertEqual(report["declared_selection_digest_algorithm_count"], 16)
         self.assertEqual(report["materialized_selection_digest_verified_count"], 8)
-        self.assertEqual(report["runtime_only_selection_digest_contract_count"], 6)
+        self.assertEqual(report["runtime_only_selection_digest_contract_count"], 8)
         self.assertFalse(report["scoped_claim_ready"])
         self.assertFalse(report["broad_surface_ready"])
         self.assertEqual(report["status"], "not_ready")
@@ -793,6 +793,13 @@ def _calibrated_documents(catalog, saturated=False):
                             }
                             for check_id in headline_ids
                         ],
+                        # Real records carry each benchmark's summary; EvalPlus composite
+                        # cohorts now require its scorer policy (C23).
+                        "benchmark_results": {
+                            check_id: {"status": "completed", "scoring_policy": "evalplus_pass_at_1_normalized_v2"}
+                            for check_id in headline_ids
+                            if check_id in ("evalplus_humaneval", "evalplus_mbpp")
+                        },
                     },
                 }
             )

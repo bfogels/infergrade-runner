@@ -45,7 +45,7 @@ printf '\n'
 printf '%s\n' "$INFERGRADE_PAIR_CODE" | infergrade pair \
   --api-url 'https://api.infergrade.com' \
   --pair-code-stdin \
-  --label 'founder-primary'
+  --label 'local-mac'
 unset INFERGRADE_PAIR_CODE
 ```
 
@@ -75,7 +75,7 @@ printf '\n'
 printf '%s\n' "$INFERGRADE_PAIR_CODE" | infergrade pair \
   --api-url 'https://api.infergrade.com' \
   --pair-code-stdin \
-  --label 'founder-primary'
+  --label 'local-mac'
 unset INFERGRADE_PAIR_CODE
 ```
 

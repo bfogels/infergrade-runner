@@ -1,0 +1,46 @@
+;; macOS's own sandbox for one grading pass of LiveCodeBench. Runner fills in the folders and the port for the run.
+;; Nothing is allowed except what is named below. A later rule wins over an earlier one.
+(version 1)
+(deny default)
+
+;; What the system would do for a program stays closed, also where "deny default" does not reach: its services,
+;; preferences, launchd and its jobs, opening applications, devices, shared memory, Apple events, and what other
+;; processes are.
+(deny mach-lookup)
+(deny mach-register)
+(deny user-preference-read)
+(deny user-preference-write)
+(deny job-creation)
+(deny lsopen)
+(deny iokit-open)
+(deny ipc-posix-shm*)
+(deny appleevent-send)
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+
+;; The harness starts a process for every program, and a program may start others. All of them stay under these rules.
+(allow process-fork)
+(allow process-exec*)
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+
+;; Reading: the system's own folders and what the harness is made of. Names can be looked up anywhere, as Python
+;; does on its way to a file. Nothing else can be opened or listed: no home folder, no other volume, no temporary files.
+(allow file-read-metadata)
+(allow file-read* (literal "/"))
+(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/opt") (subpath "/dev")
+  (subpath "/Library/Frameworks") (subpath "/Library/Developer") (subpath "/Library/Apple")
+  (subpath "/private/etc") (subpath "/private/var/db/timezone") (subpath "/private/var/db/dyld") (subpath "/private/var/select"))
+;; @READABLE@
+
+;; Writing: one folder.
+(allow file-write* (subpath "@WORK@"))
+(allow file-write-data (literal "/dev/null"))
+(allow file-ioctl (literal "/dev/null"))
+
+;; Network: one loopback port, where the server that repeats the kept replies listens and the harness asks it, and
+;; the socket files in the writable folder over which the benchmark's test runner talks to each program's process.
+(allow network* (local ip "localhost:@PORT@"))
+(allow network-outbound (remote ip "localhost:@PORT@"))
+(allow network* (local unix-socket (subpath "@WORK@")))
+(allow network-outbound (remote unix-socket (subpath "@WORK@")))

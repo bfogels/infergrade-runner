@@ -1,0 +1,51 @@
+{
+ "schema_version": "infergrade.public_panel.experimental_v1",
+ "panel_id": "tau2-retail-batch-10-v1",
+ "benchmark": "tau2_retail",
+ "harness": "inspect",
+ "task": "inspect_evals/tau2_retail",
+ "task_args": {
+  "shuffle": false
+ },
+ "min_context_tokens": 32768,
+ "dataset": {
+  "repository": "sierra-research/tau2-bench",
+  "revision": "377cecff73b873e63430a0acfce00e0eff024855",
+  "license": "MIT",
+  "rows": 114,
+  "location": "inside the pinned inspect-evals package, inspect_evals/tau2/data/domains/retail, split 'base'"
+ },
+ "selection_rule": "Batch 10 of 10 of tau2-retail-114-v1: its items 109 to 114, in its order. Batch 1 is tau2-retail-12-v1. No batch holds an item of another, and together they are the complete panel. Cut by this rule alone, after models had been asked other panels of this benchmark: no model's answers were looked at.",
+ "stratum_key": "database",
+ "strata_rule": "database_changes: a conversation in which nothing is done fails the harness's database check. database_stays: it passes that check, so the task's own solution leaves the shop's database as it was.",
+ "passes_when_nothing_is_done": 0,
+ "item_ids": [
+  "28",
+  "62",
+  "96",
+  "108",
+  "11",
+  "18"
+ ],
+ "strata": [
+  "database_changes",
+  "database_stays",
+  "database_changes",
+  "database_changes",
+  "database_changes",
+  "database_changes"
+ ],
+ "item_sha256": [
+  "8bae3d0979c988a9762b43b01ec66d73c3d5bbf0c104f9f39dae2ded6c2f0347",
+  "57496e994043b2eac0ace92d580cfaf973d89c5ca88c80577724d901c12babe6",
+  "639e04a82ecddf2d5878cba69fe15b0dde31dd2cb42768ce6ac0db20266c0ff2",
+  "601a7a8dfc3a77793736a92c62ec216a790ae86062fba488dd86cf74457dd0b2",
+  "cfa2296d1b79ac2dc046f581f89c39621df29a011f7dc7276e1a0e31fed96a6b",
+  "57ab63c7bf524039d3d00da6b39d3b522ea245ae389b9c591deb7cb752181230"
+ ],
+ "agent_sha256": "7d2973097b9dbb2d38342ed6ac42dcf91c88b579943bf1a0c1ee604cb038b657",
+ "part_of": "tau2-retail-114-v1",
+ "batch": 10,
+ "batches": 10,
+ "first_item": 109
+}

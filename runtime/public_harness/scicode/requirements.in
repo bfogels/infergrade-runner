@@ -1,0 +1,7 @@
+# What SciCode's authors list as "requirements for execution", at the newest versions that work together,
+# with one limit: SciPy 1.14 removed `simps`, which problems 2 and 28 import.
+h5py
+matplotlib
+numpy
+scipy<1.14
+sympy

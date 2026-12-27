@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, Iterator, List, NoReturn, Optional
 
 from infergrade import __version__
 from infergrade.adapters import get_adapter
-from infergrade.adapters.llama_cpp import native_cuda_required
+from infergrade.adapters.llama_cpp import LlamaCppAdapter, native_cuda_required
 from infergrade.answer_constraints import RAW_CONSTRAINED_CHECKS
 from infergrade.atomic_json import write_json_atomic
 from infergrade.artifacts import resolve_quant_artifact
@@ -34,6 +34,7 @@ from infergrade.capabilities import (
 from infergrade.cache_control import cache_read_lease
 from infergrade.models import CapabilityExecution, FidelityExecution, RunRequest
 from infergrade.memory_fit import estimate_memory_fit, standard_context_estimates
+from infergrade import measurement_readiness as readiness_policy
 from infergrade.ontology import build_ontology, resolve_artifact_sha256, resolve_quant_format
 from infergrade.progress import (
     initialize_progress,
@@ -52,9 +53,12 @@ from infergrade.progress import (
     request_fingerprint,
     save_progress,
 )
+from infergrade.model_chat_template import refuse_unsupported_run, result_chat_template_id
+from infergrade.native_evaluators import evaluators_for, refuse_unsupported_checks
 from infergrade.profiles import resolve_capability_behavior, resolve_deployment_profiles, resolve_generation_preset
 from infergrade.reports import write_bundle_report, write_failure_report
 from infergrade.request import request_to_dict
+from infergrade.speed_bench import capture_machine_state
 from infergrade.runtime_locks import (
     finalize_runtime_receipt,
     mark_runtime_lock_failed,
@@ -242,7 +246,7 @@ def _build_result_record(
             "backend_execution": "native" if request.execution_mode == "local_native" else "container",
             "backend_flags": request.backend_flags,
             "tokenizer_id": "%s_default" % slugify(request.model.split("/")[-1]),
-            "chat_template_id": request.use_case or "default",
+            "chat_template_id": result_chat_template_id(request) or request.use_case or "default",
             "generation_preset_id": request.generation_preset,
             "benchmark_selection": selection_metadata,
         },
@@ -363,7 +367,7 @@ def _build_result_record(
     model_weights_bytes = deployment.get("model_weights_bytes")
     if model_weights_bytes is None and request.quant_artifact_resolved_path and os.path.isfile(request.quant_artifact_resolved_path):
         model_weights_bytes = os.path.getsize(request.quant_artifact_resolved_path)
-    for key in _REQUEST_EXECUTION_FIELDS:
+    for key in _REQUEST_EXECUTION_FIELDS + _MODEL_TEMPLATE_DEPLOYMENT_FIELDS:
         if key in deployment:
             record["deployment"][key] = deployment[key]
     record["deployment"]["model_weights_bytes"] = model_weights_bytes
@@ -631,6 +635,7 @@ def _completed_bundle_result(
     }
 
 
+_MODEL_TEMPLATE_DEPLOYMENT_FIELDS = ("visible_answer_rate", "hidden_thinking_rate")
 _REQUEST_EXECUTION_FIELDS = ("request_execution", "request_throughput_basis", "aggregate_throughput_measured")
 
 
@@ -803,16 +808,44 @@ def _accept_capability_attempt(
                     paths[key] = os.path.join(request.output_dir, os.path.relpath(path, attempt.output_dir))
 
 
+def _host_readiness(request: RunRequest, adapter: Any, progress: Dict[str, Any]) -> readiness_policy.RunReadiness:
+    """Readiness checkpoints for an opted-in run that loads a model on this host with native llama.cpp.
+
+    Other opted-in runs are recorded as not monitored with the reason, never as passed. The sampler is looked up here
+    at call time so tests can inject machine states.
+    """
+    prior = progress.get("host_readiness")
+    if request.simulate:
+        return readiness_policy.RunReadiness(None, "simulated_run", prior)
+    if request.execution_mode != "local_native":
+        return readiness_policy.RunReadiness(None, "execution_mode_%s" % request.execution_mode, prior)
+    if not isinstance(adapter, LlamaCppAdapter):
+        return readiness_policy.RunReadiness(None, "adapter_not_native_llama_cpp", prior)
+    return readiness_policy.RunReadiness(capture_machine_state, None, prior)
+
+
 @cache_read_lease
-def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def run_infergrade(
+    request: RunRequest,
+    emit_progress: Optional[Callable[[str], None]] = None,
+    *,
+    measurement_readiness: bool = False,
+) -> Dict[str, Any]:
     """Execute an InferGrade request and write a reproducible bundle to disk.
 
     The runner owns default resolution, artifact handling, progress tracking, and
     final bundle normalization so callers do not need to assemble result records
     by hand.
+
+    measurement_readiness: explicit opt-in to the host readiness checkpoints in
+    ``measurement_readiness.py``. Only a caller that can continue a deferral on the
+    same output with ``--resume`` opts in (``infergrade run`` and ``run-config``).
+    The default keeps the prior behavior: no host reading, no deferral and no
+    ``host_readiness`` record. Listener jobs and ``benchmark-local`` use the default.
     """
     request.generation_preset = resolve_generation_preset(request.generation_preset)
     normalize_request_selection(request)
+    refuse_unsupported_run(request)
     request.deployment_profiles = resolve_deployment_profiles(request.use_case, request.deployment_profiles)
     if request.capability != "none" and (
         request.benchmark_check_ids
@@ -822,6 +855,8 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         request.capability = "auto"
     else:
         request.capability = resolve_capability_behavior(request.tier, request.use_case, request.capability)
+    if request.capability != "none":
+        refuse_unsupported_checks(request, capability_benchmark_ids_for_request(request))
     _enforce_runtime_selector_before_execution(request)
     adapter = get_adapter(request.backend)
     if not request.backend_flags:
@@ -882,6 +917,19 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
     current_stage = "initializing"
     current_detail = None
     runtime_lock = None
+    # None unless the caller opted in: then no reading is taken, nothing defers and nothing is recorded.
+    readiness = _host_readiness(request, adapter, progress) if measurement_readiness else None
+    first_purpose = readiness_policy.CAPABILITY if request.capability != "none" else readiness_policy.SPEED
+
+    def readiness_gate(stage: str, purpose: str, when: str = readiness_policy.BEFORE, **where: Any) -> None:
+        # A deferral raises before anything more is launched; every checkpoint is saved either way.
+        try:
+            checkpoint = readiness.gate(stage, purpose, when, speed_follows=bool(request.deployment_profiles), **where)
+        finally:
+            progress["host_readiness"] = readiness.to_dict()
+            save_progress(output_dir, progress)
+        if checkpoint.get("message"):
+            _emit_progress(emit_progress, checkpoint["message"])
 
     try:
         current_stage = "environment_capture"
@@ -891,13 +939,19 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         mark_stage_completed(output_dir, progress, current_stage, metadata={"path": "artifacts/environment.json"})
 
         if request.execution_mode == "local_native" and not request.simulate and request.capability != "none":
-            from infergrade.benchmark_catalog import capability_benchmark_ids_for_request
-            if "ifeval" in capability_benchmark_ids_for_request(request):
-                from infergrade.native_ifeval import preflight
+            evaluators = evaluators_for(capability_benchmark_ids_for_request(request))
+            if evaluators:
                 current_stage = "native_evaluator_preflight"
                 mark_stage_started(output_dir, progress, current_stage)
-                evaluator = preflight()
+                identities = {item.benchmark_id: item.preflight() for item in evaluators}
+                # A single evaluator keeps the record shape it has always had.
+                evaluator = identities if len(identities) > 1 else next(iter(identities.values()))
                 mark_stage_completed(output_dir, progress, current_stage, metadata=evaluator)
+
+        if readiness is not None:
+            current_stage, current_detail = "host_readiness", "before_artifact_resolution"
+            readiness_gate("before_artifact_resolution", first_purpose)
+            current_detail = None
 
         resolved_artifact = None
         current_stage = "artifact_resolution"
@@ -958,6 +1012,11 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
                 "runtime_lock_id": (request.runtime_lock or {}).get("runtime_lock_id"),
             },
         )
+
+        if readiness is not None:
+            current_stage, current_detail = "host_readiness", "before_model_load"
+            readiness_gate("before_model_load", first_purpose)
+            current_detail = None
 
         current_stage = "backend_resolution"
         mark_stage_started(output_dir, progress, current_stage)
@@ -1078,6 +1137,10 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
                     deployment_artifacts[profile_id] = _deployment_metrics_from_record(existing_record)
                 continue
 
+            if readiness is not None:
+                # A speed deferral leaves this profile pending, never failed, and launches nothing more.
+                current_stage, current_detail = "host_readiness", profile_id
+                readiness_gate("before_measurement", readiness_policy.SPEED, profile=profile_id)
             current_stage = "deployment"
             current_detail = profile_id
             mark_profile_started(output_dir, progress, profile_id)
@@ -1108,6 +1171,9 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
                     _emit_progress(emit_progress, str(payload["message"]))
 
             execution = adapter.run_deployment_profile(request, profile_id, progress_callback=_on_deployment_progress)
+            if readiness is not None:
+                # Recorded only: may mark this timing unverified in progress.json, never changes the result record.
+                readiness_gate("after_measurement", readiness_policy.SPEED, readiness_policy.AFTER, profile=profile_id)
             record = _build_result_record(
                 bundle_id=bundle_id,
                 request=request,
@@ -1344,3 +1410,9 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         mark_failed(output_dir, progress, current_stage, current_detail, str(exc))
         write_failure_report(output_dir, request, progress, str(exc), stage=current_stage, detail=current_detail)
         raise
+    finally:
+        # A compatibility probe kept for capability handover must not outlive a
+        # failed or interrupted run (the adapter releases it on normal paths).
+        release_preflight_server = getattr(adapter, "release_preflight_server", None)
+        if callable(release_preflight_server):
+            release_preflight_server()

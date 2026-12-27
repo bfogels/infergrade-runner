@@ -1,0 +1,6 @@
+# Not from InferGrade hardware. No InferGrade machine has run this image yet.
+# Written from the wording of NVIDIA's container toolkit (libnvidia-container) with the
+# condition this image carries in NVIDIA_REQUIRE_CUDA.
+# Values are made up. Replace this file with a recorded log after the first real run.
+docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: error running prestart hook #0: exit status 1, stdout: , stderr: Auto-detected mode as 'legacy'
+nvidia-container-cli: requirement error: unsatisfied condition: cuda>=13.2, please update your driver to a newer version, or use an earlier cuda container: unknown

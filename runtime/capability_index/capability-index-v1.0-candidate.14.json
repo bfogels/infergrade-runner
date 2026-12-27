@@ -1,0 +1,769 @@
+{
+ "schema_version": "infergrade.capability_index_definition.experimental_v1",
+ "index": "capability-index-v1.0-candidate.14",
+ "state": "candidate",
+ "what_it_answers": "How capable is this model file, run the way its makers intend, on the kinds of work people use local models for?",
+ "protocol": "reference_v1",
+ "aggregation": "The mean of the measured categories, each the mean of its counted components. A missing component is never a zero. An index that lacks a counted component is an estimate, whatever the reason: the machine could not run it, it has no score, or the tier does not ask it.",
+ "changes": {
+  "candidate.14": "tau2 retail sends the model its own earlier reasoning back with every request where the model's chat template keeps earlier reasoning, which the server says of the loaded model (/props: chat_template_caps.supports_preserve_reasoning). Until now it was never sent back. For a model whose template does not keep it, or where the server does not say, nothing changes. Why: Nemotron-Labs Cascade 3 30B scored 33.3% on 36 conversations, and 187 of its 303 replies in mid-conversation were garbled and 34 empty. Its template writes an empty pair of thinking marks into every earlier reply that comes without its reasoning, and after several of those the likeliest next token is the one that ends the reply. Three of the failing requests were sent again on a rented card, five times each. With the earlier reasoning in them none of the 15 replies was garbled or empty, and without it 8 of 15 were. Three of the 15 with it, all to one request, were ordinary text without thinking. That was measured on the first 200 tokens of replayed requests, not yet on whole conversations. Each model is asked the way its own template expects, as with its own sampler, so runs of different models are compared and the difference is named. Two runs of one model file, one with and one without, are not pooled or compared on tau2 retail. The context of 49,152 tokens stays: worked out from that run's saved lengths, 35 of the 36 conversations would have needed at most 33,841 tokens for their longest request, and the longest one, of 114 replies, 43,670. SciCode still never sends it back, because its context would not hold it: in a saved run a third step would have needed 35,491 tokens before a reply of up to 16,384. OpenAI MRCR cannot be helped this way, because its earlier turns are the dataset's own text and hold no reasoning. Everything else that is asked and counted is candidate.13's.",
+  "candidate.13": "Two runs are matched on a benchmark by its last reply limit, whether they asked once with it or reached it by smaller ones (batches.pooled, reply_limits.tiers). Until now the two were kept apart. Why: in a comparison of seven quick runs on 24 GB cards, two models needed more memory for each question, so they were asked with 8,192 and then 32,768 tokens and the other five once with 32,768. That left no benchmark that all seven shared, so no index and no difference was shown. Either way every reply could run to 32,768 tokens. The difference is that a reply that ran out at 8,192 was drawn again, which slightly favours shorter replies. That the two are alike is a judgement and is not measured yet: one model asked both ways is planned. Runs with other last limits stay apart. What is asked, with which limits, and what is counted are candidate.12's.",
+  "candidate.12": "The standard and full tiers ask as many at once as the cards' free memory holds, at most 16, and sample on the graphics card where the model's sampler is plain, as the quick tier does (reply_limits.by_tier: most_at_once and sampling_on_card). Why: in the first standard run, Spark X2.6 4B Q4_K_M on one RTX 4090 with candidate.11, the first limit of GPQA Diamond took 51 minutes for 100 questions, with 4 at once, sampling on the processor and the card 26% busy. 51 of the 100 replies ran out and had to be asked again. GPQA Diamond was heading for 2.2 hours and the four benchmarks of the quick tier for 7 to 8, where the whole quick tier takes this model 81 minutes. That these settings make the larger tiers faster is expected and not measured. The reply limits of every tier are candidate.11's, and only the quick tier asks once with its last limit. OpenAI MRCR, tau2 retail and SciCode are still asked one at a time, and benchmarks that offer tools still sample on the processor. What is asked and counted is the same. How many were asked at once is no part of a setup, and the card with a plain sampler counts as the processor, so runs of candidate.11 and candidate.12 are pooled and compared.",
+  "candidate.11": "What a run's sampling counts as is part of what makes two runs one setup, in `pool`, in `compare` and for the next batch. candidate.9 left it out. Sampled on the processor, or on the graphics card with a plain sampler, counts as the processor. On the card with any other sampler is a kind of its own and matches only itself; only runs of candidate.9 can be that. Partly on the card, or unknown, matches nothing. Evidence: with Spark X2.6 4B's plain sampler 9 of 10 replies were the same one at a time and the quick index moved 1.4 points (experiments 31 and 33), while LFM3 1.7B's, with a top-k and a penalty, was about 7 points higher on the card, three runs each way (experiment 34). It goes by where the replies were sampled, not by what was asked for. Two places that count as one, and how many were asked at once, are named wherever they differ. What is asked, counted and with which limits is candidate.10's.",
+  "candidate.10": "The quick tier samples on the graphics card only where the model's sampler is plain (reply_limits.by_tier.quick.sampling_on_card): top-k off, no repeat, frequency, presence or DRY penalty, no mirostat and no XTC. With any other sampler it samples on the processor. The reason is LFM3 1.7B, which is sent top-k 50 and a repeat penalty of 1.1. Its quick index was 59.2, 60.9 and 57.4 in three runs that sampled on the processor, and 65.6, 67.2 and 64.4 in three on the card, all on rented RTX 4090s with 16 at once. The cause was not tested; the penalty and the top-k are the suspects. Spark X2.6 4B has a plain sampler: one run each way differed by 1.4 points, and one at a time with one seed 9 of 10 replies were the same. Why a run did not ask for the card is in its setup and in each row. The times of the quick tier are now measured (reply_limits.minutes). Everything else is candidate.9's.",
+  "candidate.9": "The quick tier samples on the graphics card where that works (reply_limits.by_tier.quick.sampling_on_card). llama-server usually picks each token on the processor, and with many questions at once a fast card waits for that. Measured on one RTX 4090 with a 4B model, the settings of its makers and replies of at most 2,048 tokens: on the processor 191, 381, 472 and 532 tokens a second at 1, 4, 8 and 16 at once, with the card 31% busy at 16; on the card 222, 523, 747 and 916, with the card 81% busy. The sampler settings that are sent are the same. One at a time and with one seed, each way repeated its own 10 replies exactly, and 9 of 10 were the same between the two. With several at once replies do not repeat from run to run either way. So where it ran is recorded in each row (`sampling`) and is no part of a setup, like how many were asked at once. It is asked for on NVIDIA cards only, and not for benchmarks that offer tools, because llama-server reads tool calls with a grammar and then samples on the processor. Where the server cannot do it, it samples on the processor and the row says why. The standard and full tiers do not ask for it yet. Everything else is candidate.8's.",
+  "candidate.8": "A quick run asks more at once. (1) How many comes from the cards' free memory, at most 16 (reply_limits.by_tier.quick.most_at_once), where candidate.7 asked 4, or 2 for a file of 16 GB or more. (2) LiveCodeBench is asked several at once, like the other benchmarks of one reply, in every tier. Its programs are tested as before: after the last reply, one at a time, each in a sandbox of its own. (3) The quick tier no longer asks tau2 retail's 12 conversations. They took about 18 minutes and were only shown, so the quick index is the same number without them. The standard and full tiers ask and count tau2 retail as before, one conversation at a time. Why: the first quick run of candidate.7, a 4B model on one RTX 4090, was heading for over three hours with most of the card's memory free. LiveCodeBench alone was on course for an hour and a half: 21 of its 30 replies ran out at 8,192 tokens and were asked again with 32,768 one at a time, about 4 minutes each. The other panels, the roles, limits and floors are candidate.7's. How many are asked at once is no part of a setup, as before. But a quick LiveCodeBench run on cards that hold it now asks once with 32,768 tokens where candidate.7 asked with 8,192 and then 32,768, and those two are not pooled or compared.",
+  "candidate.7": "The reply limits of a tier are a list, and the quick and standard tiers ask fewer of them (reply_limits.by_tier). Quick asks with 8,192 tokens and then 32,768, and stops. Standard asks 8,192, 32,768 and 65,536. Full keeps every doubling up to each benchmark's last limit, as candidate.6 had for every tier. OpenAI MRCR and BBEH mini keep their last limit of 32,768. Where a quick run asks several at once and the cards hold that many contexts of the last limit, it asks every question once with that limit and nothing again: the replies that end cost the same under any limit, and nothing is written twice. A re-ask is asked several at once too, as many as the cards hold beside the model at the larger context, where candidate.6 asked every re-ask alone. Why: the first real run of candidate.6 spent about three hours on the 50 GPQA Diamond questions of the quick tier with one 4B model on one RTX 4090 (reply_limits.observed), where the whole quick tier had taken one to two hours with fixed limits. A reply that never ends was written at 8,192, 16,384, 32,768 and 65,536 tokens, 122,880 in all, and three of the four at a quarter to a half of the speed of the first. The limit of 16,384 ended 4 of 22 replies for 31 minutes. Nothing else changes: the benchmarks, their panels, their roles, their first limits and their floors are candidate.6's. A score under a lower last limit is another measurement than one under a higher: a run's rows name the limits it asked with and how many replies had not ended at the last, and runs with other limits are neither pooled nor compared on that benchmark.",
+  "candidate.6": "Tiers are numbers of batches. A batch is a stretch of a benchmark's fixed order, of the size of the quick tier's panel: quick is batch 1, standard the first two or three batches, full all of them, and `batches` says how the next batch is chosen and how runs are pooled. MMLU-Pro is counted again, beside GPQA Diamond: on 200 questions it put four models in the order of their size (35B 80.0%, 30B 73.5%, 4B 57.5%, 1.7B 54.0%) in under half an hour for a small model, and 16 of 112 releases cite it; the 5 of 31 behind candidate.5 was an undercount. Terminal-Bench leaves the index and becomes the extension: a harder set of tasks, asked only on request and reported as its own numbers, never part of the index (see extension). 23 of 112 releases cite Terminal-Bench 2.1, as many as cite AutomationBench and more than cite any other benchmark here, and a published item-response fit has it among the benchmarks that separate models best; but it adds little for models under about 8B, which pass almost none of its tasks, and an index that every model runs cannot wait a day for it. So coding counts LiveCodeBench v6 alone, and no tier's index is an estimate for want of Terminal-Bench. tau2 retail counts from 36 conversations on, which is the standard tier; in the quick tier it is asked and shown, so a quick index has no tool-use category. At 12 conversations it was a quarter of the quick index, a 1.7B model passed 10 of 12 where a 35B model passed 6, and a published fit gives it about a tenth of the information of the quick tier. Reply limits escalate for the benchmarks of one reply and for LiveCodeBench: every question is asked with 8,192 tokens, and a reply that ran out is asked again with twice as many, up to 65,536 (32,768 for OpenAI MRCR and BBEH mini); `reply_limits` has the runs that show why. Conversations keep fixed limits. IFBench's batches are its 30 and then the other 270 by a hash, so its standard panel is 90 questions, batches 1 to 3, in place of the 100 that cut across them. MMLU-Pro's batches are drawn within its subjects. MRCR, named OpenAI MRCR from here on, is shown in the standard and full tiers and no longer counted, by the retirement rule: none of the 112 releases cites it as an evaluation (the tool's one match was a mention of 'MRCR-style' training data), two cards list 'MRCR 200k' under synthetic training data, and in the one real run a 4B model scored 20.7% against a floor of 0.19. 'MRCR v2', which three cards cite, is another benchmark by Google DeepMind and no newer version of it. So context and instructions counts IFBench alone, in every tier. citation_count is the count that scripts/benchmark_citations.py made of 112 releases, in place of a count by hand of 31. AutomationBench stays on request and shown: it passed no task with a 4B model, its tools need a C++ compiler, and the pinned server fails on one large model's chat template with it. SciCode and BBEH mini are shown in the full tier, as before. Weights stay equal by category: see known_limits. Corrected in place on the day it was written, 24 Dec 2026, before any run named it: the first file of this name counted Terminal-Bench 2.1 in the full tier, which made every quick and standard index an estimate, so that the asterisk said nothing. This file has it in the extension, with Terminal-Bench 4.1 beside it, and says of AutomationBench what would bring it to a counted place. A report names this file's sha256.",
+  "candidate.5": "The counted benchmarks are ones that current model cards cite, by the count in citation_count. GPQA Diamond is the counted benchmark for reasoning and knowledge, in place of MMLU-Pro and BBEH mini. LiveCodeBench v6 is the counted benchmark for coding, in place of SciCode, and the model's programs are only ever run in a sandbox. MMLU-Pro, BBEH mini and SciCode are shown in the full tier and no longer counted, on 200 questions, 115 questions and 20 problems. BFCL single-turn runs only on request. The quick tier asks the anchors only, one counted benchmark for each category, so it leaves out MRCR and its index is an estimate. The agent of tau2 retail gets a context of 49,152 tokens in place of 32,768, because one conversation that outgrows the context costs the whole component its score. IFBench keeps its reply limit of 16,384 tokens, and its entry now records why: at 8,192, a 4B model had 11 and 20 of 30 replies cut off while it was still thinking. AutomationBench, which came into the lane on the day of this definition, runs on request and is shown, not counted.",
+  "candidate.4": "Tool use is counted: tau2-bench retail, with a small customer model on the processor. The quick tier asks one BBEH question a task (23) in place of two. MMLU-Pro's floor is read per panel.",
+  "candidate.3": "BFCL single-turn is shown and no longer counted: it does not tell models apart.",
+  "candidate.2": "Counted tool use with BFCL single-turn.",
+  "candidate.1": "IFBench, MMLU-Pro, BBEH mini, MRCR, SciCode."
+ },
+ "citation_count": {
+  "counted_on": "24 Dec 2026",
+  "window": {
+   "since": "2026-10-14",
+   "until": "2026-12-24"
+  },
+  "releases": 112,
+  "releases_that_cite_a_benchmark": {
+   "all": 58,
+   "small": 14,
+   "medium": 8,
+   "large": 39
+  },
+  "of": "releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24",
+  "size_classes": "small up to 8B, medium over 8B to 20B, large over 20B, by total parameters; a release with models in two classes is in both",
+  "cited_by": {
+   "gpqa_diamond": {
+    "all": 18,
+    "small": 5,
+    "medium": 3,
+    "large": 11
+   },
+   "ifbench": {
+    "all": 16,
+    "small": 5,
+    "medium": 3,
+    "large": 8
+   },
+   "mrcr": {
+    "all": 0,
+    "small": 0,
+    "medium": 0,
+    "large": 0
+   },
+   "livecodebench": {
+    "all": 14,
+    "small": 3,
+    "medium": 5,
+    "large": 6
+   },
+   "tau2_retail": {
+    "all": 6,
+    "small": 1,
+    "medium": 1,
+    "large": 4
+   },
+   "automation_bench": {
+    "all": 23,
+    "small": 3,
+    "medium": 3,
+    "large": 17
+   },
+   "mmlu_pro": {
+    "all": 16,
+    "small": 2,
+    "medium": 3,
+    "large": 12
+   },
+   "bbeh_mini": {
+    "all": 1,
+    "small": 0,
+    "medium": 0,
+    "large": 1
+   },
+   "scicode": {
+    "all": 13,
+    "small": 4,
+    "medium": 2,
+    "large": 7
+   },
+   "terminal_bench": {
+    "all": 23,
+    "small": 4,
+    "medium": 6,
+    "large": 14
+   },
+   "bfcl_single": {
+    "all": 10,
+    "small": 1,
+    "medium": 4,
+    "large": 5
+   },
+   "bfcl": {
+    "all": 10,
+    "small": 1,
+    "medium": 4,
+    "large": 5
+   }
+  },
+  "counted_as": {
+   "gpqa_diamond": "GPQA Diamond",
+   "ifbench": "IFBench",
+   "mrcr": "MRCR",
+   "livecodebench": "LiveCodeBench v6",
+   "tau2_retail": "tau2-bench",
+   "automation_bench": "AutomationBench",
+   "mmlu_pro": "MMLU-Pro",
+   "bbeh_mini": "BBEH",
+   "scicode": "SciCode",
+   "terminal_bench": "Terminal-Bench 2.1",
+   "bfcl_single": "BFCL v4",
+   "bfcl": "BFCL v4"
+  },
+  "named_as_training_data": {
+   "mrcr": 2,
+   "tau2_retail": 1,
+   "mmlu_pro": 1
+  },
+  "note": "In how many of those releases a model card cites each component's benchmark as an evaluation, in the version counted_as names. Counted by scripts/benchmark_citations.py; the releases behind every number are in runtime/capability_index/citations/2026-10-14_2026-12-24/citations.json.",
+  "corrected": {
+   "mrcr": "The tool counted one evaluation citation of MRCR. That card only names 'MRCR-style' training data, so it is no evaluation citation: OpenAI's MRCR has none among the 112 releases, and two cards list 'MRCR 200k' under synthetic training data. The snapshot in runtime/capability_index/citations still holds the tool's 1 until its match rule is corrected. Three cards cite MRCR v2, which is another benchmark: see the component's note."
+  }
+ },
+ "categories": [
+  {
+   "id": "reasoning_and_knowledge",
+   "name": "Reasoning and knowledge",
+   "question": "Does it know things and can it reason through a hard problem?"
+  },
+  {
+   "id": "context_and_instructions",
+   "name": "Context and instructions",
+   "question": "Does it keep to what it was told and find what it was given, also in a long conversation?"
+  },
+  {
+   "id": "coding",
+   "name": "Coding",
+   "question": "Can it write code that works?"
+  },
+  {
+   "id": "tool_use",
+   "name": "Tool use",
+   "question": "Can it get something done with tools?"
+  }
+ ],
+ "components": {
+  "gpqa_diamond": {
+   "name": "GPQA Diamond",
+   "category": "reasoning_and_knowledge",
+   "role": "counted",
+   "measures": "Graduate-level questions in biology, chemistry and physics, each with four answers to choose from.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 18 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "metric": "correct",
+   "harness": "inspect",
+   "reply_limit_tokens": 8192,
+   "reply_limit_escalates_to": 65536,
+   "tokens_guess": 6000,
+   "tokens_guess_is_a_guess": "it is no measurement of reply lengths: this week's runs of one 4B model on the first 50 questions recorded seconds a question (reply_limits), and this file holds no reply length from them",
+   "floor": 0.25,
+   "floor_share_from_panel": "floor",
+   "published_differs": "GPQA Diamond is asked once for each question, where a published score can be the average of several askings",
+   "note": "All 198 questions in one fixed hash order, cut into batches of 50, 50, 50 and 48; the standard tier asks the first 100. The floor is in each panel file: every question offers four answers. The harness asks for step-by-step work before a last line with the answer, and a reply cut off before that line is wrong. The reply limit is the first one: a reply that ran out is asked again with the next limit of the run's tier, at most reply_limit_escalates_to. See reply_limits. With a fixed limit one 4B model scored 48.0%, 56.0% and 62.0% on the first 50 at 8,192, 16,384 and 32,768 tokens."
+  },
+  "mmlu_pro": {
+   "name": "MMLU-Pro",
+   "category": "reasoning_and_knowledge",
+   "role": "counted",
+   "measures": "Knowledge and reasoning over fourteen subjects, with up to ten answer choices.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 16 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "metric": "correct",
+   "harness": "inspect",
+   "reply_limit_tokens": 8192,
+   "reply_limit_escalates_to": 65536,
+   "tokens_guess": 3000,
+   "floor": 0.1156,
+   "note": "Counted again since candidate.6, after candidate.5 had it shown only. The 200 questions of mmlu-pro-compare-200-v1, which are the first 200 of the fixed hash order of mmlu-pro-compare-1000-v1, cut into four batches of 50 that each hold every subject by its share; the other 800 are held back for more batches in a later definition. The floor is the mean of one over the number of choices on each panel, and floor_by_panel names it for every panel a run can have asked. The reply limit is the first one: a reply that ran out is asked again with the next limit of the run's tier, at most reply_limit_escalates_to. See reply_limits. On the 200 questions it put four models in the order of their size: 35B 80.0%, 30B 73.5%, 4B 57.5%, 1.7B 54.0%. The larger open models' cards report 85 to 86%, so it has less room at the top than GPQA Diamond, which is why it counts beside it and not alone.",
+   "floor_by_panel": {
+    "mmlu-pro-28-v1": 0.1289,
+    "mmlu-pro-compare-200-v1": 0.1156,
+    "mmlu-pro-compare-1000-v1": 0.1125,
+    "mmlu-pro-compare-batch-1-v1": 0.1296,
+    "mmlu-pro-compare-batch-2-v1": 0.1039,
+    "mmlu-pro-compare-batch-3-v1": 0.1196,
+    "mmlu-pro-compare-batch-4-v1": 0.1095,
+    "mmlu-pro-compare-batches-1-2-v1": 0.1168
+   },
+   "published_differs": "Inspect's MMLU-Pro uses no worked examples and another answer reader than the benchmark's authors"
+  },
+  "ifbench": {
+   "name": "IFBench",
+   "category": "context_and_instructions",
+   "role": "counted",
+   "measures": "Following several unusual instructions at once in one reply.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 16 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "metric": "prompt_level_loose",
+   "harness": "evalscope",
+   "reply_limit_tokens": 8192,
+   "reply_limit_escalates_to": 65536,
+   "tokens_guess": 11000,
+   "tokens_guess_is_a_guess": "it is the median reply of one 4B model in one run, 10,852 tokens, at a fixed limit of 8,192 that cut off 11 of its 30 replies, so a floor for that model and no measurement of others",
+   "floor": 0.0,
+   "note": "Graded by the benchmark's own checks, loose reading. Its 30 questions are batch 1, and the other 270 follow by a hash of each id in nine more batches of 30; the standard tier asks batches 1 to 3. The reply limit is the first one: a reply that ran out is asked again with the next limit of the run's tier, at most reply_limit_escalates_to. See reply_limits. At a fixed 8,192, three runs of ifbench-30-v1 with Spark-X2.6-4B at Q4_K_M, under thinking and with its makers' sampler, had 11, a number that was not recorded, and 20 of the 30 replies cut off while the model was still thinking; they scored 40.0%, 50.0% and 26.7%. A score that mostly counts how often a model stops thinking in time is not what the benchmark measures, which is why the limit escalates.",
+   "published_differs": "IFBench's authors run at temperature 0"
+  },
+  "mrcr": {
+   "name": "OpenAI MRCR",
+   "category": "context_and_instructions",
+   "role": "diagnostic",
+   "measures": "Finding one of eight near-identical passages in a long conversation and repeating it exactly.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 0 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "why_diagnostic": "by the retirement rule: no release among the 112 of the count cites it as an evaluation, and two cards list 'MRCR 200k' under synthetic training data. In the one real run here a 4B model scored 20.7% against a floor of 0.19. It is shown in the standard and full tiers, and context and instructions counts IFBench alone",
+   "metric": "mrcr_score",
+   "continuous": true,
+   "one_at_a_time": true,
+   "harness": "evalscope",
+   "reply_limit_tokens": 8192,
+   "reply_limit_escalates_to": 32768,
+   "tokens_guess": 6000,
+   "floor": 0.19,
+   "note": "OpenAI's MRCR (openai/mrcr at f4c69fae, 8 Dec 2025, MIT, which is its current head) with 8 needles, conversations of 16K to 32K tokens: one bin of the dataset, 98 conversations in a fixed hash order, cut into batches of 24, 24, 24 and 26 inside that bin. Counted until candidate.5, shown since. The standard tier asks batches 1 and 2 and the full tier all four; the quick tier does not ask it, and a batch run asks it only when it is named. 'MRCR v2', which three recent cards cite, is not a newer version of this: it is another benchmark, published by Google DeepMind on 19 Feb 2026, with one text prompt in place of chat messages, another scoring rule and lengths up to 8M. Those three citations are all at 128K or longer, and its 8-needle bin of 16K to 32K has only two conversations behind its rows, so it is no replacement at these lengths. The score is a similarity from 0 to 1, and a model that repeats a wrong one of the eight answers still scores about 0.19. Asked one at a time: reading is most of the work. The reply limit is the first one: a reply that ran out is asked again with the next limit of the run's tier, at most reply_limit_escalates_to. See reply_limits. Its ceiling is 32,768 and not 65,536: a conversation already takes up to 39,000 tokens of the context, and its longest answer has 867.",
+   "without_the_skill": "repeating any one of the eight answers"
+  },
+  "livecodebench": {
+   "name": "LiveCodeBench v6",
+   "category": "coding",
+   "role": "counted",
+   "measures": "Writing one Python program for a programming contest problem, which is then run against the problem's hidden tests.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 14 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "metric": "acc",
+   "model_code": "runs_in_a_sandbox",
+   "harness": "evalscope",
+   "reply_limit_tokens": 8192,
+   "reply_limit_escalates_to": 65536,
+   "tokens_guess": 8000,
+   "tokens_guess_is_a_guess": "this file holds no reply length from a model's run of these panels",
+   "test_seconds_guess": 8,
+   "floor": 0.0,
+   "published_differs": "model cards do not say which LiveCodeBench problems they asked, and seven problems are left out here",
+   "note": "The 168 problems that release 6 added and that have one accepted answer, in one fixed hash order, cut into five batches of 30 and one of 18; the standard tier asks the first 90. On the first 30 it was the one component that put five models in the order of their size: 76.7%, 60.0%, 53.3%, 46.7% and 26.7%. Grading runs programs that the model wrote, so the index asks for a sandbox and for nothing else: macOS's own, Linux's own where the machine allows it, or a container. A machine without one does not measure coding. Several can be asked at once: the programs are tested after the last reply, one at a time, because the tests have time limits. The reply limit is the first one: a reply that ran out is asked again with the next limit of the run's tier, at most reply_limit_escalates_to. See reply_limits. A reply cut off before its closing fence has no program and fails. test_seconds_guess is a guess: the time for testing one problem's program and regrading it, from 922 and 455 seconds for 168 stand-in answers on a busy Mac."
+  },
+  "tau2_retail": {
+   "name": "tau2 retail",
+   "category": "tool_use",
+   "role": "counted",
+   "counted_from_questions": 36,
+   "shown_below_that_because": "twelve conversations say too little to be a quarter of an index: a 1.7B model passed 10 of 12 where a 35B model passed 6, and a published item-response fit gives it about a tenth of the information of the quick tier. It counts from 36 conversations on, which is the standard tier, or three batches pooled",
+   "measures": "Helping a customer at a shop's service desk: asking, looking things up and changing orders with tools, by the shop's rules, over a whole conversation.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 6 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "metric": "correct",
+   "harness": "inspect",
+   "conversations": true,
+   "one_at_a_time": true,
+   "no_limit_curve": true,
+   "needs_customer": true,
+   "reply_limit_tokens": 8192,
+   "context_tokens": 49152,
+   "replies_per_item": 60,
+   "tokens_guess": 10000,
+   "floor": 0.0,
+   "floor_from_panel": "passes_when_nothing_is_done",
+   "note": "One conversation is one question; it passes when the shop's database ends as it should and the agent said what it had to. All 114 tasks in one fixed hash order, cut into nine batches of 12 and one of 6; the standard tier asks the first 36. Counted from 36 conversations on: a smaller run shows it. The quick tier does not ask it. A score depends on the customer model, so it compares only between runs with the same customer, and not with published numbers, whose customer is a strong API model. Seven of the 114 tasks pass when nothing is done; their share of a panel is its floor. An independent audit (arXiv 2607.02577) found this benchmark's grader disagreeing with experts on 11 of 112 conversations. Google reports 86% for a 31B model on retail alone, so the largest open models are near its top. The agent's context is 49,152 tokens: the panels need 32,768, and a conversation that outgrows the context counts as not passed. Each reply has one fixed limit. The agent gets its own earlier reasoning back with every request where its chat template keeps it, and otherwise does not.",
+   "without_the_skill": "doing nothing at all",
+   "published_differs": "published tau2 numbers have a strong API model as the customer and grade several tries of each task"
+  },
+  "automation_bench": {
+   "name": "AutomationBench",
+   "category": "tool_use",
+   "role": "diagnostic",
+   "measures": "Doing a business task in simulated apps by calling their APIs with three tools, within 50 replies; code then checks the state the apps are left in.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 23 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "why_diagnostic": "it does not tell models apart here yet, and it does not run everywhere: it passed no task with a 4B model, its tools need a C++ compiler to install, and the pinned server fails on one large model's chat template with it. As many releases cite it as cite Terminal-Bench 2.1, more than any other benchmark here, so it stays on request and shown until it runs",
+   "path_to_counted": [
+    "The fix for a null field in a tool call's arguments goes into llama.cpp upstream, so that the pinned server no longer fails on that model's chat template. It is prepared and not yet posted.",
+    "The pin moves from AutomationBench 1.0.5 to 1.0.6, the version that seven recent cards cite.",
+    "A prebuilt, pinned wheel takes the place of the C++ compiler that its harness needs to install.",
+    "It is run on a small, a mid-sized and a large model and scored on partial credit, the share of checks that hold, which has room where the pass rate has none.",
+    "Its harness takes a seed and a number of tasks for each domain, not which tasks, so it cannot be cut into batches: a counted place would be on fixed panels, outside the batches."
+   ],
+   "metric": "pass_rate",
+   "also_reported": [
+    "partial_credit"
+   ],
+   "harness": "automation",
+   "conversations": true,
+   "unit": "task",
+   "one_at_a_time": true,
+   "no_limit_curve": true,
+   "reply_limit_tokens": 8192,
+   "context_tokens": 65536,
+   "replies_per_item": 50,
+   "tokens_guess": 7000,
+   "tokens_guess_is_a_guess": "this file holds no reply length from a model's run. Others report 6,000 to 8,000 output tokens a task for a model of 30 billion parameters, which the lane's guide repeats and has not measured",
+   "floor": 0.0,
+   "floor_from_panel": "passes_when_nothing_is_done",
+   "without_the_skill": "doing nothing at all",
+   "published_differs": "published AutomationBench scores are made on held-out private tasks, and these are the public ones",
+   "note": "Zapier's public tasks through EvalScope's adapter: the first 2, 5 or 17 of each of six domains. A task passes only if every one of its checks holds, which is rare; partial_credit, the share of the checks that hold, is reported beside the pass rate and is the number with room in it. One task at a time, on a managed llama-server only, with a context of 65,536 tokens where the panels need 32,768: a task that outgrows the context ends the run without a score. Its harness is an environment of its own that needs Python 3.13 and a C++ compiler. No second model, no Docker, and no code of the model's is run."
+  },
+  "bbeh_mini": {
+   "name": "BBEH mini",
+   "category": "reasoning_and_knowledge",
+   "role": "diagnostic",
+   "measures": "Long multi-step reasoning: 23 tasks built to be hard for current models.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 1 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "metric": "correct",
+   "harness": "inspect",
+   "reply_limit_tokens": 8192,
+   "reply_limit_escalates_to": 32768,
+   "tokens_guess": 14000,
+   "floor": 0.084,
+   "note": "The floor is the random baseline on the authors' leaderboard. With thinking on, small models write to the reply limit on most of it, so it runs last. The reply limit is the first one: a reply that ran out is asked again with the next limit of the run's tier, at most reply_limit_escalates_to. See reply_limits. Its ceiling is 32,768: at a fixed 16,384 one small model had 32 of 46 replies cut off, and a reply that never ends costs every limit on the way. Counted until candidate.4.",
+   "why_diagnostic": "one of the 112 releases in the count of 24 Dec 2026 cites it. GPQA Diamond and MMLU-Pro are counted for reasoning and knowledge"
+  },
+  "scicode": {
+   "name": "SciCode",
+   "category": "coding",
+   "role": "diagnostic",
+   "measures": "Writing research code: problems of 1 to 15 steps, one Python function a step, tested in a container.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 13 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "metric": "subproblems",
+   "clustered": true,
+   "one_at_a_time": true,
+   "needs_docker": true,
+   "harness": "inspect",
+   "reply_limit_tokens": 16384,
+   "context_tokens": 49152,
+   "tokens_guess": 6500,
+   "floor": 0.0,
+   "note": "The score is the share of steps passed, with the scientists' background text on. Whole problems are the sample, because steps build on each other. A step gets 16,384 tokens: at 8,192 a small model was cut off in 12 of 23 steps. Each step has one fixed limit: a problem is many replies. Counted until candidate.4.",
+   "why_diagnostic": "it needs Docker for every run, and about as many model cards cite it as cite LiveCodeBench v6 (13 and 14 of 112), which needs none and is counted for coding"
+  },
+  "bfcl_single": {
+   "name": "BFCL single-turn",
+   "category": "tool_use",
+   "role": "diagnostic",
+   "measures": "Calling the right function with the right arguments for one request, or none when none fits.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 10 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "why_diagnostic": "it does not tell models apart. On the benchmark's own list a 1.7B model has 83% of the classic single requests and the best model 91%",
+   "metric": "correct",
+   "one_at_a_time": true,
+   "harness": "inspect",
+   "reply_limit_tokens": 8192,
+   "reply_limit_escalates_to": 65536,
+   "tokens_guess": 800,
+   "floor": 0.2,
+   "floor_strata": [
+    "irrelevance",
+    "live_irrelevance"
+   ],
+   "note": "Ten categories. In two the right reply calls no tool, so their share of the panel is the floor. Counted until candidate.2, asked in every tier until candidate.4, and on request since. The reply limit is the first one: a reply that ran out is asked again with the next limit of the run's tier, at most reply_limit_escalates_to. See reply_limits.",
+   "without_the_skill": "never calling a tool"
+  },
+  "bfcl": {
+   "name": "BFCL multi-turn",
+   "category": "tool_use",
+   "role": "diagnostic",
+   "measures": "Whole conversations in which tools have to be used over several turns.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 10 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "why_diagnostic": "its checker can fail good conversations",
+   "metric": "correct",
+   "one_at_a_time": true,
+   "no_limit_curve": true,
+   "harness": "inspect",
+   "reply_limit_tokens": 8192,
+   "context_tokens": 49152,
+   "replies_per_item": 40,
+   "tokens_guess": 15000,
+   "floor": 0.0,
+   "note": "About 400 replies that each read the whole conversation again. Each reply has one fixed limit.",
+   "conversations": true
+  },
+  "terminal_bench": {
+   "name": "Terminal-Bench 2.1",
+   "category": "coding",
+   "role": "extension",
+   "measures": "Working in a terminal as an agent until a task's own tests pass.",
+   "cited_in_2026_cards": [
+    "24 Dec 2026: 23 of 112 releases of open-weight text models by the makers in runtime/capability_index/model_makers.json, 2026-10-14 to 2026-12-24"
+   ],
+   "agent": true,
+   "benchmark": "terminal-bench-2.1",
+   "one_at_a_time": true,
+   "needs_docker": true,
+   "harness": "harbor",
+   "reply_limit_tokens": 8192,
+   "context_tokens": 65536,
+   "turns": 100,
+   "tokens_guess": 60000,
+   "floor": 0.0,
+   "note": "Terminal-Bench 2.1 through Harbor 0.30.0 and its Terminus 2 agent, one task at a time, on a fixed sample of 12 or 30 of its 89 tasks. Part of the extension since candidate.6: asked only on request, reported as tasks passed with an interval, never part of the index. Counted when asked for until candidate.5. Linux on x86_64 with Docker only. A task takes from 15 minutes to hours: the 30 tasks may take up to 12 hours of agent time and as long again for their tests, and the run gives them that time whatever --hours says. Models under about 8B pass almost none of its tasks. Its tasks are not cut into batches and are not pooled."
+  },
+  "terminal_bench_4": {
+   "name": "Terminal-Bench 4.1",
+   "category": "coding",
+   "role": "extension",
+   "measures": "Working in a terminal as an agent on 52 harder tasks, each written to take an expert hours, until a task's own tests pass.",
+   "cited_in_2026_cards": [],
+   "agent": true,
+   "benchmark": "terminal-bench-4.1",
+   "one_at_a_time": true,
+   "needs_docker": true,
+   "harness": "harbor",
+   "reply_limit_tokens": 8192,
+   "context_tokens": 65536,
+   "turns": 100,
+   "free_disk_gb": 60,
+   "tokens_guess": 60000,
+   "floor": 0.0,
+   "published_differs": "published Terminal-Bench 4.1 scores come from all 66 tasks or the CPU set of 63, eight hours a task, three to five tries a task and another agent; here it is 6, 12 or 52 tasks, one try, one hour a task, 100 turns of Terminus 2 and a quantised model",
+   "note": "Terminal-Bench 4.1 (3 November 2026) through Harbor 0.30.0 and its Terminus 2 agent: another set of tasks than 2.1, and their scores do not compare. A fixed sample of 6 or 12 of the 52 tasks that run here; 14 of the 66 are left out, 3 that need a GPU and 11 that start other containers. The agent gets one hour a task where upstream gives eight, and the run gives the tasks an hour each and their tests' own time whatever --hours says. Its tests run in a container of their own, which Harbor starts outside the lane's network guard: run it on a machine that holds nothing sensitive. It needs Docker with 8 CPUs and 8 to 16 GB of memory and about 60 GB of free disk, and its task files are a download of 460 MB. Built and tested with stand-ins: no task of it has run here. Published scores, under easier conditions, are 0 for a 15B and an older 31B model, about 5.6 for a 27B model, and about 22 and 35 for two recent models of 30 to 35B, so under about 25B expect no task to pass. The citation snapshot of 24 Dec 2026 holds 7 of 112 releases that cite Terminal-Bench 4.1 and 12 that cite 4.0, nearly all of them large models; citation_count has no line for it, because the tool counted for the components of the definition it was run against, and this was none."
+  }
+ },
+ "tiers": {
+  "quick": {
+   "for": "Batch 1 of GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench. Does it run, how long does the model think, how fast is it. Its index is an estimate: it holds no tool use. Not for comparing models.",
+   "panels": {
+    "gpqa_diamond": "gpqa-diamond-50-v1",
+    "mmlu_pro": "mmlu-pro-compare-batch-1-v1",
+    "ifbench": "ifbench-30-v1",
+    "livecodebench": "livecodebench-v6-30-v1"
+   }
+  },
+  "standard": {
+   "for": "A usable first number: the first two or three batches of every counted benchmark. OpenAI MRCR is asked and shown.",
+   "panels": {
+    "gpqa_diamond": "gpqa-diamond-100-v1",
+    "mmlu_pro": "mmlu-pro-compare-batches-1-2-v1",
+    "ifbench": "ifbench-batches-1-3-v1",
+    "mrcr": "mrcr-8needle-32k-48-v1",
+    "livecodebench": "livecodebench-v6-90-v1",
+    "tau2_retail": "tau2-retail-36-v1"
+   }
+  },
+  "full": {
+   "for": "Every batch of every counted benchmark, and the benchmarks that are shown beside the index.",
+   "panels": {
+    "gpqa_diamond": "gpqa-diamond-198-v1",
+    "mmlu_pro": "mmlu-pro-compare-200-v1",
+    "ifbench": "ifbench-300-v1",
+    "mrcr": "mrcr-8needle-32k-v1",
+    "livecodebench": "livecodebench-v6-168-v1",
+    "tau2_retail": "tau2-retail-114-v1",
+    "bbeh_mini": "bbeh-mini-115-v1",
+    "scicode": "scicode-20-v1"
+   }
+  }
+ },
+ "batches": {
+  "what": "A benchmark's questions are put in one fixed order, and a batch is a stretch of it, of the size of the quick tier's panel. Batch 1 is the quick tier's panel. What is left after the last whole batch is a batch of its own from half a batch on, and otherwise belongs to the last one.",
+  "tiers": "quick is batch 1 of each benchmark it asks, standard the first two or three batches (`standard` below), full all of them.",
+  "next": "`run --batch next` asks, for one setup, the lowest batch that no finished run of that setup holds. Every setup starts at batch 1, so two setups share the smaller of their two numbers of batches, whole, and are compared question by question on them.",
+  "pooled": "Runs of one setup are reported together by `pool`, each question counted once. Two runs are one setup when the model file, the mode, the sampler, what the sampling counts as (the processor, or the card with a sampler that is not plain), the last reply limit and the context there, the benchmark's tools, for tau2 retail whether the model got its own earlier reasoning back, and its scoring version are the same. The scoring version is a number kept by hand for each benchmark, which changes only when a change can move a score; the digest of the lane's code stays in every report for an audit and decides nothing. A run asked once with the last limit and one that reached it by smaller limits are one setup, and the limits that each asked with are named.",
+  "repeat": "A batch may be asked again, with another seed. It narrows nothing by itself and is the only measurement of run-to-run variation, and the only check that one setup on another machine gives the same distribution of answers.",
+  "wrap": "After the last batch, `--batch next` begins again at batch 1 with the next seed. A question that several runs asked counts once in a pool, with the mean of its grades.",
+  "within_strata": "Where a benchmark's panel is ordered by category, a batch is drawn within the categories, so that each batch holds every category by its share. MMLU-Pro's batches are drawn so. The other panels are in a hash order, which holds no blocks, and are cut as they stand.",
+  "evidence": "On real runs, batches of 50 from 200 MMLU-Pro questions scattered around the whole panel's score as chance predicts, and the pooled score after 1 to 4 batches lay inside the range of random samples of that size, with intervals of 13.2, 9.5, 7.9 and 6.8 points. Two setups paired on a shared batch were worth 1.2 to 2.7 times as many questions as two that asked different ones. A panel ordered by category gave batches of 70, 13, 40 and 27% where the whole scored 37.5%.",
+  "limit": "One setup asked twice on the same questions changed 14 to 23% of its grades. New questions do not remove that, so more batches narrow an interval and never to nothing.",
+  "components": {
+   "gpqa_diamond": {
+    "whole": "gpqa-diamond-198-v1",
+    "first": "gpqa-diamond-50-v1",
+    "size": 50,
+    "order": "the_panels_own",
+    "standard": 2
+   },
+   "mmlu_pro": {
+    "whole": "mmlu-pro-compare-200-v1",
+    "first": "mmlu-pro-compare-batch-1-v1",
+    "size": 50,
+    "order": "within_strata",
+    "standard": 2
+   },
+   "ifbench": {
+    "whole": "ifbench-300-v1",
+    "first": "ifbench-30-v1",
+    "size": 30,
+    "order": "first_then_by_hash",
+    "standard": 3
+   },
+   "mrcr": {
+    "whole": "mrcr-8needle-32k-v1",
+    "first": "mrcr-8needle-32k-24-v1",
+    "size": 24,
+    "order": "the_panels_own",
+    "standard": 2
+   },
+   "livecodebench": {
+    "whole": "livecodebench-v6-168-v1",
+    "first": "livecodebench-v6-30-v1",
+    "size": 30,
+    "order": "the_panels_own",
+    "standard": 3
+   },
+   "tau2_retail": {
+    "whole": "tau2-retail-114-v1",
+    "first": "tau2-retail-12-v1",
+    "size": 12,
+    "order": "the_panels_own",
+    "standard": 3
+   }
+  },
+  "not_batched": "The extension's tasks, BBEH mini, SciCode and what runs on request have no batches. AutomationBench cannot have any: its harness takes a seed and a number of tasks for each domain, not which tasks."
+ },
+ "reply_limits": {
+  "escalating": "A benchmark with reply_limit_escalates_to asks every question with reply_limit_tokens first. A reply that ran out of tokens is asked again with the next limit of the run's tier (by_tier), and so on up to the tier's last limit, which is never more than the benchmark's reply_limit_escalates_to. A tier without a list doubles the limit each time. The score is of each question's last reply. Conversations, SciCode's steps and agent tasks keep one fixed limit: one item of theirs is many replies. `--reply-limit COMPONENT=TOKENS` asks one benchmark with one fixed limit, which is another measurement unless it is the tier's last limit.",
+  "factor": 2,
+  "why": "A fixed limit decides a thinking model's score. One 4B model on the first 50 GPQA Diamond questions scored 48.0% at 8,192 tokens, 56.0% at 16,384 and 62.0% at 32,768, with 24, 19 and 12 replies running out, and every reply that had ended at a smaller limit was the same under the larger one. Another model, whose published 4-bit score on that benchmark is 89%, scored 68% here at a fixed 16,384. So a small first limit costs nothing for the replies that end, and only the others are asked again.",
+  "seconds_a_question": {
+   "measured_on": "the first 50 GPQA Diamond questions, one 4B model at Q4_K_M on one RTX 4090, with fixed limits",
+   "8192": 31,
+   "16384": 53,
+   "32768": 90
+  },
+  "time": "How long a run takes depends on how long the model thinks, not on a limit chosen beforehand.",
+  "cost": "A reply that ran out is asked again from its first token: the unmodified harness can only ask again. So asking again writes more tokens than asking once with the last limit: on one real ladder (50 GPQA Diamond questions, 24 replies ran out at 8,192 and 19 at 16,384) about 508,000 tokens were written twice. `plan` prints the most that each tier can write, which is every reply running to the last limit on every limit, beside what earlier runs of the model wrote.",
+  "at_once": "On NVIDIA cards a run asks as many at once as the cards' free memory holds, at most by_tier's most_at_once: it loads the model once, reads from the server's log what a question's context costs, and leaves 3% and 512 MiB free. The context is each benchmark's own. If the server cannot load, it tries one fewer. Where the memory cannot be read it is 4, or 2 for a file of 16 GB or more. A benchmark with one_at_a_time is asked one at a time in every tier. --slots sets the number by hand. The first limit asks as many as the run was started with. A larger limit needs a larger context for each question, so it asks as many as the cards hold beside the model: worked out from what the first server logged about its own memory and what the cards have free, and one fewer each time the server cannot load. A row names how many each limit asked at once. A reply to a re-ask is then another draw for that question, and the row says so (`asked_again`). With --slots 1 every limit asks one at a time with the same seed, a re-ask goes on with the reply that ran out, and the lane checks that it does (`continued`).",
+  "report": "Each row of a report begins with the share of replies that reached an answer.",
+  "by_tier": {
+   "quick": {
+    "limits": [
+     8192,
+     32768
+    ],
+    "one_limit_where_it_fits": true,
+    "most_at_once": 16,
+    "sampling_on_card": "where_the_sampler_is_plain"
+   },
+   "standard": {
+    "limits": [
+     8192,
+     32768,
+     65536
+    ],
+    "most_at_once": 16,
+    "sampling_on_card": "where_the_sampler_is_plain"
+   },
+   "full": {
+    "most_at_once": 16,
+    "sampling_on_card": "where_the_sampler_is_plain"
+   }
+  },
+  "tiers": "quick asks with 8,192 and 32,768 tokens, standard with 8,192, 32,768 and 65,536, full with every doubling up to the benchmark's last limit. A benchmark whose last limit is lower stops there. one_limit_where_it_fits: a run that asks several at once first tries one asking of every question with the tier's last limit and that many at once. With most_at_once, that is done where the cards hold at least the usual 4 (2 for a file of 16 GB or more). If the server loads, that is the run: no reply is asked again. If it cannot load, the cards do not hold that many contexts of that size, and the run asks with the tier's list instead. A run that asks one at a time always uses the list. Either way every reply could run to the last limit, so the two are pooled and compared, and a row says which limits it was asked with (`reply_limits_asked`) and which one it counts as (`reply_limits_count_as`). Where a re-ask is a new draw, the list draws again only the replies that ran out, which slightly favours shorter replies. That this is small is a judgement, not measured yet. Runs with other last limits are neither pooled nor compared on that benchmark.",
+  "why_not_every_doubling": "Each limit that a reply does not end under is paid in full and thrown away. In the run under `observed`, 16,384 tokens ended 4 of the 22 replies that 8,192 had not, and cost 31 minutes. With fixed limits on the same questions, 24, 19 and 12 replies ran out at 8,192, 16,384 and 32,768.",
+  "why_one_limit": "A ladder saves no tokens. A reply that ends costs the same under any limit, and one that ran out is written again from its first token. What a ladder buys is a small context for the first limit, so more questions at once where memory is short, and a place to stop. Where the cards hold the usual number of contexts of the last limit, neither is needed. On the questions under `observed`, 8,192 then 32,768 writes about 880,000 tokens and one asking at 32,768 about 700,000: worked out from that run's counts and the fixed limits' before it, taking 4,000 tokens for a reply that ended under 8,192 and the midpoint for one that ended between two limits. Neither was run.",
+  "observed": {
+   "what": "The first real run of candidate.6: the 50 GPQA Diamond questions of the quick tier, one 4B model at Q4_K_M on one RTX 4090 with 24 GB, thinking on, default settings.",
+   "rungs": [
+    {
+     "limit": 8192,
+     "at_once": 4,
+     "asked": 50,
+     "ran_out": 22,
+     "minutes": 12
+    },
+    {
+     "limit": 16384,
+     "at_once": 1,
+     "asked": 22,
+     "ran_out": 18,
+     "minutes": 31
+    },
+    {
+     "limit": 32768,
+     "at_once": 1,
+     "asked": 18,
+     "minutes_on_course_for": 50
+    },
+    {
+     "limit": 65536,
+     "at_once": 1,
+     "minutes_on_course_for": "more than 60"
+    }
+   ],
+   "in_all": "about three hours for one benchmark of five"
+  },
+  "tokens_a_second": {
+   "measured_on": "the run under `observed`: one 4B model at Q4_K_M on one RTX 4090",
+   "one_at_a_time": 190,
+   "several_at_once": 400,
+   "is_rough": "190 is what the re-asks at 16,384 wrote in their time. 400 is 2 to 2.5 times that, which four at once gave on that card; it is no figure for another model or card."
+  },
+  "minutes": {
+   "quick": {
+    "gpqa_diamond": 25,
+    "mmlu_pro": 17,
+    "ifbench": 16,
+    "livecodebench": 21
+   },
+   "for": "a 4B model at Q4_K_M on one RTX 4090",
+   "is": "measured",
+   "how": "The benchmarks of the first run under `runs`. The whole command took 81 minutes. `plan` works out a range for another model from `runs`: minutes for each GB of the model's file, from the runs that sampled in the same place, divided and multiplied by 1.5, because a model may write much less or more.",
+   "measured_on": "one RTX 4090 with 24 GB",
+   "at_least_free_mib": 22000,
+   "runs": [
+    {
+     "model": "Spark X2.6 4B Q4_K_M",
+     "file_gb": 2.6,
+     "sampling": "card",
+     "at_once": "12 to 14",
+     "minutes": [
+      81
+     ]
+    },
+    {
+     "model": "Spark X2.6 4B Q4_K_M",
+     "file_gb": 2.6,
+     "sampling": "processor",
+     "at_once": "12 to 14",
+     "minutes": [
+      108
+     ]
+    },
+    {
+     "model": "LFM3 1.7B Q4_K_M",
+     "file_gb": 1.1,
+     "sampling": "card",
+     "at_once": "16",
+     "minutes": [
+      28,
+      27,
+      27
+     ]
+    },
+    {
+     "model": "LFM3 1.7B Q4_K_M",
+     "file_gb": 1.1,
+     "sampling": "processor",
+     "at_once": "16",
+     "minutes": [
+      43,
+      44,
+      45
+     ]
+    }
+   ]
+  }
+ },
+ "on_request": {
+  "bfcl_single": {
+   "panel": "bfcl-single-turn-40-v1",
+   "flag": "--bfcl-single-turn",
+   "help": "Also run BFCL single-turn, 40 single requests with tools. Shown beside the index, never counted."
+  },
+  "bfcl": {
+   "panel": "bfcl-multi-turn-40-v1",
+   "flag": "--tool-use-diagnostic",
+   "help": "Also run BFCL multi-turn, 40 tool conversations. Shown beside the index, never counted. About an hour."
+  },
+  "automation_bench": {
+   "panels": {
+    "12": "automation-bench-12-v1",
+    "30": "automation-bench-30-v1",
+    "102": "automation-bench-102-v1"
+   },
+   "flag": "--automation-bench TASKS",
+   "help": "Also run AutomationBench on 12, 30 or 102 of its public tasks. Shown beside the index, never counted. Its tools need Python 3.13."
+  },
+  "terminal_bench": {
+   "flag": "--terminal-bench TASKS",
+   "help": "The extension: run Terminal-Bench 2.1 on sample_12, sample_30, all, or one task's name. The same as --extension terminal-bench-2.1:TASKS. Reported as its own number, never part of the index. Takes hours. Needs Linux on x86_64 with Docker."
+  },
+  "terminal_bench_4": {
+   "flag": "--extension BENCHMARK:TASKS",
+   "help": "The extension: also run agent tasks in a terminal, such as terminal-bench-2.1:sample_12 or terminal-bench-4.1:sample_6. May be given more than once. Reported as its own numbers, never part of the index. Takes hours to a day. Needs Linux on x86_64 with Docker."
+  }
+ },
+ "extension": {
+  "name": "The extension",
+  "question": "What can it do on long agent tasks in a terminal?",
+  "what": "The index is one number on one scale that every model can run. The extension is harder and is for models that clear the index: agent tasks in a terminal, each benchmark reported as the number of its tasks that passed, with an interval. It is never averaged into the index, and its benchmarks are not averaged with each other.",
+  "asked": "Only on request, with --extension BENCHMARK:TASKS (or --terminal-bench TASKS for Terminal-Bench 2.1). No tier asks it, and a job of the worker does not.",
+  "needs": "Linux on x86_64 with Docker. On any other machine a request for it is refused.",
+  "look_first": "Look at the index's coding score before asking for it: a model that solves few of LiveCodeBench's problems passes no task here, and there is no automatic gate.",
+  "components": {
+   "terminal_bench": {
+    "benchmark": "terminal-bench-2.1",
+    "samples": [
+     "sample_12",
+     "sample_30"
+    ],
+    "pointless_under": "about 8B",
+    "why": "models under about 8B pass almost none of its tasks, so for them it adds hours and little else"
+   },
+   "terminal_bench_4": {
+    "benchmark": "terminal-bench-4.1",
+    "samples": [
+     "sample_6",
+     "sample_12"
+    ],
+    "pointless_under": "about 25B",
+    "why": "published scores are 0 for a 15B and an older 31B model, about 5.6 for a 27B model, and about 22 and 35 for two recent models of 30 to 35B",
+    "not_comparable": "its tests run in a container outside the lane's network guard, and a score here (6, 12 or 52 tasks, one try, one hour a task, a quantised model) does not compare with published scores"
+   }
+  }
+ },
+ "run_order": [
+  "gpqa_diamond",
+  "mmlu_pro",
+  "ifbench",
+  "livecodebench",
+  "tau2_retail",
+  "mrcr",
+  "scicode",
+  "bbeh_mini",
+  "bfcl_single",
+  "bfcl",
+  "automation_bench",
+  "terminal_bench",
+  "terminal_bench_4"
+ ],
+ "admission": [
+  "Cited in current model release cards, by a count that the definition records with its date, or on an actively updated public list.",
+  "Room at both ends: the best models clearly below the top, small models clearly above the floor.",
+  "Runs on one machine without the network: no service, no key.",
+  "Graded by code, by an unmodified public harness.",
+  "Affordable: a usable sample in well under an hour on one 24 GB card.",
+  "No prompt, parser or scorer of our own."
+ ],
+ "retirement": "A component stops being counted when it no longer tells models apart (the strongest models above 90%, or small and large models within a few points), when it is no longer cited (citation_count holds the last count and its date), or when its questions are known to be in training data. It then stays as a diagnostic for one version, so old and new numbers can be set side by side, and the index gets a new version name.",
+ "known_limits": [
+  "Weights are equal by category, and inside a category by benchmark. A published item-response fit suggests weighting each benchmark by how well it separates models. We have no fit of our own: it would need 30 to 60 models run on every benchmark. Planned for a later definition, not built.",
+  "An interval covers the choice of questions and the luck of one run together. Pooling batches narrows it, and not to nothing: see batches.limit.",
+  "The index holds no long agent task. Those are the extension, which is asked on request, needs Linux with Docker and takes hours to a day, and whose numbers stand beside the index and never in it.",
+  "Context and instructions counts one benchmark, IFBench, and nothing that needs a long context. A counted long-context benchmark is wanted and none qualifies today: OpenAI MRCR is not cited, and MRCR v2 has almost nothing at lengths a local model is run at. LongBench v2's short bucket, and MRCR v2 at longer lengths, are the ones to assess.",
+  "No whole run of this definition exists yet. Its times for the quick tier come from eight quick runs of candidate.8 and candidate.9, two small models on one RTX 4090. The times of the other tiers, and the reply lengths behind `plan`, are guesses or come from single benchmarks' runs."
+ ],
+ "customer": {
+  "model": "spark-x2.6-4b",
+  "context_tokens": 16384,
+  "threads": 4,
+  "memory_gb": 5,
+  "why": "tau2-bench needs a second model that plays the customer. It is one fixed small model for every model under test, so that scores compare, and it runs on the processor, so that it takes no graphics memory. A 4B model with thinking off played the part properly in a trial; a 2B and a 1.7B spoke as the agent and ended conversations early. Its licence is Apache-2.0. Four threads on every machine, because the lane counts the customer's settings as part of what a run is."
+ }
+}

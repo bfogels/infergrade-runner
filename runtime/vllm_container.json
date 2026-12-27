@@ -1,0 +1,68 @@
+{
+  "pin_version": "infergrade.vllm_container_pin.experimental_v1",
+  "about": "The one vLLM image that `endpoint-performance` may start. Checked on 19 December 2026 through the Docker Hub registry API; every SHA-256 here was recomputed from the bytes the registry sent. The image itself was not pulled and has not run on InferGrade hardware.",
+  "engine_version": "0.35.0",
+  "released": "2026-12-08",
+  "release_url": "https://github.com/vllm-project/vllm/releases/tag/v0.35.0",
+  "image": "vllm/vllm-openai",
+  "tag": "v0.35.0",
+  "index_digest": "sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
+  "platform": "linux/amd64",
+  "digest": "sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff",
+  "config_digest": "sha256:0096fc94b83c5ebd83f41dfd64b2a15760996a07b5bea8a40bcb0f279bca5bbf",
+  "download_bytes": 9998252547,
+  "source_commit": "e16080dbffc222034c85eb8cc0bcce00a2ef0463",
+  "source_commit_note": "The commit on the image label. It is the release tag plus three build-only commits.",
+  "cuda": "13.2.1",
+  "minimum_driver_cuda": "13.2",
+  "minimum_driver": "595.58.03",
+  "driver_note": "595.58.03 is Runner's own, cautious limit. It is the Linux driver NVIDIA lists for CUDA 13.2 Update 1, which is in this image. NVIDIA also lets CUDA 13 programs run on driver 580 or newer, and vLLM's install page says R580 or newer. Runner asks for more for two reasons. The image itself asks for a driver that offers CUDA 13.2 (NVIDIA_REQUIRE_CUDA), and the exceptions it lists for older drivers do not name GeForce cards. And a speed result should not depend on a compatibility mode. Nobody here has tried an older driver.",
+  "driver_sources": [
+    "https://docs.nvidia.com/cuda/archive/13.2.1/cuda-toolkit-release-notes/index.html",
+    "https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html",
+    "https://docs.vllm.ai/en/stable/getting_started/installation/gpu/"
+  ],
+  "known_issue": "NVIDIA says cuBLAS in CUDA 13.2 Update 1 can give wrong results for NVFP4 weights. vLLM would load them through compressed-tensors, so Runner reads config.json and refuses any model for which it names an FP4 format or describes 4-bit floating-point numbers.",
+  "formats": {
+    "bfloat16": {
+      "dtype": "bfloat16",
+      "quantization": [
+        null
+      ]
+    },
+    "float16": {
+      "dtype": "float16",
+      "quantization": [
+        null
+      ]
+    },
+    "awq": {
+      "dtype": "auto",
+      "quantization": [
+        "auto_awq",
+        "awq",
+        "awq_marlin"
+      ]
+    },
+    "gptq": {
+      "dtype": "auto",
+      "quantization": [
+        "auto_gptq",
+        "gptq",
+        "gptq_marlin"
+      ]
+    },
+    "compressed-tensors": {
+      "dtype": "auto",
+      "quantization": [
+        "compressed-tensors"
+      ]
+    },
+    "fp8": {
+      "dtype": "auto",
+      "quantization": [
+        "fp8"
+      ]
+    }
+  }
+}

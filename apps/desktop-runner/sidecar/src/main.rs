@@ -904,7 +904,12 @@ fn is_long_running_command(args: &[OsString]) -> bool {
         .map(|value| {
             matches!(
                 value,
-                "start" | "observe-runtime" | "benchmark-local" | "experimental-worker"
+                "start"
+                    | "observe-runtime"
+                    | "benchmark-local"
+                    | "experimental-worker"
+                    | "experimental-setup"
+                    | "public-benchmark"
             )
         })
         .unwrap_or(false)

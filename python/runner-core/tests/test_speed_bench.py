@@ -36,6 +36,12 @@ sys.path.insert(0, "python/runner-core/src")
 from infergrade import speed_bench as sb  # noqa: E402
 from infergrade import transport  # noqa: E402
 from infergrade.cli import main  # noqa: E402
+from own_harness_cache import use_own_harness_cache  # noqa: E402
+
+
+def setUpModule():
+    use_own_harness_cache()
+
 
 BUILD_ID = "b" * 64
 

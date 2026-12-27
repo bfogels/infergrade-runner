@@ -14,6 +14,16 @@ Issues and pull requests are welcome when they keep the Runner trustworthy, repr
 - Public release, signing, notarization, and package-publishing changes require maintainer review and must not weaken the protected release workflow.
 - PRs that add vendored code, benchmark fixtures, datasets, or generated third-party assets must update [docs/third_party_license_audit.md](docs/third_party_license_audit.md).
 
+## Documentation scope
+
+Keep [Runner documentation](docs/README.md) usable from a standalone checkout.
+Document supported behavior, limitations, reproducible checks and the evidence
+behind benchmark claims. Label experimental features and simulated results.
+Use issues or PRs for proposals and review evidence. Keep internal roadmaps,
+agent handoffs, machine-specific logs and design galleries outside this repository.
+Check the [contract manifest](schemas/contract_manifest.json) before moving a
+guide that ships with a release.
+
 ## Core Principles
 
 - Prefer clarity over cleverness.

@@ -38,6 +38,8 @@ def main():
         prepare_package_bundle(bundle / 'runner/native-ifeval', 'x86_64-unknown-linux-gnu',
                                Path.home() / '.cache/infergrade/native-ifeval-build',
                                bundle / 'runner/python/runner-core/src/infergrade/_native_ifeval_identity.py')
+        from prepare_public_evaluators import prepare_package
+        prepare_package(bundle / 'runner/public-evaluators')
         with tarfile.open(args.output / name, 'w:gz') as output:
             for child in sorted(bundle.iterdir()):
                 output.add(child, arcname=child.name)

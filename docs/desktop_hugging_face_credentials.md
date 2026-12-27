@@ -28,30 +28,3 @@ The supervisor also redacts HF token-shaped output from child-resolved login fil
 References: [HF environment variables](https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables),
 [HF access tokens](https://huggingface.co/docs/hub/security-tokens),
 [curl redirect/header behavior](https://curl.se/docs/manpage.html).
-
-## Validation and delivery boundary
-
-Worktree `.worktrees/redesign-runner-hf-credentials`, branch
-`codex/redesign-runner-hf-credentials`, based on main e1a42a0.
-Code 7f650c5, redirect fix fde3450, optional-store/curl fix 3e7ea86.
-
-- Clean full Runner suite: 1177 Python tests and tier/product audits passed;
-  `/tmp/infergrade-redesign-hf-full-candidate.log`.
-- Desktop: 66 Node tests/build passed; `/tmp/infergrade-redesign-hf-web-candidate.log`.
-- Native: 51 tests passed, two opt-in protocol tests ignored; Clippy passed.
-  `/tmp/infergrade-redesign-hf-rust-candidate.log`,
-  `/tmp/infergrade-redesign-hf-clippy-candidate.log`.
-- Focused artifact39/doctor19 tests cover login-file precedence/bounds/FIFO,
-  origin restrictions, CDN/alternate-port/lookalike redirect stripping, same-origin
-  compatibility, downgrade rejection and curl configuration suppression.
-- Four final browser captures1060×760/375px, light/dark inspected; no overflow.
-  Keyboard submission clears synthetic input before invocation, save/remove focus
-  and status passed with a labeled in-memory test adapter, removed by reloading.
-- Independent review approved after redirect and optional-store corrections.
-
-An initial mocked download test unexpectedly read the developer's login file and
-included its credential in assertion output. The user was notified to revoke and
-replace it. Mocked artifact/readiness tests now isolate credential-file paths;
-shared engineer guidance records this requirement. No credential value is recorded
-here. No real credential was intentionally entered for acceptance, and no OS-store
-or native Mac GUI acceptance is claimed: the desktop remains locked. No release tag.

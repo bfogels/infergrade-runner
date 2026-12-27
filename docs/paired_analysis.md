@@ -1,13 +1,17 @@
 # Paired lab analysis (experimental)
 
 Status: experimental lab tooling. Not part of the Runner contract, not wired to
-any CLI command, not used by released scores, weights or the Hub.
+any top-level CLI command, not used by released scores, weights or the Hub.
 
 `infergrade.paired_analysis` compares two stored per-item result sets on the
 same item panel, protocol and scorer, for example two quantizations of one
 model answering the same multiple-choice panel. It is a set of pure functions
 over in-memory data. It reads no files and makes no network calls. Both
 functions return aggregate dictionaries without an exported schema.
+
+To count paired items from two saved run directories, use the offline reader
+in [paired compare](paired_compare.md). It prints `describe_paired` counts only
+and does not expose the research estimates or labels.
 
 Use `describe_paired(reference, candidate)` for measured results. Its
 `infergrade.experimental.paired_counts.v0` record contains the observations

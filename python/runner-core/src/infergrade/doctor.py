@@ -219,14 +219,19 @@ def _request_checks(request: RunRequest) -> List[Dict[str, Any]]:
     if request.execution_mode == "local_native":
         checks.extend(_native_runtime_checks(request, environment))
         from infergrade.benchmark_catalog import capability_benchmark_ids_for_request
-        if "ifeval" in capability_benchmark_ids_for_request(request) and not request.simulate:
-            from infergrade.native_ifeval import preflight
-            try:
-                evaluator = preflight()
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                checks.append(_check("native_ifeval_bundle", "error", "Packaged offline IFEval evaluator is missing or failed verification. Repair the Runner installation before benchmarking.", {}))
-            else:
-                checks.append(_check("native_ifeval_bundle", "ok", "Packaged offline IFEval evaluator verified.", evaluator))
+        from infergrade.native_evaluators import evaluators_for
+        from infergrade.public_evaluators import unsupported_reason
+        reason = unsupported_reason(request, capability_benchmark_ids_for_request(request))
+        if reason:
+            checks.append(_check("public_benchmark_setup", "error", reason, {}))
+        if not request.simulate:
+            for item in evaluators_for(capability_benchmark_ids_for_request(request)):
+                try:
+                    evaluator = item.preflight()
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    checks.append(_check(item.doctor_check_id, "error", "Packaged offline %s is missing or failed verification. Repair the Runner installation before benchmarking." % item.label, {}))
+                else:
+                    checks.append(_check(item.doctor_check_id, "ok", "Packaged offline %s verified." % item.label, evaluator))
 
     if _uses_remote_artifact(request):
         checks.append(_binary_check("curl", "curl", "curl is available for resilient artifact downloads.", severity_if_missing="warning"))

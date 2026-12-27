@@ -1,0 +1,257 @@
+{
+ "schema_version": "infergrade.performance_workload.experimental_v1",
+ "workload_id": "contract-chat-30-16k-v1",
+ "source": "cuad",
+ "file": "CUAD_v1.json",
+ "file_sha256": "ed0b77d85bdf4014d7495800e8e4a70565b48ee6f8a2e5dca9cf8655dbf10eae",
+ "selection_rule": "From each contract, the 3 annotated categories with at least one answer whose sha256 of 'contract-chat-v1:<question id>' is smallest, in that order: the first question, its follow-up, and the question asked when the contract is opened as a new document. Of the contracts whose follow-up request has 11000 to 14000 o200k_base tokens, without the mark and chat template, the 30 whose sha256 of 'contract-chat-30-16k-v1:<title>' is smallest, in that order. The new document of each conversation is the contract of the next one. Fixed before any model was run on this workload.",
+ "window_tokens": 16384,
+ "tokenizer": "o200k_base",
+ "request_tokens": {
+  "shortest": 10992,
+  "longest": 13967,
+  "all": 1120294
+ },
+ "contracts": [
+  {
+   "title": "IMPCOTECHNOLOGIESINC_04_15_2003-EX-10.65-JOINT VENTURE AGREEMENT",
+   "categories": [
+    "Governing Law",
+    "Exclusivity",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "XpresspaGroupInc_20190401_10-K_EX-10.28_11599457_EX-10.28_Marketing Agreement",
+   "categories": [
+    "Ip Ownership Assignment",
+    "Agreement Date",
+    "Exclusivity"
+   ]
+  },
+  {
+   "title": "WPPPLC_04_30_2020-EX-4.28-SERVICE AGREEMENT",
+   "categories": [
+    "Insurance",
+    "Expiration Date",
+    "Effective Date"
+   ]
+  },
+  {
+   "title": "OASYSMOBILE,INC_07_05_2001-EX-10.17-OUTSOURCING AGREEMENT",
+   "categories": [
+    "Minimum Commitment",
+    "Audit Rights",
+    "Covenant Not To Sue"
+   ]
+  },
+  {
+   "title": "CORIOINC_07_20_2000-EX-10.5-LICENSE AND HOSTING AGREEMENT",
+   "categories": [
+    "Irrevocable Or Perpetual License",
+    "Agreement Date",
+    "Uncapped Liability"
+   ]
+  },
+  {
+   "title": "MPLXLP_06_17_2015-EX-10.1-TRANSPORTATION SERVICES AGREEMENT",
+   "categories": [
+    "Notice Period To Terminate Renewal",
+    "Cap On Liability",
+    "Minimum Commitment"
+   ]
+  },
+  {
+   "title": "GpaqAcquisitionHoldingsInc_20200123_S-4A_EX-10.8_11951679_EX-10.8_Service Agreement",
+   "categories": [
+    "Non-Transferable License",
+    "Expiration Date",
+    "Anti-Assignment"
+   ]
+  },
+  {
+   "title": "MEETGROUP,INC_06_29_2017-EX-10.1-COOPERATION AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Anti-Assignment",
+    "Non-Disparagement"
+   ]
+  },
+  {
+   "title": "IOVANCEBIOTHERAPEUTICS,INC_08_03_2017-EX-10.1-STRATEGIC ALLIANCE AGREEMENT",
+   "categories": [
+    "Anti-Assignment",
+    "License Grant",
+    "Uncapped Liability"
+   ]
+  },
+  {
+   "title": "ElPolloLocoHoldingsInc_20200306_10-K_EX-10.16_12041700_EX-10.16_Development Agreement",
+   "categories": [
+    "Anti-Assignment",
+    "Document Name",
+    "Effective Date"
+   ]
+  },
+  {
+   "title": "SUCAMPOPHARMACEUTICALS,INC_11_04_2015-EX-10.2-STRATEGIC ALLIANCE AGREEMENT",
+   "categories": [
+    "Governing Law",
+    "Agreement Date",
+    "Cap On Liability"
+   ]
+  },
+  {
+   "title": "GOLDRESOURCECORP_12_11_2008-EX-10.1-STRATEGIC ALLIANCE AGREEMENT",
+   "categories": [
+    "Governing Law",
+    "Anti-Assignment",
+    "Parties"
+   ]
+  },
+  {
+   "title": "ON2TECHNOLOGIES,INC_11_17_2006-EX-10.3-SUPPORT AND MAINTENANCE AGREEMENT",
+   "categories": [
+    "Ip Ownership Assignment",
+    "Governing Law",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "KitovPharmaLtd_20190326_20-F_EX-4.15_11584449_EX-4.15_Manufacturing Agreement",
+   "categories": [
+    "Document Name",
+    "Anti-Assignment",
+    "Change Of Control"
+   ]
+  },
+  {
+   "title": "ReynoldsConsumerProductsInc_20191115_S-1_EX-10.18_11896469_EX-10.18_Supply Agreement",
+   "categories": [
+    "Anti-Assignment",
+    "Parties",
+    "Change Of Control"
+   ]
+  },
+  {
+   "title": "AIRSPANNETWORKSINC_04_11_2000-EX-10.5-Distributor Agreement",
+   "categories": [
+    "Warranty Duration",
+    "Post-Termination Services",
+    "Exclusivity"
+   ]
+  },
+  {
+   "title": "ConformisInc_20191101_10-Q_EX-10.6_11861402_EX-10.6_Development Agreement",
+   "categories": [
+    "License Grant",
+    "Anti-Assignment",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "CARDAX,INC_08_19_2014-EX-10.1-COLLABORATION AGREEMENT",
+   "categories": [
+    "Audit Rights",
+    "Governing Law",
+    "Revenue/Profit Sharing"
+   ]
+  },
+  {
+   "title": "INTRICONCORP_03_10_2009-EX-10.22-Strategic Alliance Agreement",
+   "categories": [
+    "License Grant",
+    "Audit Rights",
+    "Revenue/Profit Sharing"
+   ]
+  },
+  {
+   "title": "REGANHOLDINGCORP_03_31_2008-EX-10-LICENSE AND HOSTING AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Anti-Assignment",
+    "Insurance"
+   ]
+  },
+  {
+   "title": "NEONSYSTEMSINC_03_01_1999-EX-10.5-DISTRIBUTOR AGREEMENT_New",
+   "categories": [
+    "Renewal Term",
+    "Parties",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "VALENCETECHNOLOGYINC_02_14_2003-EX-10-JOINT VENTURE CONTRACT",
+   "categories": [
+    "Minimum Commitment",
+    "Audit Rights",
+    "Non-Compete"
+   ]
+  },
+  {
+   "title": "SPIENERGYCO,LTD_03_09_2011-EX-99.5-OPERATIONS AND MAINTENANCE AGREEMENT",
+   "categories": [
+    "Insurance",
+    "Document Name",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "BEYONDCOMCORP_08_03_2000-EX-10.2-CO-HOSTING AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Parties",
+    "Anti-Assignment"
+   ]
+  },
+  {
+   "title": "PROFOUNDMEDICALCORP_08_29_2019-EX-4.5-SUPPLY AGREEMENT",
+   "categories": [
+    "Irrevocable Or Perpetual License",
+    "Effective Date",
+    "Termination For Convenience"
+   ]
+  },
+  {
+   "title": "EdietsComInc_20001030_10QSB_EX-10.4_2606646_EX-10.4_Co-Branding Agreement",
+   "categories": [
+    "Minimum Commitment",
+    "Expiration Date",
+    "Effective Date"
+   ]
+  },
+  {
+   "title": "VITAMINSHOPPECOMINC_09_13_1999-EX-10.26-SPONSORSHIP AGREEMENT",
+   "categories": [
+    "Governing Law",
+    "Effective Date",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "OTISWORLDWIDECORP_04_03_2020-EX-10.4-INTELLECTUAL PROPERTY AGREEMENT by and among UNITED TECHNOLOGIES CORPORATION, OTIS WORLDWIDE CORPORATION and CARRIER ~1",
+   "categories": [
+    "License Grant",
+    "Expiration Date",
+    "Affiliate License-Licensor"
+   ]
+  },
+  {
+   "title": "INGEVITYCORP_05_16_2016-EX-10.5-INTELLECTUAL PROPERTY AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Termination For Convenience",
+    "Ip Ownership Assignment"
+   ]
+  },
+  {
+   "title": "GarrettMotionInc_20181001_8-K_EX-2.4_11364532_EX-2.4_Intellectual Property Agreement",
+   "categories": [
+    "Effective Date",
+    "Covenant Not To Sue",
+    "Anti-Assignment"
+   ]
+  }
+ ]
+}

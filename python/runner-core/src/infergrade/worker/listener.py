@@ -5,7 +5,7 @@ import socket
 import time
 from typing import Any, Callable, Dict, Optional
 
-from infergrade import __version__, transport
+from infergrade import __version__, one_benchmark, transport
 from infergrade.admission import claim_admission
 from infergrade.cache_control import cache_read_lease
 from infergrade.doctor import collect_runner_diagnostics
@@ -106,6 +106,8 @@ def run_worker_loop(
             message = (
                 "New benchmarks are paused; queued jobs keep their place."
                 if result.get("admission_paused")
+                else "%s Queued jobs keep their place." % result["held_back_by"]
+                if result.get("held_back_by")
                 else "Runner is listening for more work."
             )
             _report_listening(runner, message, emit_progress)
@@ -149,6 +151,11 @@ def run_worker_once(
                 emit_progress("New benchmarks are paused. Queued jobs keep their place.")
             emit_desktop_event(emit_progress, "admission_status", paused=True)
             return {"claimed": False, "worker_id": resolved_worker_id, "admission_paused": True}
+        held_back_by = None if simulate else one_benchmark.obstacle()
+        if held_back_by:
+            if emit_progress and emit_idle_status:
+                emit_progress("%s Queued jobs keep their place." % held_back_by)
+            return {"claimed": False, "worker_id": resolved_worker_id, "held_back_by": held_back_by}
         claimed = transport.claim_run_job(
             api_url,
             worker_id=resolved_worker_id,

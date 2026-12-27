@@ -1,0 +1,8 @@
+{
+ "schema_version": "infergrade.public_panel.experimental_v1",
+ "panel_id": "livecodebench-v6-90-v1",
+ "first_of": "livecodebench-v6-168-v1",
+ "count": 90,
+ "selection_rule": "The first 90 items of livecodebench-v6-168-v1.",
+ "rows_sha256": "b3ac426f6cf1ceff03b09f360ae683cb429fef9302550743608ba059e3584a26"
+}

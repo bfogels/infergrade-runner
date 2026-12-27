@@ -1,0 +1,35 @@
+# Added beside network-guard.yaml for an agent that runs inside the task's container. The container may reach no
+# address of this machine, so the model comes to it: this relay listens on the container's own loopback address and
+# hands every connection to Runner's gate through a socket that only the relay has. The gate decides what passes.
+# The guard's rules stay as they are, and the task gets no mount, no host address and no Docker socket.
+services:
+  model-relay:
+    image: gogost/gost@sha256:afc0137758ab4ce399d47a299f9abbacbf522b52a17e59cbb4b4e7a1a66e9196
+    command: ["-L", "tcp://127.0.0.1:47821", "-F", "unix:///gate/model.sock"]
+    init: true
+    user: "${INFERGRADE_GATE_USER}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: service:guard
+    depends_on:
+      guard:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ${INFERGRADE_GATE_FOLDER}
+        target: /gate
+        read_only: true
+        bind:
+          create_host_path: false
+    labels: ["infergrade.agent-run=${INFERGRADE_AGENT_RUN}"]
+    healthcheck:
+      # Answered by the gate itself, so a broken way to it stops the task before the agent starts.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:47821/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+  main:
+    depends_on:
+      model-relay:
+        condition: service_healthy

@@ -14,6 +14,10 @@ assets. The application release verifies this complete asset set before
 publication. Workflow artifacts are not public install packages. An Ubuntu 22 loader smoke is not proof
 of NVIDIA execution or a complete Hub loop.
 
+To try a package that was built from a checkout and not released, `bash scripts/install_built_headless.sh <folder>`
+runs that package's own `install.sh`, with all its checks, on the folder that `scripts/package_headless_runner.py`
+wrote; it is for testing, and what it installs is no release.
+
 ## Install and pair
 
 ```bash

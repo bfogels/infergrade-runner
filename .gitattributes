@@ -18,3 +18,7 @@ third_party/instruction_following_eval/instructions_util.py -text
 third_party/instruction_following_eval/instructions_util_test.py -text
 third_party/instruction_following_eval/requirements.txt -text
 third_party/instruction_following_eval/run.sh -text
+runtime/public_evaluators.json -text
+runtime/public_evaluators_bootstrap.py -text
+third_party/ifbench/** -text
+third_party/ifstruct/** -text

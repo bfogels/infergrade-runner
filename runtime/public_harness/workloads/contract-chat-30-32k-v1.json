@@ -1,0 +1,257 @@
+{
+ "schema_version": "infergrade.performance_workload.experimental_v1",
+ "workload_id": "contract-chat-30-32k-v1",
+ "source": "cuad",
+ "file": "CUAD_v1.json",
+ "file_sha256": "ed0b77d85bdf4014d7495800e8e4a70565b48ee6f8a2e5dca9cf8655dbf10eae",
+ "selection_rule": "From each contract, the 3 annotated categories with at least one answer whose sha256 of 'contract-chat-v1:<question id>' is smallest, in that order: the first question, its follow-up, and the question asked when the contract is opened as a new document. Of the contracts whose follow-up request has 22000 to 30000 o200k_base tokens, without the mark and chat template, the 30 whose sha256 of 'contract-chat-30-32k-v1:<title>' is smallest, in that order. The new document of each conversation is the contract of the next one. Fixed before any model was run on this workload.",
+ "window_tokens": 32768,
+ "tokenizer": "o200k_base",
+ "request_tokens": {
+  "shortest": 21724,
+  "longest": 29034,
+  "all": 2200359
+ },
+ "contracts": [
+  {
+   "title": "BloomEnergyCorp_20180321_DRSA (on S-1)_EX-10_11240356_EX-10_Maintenance Agreement",
+   "categories": [
+    "Post-Termination Services",
+    "Document Name",
+    "License Grant"
+   ]
+  },
+  {
+   "title": "PHREESIA,INC_05_28_2019-EX-10.18-STRATEGIC ALLIANCE AGREEMENT",
+   "categories": [
+    "Termination For Convenience",
+    "Audit Rights",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "DigitalCinemaDestinationsCorp_20111220_S-1_EX-10.10_7346719_EX-10.10_Affiliate Agreement",
+   "categories": [
+    "Expiration Date",
+    "Ip Ownership Assignment",
+    "Covenant Not To Sue"
+   ]
+  },
+  {
+   "title": "BABCOCK_WILCOXENTERPRISES,INC_08_04_2015-EX-10.17-INTELLECTUAL PROPERTY AGREEMENT between THE BABCOCK _ WILCOX COMPANY and BABCOCK _ WILCOX ENTERPRISES, INC.",
+   "categories": [
+    "Change Of Control",
+    "Affiliate License-Licensee",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "AFSALABANCORPINC_08_01_1996-EX-1.1-AGENCY AGREEMENT",
+   "categories": [
+    "Minimum Commitment",
+    "Cap On Liability",
+    "Parties"
+   ]
+  },
+  {
+   "title": "Antares Pharma, Inc. - Manufacturing Agreement",
+   "categories": [
+    "Cap On Liability",
+    "Anti-Assignment",
+    "Minimum Commitment"
+   ]
+  },
+  {
+   "title": "MetLife, Inc. - Remarketing Agreement",
+   "categories": [
+    "Document Name",
+    "Governing Law",
+    "Insurance"
+   ]
+  },
+  {
+   "title": "BLUEROCKRESIDENTIALGROWTHREIT,INC_06_01_2016-EX-1.1-AGENCY AGREEMENT",
+   "categories": [
+    "Termination For Convenience",
+    "Revenue/Profit Sharing",
+    "Effective Date"
+   ]
+  },
+  {
+   "title": "ALLIANCEBANCORPINCOFPENNSYLVANIA_10_18_2006-EX-1.2-AGENCY AGREEMENT",
+   "categories": [
+    "Revenue/Profit Sharing",
+    "Rofr/Rofo/Rofn",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "TELKOMSALTD_01_30_2003-EX-10-LICENCE AND MAINTENANCE AGREEMENT",
+   "categories": [
+    "Volume Restriction",
+    "Non-Compete",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "ReynoldsConsumerProductsInc_20200121_S-1A_EX-10.22_11948918_EX-10.22_Service Agreement",
+   "categories": [
+    "Affiliate License-Licensee",
+    "Parties",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "ROCKYMOUNTAINCHOCOLATEFACTORY,INC_12_23_2019-EX-10.2-STRATEGIC ALLIANCE AGREEMENT",
+   "categories": [
+    "Expiration Date",
+    "Parties",
+    "Termination For Convenience"
+   ]
+  },
+  {
+   "title": "STARTECGLOBALCOMMUNICATIONSCORP_11_16_1998-EX-10.30-CONSTRUCTION AND MAINTENANCE AGREEMENT",
+   "categories": [
+    "Termination For Convenience",
+    "Change Of Control",
+    "Expiration Date"
+   ]
+  },
+  {
+   "title": "CHANGEPOINTCORP_03_08_2000-EX-10.6-LICENSE AND HOSTING AGREEMENT",
+   "categories": [
+    "Anti-Assignment",
+    "Parties",
+    "License Grant"
+   ]
+  },
+  {
+   "title": "InvendaCorp_20000828_S-1A_EX-10.2_2588206_EX-10.2_Co-Branding Agreement",
+   "categories": [
+    "No-Solicit Of Customers",
+    "Volume Restriction",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "TRANSPHORM,INC_02_14_2020-EX-10.12(1)-JOINT VENTURE AGREEMENT",
+   "categories": [
+    "Rofr/Rofo/Rofn",
+    "Effective Date",
+    "Ip Ownership Assignment"
+   ]
+  },
+  {
+   "title": "TomOnlineInc_20060501_20-F_EX-4.46_749700_EX-4.46_Co-Branding Agreement",
+   "categories": [
+    "Parties",
+    "Post-Termination Services",
+    "Affiliate License-Licensor"
+   ]
+  },
+  {
+   "title": "NEXSTARFINANCEHOLDINGSINC_03_27_2002-EX-10.26-OUTSOURCING AGREEMENT",
+   "categories": [
+    "Audit Rights",
+    "Parties",
+    "Expiration Date"
+   ]
+  },
+  {
+   "title": "ZEBRATECHNOLOGIESCORP_04_16_2014-EX-10.1-INTELLECTUAL PROPERTY AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Non-Transferable License",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "ATHENSBANCSHARESCORP_11_02_2009-EX-1.2-AGENCY AGREEMENT , 2009",
+   "categories": [
+    "Parties",
+    "Revenue/Profit Sharing",
+    "Minimum Commitment"
+   ]
+  },
+  {
+   "title": "INTERNATIONALFASTFOODCORP_04_04_1997-EX-99-FRANCHISE AGREEMENT",
+   "categories": [
+    "Governing Law",
+    "No-Solicit Of Employees",
+    "Audit Rights"
+   ]
+  },
+  {
+   "title": "GluMobileInc_20070319_S-1A_EX-10.09_436630_EX-10.09_Content License Agreement1",
+   "categories": [
+    "License Grant",
+    "Governing Law",
+    "Minimum Commitment"
+   ]
+  },
+  {
+   "title": "ParatekPharmaceuticalsInc_20170505_10-KA_EX-10.29_10323872_EX-10.29_Outsourcing Agreement",
+   "categories": [
+    "Anti-Assignment",
+    "Ip Ownership Assignment",
+    "Non-Transferable License"
+   ]
+  },
+  {
+   "title": "Sonos, Inc. - Manufacturing Agreement ",
+   "categories": [
+    "Anti-Assignment",
+    "Uncapped Liability",
+    "Effective Date"
+   ]
+  },
+  {
+   "title": "PlayboyEnterprisesInc_20090220_10-QA_EX-10.2_4091580_EX-10.2_Content License Agreement_ Marketing Agreement_ Sales-Purchase Agreement1",
+   "categories": [
+    "Document Name",
+    "Rofr/Rofo/Rofn",
+    "Insurance"
+   ]
+  },
+  {
+   "title": "MOELIS_CO_03_24_2014-EX-10.19-STRATEGIC ALLIANCE AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Governing Law",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "NICELTD_06_26_2003-EX-4.5-OUTSOURCING AGREEMENT",
+   "categories": [
+    "Termination For Convenience",
+    "Expiration Date",
+    "Insurance"
+   ]
+  },
+  {
+   "title": "HEALTHGATEDATACORP_11_24_1999-EX-10.1-HOSTING AND MANAGEMENT AGREEMENT (1)",
+   "categories": [
+    "Price Restrictions",
+    "Liquidated Damages",
+    "Post-Termination Services"
+   ]
+  },
+  {
+   "title": "RitterPharmaceuticalsInc_20200313_S-4A_EX-10.54_12055220_EX-10.54_Development Agreement",
+   "categories": [
+    "No-Solicit Of Customers",
+    "Termination For Convenience",
+    "Parties"
+   ]
+  },
+  {
+   "title": "PHLVARIABLEINSURANCECOCT_08_17_2009-EX-10.1-STRATEGIC ALLIANCE AGREEMENT",
+   "categories": [
+    "No-Solicit Of Employees",
+    "Audit Rights",
+    "Governing Law"
+   ]
+  }
+ ]
+}

@@ -29,6 +29,6 @@ def selection_digest_algorithm_for_execution_mode(execution_mode: str) -> str:
     """Return the existing digest serialization used by each execution path."""
     if execution_mode == "native":
         return SORTED_JSON_STRING_ARRAY_SHA256_V1
-    if execution_mode == "container":
+    if execution_mode in ("container", "native_evaluator"):
         return SORTED_UTF8_NEWLINE_SHA256_V1
     raise ValueError("Unsupported capability execution mode: %s" % execution_mode)

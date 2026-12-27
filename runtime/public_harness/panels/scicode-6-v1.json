@@ -1,0 +1,63 @@
+{
+  "schema_version": "infergrade.public_panel.experimental_v1",
+  "panel_id": "scicode-6-v1",
+  "benchmark": "scicode",
+  "harness": "inspect",
+  "task": "inspect_evals/scicode",
+  "task_args": {
+    "provide_scientific_background": true,
+    "timeout": 300
+  },
+  "dataset": {
+    "repository": "https://github.com/scicode-bench/SciCode",
+    "revision": "69a8cfc829fe8788a426ce8b5de6292366dce7ef",
+    "license": "Apache-2.0",
+    "rows": 65,
+    "files": [
+      {
+        "path": "eval/data/problems_all.jsonl",
+        "sha256": "38797fef78f434720be6d053b4f3a86839d6f8ea5fb9115450677cd3a6edf81d",
+        "size_bytes": 933500
+      },
+      {
+        "path": "test_data.h5",
+        "sha256": "48b0272a88b17dbd29777c217e1b4fb2b019b92e11cc2add847409db9541b890",
+        "size_bytes": 1049345865
+      }
+    ]
+  },
+  "selection_rule": "Of the 65 test problems, the 6 whose sha256 of 'scicode-6-v1:<problem_id>' is smallest, in that order. Fixed before any model was run on this panel.",
+  "headline": "subproblems",
+  "item_ids": [
+    "64",
+    "22",
+    "26",
+    "39",
+    "55",
+    "56"
+  ],
+  "steps": [
+    6,
+    3,
+    3,
+    3,
+    4,
+    4
+  ],
+  "item_sha256": [
+    "66398a5b1934b25e8e4315992a22e9ae3f212a91903e2e136a12d2ea374e03f0",
+    "20eeb38c02b378bf28a6f8cbb06857d91770ca95086755e4d4e27a1d7dac7b2f",
+    "8879d99843a723bfee4f8f3387c45008227b0a29de572b9fdf520b770da08e74",
+    "d6f0b95ecc28fe63b91758f75924605f7a6618bd0475cd8dc937cc8c76d299fc",
+    "303ea8bb0da3cae505f54f2adad50f9206fcf28b0e5dfaf039aaf1f24909c35e",
+    "ad8f97ea0ab8c42e8b66d7e1e0dbf7401c753ea8f2a6fe33990664ee4400f99f"
+  ],
+  "sent_sha256": [
+    "c9a92b4e059f3a59b734ce1bb7e952b2695c3f3a69201a79ae165a7df5d7f34f",
+    "f2623c924f31478d2cfe073c2c8c5389500024bbf5c845fc810b882e65689334",
+    "4c18cee176fb4f629db74135c9702f690d4c21672b2ec3933c0c92db7f3a97d8",
+    "390e739a325de11ef645b28797239049394b3dd93a8b42c929fc30bacd77dd9a",
+    "82924965d2a4f73699d7af32b9e2cc41c3ee0089a922f8b5c4b432864378bb10",
+    "d90add31640d41a6415072c05ca51b46fdae321ad5b9e33cb804e5427a9f5cf5"
+  ]
+}

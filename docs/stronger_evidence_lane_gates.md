@@ -1,46 +1,40 @@
-# Stronger Evidence Lane Gates
+# Acceptance criteria for third-party benchmarks
 
-InferGrade should add heavier third-party benchmarks deliberately. A benchmark becomes runnable only when it has a reproducible Runner harness, a clear score policy, bounded local cost, and product copy that explains what claim the result can support.
-
-This document defines the next implementation stack after the first local-friendly decision lanes:
-
-1. sampled MMLU-Pro reference
-2. sampled GPQA reference
-3. LiveCodeBench reference
-4. SWE-bench Verified gold evidence
-
-The maturity ladder and status matrix live in [Benchmark Legitimacy Program](benchmark_legitimacy_program.md) and `schemas/capability_catalog.json`. Those catalog fields are validated by tests so stronger-evidence work cannot land as undocumented prose only.
+Check [benchmark maturity](benchmark_legitimacy_program.md) and the status
+matrix in [the catalog](../schemas/capability_catalog.json) before interpreting
+a result. A named benchmark can be a candidate, a diagnostic or a runnable
+reference. Each has a different limit on what its results can support.
 
 ## Shared Acceptance Gates
 
-Every new third-party evidence lane must land in stacked PRs:
+Review each benchmark against four requirements.
 
-1. **Catalog contract PR**
+1. **Catalog contract**
    - Add or update planned metadata only.
    - Include source, license, fixture/version pin, expected duration, token volume, and why it is not a quick default.
    - Keep the check non-runnable until the harness exists.
 
-2. **Harness PR**
+2. **Harness**
    - Use the Runner capability contract: `prepare` emits `cases.jsonl`, host generation writes `predictions.jsonl`, and `evaluate` emits `summary.json`.
    - Pin dataset revision or fixture snapshot.
    - Preserve raw scoring artifacts.
    - Never download mutable benchmark data at evaluation time without a pinned revision.
    - Provide canary/sample limits and an explicit full/reference limit.
 
-3. **Truthfulness PR**
+3. **Failure handling**
    - Report failed, partial, skipped, and not-comparable states distinctly.
    - Treat malformed benchmark input, scoring failure, sandbox failure, and model generation failure as structured failures.
    - Add tests that failures do not become zero scores unless the benchmark's official scoring policy says so.
 
-4. **Hub import/UX PR**
+4. **Presentation**
    - Import the Runner contract.
    - Show the lane as runnable only after Runner owns the harness.
    - Explain expected time, machine load, comparability, and what claim the score can support.
    - Default to sampled/reference choices only when the runtime cost is acceptable for local users.
 
-## Lane Order
+## Benchmark-specific requirements
 
-### Phase A: MMLU-Pro Sampled Reference
+### MMLU-Pro Sampled Reference
 
 MMLU-Pro is the best first heavier assistant lane because it is broad, recognized, and can be sampled for local use. It should be a reference check, not a quick default.
 
@@ -73,7 +67,7 @@ Non-goals:
 - No leaderboard claim from the sampled lane.
 - No default quick-run inclusion.
 
-### Phase A2: EvalPlus HumanEval+ Coding Reference
+### EvalPlus HumanEval+ Coding Reference
 
 HumanEval+ is the first executable coding reference lane because it has a compact local shape, deterministic unit-test scoring, and a recognized EvalPlus harness without broad agentic repo-edit scope.
 
@@ -99,7 +93,7 @@ Acceptance:
 - MBPP+ is a separate follow-up coding breadth reference lane with its own artifact, catalog, and review gates.
 - Real dogfood runs still need to calibrate expected duration, token volume, and degraded behavior.
 
-### Phase A3: EvalPlus MBPP+ Coding Breadth Reference
+### EvalPlus MBPP+ Coding Breadth Reference
 
 MBPP+ is the second executable coding reference lane. It broadens coding coverage beyond HumanEval+-style tasks while keeping the same pinned EvalPlus revision, containerized execution boundary, and pass@1 base/plus scoring semantics.
 
@@ -126,7 +120,7 @@ Acceptance:
 - HumanEval+ and MBPP+ remain separate catalog checks, artifact protocol entries, summary artifact pointers, and Hub-facing evidence rows.
 - Real dogfood runs still need to calibrate expected duration, token volume, and degraded behavior.
 
-### Phase A4: Quant-Fidelity Perplexity Reference
+### Quant-Fidelity Perplexity Reference
 
 Quant fidelity is the first reference lane whose product value is specifically local-model selection. It helps compare nearby quants of the same checkpoint under a pinned corpus and protocol.
 
@@ -147,7 +141,7 @@ Acceptance:
 - Hub-facing summaries can discover it under `quant_fidelity`.
 - Real dogfood runs and reference-precision baselines are still needed before showing quality-retention deltas.
 
-### Phase B: GPQA Sampled Reference
+### GPQA Sampled Reference
 
 GPQA is harder and more differentiating and reuses the multiple-choice artifact and quarantine shape from MMLU-Pro.
 
@@ -172,7 +166,7 @@ Acceptance:
 - The Hub explains that GPQA is a hard reasoning reference signal, not a first-run confidence shortcut.
 - Generation failures remain separate from wrong answers.
 
-### Phase C: LiveCodeBench Reference
+### LiveCodeBench Reference
 
 LiveCodeBench is useful, but execution safety and task-window pinning matter more than speed of implementation.
 
@@ -196,7 +190,7 @@ Acceptance:
 - The Hub warns that it is a heavier reference lane.
 - Dataset-license review and exact protocol-image verification are complete before the check becomes selectable.
 
-### Phase D: SWE-bench Verified Gold
+### SWE-bench Verified Gold
 
 SWE-bench Verified should begin as gold evidence with curated provenance and maintainer review, not as a general laptop default.
 
@@ -218,15 +212,6 @@ Acceptance:
 - No default local laptop preset includes this lane.
 - Result metadata distinguishes maintainer-reviewed gold evidence from self-run local evidence.
 - The Hub explains why this is gold evidence and why most users should not start here.
-
-## Product Copy Rule
-
-Use plain human questions for benchmark cards:
-
-- MMLU-Pro: "Does this model answer broad, harder knowledge and reasoning questions?"
-- GPQA: "Does this model handle difficult expert-level reasoning questions?"
-- LiveCodeBench: "Does this model solve contemporary coding problems under execution tests?"
-- SWE-bench Verified: "Can this setup resolve real repository issues?"
 
 ## Third-Party Dependency Rule
 

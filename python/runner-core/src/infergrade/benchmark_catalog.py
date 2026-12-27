@@ -9,6 +9,7 @@ from infergrade.constants import DEFAULT_GENERATION_PRESET
 from infergrade.generation_policies import REASONING_CONSTRAINT_STRESS_THINKING_POLICY_ID
 from infergrade.models import RunRequest
 from infergrade.paths import runner_root
+from infergrade.model_chat_template import uses_model_chat_template
 from infergrade.profiles import DIRECT_ANSWER_GENERATION_PRESET
 from infergrade.reasoning_constraint_stress_v2 import (
     EXPECTED_ANSWER_VECTOR,
@@ -1555,7 +1556,9 @@ def normalize_request_selection(request: RunRequest, catalog: Optional[Dict[str,
     request.capability_suite_ids = suite_ids
     request.benchmark_group_ids = group_ids
     request.benchmark_check_ids = check_ids
-    if DIRECT_ANSWER_PROTOCOL_CHECK_IDS.intersection(check_ids):
+    # These checks must not run as plain raw text. The model-template preset already
+    # asks for a direct answer, with the same grammars and caps, so it stays.
+    if DIRECT_ANSWER_PROTOCOL_CHECK_IDS.intersection(check_ids) and not uses_model_chat_template(request):
         request.generation_preset = DIRECT_ANSWER_GENERATION_PRESET
     if REASONING_V2_QUALIFICATION_BENCHMARK_ID in check_ids:
         requested_policy = request.generation_preset

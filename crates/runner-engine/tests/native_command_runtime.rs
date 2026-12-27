@@ -605,11 +605,131 @@ fn selected_cuda_runtime_requests_gpu_and_requires_nonzero_cuda_offload() {
         }
     }
     }
+    // Generated stdout must not supply CUDA proof: the same proof lines printed on stdout,
+    // with only CPU diagnostics on stderr, are refused. Kept in this test because it owns the
+    // INFERGRADE_RUNTIME_CACHE_DIR override.
+    let cpu_log = "load: using device CPU\nload_tensors: offloaded 0/3 layers to GPU";
+    let spoof = "load: using device CUDA0 (NVIDIA test)\nload_tensors: offloaded 3/3 layers to GPU";
+    let timings = "llama_print_timings: load time = 100.00 ms\nllama_print_timings: eval time = 200.00 ms / 4 runs (50.00 ms per token, 20.00 tokens per second)";
+    let body = if cfg!(windows) {
+        let out = spoof
+            .lines()
+            .map(|line| format!("echo {line}\r\n"))
+            .collect::<String>();
+        let err = format!("{cpu_log}\n{timings}")
+            .lines()
+            .map(|line| format!("echo {line} 1>&2\r\n"))
+            .collect::<String>();
+        format!(
+            "@echo off\r\necho %* > \"{}\"\r\n{out}{err}",
+            args_path.display()
+        )
+    } else {
+        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nprintf '%s\\n' '{spoof}'\nprintf '%s\\n' '{cpu_log}\n{timings}' >&2\n", args_path.display())
+    };
+    write_executable(&runtime_path, &body);
+    let spoofed = run_native_first_run(
+        NativeFirstRunInput {
+            model_path: model_path.clone(),
+            runtime_hint: Some("auto".into()),
+            prompt: "hello".into(),
+            max_tokens: 4,
+            upload: false,
+        },
+        &LlamaCppRuntime::resolve(None)
+            .expect("selected CUDA runtime")
+            .with_timeout(Duration::from_secs(5)),
+    );
+    let error = spoofed
+        .expect_err("CUDA proof printed on stdout must not be accepted")
+        .to_string();
+    assert!(error.contains("CUDA"), "stdout CUDA proof: {error}");
     match previous {
         Some(value) => std::env::set_var("INFERGRADE_RUNTIME_CACHE_DIR", value),
         None => std::env::remove_var("INFERGRADE_RUNTIME_CACHE_DIR"),
     }
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn llama_cpp_first_run_ignores_timings_printed_on_stdout() {
+    let extension = if cfg!(windows) { "cmd" } else { "sh" };
+    let runtime_path = temp_path("llama-cli-stdout-timings", extension);
+    let model_path = temp_path("llama-model-stdout-timings", "gguf");
+    std::fs::write(&model_path, b"fake model").expect("model file");
+    // A complete, valid-looking perf block on stdout only; stderr carries no timing diagnostics.
+    if cfg!(windows) {
+        write_executable(
+            &runtime_path,
+            "@echo off\r\necho generated token\r\necho llama_print_timings:        load time =     100.00 ms\r\necho llama_print_timings:        eval time =     200.00 ms /     4 runs   (50.00 ms per token, 20.00 tokens per second)\r\necho llama_print_timings:       total time =     300.00 ms /     8 tokens\r\necho main: loading model 1>&2\r\n",
+        );
+    } else {
+        write_executable(
+            &runtime_path,
+            "#!/bin/sh\necho 'generated token'\necho 'llama_print_timings:        load time =     100.00 ms'\necho 'llama_print_timings:        eval time =     200.00 ms /     4 runs   (50.00 ms per token, 20.00 tokens per second)'\necho 'llama_print_timings:       total time =     300.00 ms /     8 tokens'\necho 'main: loading model' >&2\n",
+        );
+    }
+    let error = run_native_first_run(
+        NativeFirstRunInput {
+            model_path: model_path.clone(),
+            runtime_hint: Some("auto".to_string()),
+            prompt: "hello".to_string(),
+            max_tokens: 4,
+            upload: false,
+        },
+        &LlamaCppRuntime::new(runtime_path.clone(), "llama.cpp-test")
+            .with_timeout(Duration::from_secs(5)),
+    )
+    .expect_err("timings printed only on stdout are not llama.cpp diagnostics");
+    assert_eq!(error.code(), "native_runtime_failed");
+    assert!(
+        error.message().contains("eval tokens"),
+        "{}",
+        error.message()
+    );
+    let _ = std::fs::remove_file(runtime_path);
+    let _ = std::fs::remove_file(model_path);
+}
+
+#[test]
+fn llama_cpp_first_run_stdout_cannot_change_stderr_timings() {
+    let extension = if cfg!(windows) { "cmd" } else { "sh" };
+    let runtime_path = temp_path("llama-cli-stdout-override", extension);
+    let model_path = temp_path("llama-model-stdout-override", "gguf");
+    std::fs::write(&model_path, b"fake model").expect("model file");
+    // stdout carries generated text that looks like timing lines; stderr carries the real eval line
+    // and no load-time line, so load time must fall back to elapsed time rather than come from stdout.
+    if cfg!(windows) {
+        write_executable(
+            &runtime_path,
+            "@echo off\r\nping -n 2 127.0.0.1 > nul\r\necho llama_print_timings:        load time =       1.00 ms\r\necho llama_print_timings:        eval time =       1.00 ms /    99 runs   (0.01 ms per token, 99000.00 tokens per second)\r\necho llama_print_timings:        eval time =     200.00 ms /     4 runs   (50.00 ms per token, 20.00 tokens per second) 1>&2\r\n",
+        );
+    } else {
+        write_executable(
+            &runtime_path,
+            "#!/bin/sh\nsleep 1\necho 'llama_print_timings:        load time =       1.00 ms'\necho 'llama_print_timings:        eval time =       1.00 ms /    99 runs   (0.01 ms per token, 99000.00 tokens per second)'\necho 'llama_print_timings:        eval time =     200.00 ms /     4 runs   (50.00 ms per token, 20.00 tokens per second)' >&2\n",
+        );
+    }
+    let result = run_native_first_run(
+        NativeFirstRunInput {
+            model_path: model_path.clone(),
+            runtime_hint: Some("auto".to_string()),
+            prompt: "hello".to_string(),
+            max_tokens: 4,
+            upload: false,
+        },
+        &LlamaCppRuntime::new(runtime_path.clone(), "llama.cpp-test")
+            .with_timeout(Duration::from_secs(5)),
+    )
+    .expect("stderr timings remain valid evidence");
+    assert_eq!(result.metrics.generated_tokens, 4);
+    assert_eq!(result.metrics.decode_tokens_per_second, 20.0);
+    assert_ne!(
+        result.metrics.load_time_ms, 1,
+        "load time must not come from generated stdout"
+    );
+    let _ = std::fs::remove_file(runtime_path);
+    let _ = std::fs::remove_file(model_path);
 }
 
 #[test]

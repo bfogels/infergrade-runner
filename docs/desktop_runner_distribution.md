@@ -194,30 +194,14 @@ For each candidate build, record:
 - whether token save/load/clear was exercised
 - whether Runner start/stop left orphaned processes
 
-## Latest Local Candidate Evidence
+## Local macOS package smoke test
 
-The current local macOS Apple Silicon candidate was built from the v0.2.2 managed-runtime train with ad-hoc signing:
-
-```text
-artifact: target/release/bundle/dmg/InferGrade Runner_0.2.2_aarch64.dmg
-size: 7004499 bytes
-sha256: c94f4eda1bd541053a828eea0ebd58b4e3beaa856673f37eae630ebaf0d4ea57
-signing: ad-hoc local signing
-notarization: skipped locally because Apple notarization credentials were not present
-```
-
-Local package smoke mounted the DMG, verified the app with `codesign --verify --deep --strict`, launched `InferGrade Runner.app`, observed the packaged `infergrade_desktop_runner` process, and confirmed the bundled sidecar responds under a clean shell environment with only `/usr/bin:/bin` on `PATH`:
-
-```text
-infergrade 0.2.2
-```
-
-This proves the local package opens and carries the sidecar without a global `infergrade` command, repo checkout, or Docker. It does not replace public-release gates: Developer ID signing, notarization, Gatekeeper assessment, clean-machine token storage, and full Desktop UI first-run upload smoke still need protected-release validation.
-
-To repeat the local DMG smoke for a release candidate, run:
+From the repository root, check the local Apple silicon DMG before signing.
+A successful launch does not verify notarization, Gatekeeper acceptance or
+clean-machine pairing.
 
 ```bash
-scripts/smoke_desktop_dmg.sh --dmg "target/release/bundle/dmg/InferGrade Runner_0.2.2_aarch64.dmg"
+scripts/smoke_desktop_dmg.sh --dmg "target/release/bundle/dmg/InferGrade Runner_$(cat VERSION)_aarch64.dmg"
 ```
 
 The script prints stable `desktop_dmg_*` evidence lines for the artifact path, size, SHA-256 digest, code-signature verification, clean-`PATH` sidecar version, app launch observation, and the fact that local smoke does not check notarization.

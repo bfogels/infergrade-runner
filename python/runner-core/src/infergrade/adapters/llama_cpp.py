@@ -16,7 +16,7 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 from infergrade import __version__, native_cuda_devices
-from infergrade.adapters.base import BaseAdapter
+from infergrade.adapters.base import BaseAdapter, capability_requested
 from infergrade.answer_constraints import (
     RAW_CONSTRAINT_PROTOCOL,
     constraint_fields,
@@ -43,6 +43,7 @@ from infergrade.generation_policies import (
     resolve_generation_policy,
 )
 from infergrade.models import DeploymentExecution, FidelityExecution, RunRequest
+from infergrade import model_chat_template
 from infergrade.profiles import DIRECT_ANSWER_GENERATION_PRESET
 from infergrade.runtimes import managed_llama_cpp_binary_path, selected_llama_cpp_runtime
 from infergrade.runtime_placement import parse_runtime_placement, record_runtime_placement
@@ -66,7 +67,7 @@ def _capability_context_size(prompt: str) -> int:
     match = _INFERGRADE_CONTEXT_BUCKET_RE.search(str(prompt or ""))
     if match:
         return int(match.group(1))
-    return max(4096, min(16384, len(prompt) * 2))
+    return max(_CAPABILITY_MIN_CONTEXT, min(16384, len(prompt) * 2))
 _TOTAL_TIME_RE = re.compile(r"total time\s*=\s*([0-9.]+)\s*ms", re.IGNORECASE)
 _TOTAL_TIME_TOKENS_RE = re.compile(r"total time\s*=\s*[0-9.]+\s*ms\s*/\s*([0-9.]+)\s*tokens?", re.IGNORECASE)
 _SUMMARY_TPS_RE = re.compile(
@@ -92,6 +93,12 @@ _REASONING_THINKING_POLICY_IDS = frozenset(
     )
 )
 _SERVER_READY_TIMEOUT_SECONDS = 180.0
+# The smallest reusable capability-server context bucket. A compatibility probe
+# for a run with a capability suite loads at exactly this size so the first
+# capability session can adopt it; other probes keep the small context.
+_CAPABILITY_MIN_CONTEXT = 4096
+_PREFLIGHT_PROBE_CONTEXT = 512
+_MAX_PROPS_BYTES = 32 * 1024 * 1024
 _SERVER_REQUEST_TIMEOUT_SECONDS = 300.0
 _CONTAINER_MEMORY_SAMPLE_INTERVAL_SECONDS = 0.25
 _PINNED_LLAMA_CPP_REF = "9f102a1407ed5d73b8c954f32edab50f8dfa3f58"
@@ -292,6 +299,9 @@ class LlamaCppAdapter(BaseAdapter):
         self._reasoning_context_floor = 0
         self._capability_server_session = None
         self._capability_child_environment = None
+        # A passing compatibility probe kept alive only until the first
+        # capability session adopts or rejects it; never beyond that stage.
+        self._retained_preflight_server = None
 
     def default_backend_flags(self):
         return ["--n-gpu-layers", "99"] if shutil.which("nvidia-smi") is not None else []
@@ -393,22 +403,31 @@ class LlamaCppAdapter(BaseAdapter):
         architecture can waste an entire suite repeating the same startup failure
         before deployment finally aborts. A short server health check makes that
         incompatibility fatal before any benchmark case runs.
+
+        When a capability suite follows, the probe uses the first capability
+        server's exact configuration and stays loaded so that session can adopt
+        it instead of loading the same weights a second time. Adoption is
+        checked in ``_adopt_preflight_server``; every other path stops the probe
+        before any new server, fidelity or deployment process starts.
         """
         if request.simulate or request.execution_mode != "local_native":
             return None
         self._ensure_backend_model_compatibility(request)
+        self.release_preflight_server()
         model_path = self._require_local_gguf_artifact(request)
+        retain = capability_requested(request)
         published_port = _find_free_local_port()
         command = [self._native_server_path(request)]
         command.extend(
             self._build_llama_server_command(
                 model_path=model_path,
-                ctx_size=512,
+                ctx_size=_CAPABILITY_MIN_CONTEXT if retain else _PREFLIGHT_PROBE_CONTEXT,
                 request=request,
                 host="127.0.0.1",
                 port=published_port,
             )
         )
+        environment = native_cuda_devices.environment_kwargs(request)
         log_handle = tempfile.NamedTemporaryFile(
             prefix="infergrade-llama-preflight-",
             suffix=".log",
@@ -417,13 +436,27 @@ class LlamaCppAdapter(BaseAdapter):
         log_path = log_handle.name
         log_handle.close()
         process = None
+        retained = False
         started = time.perf_counter()
         try:
             with open(log_path, "wb") as log_file:
-                process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **native_cuda_devices.environment_kwargs(request))
-            _wait_for_native_server_ready(process, published_port, started, log_path)
+                process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **environment)
+            ready = _wait_for_native_server_ready(process, published_port, started, log_path)
+            _confirm_server_template(request, ready[0])
             record_runtime_placement(request, command, _read_log_file(log_path), "preflight")
             _require_native_cuda_offload(request, _read_log_file(log_path))
+            if retain:
+                base_url, load_time_ms = ready
+                self._retained_preflight_server = {
+                    "base_url": base_url,
+                    "command": command,
+                    "environment": environment,
+                    "load_time_ms": load_time_ms,
+                    "log_path": log_path,
+                    "port": published_port,
+                    "process": process,
+                }
+                retained = True
         except Exception as exc:
             logs = _read_log_file(log_path)
             tail = "\n".join(logs.splitlines()[-40:]).strip()
@@ -433,12 +466,76 @@ class LlamaCppAdapter(BaseAdapter):
                 % detail
             ) from exc
         finally:
-            _stop_process(process)
-            try:
-                os.unlink(log_path)
-            except OSError:
-                pass
+            if not retained:
+                _stop_server_record({"process": process, "log_path": log_path})
         return None
+
+    def release_preflight_server(self) -> None:
+        """Stop a retained compatibility probe and wait for it to exit. Idempotent."""
+        probe = self._retained_preflight_server
+        self._retained_preflight_server = None
+        if probe:
+            _stop_server_record(probe)
+
+    def _adopt_preflight_server(
+        self,
+        request: RunRequest,
+        model_path: str,
+        ctx_size: int,
+        request_key: Tuple[Any, ...],
+    ) -> Optional[Dict[str, object]]:
+        """Use the retained probe as this capability session only if it is that exact server.
+
+        The probe was started with ``--no-warmup`` and has answered only
+        ``/health``, so adopting it shares no prompt, slot or cache state. The
+        argv (binary, model, context, flags, placement) and child environment
+        must equal what this session would launch, apart from the port, and the
+        process must still be alive and healthy. Otherwise the probe is stopped
+        here, before the caller launches a replacement, so loads never overlap.
+        """
+        probe = self._retained_preflight_server
+        self._retained_preflight_server = None
+        if not probe:
+            return None
+        try:
+            command = [request_key[1]]
+            command.extend(
+                self._build_llama_server_command(
+                    model_path=model_path,
+                    ctx_size=ctx_size,
+                    request=request,
+                    host="127.0.0.1",
+                    port=probe["port"],
+                )
+            )
+            environment = native_cuda_devices.environment_kwargs(request)
+            if self._capability_child_environment is not None:
+                environment = {"env": self._capability_child_environment}
+            process = probe["process"]
+            if (
+                command != probe["command"]
+                or environment != probe["environment"]
+                or process.poll() is not None
+                or not _native_server_healthy(str(probe["base_url"]))
+            ):
+                _stop_server_record(probe)
+                return None
+            logs = _read_log_file(str(probe["log_path"]))
+            placement = record_runtime_placement(request, command, logs, "capability_server")
+            _require_native_cuda_offload(request, logs)
+        except BaseException:
+            _stop_server_record(probe)
+            raise
+        return {
+            "base_url": probe["base_url"],
+            "ctx_size": ctx_size,
+            "load_time_ms": probe["load_time_ms"],
+            "load_time_reported": False,
+            "log_path": probe["log_path"],
+            "process": process,
+            "request_key": request_key,
+            "runtime_placement": placement,
+        }
 
     def run_deployment_profile(
         self,
@@ -446,6 +543,8 @@ class LlamaCppAdapter(BaseAdapter):
         profile_id: str,
         progress_callback: Optional[Callable[[Dict[str, object]], None]] = None,
     ) -> DeploymentExecution:
+        # Measured speed runs start from their own fresh process only.
+        self.release_preflight_server()
         if request.simulate:
             return super().run_deployment_profile(request, profile_id, progress_callback=progress_callback)
         if request.execution_mode not in ("local_container", "local_native", "cloud_container"):
@@ -551,11 +650,14 @@ class LlamaCppAdapter(BaseAdapter):
                 )
             )
 
+        ttft_values = [item.get("ttft_ms") for item in measurements]
+        # Do not summarize a subset of successful measurements when an observation is missing.
+        ttft_complete = all(value is not None for value in ttft_values)
         metrics = {
             "warmup_runs": warmup_runs,
             "measured_runs": measured_runs,
-            "ttft_p50_ms": _percentile([item["ttft_ms"] for item in measurements], 0.50),
-            "ttft_p95_ms": _percentile([item["ttft_ms"] for item in measurements], 0.95),
+            "ttft_p50_ms": _percentile(ttft_values, 0.50) if ttft_complete else None,
+            "ttft_p95_ms": _percentile(ttft_values, 0.95) if ttft_complete else None,
             "latency_p50_ms": _percentile([item["latency_ms"] for item in measurements], 0.50),
             "latency_p95_ms": _percentile([item["latency_ms"] for item in measurements], 0.95),
             "prompt_tokens_per_second_p50": _percentile(
@@ -597,6 +699,9 @@ class LlamaCppAdapter(BaseAdapter):
             "oom_or_failure_rate": round(len(failures) / float(warmup_runs + measured_runs), 4),
             "deployment_confidence": _deployment_confidence(profile_id, len(measurements), measured_runs, len(failures)),
             "generated_at": utcnow_iso(),
+            **model_chat_template.summarize_deployment([
+                run for run in raw_runs if run["status"] == "completed" and not run["warmup"]
+            ]),
         }
         return DeploymentExecution(
             profile_id=profile_id,
@@ -628,6 +733,8 @@ class LlamaCppAdapter(BaseAdapter):
             else:
                 reuse_native_server = True
         if not reuse_native_server:
+            # One-shot generation never shares a process; do not leave the probe loaded beside it.
+            self.release_preflight_server()
             return super().run_capability(request, progress_callback=progress_callback)
         with self.capability_server_session():
             return super().run_capability(request, progress_callback=progress_callback)
@@ -642,7 +749,11 @@ class LlamaCppAdapter(BaseAdapter):
             self._capability_server_reuse_enabled = False
             self._capability_child_environment = None
             self._reasoning_context_floor = 0
-            self._stop_capability_server_session()
+            try:
+                self._stop_capability_server_session()
+            finally:
+                # A probe the suite never needed (resumed or empty) ends with the session.
+                self.release_preflight_server()
 
     @property
     def reasoning_context_planner(self):
@@ -666,10 +777,14 @@ class LlamaCppAdapter(BaseAdapter):
         prompt: str,
         answer_constraint: Optional[Tuple[str, str]],
         prediction: Dict[str, Any],
+        *,
+        transcript: bool = False,
     ) -> None:
         # Keep the established chat fingerprint. Old prompt matching could attach
         # a different grammar to individual cases sharing that fingerprint.
-        _, transform = _prepare_llama_server_chat(request, prompt, answer_constraint=answer_constraint)
+        _, transform = _prepare_llama_server_chat(
+            request, prompt, answer_constraint=answer_constraint, transcript=transcript
+        )
         if not transform or prediction.get("generation_prompt_transform") != transform:
             raise ValueError("Missing or inconsistent chat prompt transform in capability checkpoint.")
         _require_chat_constraint_receipt(prediction, answer_constraint)
@@ -689,6 +804,7 @@ class LlamaCppAdapter(BaseAdapter):
         *,
         constraint_protocol: Optional[str] = None,
         answer_constraint: Optional[Tuple[str, str]] = None,
+        transcript: bool = False,
     ) -> Dict[str, object]:
         native_chat = self.uses_native_chat_template(request)
         if constraint_protocol is not None:
@@ -741,6 +857,7 @@ class LlamaCppAdapter(BaseAdapter):
                 prompt=prompt,
                 max_tokens=max_tokens,
                 answer_constraint=answer_constraint,
+                **({"transcript": True} if transcript else {}),
             )
         effective_prompt, prompt_transform = _prepare_llama_prompt(request, prompt)
         if request.execution_mode == "local_native":
@@ -842,6 +959,7 @@ class LlamaCppAdapter(BaseAdapter):
         max_tokens: int,
         *,
         answer_constraint: Optional[Tuple[str, str]] = None,
+        transcript: bool = False,
     ) -> Dict[str, object]:
         """Generate one capability answer through llama-server's chat template.
 
@@ -852,7 +970,9 @@ class LlamaCppAdapter(BaseAdapter):
         Gemma 4 also requires its Jinja chat template; recent llama-completion
         builds abort when asked to infer that template from a preformatted prompt.
         """
-        messages, prompt_transform = _prepare_llama_server_chat(request, prompt, answer_constraint=answer_constraint)
+        messages, prompt_transform = _prepare_llama_server_chat(
+            request, prompt, answer_constraint=answer_constraint, transcript=transcript
+        )
         if messages is None:
             raise RuntimeError("Direct-answer generation requires structured chat messages")
         ctx_size = _capability_context_size(prompt)
@@ -899,6 +1019,7 @@ class LlamaCppAdapter(BaseAdapter):
             with open(log_path, "wb") as log_file:
                 process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **native_cuda_devices.environment_kwargs(request))
             base_url, load_time_ms = _wait_for_native_server_ready(process, published_port, started, log_path)
+            _confirm_server_template(request, base_url)
             placement = record_runtime_placement(request, command, _read_log_file(log_path), "capability_server")
             _require_native_cuda_offload(request, _read_log_file(log_path))
             return self._complete_native_server_text(
@@ -940,7 +1061,10 @@ class LlamaCppAdapter(BaseAdapter):
         # must retain their declared size, including buckets above 16K.
         if not exact:
             ctx_size = max(ctx_size, self._reasoning_context_floor)
-            ctx_size = 4096 if ctx_size <= 4096 else 8192 if ctx_size <= 8192 else 16384
+            ctx_size = (
+                _CAPABILITY_MIN_CONTEXT if ctx_size <= _CAPABILITY_MIN_CONTEXT
+                else 8192 if ctx_size <= 8192 else 16384
+            )
         session = self._capability_server_session
         request_key = (
             os.path.abspath(model_path),
@@ -958,6 +1082,11 @@ class LlamaCppAdapter(BaseAdapter):
             return session
 
         self._stop_capability_server_session()
+        # Adopts the compatibility probe, or stops it before launching below.
+        adopted = self._adopt_preflight_server(request, model_path, ctx_size, request_key)
+        if adopted is not None:
+            self._capability_server_session = adopted
+            return adopted
         published_port = _find_free_local_port()
         command = [request_key[1]]
         command.extend(
@@ -990,6 +1119,7 @@ class LlamaCppAdapter(BaseAdapter):
                 started,
                 log_path,
             )
+            _confirm_server_template(request, base_url)
             placement = record_runtime_placement(request, command, _read_log_file(log_path), "capability_server")
             _require_native_cuda_offload(request, _read_log_file(log_path))
         except BaseException:
@@ -1105,15 +1235,20 @@ class LlamaCppAdapter(BaseAdapter):
         answer_constraint: Optional[Tuple[str, str]] = None,
     ) -> Dict[str, object]:
         policy_id = str((prompt_transform or {}).get("policy_id") or "").strip()
+        model_template = policy_id == model_chat_template.MODEL_CHAT_TEMPLATE_PRESET
         completion = _stream_server_chat_completion(
             base_url=str(session["base_url"]),
             messages=messages,
             max_tokens=max_tokens,
             generation_policy_id=policy_id if policy_id in _REASONING_THINKING_POLICY_IDS else None,
             answer_constraint=answer_constraint,
+            sampler_fields=model_chat_template.PLAIN_GREEDY if model_template else None,
         )
         _require_chat_constraint_receipt(completion, answer_constraint)
-        _validate_direct_answer_server_completion(completion, prompt_transform)
+        if not model_template:
+            # Under the model-template preset an empty reply is the model's own
+            # result (its budget may have gone to hidden thinking), not a runtime failure.
+            _validate_direct_answer_server_completion(completion, prompt_transform)
         parsed = {} if reuse_session else _parse_llama_timings(_read_log_file(str(session["log_path"])))
         report_load_time = not bool(session.get("load_time_reported"))
         metrics = _metrics_from_server_completion(
@@ -1148,6 +1283,16 @@ class LlamaCppAdapter(BaseAdapter):
             "prompt_transform": prompt_transform,
             **(
                 {
+                    "chat_template_id": prompt_transform["chat_template_id"],
+                    "thinking": model_chat_template.observe_thinking(
+                        completion["text"], completion["reasoning_content_chars"]
+                    ),
+                }
+                if model_template
+                else {}
+            ),
+            **(
+                {
                     "generation_constraint_id": completion.get("generation_constraint_id"),
                     "generation_constraint_receipt": completion.get("generation_constraint_receipt"),
                 }
@@ -1177,13 +1322,10 @@ class LlamaCppAdapter(BaseAdapter):
         self._capability_server_session = None
         if not session:
             return
-        _stop_process(session.get("process"))
-        try:
-            os.unlink(str(session.get("log_path") or ""))
-        except OSError:
-            pass
+        _stop_server_record(session)
 
     def run_fidelity(self, request: RunRequest) -> FidelityExecution:
+        self.release_preflight_server()
         if request.simulate:
             return FidelityExecution(
                 state="not_yet_measured",
@@ -1284,6 +1426,8 @@ class LlamaCppAdapter(BaseAdapter):
         return env_value("INFERGRADE_LLAMA_CPP_IMAGE", _DEFAULT_IMAGE)
 
     def _ensure_backend_model_compatibility(self, request: RunRequest) -> None:
+        if model_chat_template.uses_model_chat_template(request) and not request.simulate:
+            model_chat_template.require_chat_template_id(request)
         architecture = _infer_llama_cpp_architecture(request)
         if architecture not in _UNSUPPORTED_STABLE_CONTAINER_ARCHITECTURES:
             return None
@@ -1368,7 +1512,8 @@ class LlamaCppAdapter(BaseAdapter):
         )
 
         effective_prompt = str(profile_spec["prompt"])
-        chat_messages, prompt_transform = _prepare_llama_server_chat(request, effective_prompt)
+        # The profile prompts above are short conversations written by this adapter.
+        chat_messages, prompt_transform = _prepare_llama_server_chat(request, effective_prompt, transcript=True)
         monitor = _start_gpu_monitor(request)
         memory_monitor = None
         started = time.perf_counter()
@@ -1403,6 +1548,7 @@ class LlamaCppAdapter(BaseAdapter):
                     base_url=base_url,
                     messages=chat_messages,
                     max_tokens=int(profile_spec["max_tokens"]),
+                    sampler_fields=model_chat_template.sampler_fields(request),
                 )
                 if chat_messages is not None
                 else _stream_server_completion(
@@ -1423,6 +1569,7 @@ class LlamaCppAdapter(BaseAdapter):
                 parsed_timings=parsed,
                 load_time_ms=load_time_ms,
                 peak_vram_mb=peak_vram_mb,
+                deployment=True,
             )
             metrics.update(memory_allocations)
             metrics["peak_memory_mb"] = peak_memory_mb if peak_memory_mb is not None else peak_vram_mb
@@ -1490,7 +1637,8 @@ class LlamaCppAdapter(BaseAdapter):
             )
         )
         effective_prompt = str(profile_spec["prompt"])
-        chat_messages, prompt_transform = _prepare_llama_server_chat(request, effective_prompt)
+        # The profile prompts above are short conversations written by this adapter.
+        chat_messages, prompt_transform = _prepare_llama_server_chat(request, effective_prompt, transcript=True)
         monitor = _start_gpu_monitor(request)
         started = time.perf_counter()
         process = None
@@ -1506,12 +1654,14 @@ class LlamaCppAdapter(BaseAdapter):
                 )
             memory_monitor = _start_process_rss_monitor(process.pid)
             base_url, load_time_ms = _wait_for_native_server_ready(process, published_port, started, log_path)
+            _confirm_server_template(request, base_url)
             _require_native_cuda_offload(request, _read_log_file(log_path))
             completion = (
                 _stream_server_chat_completion(
                     base_url=base_url,
                     messages=chat_messages,
                     max_tokens=int(profile_spec["max_tokens"]),
+                    sampler_fields=model_chat_template.sampler_fields(request),
                 )
                 if chat_messages is not None
                 else _stream_server_completion(
@@ -1520,7 +1670,9 @@ class LlamaCppAdapter(BaseAdapter):
                     max_tokens=int(profile_spec["max_tokens"]),
                 )
             )
-            _validate_direct_answer_server_completion(completion, prompt_transform)
+            model_template = model_chat_template.uses_model_chat_template(request)
+            if not model_template:
+                _validate_direct_answer_server_completion(completion, prompt_transform)
             logs_text = _read_log_file(log_path)
             parsed = _parse_llama_timings(logs_text)
             peak_vram_mb = _stop_gpu_monitor(monitor)
@@ -1531,6 +1683,7 @@ class LlamaCppAdapter(BaseAdapter):
                 parsed_timings=parsed,
                 load_time_ms=load_time_ms,
                 peak_vram_mb=peak_vram_mb,
+                deployment=True,
             )
             metrics.update(memory_allocations)
             metrics["peak_memory_mb"] = peak_memory_mb
@@ -1549,6 +1702,18 @@ class LlamaCppAdapter(BaseAdapter):
                 "parsed_timings": parsed,
                 "completion_summary": completion["final_payload"],
                 "prompt_transform": prompt_transform,
+                **(
+                    {
+                        "thinking": {
+                            **model_chat_template.observe_thinking(
+                                completion["text"], completion["reasoning_content_chars"]
+                            ),
+                            "visible_answer": bool(completion["text"]),
+                        }
+                    }
+                    if model_template
+                    else {}
+                ),
                 "runtime_placement": record_runtime_placement(request, command, logs_text, "deployment_server"),
                 "log_tail": logs_text.splitlines()[-40:],
             }
@@ -1651,6 +1816,8 @@ class LlamaCppAdapter(BaseAdapter):
             "-np",
             "1",
         ]
+        if model_chat_template.uses_model_chat_template(request):
+            command.append("--jinja")
         command.extend(self._backend_flags(request, "server"))
         return command
 
@@ -2135,6 +2302,30 @@ def _wait_for_native_server_ready(process: subprocess.Popen, port: int, started_
     )
 
 
+def _confirm_server_template(request: RunRequest, base_url: str) -> None:
+    """Under the model-template preset, stop unless the server loaded the file's own template."""
+    if not model_chat_template.uses_model_chat_template(request):
+        return
+
+    def read_props() -> Dict[str, Any]:
+        with _open_server_request("%s/props" % base_url, timeout=10.0) as response:
+            body = response.read(_MAX_PROPS_BYTES + 1)
+        if len(body) > _MAX_PROPS_BYTES:
+            raise ValueError("the reply is unexpectedly large")
+        return json.loads(body)
+
+    model_chat_template.confirm_server_template(request, read_props)
+
+
+def _native_server_healthy(base_url: str) -> bool:
+    """One bounded readiness check for a server that already passed startup."""
+    try:
+        with _open_server_request("%s/health" % base_url, timeout=1.0) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
 class _RejectServerRedirects(urllib_request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -2376,6 +2567,17 @@ def _stop_process(process: Optional[subprocess.Popen]) -> None:
         process.wait(timeout=2.0)
 
 
+def _stop_server_record(record: Dict[str, object]) -> None:
+    """Stop and reap a native server, then remove its private log file."""
+    try:
+        _stop_process(record.get("process"))
+    finally:
+        try:
+            os.unlink(str(record.get("log_path") or ""))
+        except OSError:
+            pass
+
+
 def _find_free_local_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as handle:
         handle.bind(("127.0.0.1", 0))
@@ -2390,6 +2592,10 @@ def _request_answer_grammar(
         return {}
     payload["grammar"] = constraint[1]
     return constraint_fields(constraint)
+
+
+def _stream_error(payload: Dict[str, Any]) -> bool:
+    return payload.get("error") is not None or payload.get("type") == "error" or payload.get("object") == "error"
 
 
 def _stream_server_completion(
@@ -2417,7 +2623,9 @@ def _stream_server_completion(
     )
     started = time.perf_counter()
     first_token_ms: Optional[float] = None
+    first_content_ms: Optional[float] = None  # deployment TTFT clock; capabilities keep first_token_ms
     final_payload: Optional[Dict[str, Any]] = None
+    conflicting_finish = False
     content_chunks: List[str] = []
     try:
         with _open_server_request(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
@@ -2426,34 +2634,79 @@ def _stream_server_completion(
                 if not line:
                     break
                 text = line.decode("utf-8", errors="replace").strip()
-                if not text or not text.startswith("data:"):
+                if text.startswith("error:") or (text.startswith("event:") and text[6:].strip() == "error"):
+                    conflicting_finish = True
+                if not text.startswith("data:"):
                     continue
                 try:
                     chunk_payload = json.loads(text[len("data:") :].strip())
                 except json.JSONDecodeError as exc:
                     raise RuntimeError("Malformed llama.cpp streaming JSON: %s" % text) from exc
-                if (
-                    chunk_payload.get("tokens_predicted", 0) > 0
-                    and not chunk_payload.get("stop")
-                    and first_token_ms is None
-                ):
-                    first_token_ms = round((time.perf_counter() - started) * 1000.0, 2)
-                if chunk_payload.get("content"):
-                    content_chunks.append(chunk_payload["content"])
+                content = chunk_payload.get("content")
+                if _stream_error(chunk_payload) or (final_payload is not None and content):
+                    conflicting_finish = True
+                if first_token_ms is None or first_content_ms is None:
+                    first_token_ms, first_content_ms = _observe_first_times(
+                        started, first_token_ms, first_content_ms,
+                        token=chunk_payload.get("tokens_predicted", 0) > 0 and not chunk_payload.get("stop"),
+                        content=content,
+                    )
+                if content:
+                    content_chunks.append(content)
                 if chunk_payload.get("stop"):
+                    if chunk_payload["stop"] is not True or (
+                        final_payload is not None and final_payload.get("stop_type") != chunk_payload.get("stop_type")
+                    ):
+                        conflicting_finish = True
                     final_payload = chunk_payload
     except urllib_error.HTTPError as exc:
         body = _decode_utf8_lossy(exc.read())
         raise RuntimeError("llama.cpp completion request failed: %s %s" % (exc.code, body))
     if final_payload is None:
         raise RuntimeError("llama.cpp streaming completion ended without a final payload.")
+    if conflicting_finish:
+        final_payload["conflicting_finish"] = True
     return {
         "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         "first_token_ms": first_token_ms,
+        "first_content_ms": first_content_ms,
         "text": "".join(content_chunks).strip(),
         "final_payload": final_payload,
         **grammar_fields,
     }
+
+
+def _observe_first_times(
+    started: float,
+    first_token_ms: Optional[float],
+    first_content_ms: Optional[float],
+    *,
+    token: bool,
+    content: Any,
+) -> Tuple[Optional[float], Optional[float]]:
+    """Keep the protocol token clock and deployment content clock distinct, sampling once per event."""
+    new_token = first_token_ms is None and token
+    new_content = first_content_ms is None and isinstance(content, str) and bool(content)
+    if new_token or new_content:
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        if new_token:
+            first_token_ms = elapsed_ms
+        if new_content:
+            first_content_ms = elapsed_ms
+    return first_token_ms, first_content_ms
+
+
+def _deployment_ttft_ms(completion: Dict[str, Any]) -> Optional[float]:
+    """Deployment TTFT: first non-empty answer-channel content string, as observed on the stream.
+
+    Zero at reporting precision, negative, non-finite or missing times are unavailable (None),
+    never an instant response and never a compute-timing proxy. Capability TTFT is unaffected.
+    """
+    value = completion.get("first_content_ms")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    value = round(float(value), 2)
+    return value if value > 0 else None
 
 
 def _stream_server_chat_completion(
@@ -2463,6 +2716,7 @@ def _stream_server_chat_completion(
     generation_policy_id: Optional[str] = None,
     *,
     answer_constraint: Optional[Tuple[str, str]] = None,
+    sampler_fields: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Stream a templated chat completion with an explicit policy payload."""
     policy = None
@@ -2488,6 +2742,7 @@ def _stream_server_chat_completion(
     }
     if policy is not None and policy.top_k is not None:
         payload["top_k"] = policy.top_k
+    payload.update(sampler_fields or {})
     policy_receipt = None
     if policy is not None:
         policy_receipt = {
@@ -2508,9 +2763,13 @@ def _stream_server_chat_completion(
     )
     started = time.perf_counter()
     first_token_ms: Optional[float] = None
+    first_content_ms: Optional[float] = None
     final_payload: Dict[str, Any] = {}
     content_chunks: List[str] = []
+    reasoning_chars = 0
     finish_reason: Optional[str] = None
+    completion_id: Optional[str] = None
+    conflicting_finish = False
     try:
         with _open_server_request(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
             while True:
@@ -2518,7 +2777,9 @@ def _stream_server_chat_completion(
                 if not line:
                     break
                 text = line.decode("utf-8", errors="replace").strip()
-                if not text or not text.startswith("data:"):
+                if text.startswith("error:") or (text.startswith("event:") and text[6:].strip() == "error"):
+                    conflicting_finish = True
+                if not text.startswith("data:"):
                     continue
                 event = text[len("data:") :].strip()
                 if event == "[DONE]":
@@ -2527,6 +2788,16 @@ def _stream_server_chat_completion(
                     chunk_payload = json.loads(event)
                 except json.JSONDecodeError as exc:
                     raise RuntimeError("Malformed llama.cpp chat streaming JSON: %s" % text) from exc
+                # Keep the original answer and counts. Only unambiguous streams
+                # can establish a natural end for completion timing.
+                if _stream_error(chunk_payload):
+                    conflicting_finish = True
+                if "id" in chunk_payload:
+                    current = chunk_payload["id"]
+                    if not isinstance(current, str) or not current or completion_id not in (None, current):
+                        conflicting_finish = True
+                    else:
+                        completion_id = current
                 if chunk_payload.get("timings"):
                     final_payload["timings"] = chunk_payload["timings"]
                 if chunk_payload.get("usage"):
@@ -2536,13 +2807,28 @@ def _stream_server_chat_completion(
                     continue
                 choice = choices[0]
                 delta = dict(choice.get("delta") or {})
+                index = choice.get("index", 0)
+                if len(choices) != 1 or type(index) is not int or index != 0 or _stream_error(choice):
+                    conflicting_finish = True
+                # Preserve the legacy empty finish followed by the sole terminal
+                # answer. Once text exists, even a repeated finish cannot add more.
+                repeated = choice.get("finish_reason") is not None
+                resumed = any(delta.get(k) for k in ("reasoning_content", "reasoning", "tool_calls", "function_call"))
+                if finish_reason is not None and (resumed or (delta.get("content") and (content_chunks or not repeated))):
+                    conflicting_finish = True
                 content = delta.get("content")
+                reasoning_chars += len(str(delta.get("reasoning_content") or ""))
                 if content:
-                    if first_token_ms is None:
-                        first_token_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                    if first_token_ms is None or first_content_ms is None:
+                        first_token_ms, first_content_ms = _observe_first_times(
+                            started, first_token_ms, first_content_ms, token=True, content=content,
+                        )
                     content_chunks.append(str(content))
                 if choice.get("finish_reason") is not None:
-                    finish_reason = str(choice.get("finish_reason"))
+                    reason = str(choice["finish_reason"])
+                    if finish_reason is not None and finish_reason.lower() != reason.lower():
+                        conflicting_finish = True
+                    finish_reason = reason
     except urllib_error.HTTPError as exc:
         body = _decode_utf8_lossy(exc.read())
         raise RuntimeError("llama.cpp chat completion request failed: %s %s" % (exc.code, body))
@@ -2560,6 +2846,8 @@ def _stream_server_chat_completion(
             "protocol": "openai_chat_completions",
         }
     )
+    if conflicting_finish:
+        final_payload["conflicting_finish"] = True
     if policy is not None:
         final_payload["generation_policy_id"] = policy.policy_id
         final_payload["generation_policy_fingerprint"] = policy.fingerprint_sha256
@@ -2573,7 +2861,9 @@ def _stream_server_chat_completion(
     return {
         "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         "first_token_ms": first_token_ms,
+        "first_content_ms": first_content_ms,
         "text": "".join(content_chunks).strip(),
+        "reasoning_content_chars": reasoning_chars,
         "final_payload": final_payload,
         **grammar_fields,
         **(
@@ -2612,6 +2902,8 @@ def _metrics_from_server_completion(
     parsed_timings: Dict[str, float],
     load_time_ms: Optional[float],
     peak_vram_mb: Optional[float],
+    *,
+    deployment: bool = False,
 ) -> Dict[str, Any]:
     final_payload = completion["final_payload"]
     timings = final_payload.get("timings") or {}
@@ -2620,13 +2912,16 @@ def _metrics_from_server_completion(
     predicted_n = _coerce_float(timings.get("predicted_n")) or parsed_timings.get("eval_tokens")
     prompt_tps = _coerce_float(timings.get("prompt_per_second")) or parsed_timings.get("prompt_tokens_per_second")
     decode_tps = _coerce_float(timings.get("predicted_per_second")) or parsed_timings.get("eval_tokens_per_second")
-    ttft_ms = completion.get("first_token_ms") or _compute_ttft_ms(
-        {
-            "prompt_eval_time_ms": prompt_ms,
-            "eval_time_ms": predicted_ms,
-            "eval_tokens": predicted_n,
-        }
-    )
+    if deployment:
+        ttft_ms = _deployment_ttft_ms(completion)
+    else:
+        ttft_ms = completion.get("first_token_ms") or _compute_ttft_ms(
+            {
+                "prompt_eval_time_ms": prompt_ms,
+                "eval_time_ms": predicted_ms,
+                "eval_tokens": predicted_n,
+            }
+        )
     compute_total_ms = None
     if prompt_ms is not None and predicted_ms is not None:
         compute_total_ms = round(prompt_ms + predicted_ms, 2)
@@ -2641,11 +2936,19 @@ def _metrics_from_server_completion(
         latency_ms = parsed_timings.get("total_time_ms")
         latency_measurement_source = "parsed_timing" if latency_ms is not None else None
     stop_type = str(final_payload.get("stop_type") or "").lower() or None
-    token_budget_exhausted = (
-        None
-        if stop_type is None
-        else stop_type in {"limit", "length", "max_tokens"}
-    )
+    # Only a recognized answer end qualifies for natural-completion timing.
+    # Keep the final budget signal for scoring and recovery even on a malformed stream.
+    chat = final_payload.get("protocol") == "openai_chat_completions"
+    if stop_type in {"limit", "length", "max_tokens"}:
+        natural_stop, token_budget_exhausted = False, True
+    elif final_payload.get("conflicting_finish"):
+        natural_stop, token_budget_exhausted = None, None
+    elif stop_type == "stop" or (not chat and stop_type in {"eos", "word"}):
+        natural_stop, token_budget_exhausted = True, False
+    elif chat and stop_type in {"content_filter", "tool_calls", "function_call", "error", "cancelled"}:
+        natural_stop, token_budget_exhausted = False, False
+    else:
+        natural_stop, token_budget_exhausted = None, None
     return {
         "ttft_ms": round(ttft_ms, 2) if ttft_ms is not None else None,
         "latency_ms": round(latency_ms, 2) if latency_ms is not None else None,
@@ -2658,7 +2961,7 @@ def _metrics_from_server_completion(
         "eval_time_ms": round(predicted_ms, 4) if predicted_ms is not None else None,
         "output_tokens": int(predicted_n) if predicted_n is not None else None,
         "stop_type": stop_type,
-        "natural_stop": None if stop_type is None else not token_budget_exhausted,
+        "natural_stop": natural_stop,
         "token_budget_exhausted": token_budget_exhausted,
     }
 
@@ -2750,8 +3053,16 @@ def _prepare_llama_server_chat(
     prompt: str,
     *,
     answer_constraint: Optional[Tuple[str, str]] = None,
+    transcript: bool = False,
 ) -> Tuple[Optional[List[Dict[str, str]]], Optional[Dict[str, str]]]:
     """Use llama-server chat templating when task or model protocol requires it."""
+    if model_chat_template.uses_model_chat_template(request):
+        messages, placement = model_chat_template.chat_messages(prompt, transcript)
+        transform = model_chat_template.prompt_transform(request, placement)
+        if answer_constraint is not None:
+            transform["generation_constraint_protocol"] = constraint_protocol_id(answer_constraint[0])
+            transform["generation_constraint"] = answer_constraint[0]
+        return messages, transform
     architecture = str(_infer_llama_cpp_architecture(request) or "")
     supports_chat_template = (
         architecture.startswith("qwen3")
@@ -2876,6 +3187,8 @@ def _uses_native_direct_answer_server(request: RunRequest) -> bool:
 def _uses_native_chat_template_server(request: RunRequest) -> bool:
     if request.simulate or request.execution_mode != "local_native":
         return False
+    if model_chat_template.uses_model_chat_template(request):
+        return True
     architecture = str(_infer_llama_cpp_architecture(request) or "")
     if _uses_native_direct_answer_server(request):
         return True

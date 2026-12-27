@@ -44,6 +44,8 @@ fn stop_reaches_runner_for_every_command_that_the_desktop_stops() {
         "observe-runtime",
         "benchmark-local",
         "experimental-worker",
+        "experimental-setup",
+        "public-benchmark",
     ] {
         let note = folder.join(command);
         let mut child = Command::new(env!("CARGO_BIN_EXE_infergrade-sidecar"))

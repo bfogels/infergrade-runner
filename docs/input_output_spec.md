@@ -394,6 +394,8 @@ Optional fields:
 - `execution_mode`
 - `output_dir`
 - `upload`
+- `deployment_warmup_runs`
+- `deployment_measured_runs`
 - `capability`
 
 ### `overrides`
@@ -408,6 +410,18 @@ Allowed fields:
 - `tokenizer_id`
 - `warmup_runs`
 - `measured_runs`
+
+`generation_preset` also accepts `model_chat_template_v1`, which uses the chat template inside the model file. See
+[model_chat_template.md](model_chat_template.md).
+
+The last four are accepted but have **no effect** in the current Runner. Use `run.deployment_warmup_runs` (0 to 5)
+and `run.deployment_measured_runs` (1 to 20) for deployment repeats. There is no dedicated setting for the chat
+template.
+
+Commands that take `--request-file` print a warning on standard error for each field they will not act on, and name
+the right place when a setting is misplaced. Nothing is rejected, and values are never printed. Not checked: names
+inside `runtime.runtime_selector`, `artifacts.quantized_weights.source` and `ontology_hints`, and the descriptive
+fields `metadata.tags`, `cost.notes` and `cost.job_cost_usd`.
 
 Rule:
 

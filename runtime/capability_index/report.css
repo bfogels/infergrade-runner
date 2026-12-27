@@ -1,0 +1,136 @@
+/* InferGrade report pages: one stylesheet for the capability index report, its comparison, the setup effects, the speed
+   grid and the reply budget. Each page writer inlines this file, so a page is one file that needs no network and no
+   script. The Hub serves a copy; a test on each side holds the copy to this file's sha256.
+
+   Everything is scoped to .ig-report, a class on <body> or on any element below the root, so the file can be loaded
+   beside another stylesheet. Tokens are the design system's ("Register"), with the Hub's names. They answer the reader's
+   system setting (prefers-color-scheme) and a data-theme="light|dark" attribute on the root element or on .ig-report.
+   Blue is the measured mark. Orange is a second series, never a warning. A third series takes the text colour.
+   Fonts: the stacks name Bricolage Grotesque and Inter Tight first. No font file is embedded here, so a page shows them
+   where they are installed or served (the Hub serves both) and the system's own typeface elsewhere. */
+.ig-report{
+  color-scheme:light;
+  --bg:#fffaf1; --surface:#fffcf7; --sunk:#f6f0e4; --text:#1c1c34; --muted:#525368; --line:#e3ded5; --line2:#bab8b0;
+  --accent:#253fbc; --hot:#ef5b25; --tint:#e8ecfc; --r:6px; --rc:4px;
+  --series:var(--accent); --series-2:var(--hot); --series-3:var(--text);
+  --display:"Bricolage Grotesque","Inter Tight",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  --ui:"Inter Tight",-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .ig-report:not([data-theme=light]){
+  color-scheme:dark;
+  --bg:#141626; --surface:#1a1b30; --sunk:#0f1120; --text:#eef0f8; --muted:#b4bad2; --line:#2a2d48; --line2:#454867;
+  --accent:#99afff; --hot:#ff8657; --tint:#1f2547;
+}}
+:root[data-theme=dark] .ig-report:not([data-theme=light]),.ig-report[data-theme=dark]{
+  color-scheme:dark;
+  --bg:#141626; --surface:#1a1b30; --sunk:#0f1120; --text:#eef0f8; --muted:#b4bad2; --line:#2a2d48; --line2:#454867;
+  --accent:#99afff; --hot:#ff8657; --tint:#1f2547;
+}
+body.ig-report{margin:0}
+.ig-report,.ig-report *{box-sizing:border-box}
+.ig-report{background:var(--bg);color:var(--text);font:15px/1.5 var(--ui);padding:28px 20px 48px;-webkit-text-size-adjust:100%}
+.ig-report .wrap{max-width:1000px;margin:0 auto}
+
+/* The top of a page: what it is, whose it is, and where and when it was measured. */
+.ig-report .eyebrow{margin:0 0 6px;color:var(--muted);font-size:12.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+.ig-report h1{font:700 30px/1.15 var(--display);letter-spacing:-.02em;margin:0 0 6px;overflow-wrap:anywhere}
+.ig-report .lede{margin:0 0 20px;font-size:16px;overflow-wrap:anywhere}
+.ig-report h2{font:700 18px/1.25 var(--display);letter-spacing:-.01em;margin:0 0 12px}
+.ig-report h2 .note{font:400 13px/1.5 var(--ui);letter-spacing:0;margin:0 0 0 6px}
+.ig-report h3{font:650 13.5px/1.4 var(--ui);margin:14px 0 4px}
+.ig-report p{margin:0 0 10px}
+.ig-report .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:18px 20px;margin:0 0 14px}
+.ig-report .note{color:var(--muted);font-size:13px;margin:10px 0 0}
+.ig-report .said{color:var(--text)}
+.ig-report .result{font:700 20px/1.3 var(--display);letter-spacing:-.01em;margin:0 0 6px}
+.ig-report .flag{border-left:3px solid var(--line2);padding:1px 0 1px 10px;margin:8px 0;font-size:13.5px;overflow-wrap:anywhere}
+.ig-report ul.notes{margin:0 0 4px;padding:0;list-style:none;display:grid;gap:6px;font-size:13.5px}
+.ig-report ul.notes li{border-left:3px solid var(--line2);padding:1px 0 1px 10px;overflow-wrap:anywhere}
+.ig-report .scroll+ul.notes{margin-top:12px}
+.ig-report .result .note{font:400 13px/1.5 var(--ui);letter-spacing:0;margin:0 0 0 6px;white-space:nowrap}
+.ig-report .mono{font-family:var(--mono);font-size:.92em;overflow-wrap:anywhere}
+
+/* The headline number beside its rows. */
+.ig-report .block{display:grid;grid-template-columns:minmax(180px,210px) minmax(0,1fr);gap:8px 28px;align-items:start}
+.ig-report .ci-hero p{margin:0}
+.ig-report .ci-label{color:var(--muted);font-size:13px}
+.ig-report .ci-value{font:700 64px/1 var(--display);letter-spacing:-2px;font-variant-numeric:tabular-nums;margin:2px 0 4px}
+.ig-report .ci-of{font-size:14px}
+.ig-report .ci-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:14px 0 0}
+.ig-report .ci-tile{border:1px solid var(--line);border-radius:var(--rc);padding:10px 12px;min-width:0}
+.ig-report .ci-tile p{margin:0}
+.ig-report .ci-tile-value{font:700 24px/1.2 var(--display);font-variant-numeric:tabular-nums}
+
+/* A row: its name, its bar on the common scale, its figures. */
+.ig-report .ci-group{font:650 13.5px/1.4 var(--ui);margin:14px 0 2px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px}
+.ig-report .ci-group .meta{font-weight:400}
+.ig-report .rows>.ci-group:first-child{margin-top:0;padding-top:0;border-top:0}
+.ig-report .ci-row{display:grid;grid-template-columns:minmax(130px,200px) minmax(0,1fr) 160px;gap:4px 14px;align-items:center;padding:5px 0}
+.ig-report .rows.wide .ci-row{grid-template-columns:minmax(130px,210px) minmax(0,1fr) 170px}
+.ig-report .ci-name,.ig-report .ci-figure{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.ig-report .ci-name b{font-weight:650}
+.ig-report .ci-figure{text-align:right;font-variant-numeric:tabular-nums}
+.ig-report .ci-figure b{font-weight:650}
+.ig-report .meta{color:var(--muted);font-size:12px}
+.ig-report .mark{font-size:12px;font-weight:600}
+.ig-report .ci-plot{min-width:0}
+.ig-report .ci-axis-row{padding:0}
+.ig-report .ci-axis{position:relative;height:16px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ig-report .ci-axis span{position:absolute;top:0;transform:translateX(-50%)}
+.ig-report .ci-axis span:first-child{transform:none}
+.ig-report .ci-axis span:last-child{transform:translateX(-100%)}
+.ig-report svg{display:block;width:100%;height:auto;overflow:visible}
+.ig-report svg text{fill:var(--muted);font:11px var(--ui)}
+.ig-report svg text.ci-spoke{fill:var(--text);font-weight:650}
+.ig-report .ci-swatch{width:12px;height:12px;border-radius:3px;display:inline-block;flex:none;vertical-align:-1px;margin-right:6px}
+.ig-report .legend{display:flex;flex-wrap:wrap;gap:4px 18px;margin:0 0 8px;font-size:13px}
+.ig-report .legend span{display:inline-flex;align-items:center;overflow-wrap:anywhere;min-width:0}
+.ig-report .legend.marks svg{width:26px;height:12px;display:inline-block;flex:none;margin-right:6px}
+.ig-report .chart{max-width:680px}
+.ig-report .ci-radar{max-width:340px;margin:14px auto 0}
+.ig-report .multiples{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px}
+.ig-report .multiples h3{margin:0 0 4px}
+
+/* What is closed until it is asked for. No script: <details>. */
+.ig-report details.card>summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:10px}
+.ig-report details.card>summary::-webkit-details-marker{display:none}
+.ig-report details.card>summary::before{content:"+";font:700 18px/1 var(--display);color:var(--accent);width:12px;flex:none}
+.ig-report details.card[open]>summary::before{content:"\2212"}
+.ig-report details.card>summary h2{margin:0;display:inline}
+.ig-report details.card>summary .note{margin:0}
+.ig-report details.card[open]>summary{margin-bottom:12px}
+.ig-report details.card>summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:var(--rc)}
+
+.ig-report table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+.ig-report th,.ig-report td{text-align:right;padding:6px 7px;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:top}
+.ig-report th:first-child,.ig-report td:first-child,.ig-report td.words,.ig-report th.words{text-align:left}
+.ig-report td.words,.ig-report th.words{white-space:normal;min-width:130px}
+.ig-report th{color:var(--muted);font-weight:500;white-space:normal;vertical-align:bottom}
+.ig-report tr.total td{font-weight:650}
+.ig-report .scroll{overflow-x:auto}
+.ig-report table.setup th{text-align:left;width:34%;white-space:normal}
+.ig-report table.setup td{text-align:left;white-space:normal;overflow-wrap:anywhere}
+.ig-report table.grid td,.ig-report table.grid th{text-align:center;white-space:normal;min-width:120px}
+.ig-report table.grid th:first-child,.ig-report table.grid td:first-child{text-align:left;min-width:0}
+.ig-report table.grid .big{font:700 20px/1.2 var(--display)}
+.ig-report table.grid .small{color:var(--muted);font-size:12px}
+.ig-report table.grid .none{color:var(--muted)}
+
+/* A phone: the bar takes the full width, under the name and the figures. */
+@media (max-width:640px){
+  .ig-report{padding:18px 12px 36px}
+  .ig-report .card{padding:14px}
+  .ig-report h1{font-size:24px}
+  .ig-report .block{grid-template-columns:minmax(0,1fr)}
+  .ig-report .ci-value{font-size:52px}
+  .ig-report .result{font-size:17px}
+  .ig-report details.card>summary{flex-wrap:wrap}
+  .ig-report details.card>summary h2{flex:1 1 0;min-width:60%}
+  .ig-report .ci-row,.ig-report .rows.wide .ci-row{grid-template-columns:minmax(0,1fr) auto;padding:7px 0}
+  .ig-report .ci-plot{grid-column:1/-1;grid-row:2}
+  .ig-report .ci-axis-row>div:not(.ci-plot){display:none}
+  .ig-report .chart svg text{font-size:19px}
+}
+@media (forced-colors:active){.ig-report .ci-tile,.ig-report .flag{border:1px solid}}
+@media print{.ig-report{background:none;padding:0}.ig-report .card{break-inside:avoid}}

@@ -1,0 +1,9 @@
+{
+ "schema_version": "infergrade.public_panel.experimental_v1",
+ "panel_id": "automation-bench-30-v1",
+ "first_of": "automation-bench-102-v1",
+ "count": 30,
+ "selection_rule": "The first 30 items of automation-bench-102-v1: 5 tasks of each domain.",
+ "passes_when_nothing_is_done": 0,
+ "partial_credit_when_nothing_is_done": {}
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": "infergrade.public_panel.experimental_v1",
+  "panel_id": "mrcr-4needle-16k-v1",
+  "benchmark": "openai_mrcr",
+  "harness": "evalscope",
+  "dataset": {"file": "4needle/4needle_1.parquet", "sha256": "8dfdb94a208cf3eee73c4e7ac6ee8a5ccb7236c6934c13c6c5f67c0a9928cdf3", "size_bytes": 271975546, "license": "MIT", "rows": 400, "published_as": "openai/mrcr@f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"},
+  "selection_rule": "Every item of this file with 4 needles and 8,193 to 16,384 tokens (conversation and answer, o200k_base), which is one bin of the dataset card. 3 more of this bin are in 4needle/4needle_0.parquet and left out. Ordered by the sha256 of 'mrcr-v1:<random_string_to_prepend>'.",
+  "needles": 4,
+  "tokens": [8193, 16384],
+  "bin_items": 100,
+  "rows_sha256": "2038aa6b7b887e81b7c05d94d23c59b96e82646741d8e48aa067643f599556bf",
+  "item_ids": ["Emcfw23j97", "3ImtUTXDPa", "wSCMmQZKxv", "gdYzp9bSMh", "fTJhBHnXL5", "4Jp7d6OPlU", "otS2awjveS", "DkgruLwMtE", "kJQzMr80HA", "mf17a504x1", "VfgCKLch3w", "wO2mzYURFw", "wQqZzy6A0F", "IqMw096aNX", "o2elYWVyYh", "kQAfGnJfBZ", "AyDegpXao8", "gy3IYPhDWk", "PcAaEbfA1C", "c7Tmo9XEaX", "nKnBx27psH", "tIJcbi7fBi", "pli0IHf0Ms", "WrJl50NLm3", "UzSO1OG8nM", "ALtY7NWRgM", "vmRyr6jG38", "OUe5k02wlZ", "OBn1Q44ZNA", "hBTdlOXiCt", "BuVZLmiZqb", "TFeXMZOY20", "Ole8nXgYa4", "g4WRLQnSwe", "Yx1EuzuZs2", "g1WKQy1Ikn", "Sm9F7YOjiY", "1rBYKy4sgO", "L4c7xcj4JK", "ltUDyBYzUV", "f0KsdSK6u5", "HMrtZUCRcl", "uqLMHoQWs0", "U7WIs5VtwE", "phPtc4GDeJ", "GM8RAlkFsl", "vguLDNCiZE", "Le82zNX7Dz", "bXEGaBluHu", "yoyqPRojTu", "g6uUoTJc50", "7VFSGkqZB2", "uufzkTXea6", "LqbIGIjw39", "MB3GBPrSZn", "4XSCUKlW9F", "LMARUkqSOn", "XPhgF1wuYI", "1X8n5kyL5F", "dcnSx2IJC5", "WlgU9XWMsL", "SRcsmW5nNj", "E7O31a5koD", "xT6lnNC8iJ", "6oIALPnRgE", "FWcskRBWya", "yCFXSR7t4Z", "K9yz5feujs", "UA9TfR3ASs", "5ly8uX3sZ7", "R6Q2dis7dE", "yXJpZNvzHX", "XNFjXDN71X", "Tkkav2XQiK", "mYeQRkm2eO", "WgzhmPKCUQ", "bhhTs1B3Ck", "plC4ln2sgz", "bctnfNUp17", "mWzK43WmGm", "bmNLP3BsDd", "lCa96IHpd7", "cxR0B15n1P", "lNo2ZHIKGu", "jUVEeJv8wx", "pXVRzLjCCs", "R3u4SGd5e6", "18Q5xrC3ig", "1Y0lC2qyRH", "Ufek2rB1Cy", "Uiu1olgqM8", "NoibrRg5kx", "Q0SQC1Xbt8", "PpCXjmV12G", "Qix6SVS7Hv", "ZTUJYuZj2l", "WKSyRJ9wbu"],
+  "prompt_tokens": [13444, 13494, 10745, 9922, 11011, 8927, 11864, 13122, 11235, 8874, 9629, 10677, 9373, 15372, 9088, 10649, 12607, 10068, 9215, 10408, 11733, 15157, 10753, 12745, 11968, 10855, 9771, 15018, 12619, 13307, 13460, 8148, 7679, 15568, 14353, 12592, 13257, 15429, 7826, 13351, 12962, 14889, 10500, 13963, 8962, 12833, 8410, 10639, 14164, 8123, 9716, 15042, 12013, 9790, 9004, 12054, 10880, 13402, 14377, 13721, 12287, 13520, 9949, 8969, 11258, 12736, 11202, 12742, 10007, 9986, 12731, 14183, 14211, 12474, 8011, 11603, 14103, 12136, 12433, 14829, 13448, 9935, 11654, 14420, 8993, 10384, 10169, 15199, 15535, 11331, 10832, 11080, 9136, 8530, 13449, 14173, 12543]
+}

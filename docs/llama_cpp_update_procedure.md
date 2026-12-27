@@ -86,6 +86,8 @@ second one. Take one sooner when a popular new model needs it.
    builds open: speed, a scored benchmark, thinking on and off, and a follow-up
    question. Then run the models only the new build opens. Record regressions in the
    pull request; a slower or lower-scoring result needs an explanation before merge.
+   [`engine-qualification`](engine_qualification.md) (experimental) does most of this with
+   written rules and keeps a record. It does not replace the review.
 
 6. **Run the intake by hand** for the release (`release_tag`,
    `verify_candidate_assets`) and read its evidence ladder.

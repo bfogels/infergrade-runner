@@ -1,0 +1,9 @@
+{
+  "base_image": "python@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d",
+  "base_image_is": "python:3.11-slim as published on 19 December 2026 (Python 3.11.18 on Debian trixie)",
+  "contents_sha256": {
+    "amd64": "1445bca6cd9ee07ceb2351d5fbc180b5fcacd1e98aa470b25a175f80b3eb698f",
+    "arm64": "bfe36dc8860079e7508b0d0bb017c19ef4855a220d86477677325be203084dff"
+  },
+  "contents_note": "Digest of every installed file except compiled copies. arm64 was built twice on an Apple Silicon Mac under Docker Desktop, with the same result. amd64 was built there once, emulated. No x86-64 machine has built it yet."
+}

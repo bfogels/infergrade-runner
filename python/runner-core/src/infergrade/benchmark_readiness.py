@@ -1,5 +1,6 @@
 """Fail-closed benchmark readiness across catalog and corpus evidence."""
 
+from collections import Counter
 import math
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -34,10 +35,12 @@ def audit_benchmark_readiness(
     metadata_valid = not metadata_errors
     adequacy = audit_benchmark_adequacy(payload, surface_id=surface_id)
     rejected_capability_runs: List[Dict[str, Any]] = []
+    withheld_capability_runs: List[Dict[str, Any]] = []
     observations = extract_calibration_observations(
         document_list,
         catalog=payload,
         rejected_capability_runs=rejected_capability_runs,
+        withheld_capability_runs=withheld_capability_runs,
     )
     capability_run_admission_rejected = bool(rejected_capability_runs)
     surfaces = []
@@ -143,10 +146,15 @@ def audit_benchmark_readiness(
         "surface_filter": surface_id,
         "input_document_count": len(document_list),
         "calibration_observation_count": sum(
-            1 for item in observations if item.get("admission_status") != "rejected"
+            1 for item in observations if item.get("admission_status") not in ("rejected", "withheld")
         ),
         "rejected_capability_run_count": len(rejected_capability_runs),
         "rejected_capability_runs": rejected_capability_runs,
+        # Valid runs beside an explicit failed/partial/degraded summary: no score, not an admission failure.
+        "withheld_capability_run_count": len(withheld_capability_runs),
+        "withheld_capability_run_reasons": dict(sorted(
+            Counter(item["withheld_reason"] for item in withheld_capability_runs).items())),
+        "withheld_capability_runs": withheld_capability_runs,
         "scoped_claim_ready": scoped_ready,
         "broad_surface_ready": broad_ready,
         "status": (
@@ -330,6 +338,7 @@ def _priority_check_metrics(
         else 0
     )
     cohort_rows: Dict[str, List[tuple]] = {}
+    unverified_cohorts = set()  # explicit trust state, never inferred from the cohort label
     for observation in composite_observations:
         for component in list(observation.get("components") or []):
             if (
@@ -338,11 +347,17 @@ def _priority_check_metrics(
             ):
                 continue
             cohort_id = "composite:%s" % observation.get("score_version")
+            state = component.get("scoring_policy_state")
+            if state is not None:  # EvalPlus: never pool across scorer policies
+                cohort_id += ":%s" % (component.get("scoring_policy") if state == "known" else "policy_" + str(state))
+                if state != "known":
+                    unverified_cohorts.add(cohort_id)
             cohort_rows.setdefault(cohort_id, []).append(
                 (observation, float(component["score"]), "score_ready_composite")
             )
     matching_standalone = []
     rejected_standalone = []
+    withheld_standalone = []
     undersized_standalone = []
     undersized_cohort_task_counts: Dict[str, List[int]] = {}
     for observation in standalone_observations:
@@ -353,6 +368,9 @@ def _priority_check_metrics(
             continue
         if observation.get("admission_status") == "rejected":
             rejected_standalone.append(observation)
+            continue
+        if observation.get("admission_status") == "withheld":
+            withheld_standalone.append(observation)
             continue
         if _attainment_score(observation.get("score")) is None:
             continue
@@ -377,7 +395,15 @@ def _priority_check_metrics(
         )
         for cohort_id, rows in sorted(cohort_rows.items())
     ]
-    selected = max(cohorts, key=_priority_cohort_rank) if cohorts else _priority_cohort_metrics(
+    for cohort in cohorts:
+        if cohort.get("cohort_id") in unverified_cohorts:
+            # Counted as evidence, but a missing, conflicting or unrecognized policy can never justify readiness.
+            cohort["ready"] = False
+            cohort["status"] = "insufficient_evidence"
+            cohort["blockers"] = sorted(set(list(cohort.get("blockers") or []) + ["composite_scorer_policy_unverified"]))
+    selected = max(
+        cohorts, key=lambda c: (c.get("cohort_id") not in unverified_cohorts, _priority_cohort_rank(c))
+    ) if cohorts else _priority_cohort_metrics(
         "none",
         [],
         policy,
@@ -415,6 +441,7 @@ def _priority_check_metrics(
         ),
         "observed_standalone_capability_run_count": len(matching_standalone),
         "rejected_standalone_capability_run_count": len(rejected_standalone),
+        "withheld_standalone_capability_run_count": len(withheld_standalone),
         "excluded_standalone_below_minimum_task_count": len(
             undersized_standalone
         ),

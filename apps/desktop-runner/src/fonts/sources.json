@@ -1,0 +1,53 @@
+{
+  "note": "Unmodified WOFF2 subsets from Google Fonts, bundled by Vite. SIL Open Font License 1.1; the three licence texts are in public/font-licenses and ship inside the app.",
+  "fonts": [
+    {
+      "family": "Bricolage Grotesque",
+      "subset": "latin",
+      "source_url": "https://fonts.gstatic.com/s/bricolagegrotesque/v10/3y9H6as8bTXq_nANBjzKo3IeZx8z6up5BeSl5jBNz_19PpbpMXuECpwUxJBOm_OJWiawA1XphjhQYg.woff2",
+      "file": "bricolage-grotesque-9e9260d98367.woff2",
+      "sha256": "9e9260d98367c5e3c371ada6b27740f6e34508431b749c9a1ea60ecd949fae50",
+      "bytes": 40908
+    },
+    {
+      "family": "Bricolage Grotesque",
+      "subset": "latin-ext",
+      "source_url": "https://fonts.gstatic.com/s/bricolagegrotesque/v10/3y9H6as8bTXq_nANBjzKo3IeZx8z6up5BeSl5jBNz_19PpbpMXuECpwUxJBOm_OJWiawDVXphjhQYrcK.woff2",
+      "file": "bricolage-grotesque-27bc082766ae.woff2",
+      "sha256": "27bc082766aee0254a54d9eb03c5b7c64ad81d55f660156c32cc8f98f0f8af96",
+      "bytes": 18568
+    },
+    {
+      "family": "Inter Tight",
+      "subset": "latin",
+      "source_url": "https://fonts.gstatic.com/s/intertight/v9/NGSwv5HMAFg6IuGlBNMjxLsH8ahuQ2e8.woff2",
+      "file": "inter-tight-83d548cd73ef.woff2",
+      "sha256": "83d548cd73ef2e039167db3adb5ea9d7a7870466ffc8a162c9820bc348938aaf",
+      "bytes": 44916
+    },
+    {
+      "family": "Inter Tight",
+      "subset": "latin-ext",
+      "source_url": "https://fonts.gstatic.com/s/intertight/v9/NGSwv5HMAFg6IuGlBNMjxLsJ8ahuQ2e8Smg.woff2",
+      "file": "inter-tight-3c299662298b.woff2",
+      "sha256": "3c299662298bcf2cbf119996f900acce3782695a35e584bc22a566c5d6ea8b48",
+      "bytes": 89820
+    },
+    {
+      "family": "JetBrains Mono",
+      "subset": "latin",
+      "source_url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2",
+      "file": "jetbrains-mono-2c32b9b3ee35.woff2",
+      "sha256": "2c32b9b3ee358c119e210f6f5195f9bd34894d78a785ff2e95d60e718e400af4",
+      "bytes": 31340
+    },
+    {
+      "family": "JetBrains Mono",
+      "subset": "latin-ext",
+      "source_url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPx7cwgknk-6nFg.woff2",
+      "file": "jetbrains-mono-9c38cb2d0d2d.woff2",
+      "sha256": "9c38cb2d0d2d93c1ee6e21fa78db76f13ea7e15e15cc64214c7ca89b6aaa35c4",
+      "bytes": 11596
+    }
+  ]
+}

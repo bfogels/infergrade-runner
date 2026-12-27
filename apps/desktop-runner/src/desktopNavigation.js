@@ -5,12 +5,14 @@ import {
   patchView,
 } from "./desktopState.js";
 import {
-  clearIsOff,
   renderHome,
   renderModels,
   renderActivity,
   renderSettings,
   homePresentation,
+  canClearDownloads,
+  isUnpaired,
+  showsSteps,
 } from "./desktopViews.js";
 const navIcons = {
   home: '<path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
@@ -35,6 +37,33 @@ export function showDesktopPage(id, { focus = true } = {}) {
   }
   if (focus) pages.get(id).querySelector("h1")?.focus({ preventScroll: true });
   document.querySelector("[data-desktop-content]")?.scrollTo(0, 0);
+}
+// For a press that asks for the log. What stands above it can arrive later, in several steps, and push it out of
+// the window. So it is brought back into view each time, until the reader does something or leaves the page.
+// Dragging a scroll bar gives no event, but the page then stands higher than it was put.
+export function keepLogInView() {
+  const log = document.querySelector("[data-log-output]"), acts = ["wheel", "touchstart", "pointerdown", "keydown"];
+  const content = document.querySelector("[data-desktop-content]");
+  let place = 0;
+  const show = () => {
+    log.scrollIntoView({ block: "nearest" });
+    place = content.scrollTop;
+  };
+  const grows = new ResizeObserver(() => log.clientHeight && content.scrollTop >= place ? show() : done());
+  const done = () => {
+    grows.disconnect();
+    for (const act of acts) removeEventListener(act, done, true);
+  };
+  for (const act of acts) addEventListener(act, done, true);
+  grows.observe(pages.get("activity"));
+  show();
+}
+export function showLog() {
+  showDesktopPage("activity", { focus: false });
+  document.querySelector(".log-disclosure").open = true;
+  // The arrow keys move what has the keyboard.
+  document.querySelector("[data-log-output]").focus({ preventScroll: true });
+  keepLogInView();
 }
 export function openModelCheck() {
   showDesktopPage("models");
@@ -62,7 +91,7 @@ export function initDesktopNavigation() {
     )
     .join(
       "",
-    )}</nav><div class="desktop-machine"><strong>This machine</strong><div class="machine-state"><span data-status-dot class="status-dot"></span><span data-runner-status>Checking…</span></div><div data-slot="admission"></div></div></aside><main data-desktop-content>${[
+    )}</nav><div class="desktop-machine"><strong>This machine</strong><div class="machine-state"><span data-status-dot class="status-dot"></span><span data-runner-status>Checking…</span></div><div data-slot="admission"></div><p class="meta pause-help" id="pause-help" hidden></p></div></aside><main data-desktop-content>${[
     ["home", renderHome],
     ["models", renderModels],
     ["activity", renderActivity],
@@ -95,16 +124,13 @@ export function initDesktopNavigation() {
     title.focus();
     title.scrollIntoView({block:"nearest"});
   };
-  frame.querySelector("[data-settings-logs]").onclick = () => {
-    showDesktopPage("activity");
-    document.querySelector(".log-disclosure").open = true;
-  };
+  frame.querySelector("[data-settings-logs]").onclick = showLog;
   frame.querySelector("[data-copy-logs]").onclick = () =>
     navigator.clipboard
       .writeText(document.querySelector("[data-log-output]").textContent)
-      .catch(() => {
-        document.querySelector("[data-log-output]").textContent +=
-          "\nCould not copy logs; select the text to copy it.";
+      .then(() => "", () => "Could not copy the logs. Select the text to copy it.")
+      .then((words) => {
+        frame.querySelector("[data-copy-status]").textContent = words;
       });
   for (const button of frame.querySelectorAll("[data-check-use-case]"))
     button.onclick = () => {
@@ -129,7 +155,8 @@ export function initDesktopNavigation() {
       const page = pages.get(id);
       page.querySelector('[data-model-cache-status]').textContent = template.content.querySelector('[data-model-cache-status]').textContent;
       page.querySelector('[data-refresh-model-cache]').hidden = !state.cacheError;
-      page.querySelector('[data-clear-model-cache]').disabled = clearIsOff(state);
+      page.querySelector('[data-clear-model-cache]').hidden = !canClearDownloads(state);
+      page.querySelector('[data-clear-model-cache]').disabled = Boolean(state.library?.changing);
     }
     if (id === "home") {
       patchView(
@@ -140,6 +167,13 @@ export function initDesktopNavigation() {
         homePresentation(state).title;
       document.querySelector("[data-status-dot]").dataset.state =
         homePresentation(state).title;
+      const unpaired = isUnpaired(state);
+      pages.get(id).querySelector("[data-home-steps]").hidden = !showsSteps(state);
+      pages.get(id).querySelector("[data-home-results]").hidden = showsSteps(state);
+      // Runner can start work as soon as it is connected, so the switch matters before that.
+      const help = document.querySelector("#pause-help");
+      help.hidden = !unpaired || state.paused === true;
+      help.textContent = help.hidden ? "" : "Pause before connecting to prevent new jobs from starting.";
       if (Object.hasOwn(state, "assignment")) {
         const current = pages.get(id).querySelector("[data-assignment-panel]"),
           next = template.content.querySelector("[data-assignment-panel]");
@@ -155,7 +189,6 @@ export function initDesktopNavigation() {
       }
       for (const selector of [
         "[data-machine-hardware]",
-        "[data-home-local-models]",
         "[data-home-models]",
       ])
         patchView(
