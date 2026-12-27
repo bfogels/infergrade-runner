@@ -5,14 +5,14 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
-## Unreleased
+## 0.4.1 (contract 0.3.43)
 
-- Capability index: **a benchmark that broke off before its first reply no longer ends the run.** The HTML report failed on it and
-  stopped the run. It now shows no figure and says why, as the text report does. If the page cannot be drawn for another reason, the
-  run says so, keeps the text and JSON reports, and goes on.
-- Capability index, Mac app: **the benchmark tools can load their compiled packages.** With the signed app, macOS refused them
-  ("different Team IDs"), so benchmarks could not be prepared or failed at their start. Runner now signs its private copy of the app's
-  Python again, ad hoc. The app is not changed. Environments that 0.4.0 made from the app are built again once.
+- **Mac Capability Index.** Fixes the “different Team IDs” error that prevented benchmark tools from loading
+  compiled packages in the signed 0.4.0 app. Runner now signs only the Python executables in a private copy
+  of its runtime with an ad hoc signature. The installed app keeps its Developer ID signature.
+  Leave your existing cache in place. Runner rebuilds affected environments on first use and may need to download data again.
+- **Incomplete runs.** When a benchmark stops before its first reply, the HTML report explains why there is
+  no score. If the page cannot be drawn, Runner keeps the text and JSON reports and continues the run.
 
 ## 0.4.0 (contract 0.3.43)
 
