@@ -41,6 +41,7 @@ incremental changes only — see the git history.
   address they now stop with one sentence before anything is sent. No request with a token follows a redirect, also in the Rust command line.
   A saved pairing that does not name its Hub uploads nothing until you pair again. The app now keeps the Hub's address with the token in the system's
   credential store. If `infergrade pair` or another program has since saved a connection to another Hub, the app sends nothing and asks you to pair again.
+  A connection that an earlier version saved for another Hub than the official one must be paired once more, because it does not say which Hub issued its token.
 
 ## 0.4.1 (contract 0.3.43)
 

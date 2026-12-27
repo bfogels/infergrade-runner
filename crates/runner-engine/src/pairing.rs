@@ -77,6 +77,7 @@ where
         .access_token
         .as_deref()
         .and_then(|token| PairedToken::new(token, Some(&profile.api_url)))
+        .map(|token| token.of_runner(&profile.runner_id))
         .ok_or_else(|| {
             RunnerError::new(
                 "pairing_token_missing",

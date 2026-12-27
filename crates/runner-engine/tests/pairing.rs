@@ -93,6 +93,7 @@ fn pairing_completion_saves_profile_and_token_without_returning_secret_to_ui() {
     assert_eq!(
         tokens.load_runner_token().unwrap(),
         PairedToken::new("qbhr_secret", Some("https://api.infergrade.com"))
+            .map(|token| token.of_runner("runner_123"))
     );
     assert_eq!(
         profiles.load_profile().unwrap().unwrap().runner_id,

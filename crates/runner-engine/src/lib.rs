@@ -36,6 +36,8 @@ pub use runtime_catalog::{
     RuntimeCatalogFiles,
 };
 
+/// The official Hub: the address that a blank one stands for.
+pub const OFFICIAL_HUB_URL: &str = "https://api.infergrade.com";
 pub const DEFAULT_RUNTIME_CATALOG_URL: &str = "https://api.infergrade.com/runtime-catalog/";
 pub const PINNED_RUNTIME_CATALOG_ROOT: &[u8] =
     include_bytes!("../../../runtime/catalog/signed/root.json");
@@ -129,7 +131,7 @@ fn is_local_http_host(host: &str) -> bool {
 fn api_url_with_scheme(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        "https://api.infergrade.com".to_string()
+        OFFICIAL_HUB_URL.to_string()
     } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_string()
     } else if trimmed.starts_with("localhost")
