@@ -33,7 +33,7 @@ from infergrade import capability_index_deliver as delivery, transport  # noqa: 
 from infergrade.process_locks import file_lock  # noqa: E402
 from test_capability_index import left_by_the_lane, regraded, report_of  # noqa: E402 - a report and its regrade as the lane writes them, for any component of the index
 
-REAL_RUN, REAL_FETCH = index_job.index_run, index.fetch
+REAL_RUN, REAL_FETCH, REAL_REQUEST = index_job.index_run, index.fetch, transport._json_request
 OFFER = json.loads((Path(__file__).parent / "experimental_offer_v1.examples.json").read_text())  # what a claim says of the index, and the jobs that fit it
 JOB = next(job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE)
 OPTIONED = [job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE and {"batch", "slots", "model"} & set(job)]
@@ -1524,6 +1524,29 @@ class DeliverTests(RealRunHere):
             self.refused("this machine is not paired with a Hub")
         code, _, err = self.deliver("--api-url", self.URL)
         self.assertEqual((code, self.bodies, "not paired" in err), (2, [], True))
+
+    def test_the_paired_token_is_sent_to_its_own_hub_alone_and_another_is_refused_before_the_report_is_made(self):
+        self.by_hand()
+        with mock.patch.object(delivery, "prepared") as prepared:
+            for other in ("https://different.example", "http://127.0.0.1:8000", "https://hub.example:8443", "https://hub.example.different.example"):
+                code, _, err = self.deliver("--api-url", other)
+                self.assertEqual((code, err.count("\n")), (2, 1))
+                self.assertIn("This machine is paired with https://hub.example, and that pairing's token is sent nowhere else", err)
+            code, _, err = self.deliver("--api-url", "http://hub.example")
+            self.assertEqual((code, "Use https://" in err), (2, True))
+            prepared.assert_not_called()
+        self.assertEqual(self.bodies, [])
+
+        sent = []
+
+        def opened(_opener, request, *_args, **_kwargs):
+            sent.append((request.host, request.get_header("Authorization"), "some-model-q4" in request.data.decode()))
+            raise OSError("nothing is sent")
+        with mock.patch.object(transport, "_json_request", REAL_REQUEST), mock.patch("urllib.request.OpenerDirector.open", opened):
+            self.assertEqual(self.deliver("--api-url", "https://HUB.example.:443/")[0], 2)
+            with mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": "given-for-the-other"}):
+                self.assertEqual(self.deliver("--api-url", "https://different.example")[0], 2)
+        self.assertEqual(sent, [("HUB.example.:443", "Bearer " + self.TOKEN, True), ("different.example", "Bearer given-for-the-other", True)])
 
     def test_the_hubs_answers_become_one_sentence_each(self):
         self.by_hand()

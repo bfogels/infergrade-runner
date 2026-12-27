@@ -162,7 +162,9 @@ def prepared(output: Path, index: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
 def deliver(args: argparse.Namespace, index: Any) -> int:
     try:
         api_url = pairing.resolve_runner_api_url(args.api_url)
-        paired = bool(transport._resolve_run_token() or transport._resolve_api_token())
+        paired = bool(api_url) and transport.require_token_for(transport.require_secure_api_url(api_url))
+    except transport.InsecureApiUrlError as error:  # also where the saved pairing's token would go to another Hub than its own
+        _refuse(index, str(error))
     except (OSError, ValueError, AttributeError):
         api_url, paired = None, False
     if not api_url or not paired:

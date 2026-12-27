@@ -291,7 +291,12 @@ class Queue:
 
     def call(self, path: str, payload: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:
         try:
-            status, body = transport._json_request(self.api_url, "/v1/experimental-jobs" + path, method="POST", payload=dict(payload), api_token=self.api_token, timeout=30)
+            status, body = transport._json_request(self.api_url, "/v1/experimental-jobs" + path, method="POST", payload=dict(payload), api_token=self.api_token, timeout=30,
+                                                     follow_redirects=False)
+        except transport.TokenOriginError as error:  # also when this machine was paired with another Hub while the worker ran
+            if path == "/claim":
+                raise JobError(str(error)) from None
+            raise Unreachable(str(error)) from None  # a finished result stays saved
         except (OSError, HTTPException, ValueError):
             raise Unreachable("the Hub cannot be reached") from None
         except transport.RunnerTokenInvalidError:
@@ -302,6 +307,8 @@ class Queue:
             raise Unreachable("this machine is no longer paired") from None  # a finished result stays saved
         if status == 429 or status >= 500:
             raise Unreachable("the Hub is busy (HTTP %d)" % status)
+        if 300 <= status < 400:
+            raise Unreachable("the Hub sent this machine to another address (HTTP %d), which is not followed" % status)
         return status, body if isinstance(body, dict) else {}
 
     def claim(self, claim_id: str, offer: Mapping[str, Any]) -> Optional[Dict[str, Any]]:

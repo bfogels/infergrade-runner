@@ -19,6 +19,9 @@ incremental changes only — see the git history.
   and the next worker continued it. No worker takes a job until a person ends the hold with `experimental-worker --clear-hold`. See `docs/experimental_worker.md`.
 - Experimental worker: **it says what it does.** It names its Hub and what it offers when it starts, each job when it is taken and when it ends, and
   that it waits, at most every five minutes. For a capability index job it also tells the Hub how many questions of which benchmark are answered.
+- **The pairing's token stays with its Hub.** Runner sends it only to the scheme, host and port that it was paired with. With another `--api-url`, `start`, `worker`,
+  `experimental-worker`, `capability-index deliver` and the other commands that ask a Hub stop with one sentence before they send anything. A different token given in
+  `INFERGRADE_HUB_TOKEN` goes where you point it. No token follows a redirect, and pairing with a Hub sends it no token of an earlier pairing.
 
 ## 0.4.1 (contract 0.3.43)
 

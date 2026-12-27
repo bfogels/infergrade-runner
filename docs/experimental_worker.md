@@ -66,6 +66,13 @@ A job that ends otherwise has a line that says so with the reason, such as `fail
 fetched` or `gave job ... back to the queue: interrupted`. While nothing changes, `waiting for jobs`, or why the
 worker waits, comes again only every five minutes.
 
+**Which Hub gets the token.** The token of this machine's pairing goes to the Hub it was paired with and nowhere else. Scheme,
+host and port must be the same; case, the scheme's usual port, a dot after the host name and the spelling of an IP address make no
+difference. `localhost` and `127.0.0.1` are two hosts, and two ports of one host are two Hubs. With another `--api-url` the worker
+stops with one sentence before it sends anything, and so does every other Runner command. The token is known by its value, so a copy of it in an environment variable
+is refused in the same way. A different token, given for that Hub in `INFERGRADE_RUN_TOKEN`, `INFERGRADE_HUB_TOKEN` or `INFERGRADE_API_TOKEN`, is sent to the
+address you name: that is your choice. No token follows a redirect, and the worker follows none.
+
 **Without a setup file.** To run the capability index for models that nobody prepared on this machine, start the
 worker with `--capability-index`:
 

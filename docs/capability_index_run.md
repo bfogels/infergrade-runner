@@ -1370,8 +1370,9 @@ component, the version that asked it, in the text report and on the page.
 infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-quick
 ```
 
-`deliver` sends the report of a run made by hand to the Hub that this machine is paired with (`--api-url` names
-another). The Hub shows it to its owner beside the results of jobs, marked as delivered by hand. It is experimental:
+`deliver` sends the report of a run made by hand to the Hub that this machine is paired with. The pairing's token goes to
+that Hub alone, so another `--api-url` is refused before the report is made, unless you give a token for it in `INFERGRADE_HUB_TOKEN`
+([the rule](experimental_worker.md#experimental-worker)). A redirect is not followed. The Hub shows it to its owner beside the results of jobs, marked as delivered by hand. It is experimental:
 the Hub must have its capability index queue switched on for the owner's account. No other command uploads anything.
 
 - **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and

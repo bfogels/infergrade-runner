@@ -13,7 +13,7 @@ import threading
 import unittest
 from unittest import mock
 
-from infergrade import endpoint_performance as perf
+from infergrade import cli, endpoint_performance as perf
 from infergrade import experimental_jobs as jobs
 from infergrade import public_harness as lane
 
@@ -430,7 +430,7 @@ class ExperimentalJobTests(unittest.TestCase):
         keys = ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN")
 
         def check(queue, *_):
-            headers = jobs.transport._request_headers(api_token=queue.api_token)
+            headers = jobs.transport._request_headers(api_token=queue.api_token, api_url=queue.api_url)
             self.assertEqual(headers["Authorization"], "Bearer " + expected)
             probe = "import os,sys; sys.exit(int(any(k in os.environ for k in sys.argv[1:])))"
             self.assertEqual(subprocess.run([sys.executable, "-I", "-c", probe, *keys]).returncode, 0)
@@ -438,12 +438,62 @@ class ExperimentalJobTests(unittest.TestCase):
 
         for index, expected in enumerate((*keys, "profile")):
             with self.subTest(source=expected), mock.patch.dict(os.environ), \
-                    mock.patch.object(jobs.transport, "load_runner_profile", return_value={"access_token": "profile"}), \
+                    mock.patch.object(jobs.transport, "load_runner_profile", return_value={"access_token": "profile", "api_url": "http://127.0.0.1:1"}), \
                     mock.patch.object(jobs, "work_once", side_effect=check), mock.patch("builtins.print"):
                 for key in keys:
                     os.environ.pop(key, None)
                 os.environ.update({key: key for key in keys[index:]})
                 self.assertEqual(jobs.command(args, "http://127.0.0.1:1"), 0)
+
+    def test_the_paired_token_goes_to_its_own_hub_alone(self):
+        path, sent = self.work / "setups.json", []
+        path.write_text(json.dumps({"setups": self.setups}))
+        (self.work / "config").mkdir()
+        profile = self.work / "config/runner_profile.json"
+
+        def paired(api_url):
+            profile.write_text(json.dumps({"api_url": api_url, "access_token": "paired-token"}))
+
+        def opened(_opener, request, *_args, **_kwargs):
+            sent.append((request.host, request.get_header("Authorization")))
+            raise ConnectionError("nothing is sent")
+
+        def worker(api_url):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                try:
+                    code = cli.main(["experimental-worker", "--once", "--state", str(self.work / "state"), "--setups", str(path), "--api-url", api_url])
+                except SystemExit as error:
+                    code = str(error)
+            return code, err.getvalue()
+        with mock.patch.dict(os.environ, {"INFERGRADE_CONFIG_DIR": str(self.work / "config")}), mock.patch("urllib.request.OpenerDirector.open", opened):
+            for name in ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN"):
+                os.environ.pop(name, None)
+            paired("https://hub.example")
+            for other in ("https://different.example", "https://hub.example:8443", "http://127.0.0.1:8000"):
+                self.assertIn("This machine is paired with https://hub.example, and that pairing's token is sent nowhere else", worker(other)[0])
+            self.assertEqual((sent, (self.work / "state").exists()), ([], False))
+            self.assertEqual(worker("https://HUB.example:443/")[0], 2)  # the stand-in for the network lets nothing through
+            self.assertEqual(sent, [("HUB.example:443", "Bearer paired-token")])
+            sent.clear()
+            os.environ["INFERGRADE_HUB_TOKEN"] = "for-the-other-hub"
+            worker("https://different.example")
+            self.assertEqual(sent, [("different.example", "Bearer for-the-other-hub")])
+            sent.clear()
+            # Paired with another Hub while the worker runs: it ends, and a result that it has stays saved.
+            queue = jobs.Queue("https://hub.example")
+            paired("https://different.example")
+            with self.assertRaisesRegex(jobs.JobError, "is paired with https://different.example"):
+                queue.claim("0" * 32, {})
+            with self.assertRaises(jobs.Unreachable):
+                queue.call("/xjob-1/heartbeat", {})
+            self.assertFalse(queue.complete("xjob-1", "0" * 32, {}, tries=1, wait=0))
+            self.assertEqual(sent, [])
+
+    def test_a_redirect_is_not_followed(self):
+        with mock.patch.object(jobs.transport, "_json_request", return_value=(302, {})) as request, self.assertRaisesRegex(jobs.Unreachable, "HTTP 302"):
+            jobs.Queue("http://127.0.0.1:1").claim("0" * 32, {})
+        self.assertIs(request.call_args.kwargs["follow_redirects"], False)
 
     def start(self, outcomes, *, step=0.0, url="http://127.0.0.1:1", label="Test Machine", **options):
         """The command until its outcomes are used up, and what it said. Each look at the queue takes `step` seconds of a clock that is not real."""
