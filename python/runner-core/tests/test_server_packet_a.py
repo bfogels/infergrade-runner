@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from test_public_harness import FAKE_HARNESS, make_request
+import own_python
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("server_packet_a", ROOT / "scripts/server_packet_a.py")
@@ -1441,7 +1442,7 @@ class PacketTests(unittest.TestCase):
         work.mkdir()
         python, request = work / "home/venv/bin/python", make_request(work, build="b13368-7b923e60")
         python.parent.mkdir(parents=True)
-        python.write_text(FAKE_HARNESS % sys.executable)
+        python.write_text(FAKE_HARNESS % own_python.LINE)
         python.chmod(0o755)
         model, server = request["model"], request["server"]
         ready = {"name": "evalscope", "lock_sha256": lane.load_pins()["harnesses"]["evalscope"]["lock_sha256"]}

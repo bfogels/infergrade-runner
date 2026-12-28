@@ -22,6 +22,7 @@ from infergrade import cli
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as compare
 from infergrade import public_harness_scicode as scicode
+import own_python
 
 # Answers the few Docker commands Runner itself sends, and writes each one down.
 FAKE_DOCKER = r'''#!%s
@@ -585,7 +586,7 @@ class BenchTests(unittest.TestCase):
         self.state = self.work / "bin/docker.json"
         self.state.parent.mkdir()
         tool = self.state.with_name("docker")
-        tool.write_text(FAKE_DOCKER % sys.executable)
+        tool.write_text(FAKE_DOCKER % own_python.LINE)
         tool.chmod(0o755)
         self.docker(image="sha256:abc")
         self.cache, self.private = self.work / "cache", self.work / "private"

@@ -21,6 +21,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+import own_python
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("server_packet_b", ROOT / "scripts/server_packet_b.py")
@@ -2293,7 +2294,7 @@ class LaneTests(PacketCase):
         panel, work = lane.load_panel("ifbench-30-v1"), self.out.parent
         python, fake = work / "home/venv/bin/python", make_request(work, build="b13368-7b923e60", tokens=20)
         python.parent.mkdir(parents=True)
-        python.write_text(FAKE_HARNESS % sys.executable)
+        python.write_text(FAKE_HARNESS % own_python.LINE)
         python.chmod(0o755)
         (self.out / "assets").mkdir(parents=True)
         (self.out / "assets/model.gguf").write_bytes((work / "model.gguf").read_bytes())

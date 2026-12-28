@@ -247,7 +247,9 @@ at that rung's context, at least one and never more than `concurrency`:
 3. As many contexts of the rung's size as fit in what is left beside the model.
 4. If the server still ends while it loads, the rung is tried with one fewer, down to one. Its folder held no reply.
 
-Where either figure is missing (no NVIDIA card, a server that logs no cache) the rung starts with as many as the
+On a Mac, a capability-index run whose number came from the Mac's memory works step 2 out from that memory
+([how](capability_index_run.md#how-many-at-once-on-a-mac)), and a missing figure means one at a time. Otherwise, where
+either figure is missing (no NVIDIA card, a server that logs no cache) the rung starts with as many as the
 first and step 4 finds out. Each rung's identity says what it was given (`rung.at_once`: `asked`, `used`, `because`
 and the figures), so a continued rung keeps it, and the report's `rungs` have `at_once` and `at_once_chosen`. On a
 server that Runner did not start, every re-ask is asked alone, as before.

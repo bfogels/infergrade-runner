@@ -4,7 +4,6 @@ import json
 import os
 import pathlib
 import struct
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -21,6 +20,7 @@ from infergrade.capabilities import (
 from infergrade.models import RunRequest
 from infergrade.profiles import DIRECT_ANSWER_GENERATION_PRESET
 from infergrade.runner import run_infergrade
+import own_python
 
 TEMPLATE = b"{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"
 TEMPLATE_ID = "gguf:" + hashlib.sha256(TEMPLATE).hexdigest()
@@ -439,7 +439,7 @@ class WholeRunTests(ModelFile):
             json.dump({"events": list(events), "props": {"chat_template": TEMPLATE.decode()} if props is None else props},
                       handle)
         binary = self.write("llama-fake", FAKE_LLAMA.format(
-            python=sys.executable, settings=settings, sent=sent).encode())
+            python=own_python.LINE, settings=settings, sent=sent).encode())
         os.chmod(binary, 0o755)
         return binary, sent
 

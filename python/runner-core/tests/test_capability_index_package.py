@@ -69,6 +69,7 @@ else:
                         ("server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "the pinned server"}),
                         ("fetch", fetch), ("machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), ("wait_until_free", lambda say, shared=False: None)):
         setattr(index, name, value)
+    index.escalate.memory_of = lambda request, cache, say: None
     lane.run, lane.rescore, lane.readiness_problem = run, rescore, lambda *_: None
     jobs._saved_cuda_mask, index_job.cards = lambda: None, lambda: None  # the cards of this machine are not the test's
     model = work / "model.json"
@@ -140,7 +141,7 @@ class Command(unittest.TestCase):
         self.assertNotIn("capability-index", self.said("--help")[1])
         code, text = self.said("capability-index", "--help")
         # `pool` is a prototype (capability_index_batches); with it the usage line no longer fits one line of a terminal.
-        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,report,deliver,compare,pool,describe,migrate}"))
+        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,measure-at-once,report,deliver,compare,pool,describe,migrate}"))
 
     def test_it_has_the_scripts_commands_and_options(self):
         def options(parser):
@@ -154,7 +155,7 @@ class Command(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ours.parse_args(["describe"]).index_command, "describe")  # its options are read when it is used
         self.assertEqual(options(ours), options(script))
-        self.assertEqual(sorted(options(script)), ["compare", "deliver", "describe", "migrate", "plan", "pool", "report", "run"])
+        self.assertEqual(sorted(options(script)), ["compare", "deliver", "describe", "measure-at-once", "migrate", "plan", "pool", "report", "run"])
         self.assertIn("--hours", {flag for row in options(ours)["run"] for flag in row[0]})
 
     def test_describe_and_plan_say_what_the_script_says(self):

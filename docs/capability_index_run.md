@@ -400,7 +400,7 @@ that list too: an option and the list have to agree, and the command says so if 
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
 | Reply limit | Escalating, from 8,192 tokens: GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench up to 65,536, OpenAI MRCR and BBEH mini up to 32,768. Fixed: tau2 retail 8,192 for each reply of a conversation, SciCode 16,384 for each step, the extension's agent 8,192 for each reply. See below. `--reply-limit ifbench=32768` asks one benchmark with one fixed limit |
 | Context | For the first limit: the reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress: 16,384 for GPQA Diamond, MMLU-Pro and IFBench. LiveCodeBench and MRCR: the reply limit plus 1.2 times the longest question or conversation. The lane adds the difference for each larger limit. tau2 retail: 49,152, where its panels need 32,768 for a whole conversation. SciCode: 49,152. The extension: 65,536 |
-| At once | On NVIDIA cards as many as their free memory holds, at most 16. Elsewhere 1. `--slots` sets the number, 1 to 16. The harness's own option, nothing else changes. It applies to GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench and BBEH mini. MRCR, tau2 retail, SciCode and the extension's tasks are asked one at a time |
+| At once | On NVIDIA cards as many as their free memory holds, and on Apple Silicon as many as [the Mac's free memory](#how-many-at-once-on-a-mac) holds, at most 16. Elsewhere 1. `--slots` sets the number, 1 to 16. The harness's own option, nothing else changes. It applies to GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench and BBEH mini. MRCR, tau2 retail, SciCode and the extension's tasks are asked one at a time |
 | Programs | For LiveCodeBench only: the model's programs are tested in a sandbox, never on the open machine. See [Tiers](#tiers) |
 | Customer | For tau2 retail only: `spark-x2.6-4b` at Q4_K_M, the same for every model under test, on the processor with 4 threads and a context of 16,384 tokens. See [Tool use](#tool-use) |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
@@ -415,6 +415,86 @@ once, reads from the server's log what a context and the model take, and from `n
 and 512 MiB free. If the server then cannot load, it tries one fewer. Without those figures it asks the usual 4, or 2 for a file of 16 GB or more.
 Each row records the number and why (`at_once_chosen`). How many were asked at once is no part of a setup, so runs
 with other numbers are pooled and compared, and both commands name the numbers where they differ.
+
+### How many at once on a Mac
+
+The same look at the server's log says what a context and the model take. What is free is worked out differently,
+because on a Mac the model shares one memory with everything else, and a server that takes too much does not end
+while it loads: it pushes the Mac into swap. The model's Metal buffers may take the smaller of two figures:
+
+- **What Metal recommends** (its working set), from the server's log: `MTL0 : Apple M1 Pro (12124 MiB, 12123 MiB free)`.
+  The first figure counts. The second leaves out only what that server itself holds, not what other programs use.
+- **What nobody needs now**: the empty pages and the pages of files, from `vm_stat`. macOS can drop a file's page and
+  read it again. What programs hold themselves is not counted, even if it was idle for long, because macOS could only
+  compress it or write it to swap. Taken off are the server's own buffers on the processor, and an eighth of the Mac's
+  memory (`sysctl hw.memsize`) but at least 2 GiB. That part is for macOS, the programs in use, the benchmark tools and
+  what the server keeps outside its large buffers, such as copies of its prompts' caches. The run reads this figure
+  before it loads the model for the first time too and never counts more than that: on a full Mac the load itself
+  pushes other programs into swap, and what they lost would look free.
+  It looks once a second for 45 seconds and takes the middle of those looks, but never more than the lowest look and the part kept for
+  everything else together. One look can fall into a moment in which another program borrows gigabytes: macOS's own on-device model was seen
+  to wire 2 GB for 5 to 30 seconds about once a minute, and one look at such a moment allowed one question at a time where six fit. That moment is
+  what the kept part is for. The report says the lowest, middle and highest look. After the load it looks again, only until three looks in a row
+  are within what it saw before, and waits up to 45 seconds for that; if other programs have taken more and keep it, the lower figure counts.
+
+  This is what Linux calls `MemAvailable`: what a new program can have without swapping. The free pages alone are nearly always few on a Mac, by
+  design. The percentage of `memory_pressure` is no such figure, because it counts pages that would have to be compressed. The pressure level says
+  only that memory is short now, and a run does not start while it is raised.
+
+From the smaller one, 3% and 512 MiB are left alone as on cards, and the model comes off. What remains is divided by one
+question's context: at most the tier's 16, at least 1. A Mac with little free memory therefore asks one at a time, and
+closing other programs before a run can raise the number, and closing them later does not. Larger reply limits are worked out again in the same way.
+If Metal or macOS does not give a figure, the run asks one at a time and says that the free memory could not be learned.
+
+That number is a ceiling. The setup says `at_once.chosen_by: this_macs_free_memory` with the tier's most, and each row's
+`at_once_chosen` has the figures.
+
+#### The fastest number below the ceiling
+
+One more question at once can make a server slower. With llama.cpp b13368 a step takes much longer from 9 together than for 8, on
+an M1 Pro and on an M5 Max. Where such an edge lies depends on the engine, the quantization and the machine, so the run measures it, before
+its first question. **This is a setup measurement of the server, not a result about the model.** No benchmark question is used and no reply is
+read, graded or kept.
+
+- **What is run.** The model's server with as many places as memory holds and the context of the run. For each number tried, a burst: that many
+  requests in the first places, one fixed neutral prompt, 128 tokens each with the end of the text ignored, the run's own sampler.
+- **Which numbers.** The powers of two up to the ceiling, and the ceiling. Engines change their code at a batch size, commonly a power of
+  two, and between two edges more at once is faster. So only an edge or the ceiling can win. Where the ceiling loses to the edge below it, every
+  number between them does too: it writes less than the ceiling, full or with one place idle. For the test below each of these but the
+  smallest is also measured with one place fewer.
+- **Which wins.** From the smallest on, a larger number has to pass two tests, by the medians of at least 3 rounds in alternating order. *When full* it
+  writes more, by more than these readings differ from round to round: two standard errors of the difference between two numbers. *With one
+  place idle* it still writes as much as the smaller one does when full. A run is not full all the time, and a number that is faster only while
+  nothing is idle loses that again. Where the tests disagree the smaller number stands, and the report says which test decided:
+  "12 at once was 2.1% faster when full, but slower than 8 with one place idle, so 8".
+- **When it ends.** When two rounds after each other give the same number, after 3 to 6 rounds and at most 300 seconds.
+- **Paid once.** The result is kept in the harness cache (`at-once/`) for this machine and system version, model file, server build with its libraries,
+  context, sampler and these settings. `--measure-again` measures afresh. Each other context, such as LiveCodeBench's or that of a larger reply limit, has a
+  measurement of its own. Where more or less memory is free than last time, only the new ceiling is tried, beside the best number so far.
+- **When it cannot be made** (the machine is busy, memory holds only one, the server does not start, the readings do not settle), the run goes on with what memory
+  holds and says so.
+
+The row then has `because: fastest_measured`, `chosen_by: measured_on_this_machine` and `measurement`: the ceiling, the numbers tried with
+tokens a second for each and every reading. It is made on Macs only so far (`MEASURED_ON`).
+
+`infergrade capability-index measure-at-once --model M --files DIR` makes the same measurement by hand. `--every-number` tries each number,
+`--one-server-each` starts a server for each, and `--tokens`, `--rounds` and `--ceiling` set the rest. It looks at the memory as a run does, also where
+`--ceiling` names a number. One that does not fit is refused before a server with that many places is started, with the number that does. With
+`--one-server-each` only the numbers that do not fit are left out. A smaller `--context` makes room for more. The defaults above are provisional
+until sweeps on more machines say how short a burst can be.
+
+Measured on an M1 Pro with 16 GB, LFM3 1.7B Q4_K_M and b13368, tokens a second at a context of 4,096: 94 at 1, 111 at 2, 208 at 4, 356 at 8, 292 at
+9, 320 at 10, 366 at 12 and 443 at 16. From 9 to 16 every number was faster than the one before it, as from 2 to 8. The measurement took 22 to 69
+seconds, and gave the same number each time. Bursts of 16 to 512 tokens, one server or a server for each number, and a context of 40,960
+put the numbers in the same order.
+
+`--slots N` asks exactly N at every limit, with no look at the memory and no measurement, and the report says so (`slots_given` in the setup). A Mac run that an earlier version began
+one at a time continues with `--slots 1`.
+
+### One queue
+
+`--one-queue` (experimental, off by default) asks the benchmarks that take several questions at once at one shared server, so
+that it stays busy until the last question of the run. See [one queue](capability_index_one_queue.md).
 
 ### Sampling on the card
 
@@ -528,7 +608,8 @@ re-ask ran at under half the speed of the first limit, because it was asked alon
 
 **Once with the last limit, where the cards hold it** (`one_limit_where_it_fits`, the quick tier). A run that asks
 several at once on NVIDIA cards first starts the server for that many questions with the tier's last limit each, where at
-least the usual 4 (2 for a file of 16 GB or more) fit. If
+least the usual 4 (2 for a file of 16 GB or more) fit. A Mac does the same where its free memory decides the number, and
+not with `--slots`. If
 it loads, every question is asked once with that limit and nothing is asked again: the replies that end cost the
 same, and nothing is written twice. If the server ends while it loads, the cards do not hold that, the run says so
 and asks with 8,192 and then 32,768 instead. The row says which it was (`reply_limits_asked`: `[32768]` or
@@ -601,7 +682,7 @@ the folder that `run` would use; the runs beside it are read.
 
 | | How | What a reply to a re-ask is | The row says |
 |---|---|---|---|
-| The default on NVIDIA cards | Several at once on every limit, a larger limit as many as the cards hold | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
+| The default on NVIDIA cards, and on a Mac whose memory holds several | Several at once on every limit, a larger limit as many as the memory holds | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
 | `--slots 1`, and the default elsewhere | One at a time on every limit, with the same seed | The reply that ran out, with more room. The lane checks that each one begins with the one before it | `re-asks continued` (`continued`) |
 
 `plan` says which of the two a run will be. For the exact continued run in the fewest tokens,

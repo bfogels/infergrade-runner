@@ -27,6 +27,7 @@ from infergrade import public_harness as lane
 from infergrade import public_harness_compare
 from infergrade import public_harness_tau2 as tau2
 from test_public_harness import make_request
+import own_python
 
 PANELS = ("tau2-retail-12-v1", "tau2-retail-36-v1", "tau2-retail-114-v1")  # each is the start of the next
 SALT = "tau2-retail-v1"
@@ -926,7 +927,7 @@ class LaneTests(unittest.TestCase):
         self.home, self.out, self.cache = self.work / "home", self.work / "out", self.work / "cache"
         self.bin = self.home / "venv/bin"
         self.bin.mkdir(parents=True)
-        (self.bin / "python").write_text(FAKE_INSPECT % sys.executable)
+        (self.bin / "python").write_text(FAKE_INSPECT % own_python.LINE)
         (self.bin / "python").chmod(0o755)
         self.request = dict(make_request(self.work, tokens=7), panel="tau2-retail-12-v1")
         self.request["server"] = dict(self.request["server"], context_tokens=32768, gpu_layers=0)

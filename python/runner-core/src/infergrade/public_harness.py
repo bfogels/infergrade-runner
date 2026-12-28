@@ -1676,6 +1676,7 @@ class _Stop:
     """Turns Ctrl-C and SIGTERM into an orderly stop.
 
     One can be entered inside another, as a reply limit's run is inside the whole run. A stop that either has heard counts for both.
+    Only the main thread hears signals. A benchmark that runs in another thread (public_harness_queue.py) has the main thread's own one.
     """
 
     heard = 0  # how many such signals any of them took in this process, for a caller that has to know after the run has ended
@@ -1683,6 +1684,9 @@ class _Stop:
     def __enter__(self) -> "_Stop":
         outer = getattr(signal.getsignal(signal.SIGTERM), "__self__", None)
         self._outer: Optional[_Stop] = outer if isinstance(outer, _Stop) else None
+        self._old: Dict[Any, Any] = {}
+        if self._outer and threading.current_thread() is not threading.main_thread():
+            return self._outer
         self.reason: Optional[str] = self._outer.reason if self._outer else None
         self.at: Optional[float] = self._outer.at if self._outer else None  # when the first SIGTERM came: a shutdown sends one to every process, and Ctrl-C reaches Runner alone
         self._old = {s: signal.signal(s, self._set) for s in (signal.SIGINT, signal.SIGTERM)}
@@ -1727,8 +1731,9 @@ def _wait_ready(url: str, process: Any, stop: _Stop, deadline: float, tick: Call
 
 
 def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Mapping[str, Any], port: Optional[int], second: Optional[int] = None,
-              rung: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """`rung` is for one rung of a run with escalating reply limits: the escalation it belongs to and the items it asks."""
+              rung: Optional[Mapping[str, Any]] = None, one_queue: bool = False) -> Dict[str, Any]:
+    """`rung` is for one rung of a run with escalating reply limits: the escalation it belongs to and the items it asks.
+    `one_queue` is for a benchmark that shared its server with others."""
     server = {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")}
     engine: List[str] = []
     if server["mode"] == _VLLM:
@@ -1741,6 +1746,10 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     model = {key: value for key, value in request["model"].items() if key not in ("path", "folder")}
     adapter = (documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else lcb if lcb.applies(panel)
                else gpqa if panel["benchmark"] == gpqa.BENCHMARK else _OWN.get(panel["benchmark"]))
+    shares: Dict[str, Any] = {}
+    if one_queue:  # only there, so that every other run keeps its exact fields
+        from infergrade import public_harness_queue as queue  # here, because it builds on this module
+        engine, shares = [*engine, queue.__file__], {queue.FIELD: True}
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     cache += [card_sampling.__file__] if card_sampling.asked(request) else []
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else []), *([sandbox.__file__] if lcb.applies(panel) else [])]
@@ -1751,7 +1760,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
         steps = {**({ESCALATION: escalate.named(request, panel)} if ESCALATION in request else {}), **({"rung": dict(rung)} if rung else {})}
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), **lcb.where(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
-            **({"customer": tau2.identity(request, second)} if second else {}), **steps,
+            **({"customer": tau2.identity(request, second)} if second else {}), **steps, **shares,
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
             # The digest says which code exactly. The scoring version is kept by hand and says whether results may be pooled.
             "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache, *engine]]),
@@ -1825,9 +1834,11 @@ def _trim_partial_line(path: Path) -> None:
 
 
 def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False,
-        say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0, beside_others: bool = False) -> Dict[str, Any]:
+        say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0, beside_others: bool = False,
+        by_this_macs_memory: bool = False, settle: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
     """`beside_others` starts although another benchmark or model server is running. Only a caller that has given this run
-    cards of its own may say so. The other run needs its own cache folder, and times measured beside it are no timing evidence."""
+    cards of its own may say so. The other run needs its own cache folder, and times measured beside it are no timing evidence.
+    `by_this_macs_memory` and `settle` are for limits that escalate: see public_harness_escalate.run_locked."""
     if os.name != "posix":
         raise HarnessError("this experimental command supports macOS and Linux only")
     request = validate_request(request_payload, cache_types=True, vllm=True)
@@ -1847,7 +1858,7 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
             raise HarnessError(lcb.saved_problem(saved))
         if ESCALATION in request:
             from infergrade import public_harness_escalate  # here, because it builds on this module
-            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
+            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others, by_this_macs_memory, settle)
         return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
 
 
@@ -1860,8 +1871,10 @@ def check_files(request: Mapping[str, Any]) -> None:
 
 
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
-                say: Callable[[str], None], poll_seconds: float, beside_others: bool = False, rung: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """`rung` makes this one rung of a run with escalating reply limits (public_harness_escalate.py): `asks` names the items of the
+                say: Callable[[str], None], poll_seconds: float, beside_others: bool = False, rung: Optional[Mapping[str, Any]] = None,
+                lent: Any = None) -> Dict[str, Any]:
+    """`lent` is a server that this benchmark shares with others, with the door in front of it (public_harness_queue.Benchmark).
+    `rung` makes this one rung of a run with escalating reply limits (public_harness_escalate.py): `asks` names the items of the
     panel that are asked, `left` the wall time and output tokens that the whole run has left for this rung, and `names` is what its
     identity says about it."""
     panel = load_panel(request["panel"])
@@ -1910,7 +1923,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     second = None  # the port of a tau2 run's customer, which a continued run has to use again as well
     while "customer" in request and second in (None, port):
         second = previous["identity"]["customer"]["port"] if previous else _free_port()
-    identity = _identity(request, panel, harness, port, second, rung["names"] if rung else None)
+    identity = _identity(request, panel, harness, port, second, rung["names"] if rung else None, lent is not None)
     if previous and previous["identity"] != identity:
         changed = sorted(k for k in identity if previous["identity"].get(k) != identity[k])
         raise HarnessError("the earlier run used a different %s; start a new folder" % ", ".join(changed))
@@ -1918,6 +1931,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         raise HarnessError(scicode.resume_problem(output / "private/harness"))
     attempts = list(previous["attempts"]) if previous else []
     server_log = output / "private" / "server.log"
+    if lent:
+        lent.continued()
     log_start = server_log.stat().st_size if managed and server_log.is_file() else 0
     for attempt in attempts:  # a killed Runner left its last saved time behind; that time was used
         if attempt["outcome"] == "running":
@@ -1934,7 +1949,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if spent >= allowed["limits"]["wall_seconds"]:
         raise HarnessError("the wall time limit for this run is already used up")
     before = machine_sample()
-    problem = readiness_problem(before, not beside_others and competing_benchmark(servers=managed or container))
+    # A lent server was started by whoever lends it, after this same look. It takes memory by now, which is no reason against asking it.
+    problem = None if lent else readiness_problem(before, not beside_others and competing_benchmark(servers=managed or container))
     if problem:
         raise HarnessError("not started: %s" % problem)
     own = _OWN.get(panel["benchmark"])
@@ -1944,6 +1960,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     for folder in (private, private / "dataset", private / "harness", private / "home"):
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
+    if lent:
+        lent.joins()
     if confined:  # before anything is asked: a machine whose sandbox cannot run the harness would only find out after every reply
         sandbox.ready(home, private)
     if panel["harness"] == "evalscope":
@@ -1995,7 +2013,11 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             if managed or container:
                 with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
                     raise HarnessError("port %d, which this run must reuse, is taken; try again later" % port)
-            if managed:
+            if lent:
+                process = lent.process
+                stack.enter_context(lent.listens(port))
+                _wait_ready(base[:-3] + "/health", process, stop, min(time.monotonic() + 600, deadline), tick)
+            elif managed:
                 def launched(how: Mapping[str, Any]) -> Any:
                     """The server, ready to be asked. One that does not get there is stopped before this ends."""
                     with contextlib.ExitStack() as opening:
@@ -2043,12 +2065,15 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             extra = _inspect_env(home, panel, base, private, request["limits"]["request_timeout_seconds"]) if panel["harness"] == "inspect" else {}
             if panel["benchmark"] == "scicode":
                 extra.update(stack.enter_context(scicode.bench(private, cache)))
-            heard = stack.enter_context(sandbox.relay(base, private / sandbox.REPLIES, request["limits"]["request_timeout_seconds"])) if confined else base
+            heard = stack.enter_context(sandbox.relay(lent.server if lent else base, private / sandbox.REPLIES, request["limits"]["request_timeout_seconds"],
+                                                      **({"turn": lent.turn} if lent else {}))) if confined else base
             if second:  # started for this start of the harness, and stopped with it
                 say("loading the customer's model")
                 customer = stack.enter_context(tau2.customer(request, panel, second, private, attempt, lambda url, server: _wait_ready(
                     url, server, stop, min(time.monotonic() + 600, deadline), tick)))
                 extra.update(customer.environment)
+            if lent:
+                lent.begins(len(panel["item_ids"]) - done_before)
             child = stack.enter_context(leashed(
                 harness_command(home, request, panel, heard, private / "dataset", asking, reuse=previous is not None and _asked_before(asking, done_before)),
                 harness_env(home, private / "home", extra),
@@ -2063,6 +2088,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     if now[key] is not None:
                         peak[key] = max(peak[key] or 0, now[key])
                 if not checked and answered - carried >= 2:  # do not spend an hour to find out
+                    if lent:
+                        lent.write_log()
                     checked, reason = True, early_problem(request, _server_evidence(server_log, log_start)) if managed \
                         else on_vllm.early_problem(request, vllm._text(server_log)) if container else None
                     if own_check and reason is None:
@@ -2084,6 +2111,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     reason = _over_limit(allowed, spent + attempt["wall_seconds"], tokens)
                 elif now["pressure_level"] == 4:
                     reason = "memory_pressure_critical"
+            if lent:
+                lent.asked = True
             if reason is None:
                 # A signal that was sent to Runner may have ended the harness too. That is a stop, and no failure of the harness.
                 failed = stop.reason or "harness_failed"
@@ -2106,8 +2135,13 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                         if machine_sample()["pressure_level"] == 4:
                             return "memory_pressure_critical"
                     return None
-                say("testing the programs in the sandbox")
-                reason = sandbox.grade(home, private, panel, label, request, work, watch) or reason
+                held_up = None
+                if lent and lent.others.poll() is None:  # the programs have time limits, and a busy server beside them could change a grade
+                    say("waiting for the last questions of the other benchmarks before the programs are tested")
+                    held_up = watch(lent.others)
+                if held_up is None:
+                    say("testing the programs in the sandbox")
+                reason = held_up or sandbox.grade(home, private, panel, label, request, work, watch) or reason
             if container:
                 if reason in ("finished", "harness_failed") and (process.poll() is not None or not vllm.alive(base[:-3])):
                     reason = "server_exited"  # its web server can outlive the engine and refuse every question politely
@@ -2126,6 +2160,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         reason = "refused: %s" % error
         raise
     finally:
+        if lent:
+            lent.write_log()
         attempt.update(outcome=reason or "failed", wall_seconds=round(time.monotonic() - started, 3), server=seen,
                        server_logged=_without_lengths(_server_evidence(server_log, log_start)) if managed else None, machine_peak=peak, machine_after=machine_sample())
         if on_card:
@@ -2177,7 +2213,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "publishable": False, "model_label": label, "identity": identity, "identity_sha256": record["identity_sha256"],
         "requested_server": None if not managed else {
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
-                                         "server": {**request["server"], "binary": "<llama-server>"}}, port, slots)},
+                                         "server": {**request["server"], "binary": "<llama-server>"}}, lent.queue.port if lent else port, slots)},
         "reported_server": seen, "thinking": {"requested": THINKING_REQUESTED[PROTOCOLS[request["protocol"]]["thinking"]], "verdict": reasoning_verdict(seen, summary)},
         "summary": summary, **({"load": load} if load else {}), "items": items, "attempts": reported_attempts,
         # Worked out from the items alone, and only when every one of them was graded.
@@ -2195,6 +2231,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
         report[kv_cache.FIELD] = kv_cache.section(request["server"], seen)
+    if lent:  # its times are of a harness whose questions waited for those of others, so nothing is said of when a reply came
+        del report["observed"]
+        report["one_queue"] = lent.section()
     if on_card:  # where the replies were sampled, and why there
         report[card_sampling.SECTION] = card_sampling.section(report["attempts"])
     if caveats(summary):  # beside a score that stands. A report without any keeps its exact fields
@@ -2290,7 +2329,7 @@ def _regrade_step(kind: str):
 def _made_by_this_code(identity: Mapping[str, Any], panel: Mapping[str, Any]) -> bool:
     """Whether the lane code that made a run is the code that reads it now. If it is not, a report that this code reads another way proves nothing."""
     try:
-        return _identity(_asked(identity), panel, {}, None, rung=identity.get("rung"))["runner"]["lane_sha256"] == identity["runner"]["lane_sha256"]
+        return _identity(_asked(identity), panel, {}, None, rung=identity.get("rung"), one_queue=bool(identity.get("one_queue")))["runner"]["lane_sha256"] == identity["runner"]["lane_sha256"]
     except (HarnessError, LookupError, TypeError, AttributeError, OSError):
         return False
 

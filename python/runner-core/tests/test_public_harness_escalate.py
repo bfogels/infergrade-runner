@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import sys
 import tempfile
 import threading
 import time
@@ -25,6 +24,7 @@ from infergrade import public_harness_compare as compare
 from infergrade import public_harness_escalate as escalate
 from infergrade import public_harness_scoring as scoring
 from test_public_harness import FAKE_HARNESS, make_request
+import own_python
 
 # The stand-in harness of the lane's own tests, which keeps the model's thinking as the real harnesses do.
 HIDDEN = '"reasoning": "hidden"'
@@ -52,7 +52,7 @@ class Lane(unittest.TestCase):
         self.home, self.out = self.work / "home", self.work / "out"
         python = self.home / "venv/bin/python"
         python.parent.mkdir(parents=True)
-        python.write_text(HARNESS % sys.executable)
+        python.write_text(HARNESS % own_python.LINE)
         python.chmod(0o755)
         self.rows = [{"key": str(n), "prompt": "question %d" % n} for n in range(6)]
         data = self.home / "scorers/ifbench/data.jsonl"
@@ -175,7 +175,8 @@ class RequestTests(unittest.TestCase):
             path.write_bytes(log)
             yield None
             started.append("stopped")
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "leashed", leashed), mock.patch.object(lane, "_wait_ready") as ready:
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "leashed", leashed), mock.patch.object(lane, "_wait_ready") as ready, \
+                mock.patch.object(escalate, "mac_memory", return_value=None):
             asked = lane.validate_request(self.request)
             self.assertEqual(escalate.memory_of(asked, Path(folder), lambda line: None), escalate.memory_seen(log))
             self.assertEqual((started[0][started[0].index("-np") + 1], started[1]), ("1", "stopped"))
@@ -217,6 +218,97 @@ class RequestTests(unittest.TestCase):
         for nothing in ("", "0, [N/A], 3\n"):  # no NVIDIA card, or a card that does not say
             with mock.patch.object(lane, "_output", return_value=nothing):
                 self.assertIsNone(escalate.free_gpu_mib())
+
+    METAL = (b"0.00.137.123 I cmn  common_param:   - MTL0    : Apple M1 Pro (12124 MiB, 12123 MiB free)\n0.00.137.124 I cmn  common_param:   - BLAS    : Accelerate (0 MiB, 0 MiB free)\n"
+             b"0.00.137.130 I cmn  common_param:   - CPU     : Apple M1 Pro (16384 MiB, 16384 MiB free)\n0.00.187.902 I llama_prepare_model_devices: using device MTL0 (Apple M1 Pro) (unknown id) - 12123 MiB free\n"
+             b"load_tensors:   CPU_Mapped model buffer size =   262.50 MiB\nload_tensors:  MTL0_Mapped model buffer size =  2474.63 MiB\n"
+             b"llama_kv_cache: size =  720.00 MiB ( 10240 cells,   9 layers,  2/2 seqs), K (f16)\nllama_kv_cache: size =  216.00 MiB (  1024 cells,  27 layers,  2/2 seqs), K (f16)\n"
+             b"sched_reserve:       MTL0 compute buffer size =    93.34 MiB\nsched_reserve:        CPU compute buffer size =    31.03 MiB\nsrv  server_run_i: model loaded\n")
+
+    @staticmethod
+    @contextlib.contextmanager
+    def a_mac(memory_gib, empty_mib, files_mib, page=16384):
+        """What `sysctl hw.memsize` and `vm_stat` print on a Mac, in place of this machine's own."""
+        said = {"sysctl": "%d\n" % (memory_gib * 2 ** 30), "vm_stat": "Mach Virtual Memory Statistics: (page size of %d bytes)\nPages free: %30d.\nPages active:   343072.\nPages speculative:  1578.\n"
+                "File-backed pages: %20d.\nAnonymous pages:   400067.\n" % (page, empty_mib * 2 ** 20 // page, files_mib * 2 ** 20 // page)}
+        with mock.patch.object(lane, "_output", side_effect=lambda *command: said[command[0]]), mock.patch.object(escalate, "MAC_SETTLES_SECONDS", 0), mock.patch.object(escalate, "MAC_LOOK_SECONDS", 0):
+            yield
+
+    def test_a_macs_server_log_says_what_metal_recommends_and_what_lies_on_the_processor(self):
+        seen = escalate.memory_seen(self.METAL)
+        self.assertEqual(seen, {"cache_mib_per_token": 468 / 10240, "other_mib": 2567.97, "working_set_mib": 12124.0, "processor_mib": 293.53})
+        self.assertNotIn("working_set_mib", escalate.memory_seen(self.METAL.replace(b"MTL0 ", b"CUDA0 ")))  # nothing new is said of cards
+
+    def test_a_macs_free_memory_is_what_no_program_needs_less_what_is_kept_and_never_more_than_metal_recommends(self):
+        seen = {**escalate.memory_seen(self.METAL), "processor_mib": 300.0}
+        for mac, working_set, free in (((16, 1000, 7000), 12124.0, 8000 - 2048 - 300), ((16, 0, 14000), 9000.0, 9000), ((36, 10000, 16000), 27648.0, 26000 - 4608 - 300),
+                                       ((128, 60000, 50000), 110100.0, 110000 - 16384 - 300), ((8, 100, 1000), 5461.0, 0)):  # an eighth, at least 2 GiB
+            with self.subTest(mac=mac), self.a_mac(*mac):
+                self.assertEqual(escalate.free_mac_mib({**seen, "working_set_mib": working_set}), free)
+        with self.a_mac(16, 1000, 7000, page=4096):  # the page size is read, not assumed
+            self.assertEqual(escalate.free_mac_mib(seen), 5652)
+        with self.a_mac(16, 1000, 7000):
+            self.assertIsNone(escalate.free_mac_mib(None))
+            self.assertIsNone(escalate.free_mac_mib({"cache_mib_per_token": 0.1, "other_mib": 1.0}))  # a log without Metal's figure
+            # What the first load pushed out of other programs is not free: never more than before it, and never less than nothing.
+            for before, free in ((3000.0, 2700), (-500.0, 0), (90000.0, 5652)):
+                self.assertEqual(escalate.free_mac_mib({**seen, "before_mib": before}), free)
+        for said in ({"vm_stat": "", "sysctl": "17179869184\n"}, {"vm_stat": "(page size of 16384 bytes)\nPages free: 5.\n", "sysctl": "17179869184\n"},
+                     {"vm_stat": "(page size of 16384 bytes)\nPages free: 5.\nFile-backed pages: 5.\n", "sysctl": ""}):
+            with mock.patch.object(lane, "_output", side_effect=lambda *command, said=said: said[command[0]]), mock.patch.object(escalate, "MAC_SETTLES_SECONDS", 0), mock.patch.object(escalate, "MAC_LOOK_SECONDS", 0):
+                self.assertIsNone(escalate.free_mac_mib(seen))
+
+    def test_the_look_at_a_macs_memory_notes_what_was_not_needed_before_the_load(self):
+        @contextlib.contextmanager
+        def leashed(command, env, path, cwd):
+            path.write_bytes(self.METAL)
+            yield None
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "leashed", leashed), mock.patch.object(lane, "_wait_ready"), self.a_mac(16, 1000, 7000):
+            self.assertEqual(escalate.memory_of(lane.validate_request(self.request), Path(folder), lambda line: None), {
+                **escalate.memory_seen(self.METAL), **{"before_" + name: 8000 - 2048 for name in ("mib", "lowest", "middle", "highest")}, "before_seconds": mock.ANY})
+
+    @contextlib.contextmanager
+    def looks(self, figures):
+        """What one look after another says of a 16 GB Mac, in place of this machine's own."""
+        left = iter(figures)
+        with self.a_mac(16, 0, 0), mock.patch.object(escalate, "not_needed_mac_mib", side_effect=lambda: next(left)):
+            yield left
+
+    def test_a_moment_in_which_another_program_borrows_memory_does_not_decide_the_number(self):
+        # As it was seen on a Mac: macOS's own on-device model wires 2 GB for a while, about once a minute.
+        steady, dip = [2750.0] * 26, [1450.0, 1150.0, 1145.0, 1147.0, 545.0, 508.0, 524.0, 513.0, 509.0, 874.0, 1287.0, 1546.0]
+        for figures in (dip + steady + [2620.0] * 7, steady + dip + [2620.0] * 7):
+            with self.looks(figures):
+                found = escalate.mac_memory()
+            # Never more than what is left at the worst moment with the part kept for everything else used up: 508 and 2,048.
+            self.assertEqual((found["mib"], found["lowest"], found["middle"], found["highest"]), (508.0 + 2048, 508.0, 2750.0, 2750.0))
+        with self.looks([2750.0] * 33 + [1500.0] * 12):
+            self.assertEqual(escalate.mac_memory()["mib"], 2750.0)
+
+    def test_memory_that_is_short_most_of_the_time_or_not_told_stays_the_smaller_figure(self):
+        with self.looks([500.0] * 25 + [6000.0] * 20):
+            self.assertEqual(escalate.mac_memory()["mib"], 500.0)
+        with self.looks([-1900.0] + [6000.0] * 44):  # once, almost nothing was left
+            self.assertEqual(escalate.mac_memory()["mib"], 148.0)
+        with self.looks([6000.0, None]):
+            self.assertIsNone(escalate.mac_memory())
+
+    def test_a_later_look_ends_early_when_it_finds_what_was_there_before_the_run_and_waits_out_a_moment(self):
+        seen = {**escalate.memory_seen(self.METAL), "processor_mib": 0.0, "before_mib": 2700.0, "before_lowest": 2500.0}
+        with self.looks([600.0, 600.0, 2600.0, 2550.0, 2800.0, 9.0]) as left:
+            self.assertEqual((escalate.free_mac_mib(seen), next(left)), (2700.0, 9.0))
+        with self.looks([1000.0] * 45):  # other programs have taken more meanwhile, and keep it
+            self.assertEqual(escalate.free_mac_mib(seen), 1000.0)
+
+    def test_how_many_a_mac_asks_at_once_and_one_where_nothing_is_known(self):
+        seen = {**escalate.memory_seen(self.METAL), "working_set_mib": 27648.0}
+        # 36 GB: 24,000 MiB not needed less 4,608 and 293.53 are 19,098. Less 3%, 512 and the model's 2,568 that is 15,445: 8 of 1,872, and more than 16 of 749.
+        with self.a_mac(36, 8000, 16000):
+            for most, context, fits, because in ((16, 40960, 8, escalate.BY_MEMORY), (4, 40960, 4, escalate.THE_MOST), (16, 16384, 16, escalate.THE_MOST), (16, 1_000_000, 1, escalate.BY_MEMORY)):
+                used, why = escalate.mac_slots(most, context, seen)
+                self.assertEqual((used, why["asked"], why["used"], why["because"], why["chosen_by"]), (fits, most, fits, because, "this_macs_free_memory"))
+            self.assertEqual(why["memory"], {"free_mib": 19098, "model_and_buffers_mib": 2568, "each_mib": 45703, "working_set_mib": 27648})
+        self.assertEqual(escalate.mac_slots(16, 40960, None), (1, {"asked": 16, "used": 1, "because": escalate.NO_FIGURES, "chosen_by": "this_macs_free_memory"}))
 
     def test_each_rung_gets_the_context_its_limit_needs_and_a_later_one_as_many_at_once_as_it_is_given(self):
         asked = lane.validate_request({**self.request, "concurrency": 4, "escalation": {"ceiling_tokens": 1024}})
@@ -424,6 +516,17 @@ class EscalationTests(Lane):
         self.assertNotIn("caveats", report)
         self.assertEqual(sorted(steps["rungs"][1]), ["at_once", "context_tokens", "limit", "state"])
 
+    def test_a_later_limits_number_is_chosen_below_what_memory_holds_by_the_callers_own_measurement(self):
+        chosen = []
+
+        def settle(ceiling, why, request):
+            chosen.append((ceiling, request["server"]["context_tokens"], request["limits"]["output_tokens_per_item"]))
+            return 2, {**why, "used": 2, "because": "fastest_measured"}
+        self.assertEqual(self.run_lane({**self.request(), "concurrency": 4}, settle=settle)["state"], "complete")
+        self.assertEqual(chosen, [(4, 4096 + 256, 512), (4, 4096 + 768, 1024)])
+        identity = self.rung(512, "run.json")["identity"]
+        self.assertEqual((identity["concurrency"], identity["rung"]["at_once"]["because"]), (2, "fastest_measured"))
+
     def test_several_at_once_on_the_first_rung_makes_every_re_ask_another_draw(self):
         request = {**self.request(), "concurrency": 2}
         report = self.run_lane(request)
@@ -452,6 +555,17 @@ class EscalationTests(Lane):
         self.assertEqual(self.rung(512, "run.json")["identity"]["rung"]["at_once"]["used"], 1)  # a rung's own record says it, so a continued rung keeps it
         self.assertEqual((report["state"], steps["re_asks"]), ("complete", "asked_again"))
         self.assertTrue(self.rescore()["harness_regrade_identical"])
+
+    def test_a_larger_limit_goes_by_a_macs_memory_only_where_the_run_says_so(self):
+        seen = {"cache_mib_per_token": 0.125, "other_mib": 100.0, "working_set_mib": 9000.0, "processor_mib": 0.0}
+        with mock.patch.object(escalate, "free_mac_mib", return_value=1700.0), mock.patch.object(escalate, "free_gpu_mib", return_value=None), mock.patch.object(escalate, "memory_seen", return_value=seen):
+            report = self.run_lane({**self.request(), "concurrency": 2}, by_this_macs_memory=True)
+            self.assertEqual([rung["at_once"] for rung in report["escalation"]["rungs"]], [2, 1, 1])
+            self.assertEqual(report["escalation"]["rungs"][1]["at_once_chosen"], {"asked": 2, "used": 1, "because": escalate.BY_MEMORY, "chosen_by": "this_macs_free_memory", "memory": {
+                "free_mib": 1700, "model_and_buffers_mib": 100, "each_mib": 544, "working_set_mib": 9000}})
+            self.assertTrue(self.rescore()["harness_regrade_identical"])
+            self.out = self.work / "by-hand"  # a number given by hand: every limit asks that many
+            self.assertEqual([rung["at_once"] for rung in self.run_lane({**self.request(), "concurrency": 2})["escalation"]["rungs"]], [2, 2, 2])
 
     def test_a_server_that_cannot_load_for_as_many_is_tried_with_one_fewer_and_the_report_says_so(self):
         real, tried = lane._run_locked, []

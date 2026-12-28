@@ -123,6 +123,8 @@ def check_parity(report: Report, again: Optional[Mapping[str, Any]], vllm: bool 
         raise lane.HarnessError("the run or regrade contains conflicting evidence labels")
     if _on_vllm(report) and not vllm:
         raise lane.HarnessError(_NOT_ON_VLLM)
+    if report["identity"].get("one_queue"):
+        raise lane.HarnessError("a run was asked in one queue with other benchmarks. Its replies waited for theirs, so its times cannot be paired with another run's")
     server = report["identity"].get("server")
     problem = kv_cache.recorded_problem(report) if isinstance(server, dict) else None
     if problem:

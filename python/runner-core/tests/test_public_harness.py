@@ -25,7 +25,9 @@ import urllib.error
 from infergrade import cli
 from infergrade import public_harness as lane
 from infergrade import public_harness_escalate
+from infergrade import public_harness_queue
 from infergrade import public_harness_evidence
+import own_python
 
 REAL_WRITE = lane.write_json_atomic
 FAKE_SERVER = Path(__file__).with_name("fake_llama_server.py")
@@ -79,7 +81,7 @@ def make_request(work, **behavior):
     model = work / "model.gguf"
     model.write_text(json.dumps(behavior))
     binary = work / "ig-test-server"  # A real benchmark must not mistake this fixture for a model server.
-    binary.write_text("#!%s\n" % sys.executable + FAKE_SERVER.read_text())
+    binary.write_text("#!%s\n" % own_python.LINE + FAKE_SERVER.read_text())
     binary.chmod(0o755)
 
     def sha(path):
@@ -461,7 +463,7 @@ class PinTests(unittest.TestCase):
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
                           for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
                                                 "public_harness_card_sampling", "public_harness_kv_cache", "public_harness_livecodebench", "public_harness_mrcr", "public_harness_sandbox", "managed_vllm", "public_harness_vllm",
-                                                "public_harness_tau2", "public_harness_gpqa", "public_harness_automation", "public_harness_escalate", "public_harness_scoring"})
+                                                "public_harness_tau2", "public_harness_gpqa", "public_harness_automation", "public_harness_escalate", "public_harness_queue", "public_harness_scoring"})
         # These two start and read a server. Their imports are relative, so those are counted here too.
         for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
                               ("public_harness_vllm", {"managed_vllm", "public_harness"})):
@@ -476,6 +478,9 @@ class PinTests(unittest.TestCase):
                                 # Escalating reply limits decide which items a rung asks and add the rungs up. A scoring version is a number.
                                 (public_harness_escalate, {"public_harness", "public_harness_bfcl", "public_harness_card_sampling", "public_harness_evidence", "public_harness_inspect", "public_harness_livecodebench",
                                                            "public_harness_sandbox", "write_json_atomic"}),
+                                # One queue decides when a harness's question goes on to the server that several benchmarks share.
+                                (public_harness_queue, {"public_harness", "public_harness_card_sampling", "public_harness_escalate", "public_harness_kv_cache", "public_harness_livecodebench",
+                                                        "write_json_atomic", "file_lock"}),
                                 (lane.scoring, {"HarnessError"})):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
@@ -601,7 +606,7 @@ class RunTests(unittest.TestCase):
         self.home, self.out = self.work / "home", self.work / "out"
         python = self.home / "venv/bin/python"
         python.parent.mkdir(parents=True)
-        python.write_text(FAKE_HARNESS % sys.executable)
+        python.write_text(FAKE_HARNESS % own_python.LINE)
         python.chmod(0o755)
         rows = [{"key": str(n), "prompt": "question %d" % n} for n in range(6)]
         data = self.home / "scorers/ifbench/data.jsonl"

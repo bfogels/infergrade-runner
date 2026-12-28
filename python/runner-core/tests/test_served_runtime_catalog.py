@@ -15,6 +15,7 @@ import tempfile
 import unittest
 import urllib.error
 from unittest import mock
+import own_python
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SIGNED = REPO_ROOT / "runtime/catalog/signed"
@@ -187,7 +188,7 @@ class CleanInstallTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name)
         self.cli = self.work / "cli"
-        self.cli.write_text(FAKE_CLI % (sys.executable, str(SIGNED / "targets.json")))
+        self.cli.write_text(FAKE_CLI % (own_python.LINE, str(SIGNED / "targets.json")))
         self.cli.chmod(self.cli.stat().st_mode | stat.S_IXUSR)
 
     def smoke(self, **env):

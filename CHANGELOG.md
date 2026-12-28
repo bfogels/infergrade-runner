@@ -5,6 +5,21 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
+  16, where it asked one at a time. It counts only memory that no program needs, keeps an eighth of the Mac's memory
+  (at least 2 GiB) for everything else, and says in the report what decided the number. `--slots` still sets it by hand.
+  Below that the Runner chooses by a short measurement of its own on this machine, model file and server build, because one more
+  question at once can make a server slower. It takes a minute or two, is kept, and is made again when one of those changes or with
+  `--measure-again`. `capability-index measure-at-once` makes it by hand. To continue a Mac run that an earlier version began
+  without `--slots`, add `--slots 1`.
+- **`capability-index run --one-queue`, experimental and off by default.** The benchmarks that take several questions at once
+  share one model server and are asked in one queue, each question once with the tier's last reply limit. The server then
+  stays busy until the last question of the run, where it used to run dry at the end of every benchmark. Such a run has a speed
+  for all of its benchmarks together and none for each, and is not pooled or paired with an ordinary one.
+  See [one queue](docs/capability_index_one_queue.md).
+
 ## 0.4.2 (contract 0.3.43)
 
 - **Reconnect once after updating the desktop app.** Choose Reconnect and pair with your Hub again. Older desktop credentials do not identify their Hub and runner, so the app leaves them unused until you pair again.

@@ -24,6 +24,7 @@ from infergrade import agent_tasks, experimental_jobs, managed_vllm as vllm
 from infergrade import public_harness as lane, public_harness_compare, public_harness_documents as documents, public_harness_load, public_harness_vllm as on_vllm
 import test_managed_vllm as machine
 import test_public_harness as plain
+import own_python
 
 SERVER = {"mode": vllm.MODE, "cards": [0], "format": "bfloat16", "context_tokens": 4096, "max_sessions": 2, "memory_share": 0.9, "prefix_caching": False}
 
@@ -42,7 +43,7 @@ class Lane(machine.Host):
         self.out, self.cache, home = self.work / "out", self.work / "cache", self.work / "home"
         python = home / "venv/bin/python"
         python.parent.mkdir(parents=True)
-        python.write_text(plain.FAKE_HARNESS % sys.executable)
+        python.write_text(plain.FAKE_HARNESS % own_python.LINE)
         python.chmod(0o755)
         self.python = python
         rows = [{"key": str(n), "prompt": "question %d" % n} for n in range(6)]
@@ -554,7 +555,7 @@ class CompareTests(Lane):
             request["model"]["files"][file] = hashlib.sha256(content).hexdigest()
         if quantized:
             machine.with_config(request, quantization_config={"quant_method": "awq", "bits": 4})
-        self.python.write_text((plain.FAKE_HARNESS % sys.executable).replace("i % 3 == 0", passes))
+        self.python.write_text((plain.FAKE_HARNESS % own_python.LINE).replace("i % 3 == 0", passes))
         report = self.run_lane(request, name)
         self.assertEqual(report["state"], "complete", report["attempts"])
         if regraded:

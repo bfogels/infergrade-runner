@@ -28,6 +28,7 @@ from infergrade import card_readings as cards, endpoint_performance as perf, pub
 from test_managed_vllm import Host, vllm_request
 from test_public_harness import make_request
 from test_server_packet_a_speed import CLIENT
+import own_python
 
 TWO_BUSY = """0, GPU-aaaa, NVIDIA RTX A6000, 49140, 45045, 3495, 0, [N/A], [N/A]
 1, GPU-bbbb, NVIDIA RTX A6000, 49140, 45043, 3497, 0, [N/A], [N/A]
@@ -260,7 +261,7 @@ class WatchTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name)
         program = self.work / "nvidia-smi"
-        program.write_text(STAND_IN % sys.executable)
+        program.write_text(STAND_IN % own_python.LINE)
         program.chmod(0o755)
         for patch in (mock.patch.dict(os.environ, PATH="%s:%s" % (self.work, os.environ["PATH"])), mock.patch.object(cards, "ANSWER_SECONDS", 2.0)):
             patch.start()
@@ -458,7 +459,7 @@ class RunTests(Host):
     def test_llama_cpp(self):
         request = self.llama_request()
         (self.work / "bin" / "nvidia-smi").unlink()
-        (self.work / "bin" / "nvidia-smi").write_text(WITH_SERVER % (sys.executable, request["server"]["binary"]))
+        (self.work / "bin" / "nvidia-smi").write_text(WITH_SERVER % (own_python.LINE, request["server"]["binary"]))
         (self.work / "bin" / "nvidia-smi").chmod(0o755)
         first, second = self.run_perf(request)["cards"]
         self.assertEqual([first[key] for key in ("used_before_load_mib", "used_after_load_mib", "used_after_stop_mib", "ours_peak_mib", "not_ours_peak_mib", "memory_attributable")], [310, 15310, 310, 15000, 310, True])

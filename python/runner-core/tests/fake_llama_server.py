@@ -6,6 +6,7 @@ appended to <model>.requests so a test can compare what the harness really sent.
 """
 import hashlib
 import http.server
+import itertools
 import json
 import math
 import os
@@ -32,7 +33,7 @@ LAUNCHED = {name: json.loads(option(flag)) for name, flag in (
     ("presence_penalty", "--presence-penalty"), ("frequency_penalty", "--frequency-penalty"), ("dry_multiplier", "--dry-multiplier"),
     ("xtc_probability", "--xtc-probability"), ("mirostat", "--mirostat")) if flag in sys.argv}
 STARTED = time.monotonic()
-FREE_SLOTS = queue.Queue()
+FREE_SLOTS, TASKS = queue.Queue(), itertools.count()
 for number in range(SLOTS):
     FREE_SLOTS.put(number)
 
@@ -43,7 +44,7 @@ SAMPLER = """{clock} I slot launch_slot_: id {slot:2d} | task -1 | sampler chain
 \tdry_multiplier = {dry_multiplier:.3f}, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
 \ttop_k = {top_k}, top_p = {top_p:.3f}, min_p = {min_p:.3f}, xtc_probability = {xtc_probability:.3f}, xtc_threshold = 0.100, typical_p = 1.000, temp = {temperature:.3f}
 \tmirostat = {mirostat}, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
-{clock} I slot launch_slot_: id {slot:2d} | task 0 | processing task, is_child = 0"""
+{clock} I slot launch_slot_: id {slot:2d} | task {task} | processing task, is_child = 0"""
 
 
 def clock():
@@ -53,6 +54,7 @@ def clock():
 
 
 ASKED_BEFORE = set()
+BURST = []  # the places that are writing for the setup measurement now
 
 
 def names(text, prompt):
@@ -203,7 +205,7 @@ def token_probabilities(text, drift):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
-    def log_start(self, body, slot=0):
+    def log_start(self, body, slot=0, task=0):
         """The sampler and the start of a request, before its first token. A request that is refused later has them too."""
         sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
                         "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05, "temperature": 1, **LAUNCHED}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
@@ -211,15 +213,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
         if ON_CARD:  # as the real server marks each sampler that runs on the card
             chain = " -> ".join(name if name[0] == "?" or name == "logits" else "+" + name for name in chain.split(" -> "))
-        print(SAMPLER.format(clock=clock(), slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=sampler["temperature"], **{k: sampler[k] for k in (
+        print(SAMPLER.format(clock=clock(), slot=slot, task=task, chain=BEHAVIOR.get("chain", chain), temperature=sampler["temperature"], **{k: sampler[k] for k in (
             "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
             "top_k", "top_p", "min_p", "repeat_last_n")}), flush=True)
 
-    def log_end(self, tokens, slot=0):
-        print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
+    def log_end(self, tokens, slot=0, task=0, milliseconds=121.52):
+        print("0.01.070.919 I slot print_timing: id  0 | task %d | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)" % task)
         if not BEHAVIOR.get("silent"):
-            print("0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)" % tokens)
-        print("%s I slot      release: id %2d | task 0 | stop processing: n_tokens = 26, truncated = 0" % (clock(), slot), flush=True)
+            print("0.01.070.921 I slot print_timing: id  0 | task %d |        eval time = %10.2f ms / %5d tokens (   11.05 ms per token)" % (task, milliseconds, tokens))
+        print("%s I slot      release: id %2d | task %d | stop processing: n_tokens = 26, truncated = 0" % (clock(), slot, task), flush=True)
 
     def stream(self, body):
         """Server-sent events on a fixed schedule: [seconds, field, text], then usage.
@@ -305,6 +307,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"prompt": opening(body)})
         if self.path == "/tokenize":
             return self.answer({"tokens": [0] * (len(body["content"]) // BEHAVIOR.get("characters_per_token", 4))})
+        if self.path == "/completion":  # a burst of the setup measurement: "speeds" has the tokens a second for so many at once
+            with open(MODEL + ".bursts", "a", encoding="utf-8") as log:
+                log.write(json.dumps(body, sort_keys=True) + "\n")
+            BURST.append(body["id_slot"])
+            time.sleep(0.15)  # until all of them are here
+            count = len(BURST)
+            time.sleep(0.05)
+            BURST.remove(body["id_slot"])
+            return self.answer({"content": "x", "timings": {"predicted_n": body["n_predict"], "predicted_ms": 1000 * body["n_predict"] * count / BEHAVIOR["speeds"][str(count)]}})
         BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
         if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
             return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
@@ -335,13 +346,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"error": {"message": "busy"}}, 500)
         slot = FREE_SLOTS.get()  # a request waits for a free slot, as in llama-server
         try:
-            self.log_start(body, slot)
-            time.sleep(BEHAVIOR.get("delay", 0))
-            self.reply(body, slot)
+            # With "tasks" each question has a number of its own in the log and the answer says how long it took, as in the real server.
+            task, began = next(TASKS) if BEHAVIOR.get("tasks") else 0, time.monotonic()
+            self.log_start(body, slot, task)
+            time.sleep(BEHAVIOR.get("delay", 0) + next((seconds for text, seconds in BEHAVIOR.get("delays", ()) if text in str(body["messages"])), 0))
+            self.reply(body, slot, task, (time.monotonic() - began) * 1000 if BEHAVIOR.get("tasks") else None)
         finally:
             FREE_SLOTS.put(slot)
 
-    def reply(self, body, slot):
+    def reply(self, body, slot, task=0, took=None):
         prompt = body["messages"][-1]["content"]
         read = len(prompt) // BEHAVIOR["characters_per_token"] if BEHAVIOR.get("characters_per_token") else 5
         if BEHAVIOR.get("reads") == "all":  # every message counts, not only the last. "reads_up_to" drops the rest without a word
@@ -373,10 +386,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             message["reasoning_content"] = "hidden"
         if ending.get("reasoning"):
             message["reasoning_content"] = ending["reasoning"]
-        self.log_end(tokens or 60, slot)
+        self.log_end(tokens or 60, slot, task, 121.52 if took is None else took)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
             {"index": 0, "finish_reason": ending.get("finish", BEHAVIOR.get("finish", "tool_calls" if message.get("tool_calls") else "stop")), "message": message,
              **({"logprobs": {"content": token_probabilities(message["content"] or "", BEHAVIOR.get("drift", 0) + (BEHAVIOR.get("long_drift", 0) if long else 0))}} if body.get("logprobs") and not BEHAVIOR.get("no_logprobs") else {})}],
+            **({} if took is None else {"timings": {"prompt_n": read, "prompt_ms": 68.031, "predicted_n": tokens or 60, "predicted_ms": round(took, 3)}}),
             **({"usage": {"prompt_tokens": read, "completion_tokens": tokens, "total_tokens": read + tokens,
                           **({} if BEHAVIOR.get("hides_reuse") else {"prompt_tokens_details": {"cached_tokens": BEHAVIOR.get("reused", 0)}})}} if tokens else {})})
 
