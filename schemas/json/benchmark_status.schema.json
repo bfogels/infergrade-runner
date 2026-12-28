@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infergrade.dev/schemas/benchmark_status.schema.json",
+  "title": "Status of the capability index's benchmarks on one day (experimental)",
+  "description": "Written by scripts/benchmark_status.py. Evidence and rules for each benchmark, and never one score for its quality. What is not known says so.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "as_of", "state", "index", "rules", "citation_count", "benchmarks", "candidates_are", "candidates", "cited_and_not_assessed", "left_out", "sources"],
+  "properties": {
+    "schema_version": {"const": "infergrade.benchmark_status.experimental_v1"},
+    "as_of": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "state": {"enum": ["prototype", "published"]},
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "state", "sha256", "what_it_answers"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "state": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "what_it_answers": {"type": "string", "minLength": 1}
+      }
+    },
+    "rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["admission", "retirement", "read_as"],
+      "properties": {
+        "admission": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "says"],
+            "properties": {"id": {"$ref": "#/$defs/admission_rule"}, "says": {"type": "string", "minLength": 1}}
+          }
+        },
+        "retirement": {"type": "string", "minLength": 1},
+        "read_as": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "citation_count": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["counted_on", "since", "until", "releases", "cite_a_benchmark", "makers", "size_classes", "cannot_see"],
+      "properties": {
+        "counted_on": {"type": "string", "minLength": 1},
+        "since": {"type": "string", "minLength": 1},
+        "until": {"type": "string", "minLength": 1},
+        "releases": {"type": "integer", "minimum": 1},
+        "cite_a_benchmark": {"type": "integer", "minimum": 0},
+        "makers": {"type": "integer", "minimum": 1},
+        "size_classes": {"type": "string", "minLength": 1},
+        "cannot_see": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "benchmarks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "category", "role", "measures", "unit", "tiers", "on_request", "reply_limit_tokens", "last_reply_limit_tokens", "why_not_counted", "what_it_needs_to_count", "time", "evidence", "retirement", "caveats"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+          "name": {"type": "string", "minLength": 1},
+          "category": {"type": "string", "minLength": 1},
+          "role": {"enum": ["counted", "diagnostic", "extension"]},
+          "measures": {"type": "string", "minLength": 1},
+          "unit": {"enum": ["question", "problem", "conversation", "task"]},
+          "tiers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tier", "questions", "panel", "counted"],
+              "properties": {
+                "tier": {"enum": ["quick", "standard", "full"]},
+                "questions": {"type": "integer", "minimum": 1},
+                "panel": {"type": "string", "minLength": 1},
+                "counted": {"type": "boolean"}
+              }
+            }
+          },
+          "on_request": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+          "reply_limit_tokens": {"type": "integer", "minimum": 1},
+          "last_reply_limit_tokens": {"type": ["integer", "null"]},
+          "why_not_counted": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/sentence"}]},
+          "what_it_needs_to_count": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "time": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["says", "minutes", "panel", "sources"],
+              "properties": {
+                "says": {"type": "string", "minLength": 1},
+                "minutes": {"type": ["integer", "null"]},
+                "panel": {"type": ["string", "null"]},
+                "sources": {"$ref": "#/$defs/sources"}
+              }
+            }
+          },
+          "evidence": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cited", "room", "small_models"],
+            "properties": {
+              "cited": {"$ref": "#/$defs/cited"},
+              "room": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["state", "says", "our_best", "maker", "sources"],
+                "properties": {
+                  "state": {"enum": ["yes", "no", "not_measured"]},
+                  "says": {"type": "string", "minLength": 1},
+                  "our_best": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/run"}]},
+                  "maker": {
+                    "anyOf": [
+                      {"type": "null"},
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["model", "score", "source"],
+                        "properties": {"model": {"type": "string"}, "score": {"type": "number", "minimum": 0, "maximum": 100}, "source": {"$ref": "#/$defs/source"}}
+                      }
+                    ]
+                  },
+                  "sources": {"$ref": "#/$defs/sources"}
+                }
+              },
+              "small_models": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["state", "says", "floor", "runs", "sources"],
+                "properties": {
+                  "state": {"enum": ["yes", "not_settled", "not_measured"]},
+                  "says": {"type": "string", "minLength": 1},
+                  "floor": {"type": "number", "minimum": 0, "maximum": 1},
+                  "runs": {"type": "array", "items": {"$ref": "#/$defs/run"}},
+                  "sources": {"$ref": "#/$defs/sources"}
+                }
+              }
+            }
+          },
+          "retirement": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["state", "tests"],
+            "properties": {
+              "state": {"enum": ["meets_the_rule", "open_question", "does_not_meet_the_rule", "not_counted"]},
+              "tests": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "state", "says", "sources"],
+                  "properties": {
+                    "id": {"enum": ["above_90", "within_a_few_points", "no_longer_cited", "in_training_data"]},
+                    "state": {"enum": ["met", "not_met", "not_settled", "not_measured"]},
+                    "says": {"type": "string", "minLength": 1},
+                    "sources": {"$ref": "#/$defs/sources"}
+                  }
+                }
+              }
+            }
+          },
+          "caveats": {"type": "array", "items": {"$ref": "#/$defs/sentence"}}
+        }
+      }
+    },
+    "candidates_are": {"type": "string", "minLength": 1},
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "about", "cited", "checklist", "time", "stands_between"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+          "name": {"type": "string", "minLength": 1},
+          "about": {"$ref": "#/$defs/sentence"},
+          "cited": {"$ref": "#/$defs/cited"},
+          "checklist": {
+            "type": "array",
+            "minItems": 6,
+            "maxItems": 6,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["rule", "state", "says", "sources"],
+              "properties": {
+                "rule": {"$ref": "#/$defs/admission_rule"},
+                "state": {"enum": ["yes", "no", "not_checked"]},
+                "says": {"type": "string", "minLength": 1},
+                "sources": {"$ref": "#/$defs/sources"}
+              }
+            }
+          },
+          "time": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/sentence"}]},
+          "stands_between": {"type": "array", "items": {"$ref": "#/$defs/sentence"}}
+        }
+      }
+    },
+    "cited_and_not_assessed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "releases"],
+        "properties": {"id": {"type": "string"}, "name": {"type": "string", "minLength": 1}, "releases": {"$ref": "#/$defs/releases"}}
+      }
+    },
+    "left_out": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "why", "sources"],
+        "properties": {"name": {"type": "string", "minLength": 1}, "why": {"type": "string", "minLength": 1}, "sources": {"$ref": "#/$defs/sources"}}
+      }
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["where", "not_public", "maker_scores", "runs", "checked"],
+      "properties": {
+        "where": {"type": "object", "additionalProperties": {"type": "string"}},
+        "not_public": {"type": "string", "minLength": 1},
+        "maker_scores": {"type": "string", "minLength": 1},
+        "runs": {"type": "string", "minLength": 1},
+        "checked": {"type": "string", "minLength": 1}
+      }
+    }
+  },
+  "$defs": {
+    "admission_rule": {"enum": ["cited", "room", "offline", "graded_by_code", "affordable", "nothing_of_our_own"]},
+    "source": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {"kind": {"enum": ["definition", "citations", "training_data", "run", "model_card", "panel", "floor", "note"]}, "quote": {"type": "string"}}
+    },
+    "sources": {"type": "array", "items": {"$ref": "#/$defs/source"}},
+    "sentence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["says", "sources"],
+      "properties": {"says": {"type": "string", "minLength": 1}, "sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/source"}}}
+    },
+    "releases": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["all", "small", "medium", "large"],
+      "properties": {
+        "all": {"type": "integer", "minimum": 0},
+        "small": {"type": "integer", "minimum": 0},
+        "medium": {"type": "integer", "minimum": 0},
+        "large": {"type": "integer", "minimum": 0}
+      }
+    },
+    "cited": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "says", "releases", "of", "as_of", "counted_as", "sources"],
+      "properties": {
+        "state": {"enum": ["yes", "rarely", "no"]},
+        "says": {"type": "string", "minLength": 1},
+        "releases": {"$ref": "#/$defs/releases"},
+        "of": {"type": "integer", "minimum": 1},
+        "as_of": {"type": "string", "minLength": 1},
+        "counted_as": {"type": "string", "minLength": 1},
+        "sources": {"$ref": "#/$defs/sources"}
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "parameters_billion", "score", "interval", "questions", "written", "source"],
+      "properties": {
+        "model": {"type": "string", "minLength": 1},
+        "parameters_billion": {"type": "number"},
+        "score": {"type": "number", "minimum": 0, "maximum": 1},
+        "interval": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}},
+        "questions": {"type": "integer", "minimum": 1},
+        "written": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "source": {"$ref": "#/$defs/source"}
+      }
+    }
+  }
+}

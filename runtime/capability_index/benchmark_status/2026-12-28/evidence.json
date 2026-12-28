@@ -1,0 +1,2498 @@
+{
+ "schema_version": "infergrade.benchmark_status_evidence.experimental_v1",
+ "made_on": "2026-12-28",
+ "checked": "Our notes about candidates were written with AI agents, and an AI agent chose and copied what is used here. A script then found each quote and each score of a model card in its source. No person has reviewed this snapshot yet.",
+ "about": "What the definition of the index does not hold and the status snapshot needs: scores and times of our own runs, copied from the reports of those runs, a few scores that makers print on their model cards, and what our notes say about candidates. Every entry names its source. Quotes are word for word. No figure comes from artificialanalysis.ai.",
+ "not_public": "The work log, the experiment log, the proposal, the tally of model cards and the folders of our runs are not in this repository. A report of a run is named by its folder and the sha256 of its file.",
+ "where": {
+  "work_log": "work log of the capability index, December 2026",
+  "experiment_log": "experiment log of the capability index, December 2026",
+  "proposal": "proposal for the capability index, 19 December 2026",
+  "card_tally": "tally of 47 model cards, 19 December 2026, read mostly through a summarising tool",
+  "deepswe_reading": "reading of DeepSWE’s source, 23 December 2026"
+ },
+ "runs_rule": "Finished benchmarks of our own runs whose regrade gave the same score. For one model, one set of questions and one list of reply limits, the latest run. Runs that tested stopping, falling back or a forced sampler are left out. minutes is the time for that benchmark in that run.",
+ "runs": [
+  {
+   "component": "bbeh_mini",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "bbeh-mini-46-v1",
+   "questions": 46,
+   "score": 0.1087,
+   "interval": [
+    0.0473,
+    0.2304
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 128,
+   "machine": "Apple M1 Pro",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.2",
+   "folder": "quick-lfm3-1.7b",
+   "report_sha256": "ec459f06ac5f58d8e3377022fc37a4db8713ab04b85eb7748b2f10bafec81ee3",
+   "experiment_log_entry": 1
+  },
+  {
+   "component": "bbeh_mini",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "bbeh-mini-23-v1",
+   "questions": 23,
+   "score": 0.3478,
+   "interval": [
+    0.1881,
+    0.5511
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 19,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.4",
+   "folder": "machine1-3090/spark-quick-c4-again",
+   "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4",
+   "experiment_log_entry": 18
+  },
+  {
+   "component": "bfcl_single",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "bfcl-single-turn-40-v1",
+   "questions": 40,
+   "score": 0.825,
+   "interval": [
+    0.6805,
+    0.9125
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 4,
+   "machine": "Apple M1 Pro",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.2",
+   "folder": "quick2-lfm3-1.7b",
+   "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6",
+   "experiment_log_entry": 1
+  },
+  {
+   "component": "bfcl_single",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "bfcl-single-turn-40-v1",
+   "questions": 40,
+   "score": 0.75,
+   "interval": [
+    0.5981,
+    0.8581
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 3,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.4",
+   "folder": "machine1-3090/spark-quick-c4-again",
+   "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4",
+   "experiment_log_entry": 18
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.56,
+   "interval": [
+    0.4231,
+    0.6884
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 15,
+   "machine": "RTX 4090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+   "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.56,
+   "interval": [
+    0.4231,
+    0.6884
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 5,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.9",
+   "folder": "machine11-4090/card2/lfm3-quick",
+   "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8",
+   "experiment_log_entry": 34
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "llm-jp 4.2 8B",
+   "file": "Q4_K_M",
+   "parameters_billion": 8,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.72,
+   "interval": [
+    0.5833,
+    0.8253
+   ],
+   "reply_limits": [
+    8192,
+    32768
+   ],
+   "minutes": 4,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/llm-jp-4.2-8b-thinking-quick",
+   "report_sha256": "9835cd71f35bd4d594ff2a9db970ee923fa14c25b7d2320f6174354339636ea3",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "Minico M2 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.56,
+   "interval": [
+    0.4231,
+    0.6884
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 7,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/minico-m2-1.7b-quick",
+   "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "MiniCPM5 15B",
+   "file": "Q4_K_M",
+   "parameters_billion": 15,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.68,
+   "interval": [
+    0.5419,
+    0.7924
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 19,
+   "machine": "RTX 4090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine5-4090/minicpm5-15b-a2.5b-quick-c5",
+   "report_sha256": "c61cb586992fb10c09db178f32be7e95e8dc7596169f7cb18424bcddcc686758",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "MiniCPM5 15B",
+   "file": "Q4_K_M",
+   "parameters_billion": 15,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.82,
+   "interval": [
+    0.692,
+    0.9023
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 15,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/minicpm5-15b-a2.5b-quick",
+   "report_sha256": "f6bd6c9a1865909e9cb72cb82696edf6d68c2fa32aeb35c5557490deaa70d877",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "Muse Glimmer 1.5 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.68,
+   "interval": [
+    0.5419,
+    0.7924
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 64,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine3-2x3090/glimmer-quick-c5",
+   "report_sha256": "c833d61f7d4adc5b0d65377fc0ab607b9f6a7189deaead23006855de2f317252",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "Nanbeige4.3 3B",
+   "file": "Q4_K_M",
+   "parameters_billion": 3,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.84,
+   "interval": [
+    0.7149,
+    0.9166
+   ],
+   "reply_limits": [
+    8192,
+    32768
+   ],
+   "minutes": 52,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/nanbeige4.3-3b-quick",
+   "report_sha256": "e28f19d6b9debb29ab7ee463d6a5d87d37d810b440956273f9bc6cd24fdd3844",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "Nemotron 3.5 Bolt E2B",
+   "file": "Q4_K_M",
+   "parameters_billion": 5.1,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.36,
+   "interval": [
+    0.2414,
+    0.4986
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 5,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+   "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "Nemotron Cascade 3 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "gpqa-diamond-100-v1",
+   "questions": 100,
+   "score": 0.87,
+   "interval": [
+    0.7902,
+    0.9224
+   ],
+   "reply_limits": [
+    8192,
+    32768,
+    65536
+   ],
+   "minutes": 70,
+   "machine": "RTX 5090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine12/cascade3-standard",
+   "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6",
+   "experiment_log_entry": 35
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "Qwen4 35B-A3B",
+   "file": "Q4_K_M",
+   "parameters_billion": 35,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.74,
+   "interval": [
+    0.6045,
+    0.8413
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 22,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine4-2x3090/qwen4-quick-c5",
+   "report_sha256": "75932de46419ef43dcc449126b89226c26a1c945bcea41b0f0e9b9518e50c037",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "gpqa-diamond-100-v1",
+   "questions": 100,
+   "score": 0.76,
+   "interval": [
+    0.6677,
+    0.8331
+   ],
+   "reply_limits": [
+    8192,
+    32768,
+    65536
+   ],
+   "minutes": 133,
+   "machine": "RTX 4090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.13",
+   "folder": "machine13-4090/control13/spark-standard",
+   "report_sha256": "120a8cf88dd6365fdc0ea192c15e4b7049eec14afffe2bbcf2dcfe902290821e",
+   "experiment_log_entry": 41
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.52,
+   "interval": [
+    0.3851,
+    0.652
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 31,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine1-3090/spark-x2.6-4b-quick-c5",
+   "report_sha256": "b7f1c5b2a8e514e85eb64a89c947263a202890f9d9e2ff6eea015080fb9ddc5d",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "gpqa_diamond",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "gpqa-diamond-50-v1",
+   "questions": 50,
+   "score": 0.68,
+   "interval": [
+    0.5419,
+    0.7924
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 28,
+   "machine": "RTX 4090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.13",
+   "folder": "machine15-4090/spark-quick-card-a",
+   "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab",
+   "experiment_log_entry": 39
+  },
+  {
+   "component": "ifbench",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.7,
+   "interval": [
+    0.5212,
+    0.8334
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 9,
+   "machine": "RTX 4090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+   "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "ifbench",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.7667,
+   "interval": [
+    0.5907,
+    0.8821
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 4,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.9",
+   "folder": "machine11-4090/card2/lfm3-quick",
+   "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8",
+   "experiment_log_entry": 34
+  },
+  {
+   "component": "ifbench",
+   "model": "llm-jp 4.2 8B",
+   "file": "Q4_K_M",
+   "parameters_billion": 8,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.5,
+   "interval": [
+    0.3315,
+    0.6685
+   ],
+   "reply_limits": [
+    8192,
+    32768
+   ],
+   "minutes": 5,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/llm-jp-4.2-8b-thinking-quick",
+   "report_sha256": "9835cd71f35bd4d594ff2a9db970ee923fa14c25b7d2320f6174354339636ea3",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "ifbench",
+   "model": "Minico M2 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.7,
+   "interval": [
+    0.5212,
+    0.8334
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 3,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/minico-m2-1.7b-quick",
+   "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "ifbench",
+   "model": "MiniCPM5 15B",
+   "file": "Q4_K_M",
+   "parameters_billion": 15,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.6667,
+   "interval": [
+    0.4878,
+    0.8077
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 10,
+   "machine": "RTX 4090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine5-4090/minicpm5-15b-a2.5b-quick-c5",
+   "report_sha256": "c61cb586992fb10c09db178f32be7e95e8dc7596169f7cb18424bcddcc686758",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "ifbench",
+   "model": "MiniCPM5 15B",
+   "file": "Q4_K_M",
+   "parameters_billion": 15,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.5,
+   "interval": [
+    0.3315,
+    0.6685
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 8,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/minicpm5-15b-a2.5b-quick",
+   "report_sha256": "f6bd6c9a1865909e9cb72cb82696edf6d68c2fa32aeb35c5557490deaa70d877",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "ifbench",
+   "model": "Muse Glimmer 1.5 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.7,
+   "interval": [
+    0.5212,
+    0.8334
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 37,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine3-2x3090/glimmer-quick-c5",
+   "report_sha256": "c833d61f7d4adc5b0d65377fc0ab607b9f6a7189deaead23006855de2f317252",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "ifbench",
+   "model": "Nanbeige4.3 3B",
+   "file": "Q4_K_M",
+   "parameters_billion": 3,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.5667,
+   "interval": [
+    0.392,
+    0.7262
+   ],
+   "reply_limits": [
+    8192,
+    32768
+   ],
+   "minutes": 14,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/nanbeige4.3-3b-quick",
+   "report_sha256": "e28f19d6b9debb29ab7ee463d6a5d87d37d810b440956273f9bc6cd24fdd3844",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "ifbench",
+   "model": "Nemotron 3.5 Bolt E2B",
+   "file": "Q4_K_M",
+   "parameters_billion": 5.1,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.5,
+   "interval": [
+    0.3315,
+    0.6685
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 1,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+   "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "ifbench",
+   "model": "Nemotron Cascade 3 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "ifbench-batches-1-3-v1",
+   "questions": 90,
+   "score": 0.5889,
+   "interval": [
+    0.4856,
+    0.6849
+   ],
+   "reply_limits": [
+    8192,
+    32768,
+    65536
+   ],
+   "minutes": 49,
+   "machine": "RTX 5090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine12/cascade3-standard",
+   "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6",
+   "experiment_log_entry": 35
+  },
+  {
+   "component": "ifbench",
+   "model": "Qwen4 35B-A3B",
+   "file": "Q4_K_M",
+   "parameters_billion": 35,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.6333,
+   "interval": [
+    0.4551,
+    0.7813
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 15,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine4-2x3090/qwen4-quick-c5",
+   "report_sha256": "75932de46419ef43dcc449126b89226c26a1c945bcea41b0f0e9b9518e50c037",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "ifbench",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.5333,
+   "interval": [
+    0.3614,
+    0.6977
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 26,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine1-3090/spark-x2.6-4b-quick-c5",
+   "report_sha256": "b7f1c5b2a8e514e85eb64a89c947263a202890f9d9e2ff6eea015080fb9ddc5d",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "ifbench",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "ifbench-30-v1",
+   "questions": 30,
+   "score": 0.5667,
+   "interval": [
+    0.392,
+    0.7262
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 21,
+   "machine": "RTX 4090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.13",
+   "folder": "machine15-4090/spark-quick-card-a",
+   "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab",
+   "experiment_log_entry": 39
+  },
+  {
+   "component": "ifbench",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "ifbench-batches-1-3-v1",
+   "questions": 90,
+   "score": 0.7444,
+   "interval": [
+    0.6456,
+    0.8233
+   ],
+   "reply_limits": [
+    8192,
+    32768,
+    65536
+   ],
+   "minutes": 95,
+   "machine": "RTX 4090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.13",
+   "folder": "machine13-4090/control13/spark-standard",
+   "report_sha256": "120a8cf88dd6365fdc0ea192c15e4b7049eec14afffe2bbcf2dcfe902290821e",
+   "experiment_log_entry": 41
+  },
+  {
+   "component": "livecodebench",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.2667,
+   "interval": [
+    0.1418,
+    0.4445
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 24,
+   "machine": "RTX 4090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+   "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "livecodebench",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.5667,
+   "interval": [
+    0.392,
+    0.7262
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 11,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.9",
+   "folder": "machine11-4090/card2/lfm3-quick",
+   "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8",
+   "experiment_log_entry": 34
+  },
+  {
+   "component": "livecodebench",
+   "model": "llm-jp 4.2 8B",
+   "file": "Q4_K_M",
+   "parameters_billion": 8,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.3333,
+   "interval": [
+    0.1923,
+    0.5122
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 8,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/llm-jp-4.2-8b-thinking-quick",
+   "report_sha256": "9835cd71f35bd4d594ff2a9db970ee923fa14c25b7d2320f6174354339636ea3",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "livecodebench",
+   "model": "Minico M2 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.5,
+   "interval": [
+    0.3315,
+    0.6685
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 13,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/minico-m2-1.7b-quick",
+   "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "livecodebench",
+   "model": "MiniCPM5 15B",
+   "file": "Q4_K_M",
+   "parameters_billion": 15,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.5333,
+   "interval": [
+    0.3614,
+    0.6977
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 33,
+   "machine": "RTX 4090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine5-4090/minicpm5-15b-a2.5b-quick-c5",
+   "report_sha256": "c61cb586992fb10c09db178f32be7e95e8dc7596169f7cb18424bcddcc686758",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "livecodebench",
+   "model": "MiniCPM5 15B",
+   "file": "Q4_K_M",
+   "parameters_billion": 15,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.7333,
+   "interval": [
+    0.5555,
+    0.8582
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 19,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/minicpm5-15b-a2.5b-quick",
+   "report_sha256": "f6bd6c9a1865909e9cb72cb82696edf6d68c2fa32aeb35c5557490deaa70d877",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "livecodebench",
+   "model": "Muse Glimmer 1.5 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.7667,
+   "interval": [
+    0.5907,
+    0.8821
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 94,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine3-2x3090/glimmer-quick-c5",
+   "report_sha256": "c833d61f7d4adc5b0d65377fc0ab607b9f6a7189deaead23006855de2f317252",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "livecodebench",
+   "model": "Nanbeige4.3 3B",
+   "file": "Q4_K_M",
+   "parameters_billion": 3,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.7333,
+   "interval": [
+    0.5555,
+    0.8582
+   ],
+   "reply_limits": [
+    8192,
+    32768
+   ],
+   "minutes": 34,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/nanbeige4.3-3b-quick",
+   "report_sha256": "e28f19d6b9debb29ab7ee463d6a5d87d37d810b440956273f9bc6cd24fdd3844",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "livecodebench",
+   "model": "Nemotron 3.5 Bolt E2B",
+   "file": "Q4_K_M",
+   "parameters_billion": 5.1,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.4333,
+   "interval": [
+    0.2738,
+    0.608
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 10,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+   "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "livecodebench",
+   "model": "Nemotron Cascade 3 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "livecodebench-v6-90-v1",
+   "questions": 90,
+   "score": 0.7778,
+   "interval": [
+    0.6815,
+    0.8513
+   ],
+   "reply_limits": [
+    8192,
+    32768,
+    65536
+   ],
+   "minutes": 128,
+   "machine": "RTX 5090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine12/cascade3-standard",
+   "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6",
+   "experiment_log_entry": 35
+  },
+  {
+   "component": "livecodebench",
+   "model": "Qwen4 35B-A3B",
+   "file": "Q4_K_M",
+   "parameters_billion": 35,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.6,
+   "interval": [
+    0.4232,
+    0.7541
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 38,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine4-2x3090/qwen4-quick-c5",
+   "report_sha256": "75932de46419ef43dcc449126b89226c26a1c945bcea41b0f0e9b9518e50c037",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "livecodebench",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.4667,
+   "interval": [
+    0.3023,
+    0.6386
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 42,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine1-3090/spark-x2.6-4b-quick-c5",
+   "report_sha256": "b7f1c5b2a8e514e85eb64a89c947263a202890f9d9e2ff6eea015080fb9ddc5d",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "livecodebench",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "livecodebench-v6-30-v1",
+   "questions": 30,
+   "score": 0.6,
+   "interval": [
+    0.4232,
+    0.7541
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 27,
+   "machine": "RTX 4090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.13",
+   "folder": "machine15-4090/spark-quick-card-a",
+   "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab",
+   "experiment_log_entry": 39
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "mmlu-pro-28-v1",
+   "questions": 28,
+   "score": 0.6071,
+   "interval": [
+    0.4241,
+    0.7643
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 17,
+   "machine": "Apple M1 Pro",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.2",
+   "folder": "quick2-lfm3-1.7b",
+   "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6",
+   "experiment_log_entry": 1
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "mmlu-pro-compare-200-v1",
+   "questions": 200,
+   "score": 0.54,
+   "interval": [
+    0.4708,
+    0.6077
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 27,
+   "machine": "RTX 4090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine5-4090/session/steps/mmlu-lfm3-56d693e7",
+   "report_sha256": "a6bd03276bda53d48178b8f3049552af196b893ddb69a27f477dbfd783cb6272",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "mmlu-pro-compare-batch-1-v1",
+   "questions": 50,
+   "score": 0.64,
+   "interval": [
+    0.5014,
+    0.7586
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 4,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.9",
+   "folder": "machine11-4090/card2/lfm3-quick",
+   "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8",
+   "experiment_log_entry": 34
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "llm-jp 4.2 8B",
+   "file": "Q4_K_M",
+   "parameters_billion": 8,
+   "panel": "mmlu-pro-compare-batch-1-v1",
+   "questions": 50,
+   "score": 0.72,
+   "interval": [
+    0.5833,
+    0.8253
+   ],
+   "reply_limits": [
+    8192,
+    32768
+   ],
+   "minutes": 2,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/llm-jp-4.2-8b-thinking-quick",
+   "report_sha256": "9835cd71f35bd4d594ff2a9db970ee923fa14c25b7d2320f6174354339636ea3",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Minico M2 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "mmlu-pro-compare-batch-1-v1",
+   "questions": 50,
+   "score": 0.6,
+   "interval": [
+    0.4618,
+    0.7239
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 4,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/minico-m2-1.7b-quick",
+   "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "MiniCPM5 15B",
+   "file": "Q4_K_M",
+   "parameters_billion": 15,
+   "panel": "mmlu-pro-compare-batch-1-v1",
+   "questions": 50,
+   "score": 0.74,
+   "interval": [
+    0.6045,
+    0.8413
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 8,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/minicpm5-15b-a2.5b-quick",
+   "report_sha256": "f6bd6c9a1865909e9cb72cb82696edf6d68c2fa32aeb35c5557490deaa70d877",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Muse Glimmer 1.5 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "mmlu-pro-compare-200-v1",
+   "questions": 200,
+   "score": 0.735,
+   "interval": [
+    0.6698,
+    0.7913
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 107,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.4",
+   "folder": "machine3-2x3090/glimmer-standard",
+   "report_sha256": "f6471a56d7c2a6e1ddc89bcaaf218841ac97d3a6b47091e48889f8302e957d4f",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Nanbeige4.3 3B",
+   "file": "Q4_K_M",
+   "parameters_billion": 3,
+   "panel": "mmlu-pro-compare-batch-1-v1",
+   "questions": 50,
+   "score": 0.64,
+   "interval": [
+    0.5014,
+    0.7586
+   ],
+   "reply_limits": [
+    8192,
+    32768
+   ],
+   "minutes": 21,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/nanbeige4.3-3b-quick",
+   "report_sha256": "e28f19d6b9debb29ab7ee463d6a5d87d37d810b440956273f9bc6cd24fdd3844",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Nemotron 3.5 Bolt E2B",
+   "file": "Q4_K_M",
+   "parameters_billion": 5.1,
+   "panel": "mmlu-pro-compare-batch-1-v1",
+   "questions": 50,
+   "score": 0.56,
+   "interval": [
+    0.4231,
+    0.6884
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 3,
+   "machine": "RTX 4090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+   "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6",
+   "experiment_log_entry": 38
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Nemotron Cascade 3 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "mmlu-pro-compare-batches-1-2-v1",
+   "questions": 100,
+   "score": 0.71,
+   "interval": [
+    0.6146,
+    0.7899
+   ],
+   "reply_limits": [
+    8192,
+    32768,
+    65536
+   ],
+   "minutes": 41,
+   "machine": "RTX 5090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.11",
+   "folder": "machine12/cascade3-standard",
+   "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6",
+   "experiment_log_entry": 35
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Qwen4 35B-A3B",
+   "file": "Q4_K_M",
+   "parameters_billion": 35,
+   "panel": "mmlu-pro-compare-200-v1",
+   "questions": 200,
+   "score": 0.8,
+   "interval": [
+    0.7391,
+    0.8495
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 25,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine4-2x3090/qwen4-mmlu-200",
+   "report_sha256": "eb29c5dc588fff581a08e613ff0928b96ecda4954fd6b054a6b79eb7b92456b4",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "mmlu-pro-28-v1",
+   "questions": 28,
+   "score": 0.6429,
+   "interval": [
+    0.4583,
+    0.7929
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 5,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.4",
+   "folder": "machine1-3090/spark-quick-c4-again",
+   "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4",
+   "experiment_log_entry": 18
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "mmlu-pro-compare-200-v1",
+   "questions": 200,
+   "score": 0.575,
+   "interval": [
+    0.5057,
+    0.6415
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 42,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine1-3090/spark-x2.6-4b-mmlu-200",
+   "report_sha256": "6a1a2befb81b9acef467f0088b00ad5d7873237a0488ac8545b3cc47b37e5e28",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "mmlu-pro-compare-batch-1-v1",
+   "questions": 50,
+   "score": 0.62,
+   "interval": [
+    0.4815,
+    0.7414
+   ],
+   "reply_limits": [
+    32768
+   ],
+   "minutes": 19,
+   "machine": "RTX 4090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.13",
+   "folder": "machine15-4090/spark-quick-card-a",
+   "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab",
+   "experiment_log_entry": 39
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "mmlu-pro-compare-batches-1-2-v1",
+   "questions": 100,
+   "score": 0.6,
+   "interval": [
+    0.502,
+    0.6906
+   ],
+   "reply_limits": [
+    8192,
+    32768,
+    65536
+   ],
+   "minutes": 74,
+   "machine": "RTX 4090",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.13",
+   "folder": "machine13-4090/control13/spark-standard",
+   "report_sha256": "120a8cf88dd6365fdc0ea192c15e4b7049eec14afffe2bbcf2dcfe902290821e",
+   "experiment_log_entry": 41
+  },
+  {
+   "component": "mrcr",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "mrcr-8needle-32k-24-v1",
+   "questions": 24,
+   "score": 0.0622,
+   "interval": [
+    0.0031,
+    0.1214
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 43,
+   "machine": "Apple M1 Pro",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.2",
+   "folder": "quick2-lfm3-1.7b",
+   "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6",
+   "experiment_log_entry": 1
+  },
+  {
+   "component": "mrcr",
+   "model": "Nemotron Cascade 3 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "mrcr-8needle-32k-48-v1",
+   "questions": 48,
+   "score": 0.0177,
+   "interval": [
+    0.0086,
+    0.0269
+   ],
+   "reply_limits": [
+    8192,
+    32768
+   ],
+   "minutes": 17,
+   "machine": "RTX 5000 Ada Generation",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.14",
+   "folder": "machine17-cascade-tau2/cascade3-standard-c14",
+   "report_sha256": "3e53e16c7d2fd8bdf82c77695c3fab0fbda867118cd7b850b6fc1f5381ed642c",
+   "experiment_log_entry": 37
+  },
+  {
+   "component": "mrcr",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "mrcr-8needle-32k-24-v1",
+   "questions": 24,
+   "score": 0.2067,
+   "interval": [
+    0.0557,
+    0.3578
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 22,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.4",
+   "folder": "machine1-3090/spark-quick-c4-again",
+   "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4",
+   "experiment_log_entry": 18
+  },
+  {
+   "component": "scicode",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "scicode-6-v1",
+   "questions": 23,
+   "score": 0.3043,
+   "interval": [
+    0.1245,
+    0.4842
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 44,
+   "machine": "Apple M1 Pro",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.2",
+   "folder": "quick2-lfm3-1.7b",
+   "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6",
+   "experiment_log_entry": 1
+  },
+  {
+   "component": "scicode",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "scicode-6-v1",
+   "questions": 23,
+   "score": 0.2609,
+   "interval": [
+    0.0,
+    0.5297
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 32,
+   "machine": "Apple M1 Pro",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.1",
+   "folder": "quick-lfm3-1.7b-mrcr-scicode",
+   "report_sha256": "96dfdeed63cb4b67bbb6bd995624bb6236a174765f8fcd3194ae799916bab1e6",
+   "experiment_log_entry": 1
+  },
+  {
+   "component": "scicode",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "scicode-6-v1",
+   "questions": 23,
+   "score": 0.3478,
+   "interval": [
+    0.0,
+    0.7319
+   ],
+   "reply_limits": [
+    16384
+   ],
+   "minutes": 19,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.4",
+   "folder": "machine1-3090/spark-quick-c4-again",
+   "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4",
+   "experiment_log_entry": 18
+  },
+  {
+   "component": "tau2_retail",
+   "model": "LFM3 1.7B",
+   "file": "Q4_K_M",
+   "parameters_billion": 1.7,
+   "panel": "tau2-retail-12-v1",
+   "questions": 12,
+   "score": 0.8333,
+   "interval": [
+    0.552,
+    0.953
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 14,
+   "machine": "RTX 4090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+   "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "tau2_retail",
+   "model": "Muse Glimmer 1.5 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "tau2-retail-12-v1",
+   "questions": 12,
+   "score": 0.75,
+   "interval": [
+    0.4677,
+    0.9111
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 26,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-25",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine3-2x3090/glimmer-quick-c5",
+   "report_sha256": "c833d61f7d4adc5b0d65377fc0ab607b9f6a7189deaead23006855de2f317252",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "tau2_retail",
+   "model": "Nemotron Cascade 3 30B",
+   "file": "Q4_K_M",
+   "parameters_billion": 30,
+   "panel": "tau2-retail-36-v1",
+   "questions": 36,
+   "score": 0.4722,
+   "interval": [
+    0.3199,
+    0.6299
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 77,
+   "machine": "RTX 5000 Ada Generation",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.14",
+   "folder": "machine17-cascade-tau2/cascade3-standard-c14",
+   "report_sha256": "3e53e16c7d2fd8bdf82c77695c3fab0fbda867118cd7b850b6fc1f5381ed642c",
+   "experiment_log_entry": 37
+  },
+  {
+   "component": "tau2_retail",
+   "model": "Qwen4 35B-A3B",
+   "file": "Q4_K_M",
+   "parameters_billion": 35,
+   "panel": "tau2-retail-12-v1",
+   "questions": 12,
+   "score": 0.5,
+   "interval": [
+    0.2538,
+    0.7462
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 18,
+   "machine": "2 x RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine4-2x3090/qwen4-quick-c5",
+   "report_sha256": "75932de46419ef43dcc449126b89226c26a1c945bcea41b0f0e9b9518e50c037",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "tau2_retail",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "tau2-retail-12-v1",
+   "questions": 12,
+   "score": 0.5833,
+   "interval": [
+    0.3195,
+    0.8067
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 18,
+   "machine": "RTX 3090",
+   "written": "2026-12-24",
+   "index": "capability-index-v1.0-candidate.5",
+   "folder": "machine1-3090/spark-x2.6-4b-quick-c5",
+   "report_sha256": "b7f1c5b2a8e514e85eb64a89c947263a202890f9d9e2ff6eea015080fb9ddc5d",
+   "experiment_log_entry": null
+  },
+  {
+   "component": "tau2_retail",
+   "model": "Spark X2.6 4B",
+   "file": "Q4_K_M",
+   "parameters_billion": 4,
+   "panel": "tau2-retail-36-v1",
+   "questions": 36,
+   "score": 0.4722,
+   "interval": [
+    0.3199,
+    0.6299
+   ],
+   "reply_limits": [
+    8192
+   ],
+   "minutes": 48,
+   "machine": "RTX 5080",
+   "written": "2026-12-26",
+   "index": "capability-index-v1.0-candidate.15",
+   "folder": "machine18-spark-tau2-default/spark-tau2-default",
+   "report_sha256": "ddb925b2c59a4f241f25c83849b47710813d83e45f5298c1b4279323044da94e",
+   "experiment_log_entry": 40
+  }
+ ],
+ "maker_scores_rule": "A maker’s own score for its own model, looked up in the saved card at the revision named. Not a search for the highest score of any model: a higher one may exist.",
+ "maker_scores": [
+  {
+   "component": "gpqa_diamond",
+   "model": "Kimi K3.1 Pro",
+   "score": 94.2,
+   "source": {
+    "kind": "model_card",
+    "card": "moonshotai/Kimi-K3.1-Pro",
+    "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
+    "row": "GPQA-Diamond",
+    "score": 94.2
+   }
+  },
+  {
+   "component": "livecodebench",
+   "model": "Bienenelfe 1.1",
+   "score": 93.0,
+   "source": {
+    "kind": "model_card",
+    "card": "Aleph-Alpha/Bienenelfe-1.1",
+    "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+    "row": "LiveCodeBench v6",
+    "score": 93.0
+   }
+  },
+  {
+   "component": "ifbench",
+   "model": "Bienenelfe 1.1",
+   "score": 82.7,
+   "source": {
+    "kind": "model_card",
+    "card": "Aleph-Alpha/Bienenelfe-1.1",
+    "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+    "row": "IFBench (loose-prompt)",
+    "score": 82.7
+   }
+  },
+  {
+   "component": "scicode",
+   "model": "Bienenelfe 1.1",
+   "score": 45.1,
+   "source": {
+    "kind": "model_card",
+    "card": "Aleph-Alpha/Bienenelfe-1.1",
+    "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+    "row": "SciCode (sub-step)",
+    "score": 45.1
+   }
+  },
+  {
+   "component": "terminal_bench",
+   "model": "Nemotron Cascade 3 30B",
+   "score": 85.3,
+   "source": {
+    "kind": "model_card",
+    "card": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+    "revision": "382ac0c782af4bf77e1648df08cbfd219b99dcf1",
+    "row": "Terminal Bench 2.1",
+    "score": 85.3
+   }
+  },
+  {
+   "component": "terminal_bench_4",
+   "model": "DeepSeek V4.1 Flash 1214",
+   "score": 61.1,
+   "source": {
+    "kind": "model_card",
+    "card": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+    "row": "Terminal-Bench 4.1",
+    "score": 61.1
+   }
+  },
+  {
+   "component": "automation_bench",
+   "model": "DeepSeek V4.1 Flash 1017",
+   "score": 60.5,
+   "source": {
+    "kind": "model_card",
+    "card": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+    "row": "Automation-Bench v1.0.6",
+    "score": 60.5
+   },
+   "says": "A maker reports 60.5% for DeepSeek V4.1 Flash 1017, on version 1.0.6."
+  },
+  {
+   "component": "mmlu_pro",
+   "model": "larger open models",
+   "score": 86,
+   "says": "Makers report 85 to 86% for the larger open models.",
+   "source": {
+    "kind": "definition",
+    "at": "components.mmlu_pro.note",
+    "quote": "The larger open models' cards report 85 to 86%"
+   }
+  },
+  {
+   "component": "tau2_retail",
+   "model": "a 31B model",
+   "score": 86,
+   "says": "Google reports 86% for a 31B model.",
+   "source": {
+    "kind": "definition",
+    "at": "components.tau2_retail.note",
+    "quote": "Google reports 86% for a 31B model on retail alone"
+   }
+  }
+ ],
+ "times": [
+  {
+   "component": "bfcl",
+   "says": "About an hour for 40 conversations.",
+   "sources": [
+    {
+     "kind": "definition",
+     "at": "on_request.bfcl.help",
+     "quote": "Also run BFCL multi-turn, 40 tool conversations. Shown beside the index, never counted. About an hour."
+    }
+   ]
+  },
+  {
+   "component": "automation_bench",
+   "says": "24 minutes for 12 tasks (a 4B model on one RTX 4090).",
+   "sources": [
+    {
+     "kind": "note",
+     "where": "experiment_log",
+     "at": "entry 28, 24 Dec 2026",
+     "quote": "24 minutes for 12 tasks"
+    },
+    {
+     "kind": "note",
+     "where": "experiment_log",
+     "at": "entry 28, 24 Dec 2026",
+     "quote": "Spark-X2.6-4B Q4_K_M, `automation-bench-12-v1`"
+    },
+    {
+     "kind": "note",
+     "where": "experiment_log",
+     "at": "table of machines",
+     "quote": "| Machine 2 | RTX 4090 24 GB"
+    }
+   ]
+  },
+  {
+   "component": "terminal_bench",
+   "says": "From 15 minutes to hours for each task. The 30 tasks may take up to 12 hours, and as long again for their tests.",
+   "sources": [
+    {
+     "kind": "definition",
+     "at": "components.terminal_bench.note",
+     "quote": "A task takes from 15 minutes to hours: the 30 tasks may take up to 12 hours of agent time and as long again for their tests"
+    }
+   ]
+  },
+  {
+   "component": "terminal_bench_4",
+   "says": "Not timed yet. One task may take up to an hour here, and its tests come on top.",
+   "sources": [
+    {
+     "kind": "definition",
+     "at": "components.terminal_bench_4.note",
+     "quote": "The agent gets one hour a task where upstream gives eight"
+    }
+   ]
+  }
+ ],
+ "caveats": [
+  {
+   "component": "livecodebench",
+   "says": "A program can pass a problem without solving it, because the test runner executes it beside the expected outputs. Nobody independent has checked this arrangement.",
+   "sources": [
+    {
+     "kind": "run",
+     "folder": "machine12/cascade3-standard",
+     "component": "livecodebench",
+     "quote": "A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the result. Nobody independent has checked this arrangement."
+    }
+   ]
+  },
+  {
+   "component": "tau2_retail",
+   "says": "A second model plays the customer, so a score compares only with runs that had the same customer.",
+   "sources": [
+    {
+     "kind": "definition",
+     "at": "components.tau2_retail.note",
+     "quote": "A score depends on the customer model, so it compares only between runs with the same customer, and not with published numbers, whose customer is a strong API model."
+    }
+   ]
+  },
+  {
+   "component": "mrcr",
+   "says": "MRCR v2, which 3 recent cards cite, is another benchmark and not a newer version of this one.",
+   "sources": [
+    {
+     "kind": "definition",
+     "at": "components.mrcr.note",
+     "quote": "'MRCR v2', which three recent cards cite, is not a newer version of this: it is another benchmark"
+    },
+    {
+     "kind": "citations",
+     "id": "mrcr_v2",
+     "name": "MRCR v2"
+    }
+   ]
+  }
+ ],
+ "candidates": [
+  {
+   "id": "hle",
+   "name": "HLE",
+   "about": {
+    "says": "Very hard questions; the full set holds 2,500.",
+    "sources": [
+     {
+      "kind": "model_card",
+      "card": "moonshotai/Kimi-K3.1-Pro",
+      "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
+      "row": "note on HLE-Full",
+      "quote": "The full evaluation sets contain 2,500"
+     }
+    ]
+   },
+   "time": null,
+   "stands_between": [
+    {
+     "says": "A judge model. The index only takes in what code can grade.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Reported beside the index\"",
+       "quote": "Needs a judge model to match answers"
+      }
+     ]
+    }
+   ],
+   "found": {
+    "room": {
+     "state": "yes",
+     "says": "Makers report 51.1% for Kimi K3.1 Pro and 7.17% for LFM3 1.7B.",
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "moonshotai/Kimi-K3.1-Pro",
+       "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
+       "row": "HLE-Full",
+       "score": 51.1
+      },
+      {
+       "kind": "model_card",
+       "card": "LiquidAI/LFM3-1.7B",
+       "revision": "f72dfe953f534820b0cbbbff63b003fd2d43ced5",
+       "row": "HLE",
+       "score": 7.17
+      }
+     ]
+    },
+    "graded_by_code": {
+     "state": "no",
+     "says": "A second model has to judge whether an answer matches.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Reported beside the index\"",
+       "quote": "Needs a judge model to match answers"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "deepswe",
+   "name": "DeepSWE",
+   "about": {
+    "says": "Repairing real software as an agent: 113 tasks, graded by hidden tests.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "pinned mini-swe-agent; 113 tasks"
+     },
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "Hidden tests in a pristine verifier container"
+     }
+    ]
+   },
+   "time": {
+    "says": "Up to 16.5 days for all its tasks one after another. A smaller fixed sample has not been chosen.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "deepswe_reading",
+      "at": "table \"Blocked\"",
+      "quote": "Up to 16.5 days for all tasks one after another"
+     }
+    ]
+   },
+   "stands_between": [
+    {
+     "says": "Three things in our setup: a grade file that it cannot read yet, a network guard that conflicts with the tasks, and an agent that runs inside the container.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 150",
+       "quote": "three blockers in the lane (a reward file with more than one key, a no-network agent phase that conflicts with the guard, and the published agent running inside the container)"
+      }
+     ]
+    },
+    {
+     "says": "It needs Docker on Linux, and one other agent benchmark has to run first.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "deepswe_reading",
+       "at": "table \"Blocked\"",
+       "quote": "Docker on Linux x86_64 with about 20 GB for each task"
+      },
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 150",
+       "quote": "to do after 4.1 has run once"
+      }
+     ]
+    }
+   ],
+   "found": {
+    "room": {
+     "state": "yes",
+     "says": "Makers report 77.0% for DeepSeek V4.1 Flash 1017 and 21.24% for Nanbeige4.3 3B.",
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+       "revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+       "row": "DeepSWE v1.1",
+       "score": 77.0
+      },
+      {
+       "kind": "model_card",
+       "card": "Nanbeige/Nanbeige4.3-3B",
+       "revision": "1839e48bbb22c1991b1b7ff53122a26d981fc82d",
+       "row": "DeepSWE",
+       "score": 21.24
+      }
+     ]
+    },
+    "graded_by_code": {
+     "state": "yes",
+     "says": "Its own tests grade it.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 150",
+       "quote": "113 tasks, graded by code"
+      }
+     ]
+    },
+    "affordable": {
+     "state": "no",
+     "says": "The agent may work up to 180 minutes on one task alone.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "deepswe_reading",
+       "at": "table \"Which version\"",
+       "quote": "180 minutes since `0b9fabbb`"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "aa_lcr",
+   "name": "AA-LCR",
+   "about": {
+    "says": "Questions about long documents.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "LLM-judged long-document questions"
+     }
+    ]
+   },
+   "time": null,
+   "stands_between": [
+    {
+     "says": "A judge model. The index only takes in what code can grade.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Left out, and why\"",
+       "quote": "| AA-LCR, AA-Omniscience, SimpleQA | Need LLM judges |"
+      }
+     ]
+    }
+   ],
+   "found": {
+    "graded_by_code": {
+     "state": "no",
+     "says": "A second model judges the answers.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Left out, and why\"",
+       "quote": "| AA-LCR, AA-Omniscience, SimpleQA | Need LLM judges |"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "swe_bench_verified",
+   "name": "SWE-bench Verified",
+   "about": {
+    "says": "Repairing real software: 500 tasks, graded by the projects’ own tests.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "Unit tests in containers, 500 tasks"
+     }
+    ]
+   },
+   "time": null,
+   "stands_between": [
+    {
+     "says": "Our notes call its questions contaminated: models may have seen them in training. The same rule that retires a benchmark speaks against it.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Left out, and why\"",
+       "quote": "contaminated, x86-only images"
+      }
+     ]
+    }
+   ],
+   "found": {
+    "graded_by_code": {
+     "state": "yes",
+     "says": "Unit tests grade it.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Unit tests in containers, 500 tasks"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "browsecomp",
+   "name": "BrowseComp",
+   "about": {
+    "says": "Finding hard-to-find facts on the web.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "Live web search plus a judge"
+     }
+    ]
+   },
+   "time": null,
+   "stands_between": [
+    {
+     "says": "Live web search and a judge model. It measures the search tool as much as the model.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Live web search plus a judge"
+      },
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Measures the search stack as much as the model"
+      }
+     ]
+    }
+   ],
+   "found": {
+    "offline": {
+     "state": "no",
+     "says": "It needs live web search.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Live web search plus a judge"
+      }
+     ]
+    },
+    "graded_by_code": {
+     "state": "no",
+     "says": "A second model judges the answers.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "LLM-judged short answers"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "tau3_bench",
+   "name": "tau3-bench (banking)",
+   "about": {
+    "says": "Helping a bank’s customer with tools, over a whole conversation. The successor of tau2, which the index uses.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "work_log",
+      "at": "decision 121",
+      "quote": "tau3 is release 1.0.0 of the same upstream (18 March 2026)"
+     },
+     {
+      "kind": "note",
+      "where": "work_log",
+      "at": "decision 121",
+      "quote": "its new banking domain by name"
+     }
+    ]
+   },
+   "time": null,
+   "stands_between": [
+    {
+     "says": "The model that plays the customer has to use tools itself.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "its customer calls tools"
+      }
+     ]
+    },
+    {
+     "says": "It needs a second test environment, with an audio library that has to be compiled.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "it needs a second EvalScope environment with an audio library that needs a compiler"
+      }
+     ]
+    }
+   ],
+   "found": {
+    "offline": {
+     "state": "yes",
+     "says": "Banking can run offline with its simpler way of looking things up.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "Banking is graded by code and can run offline with its simpler retrieval"
+      }
+     ]
+    },
+    "graded_by_code": {
+     "state": "yes",
+     "says": "Banking is graded by code. The retail part of tau3 is not: a model judges 40 of its 114 tasks.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "Banking is graded by code and can run offline with its simpler retrieval"
+      },
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "40 of the 114 retail tasks are judged by a model"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "aime_2026",
+   "name": "AIME 2026",
+   "about": {
+    "says": "Olympiad-style mathematics with a whole number as the answer, 30 questions a year.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "Exact-match integer, 30 questions per year"
+     }
+    ]
+   },
+   "time": null,
+   "stands_between": [
+    {
+     "says": "No room at the top, and new questions only once a year.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 2c",
+       "quote": "both are saturated"
+      },
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "30 questions per year"
+      }
+     ]
+    }
+   ],
+   "found": {
+    "room": {
+     "state": "no",
+     "says": "Too easy at the top: a 3B model is already at 95.08% by its maker’s report.",
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "Nanbeige/Nanbeige4.3-3B",
+       "revision": "1839e48bbb22c1991b1b7ff53122a26d981fc82d",
+       "row": "AIME 2026",
+       "score": 95.08
+      }
+     ]
+    },
+    "graded_by_code": {
+     "state": "yes",
+     "says": "The answer is a whole number that either matches or not.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Exact-match integer, 30 questions per year"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ifeval",
+   "name": "IFEval",
+   "about": {
+    "says": "Following simple formatting instructions.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 2c",
+      "quote": "IFBench has replaced it"
+     }
+    ]
+   },
+   "time": null,
+   "stands_between": [
+    {
+     "says": "No room at the top. IFBench, which the index counts, has taken its place.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 2c",
+       "quote": "IFBench has replaced it"
+      }
+     ]
+    }
+   ],
+   "found": {
+    "room": {
+     "state": "no",
+     "says": "Too easy at the top: a 1.7B model is already at 96.66% by its maker’s report.",
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "LiquidAI/LFM3-1.7B",
+       "revision": "f72dfe953f534820b0cbbbff63b003fd2d43ced5",
+       "row": "IFEval",
+       "score": 96.66
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "longbench_v2",
+   "name": "LongBench v2 (short part)",
+   "about": {
+    "says": "Questions about long texts. The definition names its short part as one of two to look at, because the index has no counted benchmark with a long context.",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "known_limits.3",
+      "quote": "LongBench v2's short bucket, and MRCR v2 at longer lengths, are the ones to assess."
+     }
+    ]
+   },
+   "time": null,
+   "stands_between": [
+    {
+     "says": "Nobody has assessed the short part yet. Most questions of the whole set are longer than a laptop can hold.",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "known_limits.3",
+       "quote": "LongBench v2's short bucket, and MRCR v2 at longer lengths, are the ones to assess."
+      },
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Left out, and why\"",
+       "quote": "Length cannot be controlled; most items exceed laptop context"
+      }
+     ]
+    }
+   ],
+   "found": {}
+  },
+  {
+   "id": "mrcr_v2",
+   "name": "MRCR v2",
+   "about": {
+    "says": "Finding one of several near-identical passages in a long text. The definition names it as one of two to look at.",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "known_limits.3",
+      "quote": "LongBench v2's short bucket, and MRCR v2 at longer lengths, are the ones to assess."
+     }
+    ]
+   },
+   "time": null,
+   "stands_between": [
+    {
+     "says": "It has almost no questions at the lengths a local model is run at.",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "known_limits.3",
+       "quote": "MRCR v2 has almost nothing at lengths a local model is run at"
+      }
+     ]
+    }
+   ],
+   "found": {}
+  }
+ ],
+ "left_out": [
+  {
+   "id": "aa_briefcase",
+   "why": "its questions are private; only a four-task sample is published",
+   "sources": [
+    {
+     "kind": "note",
+     "where": "work_log",
+     "at": "decision 67",
+     "quote": "a four-task Briefcase sample"
+    }
+   ]
+  },
+  {
+   "id": "aa_intelligence_index",
+   "why": "it is an index made of other benchmarks, not a benchmark",
+   "sources": [
+    {
+     "kind": "note",
+     "where": "work_log",
+     "at": "decision 67",
+     "quote": "publishes no runner for its index"
+    }
+   ]
+  }
+ ]
+}
