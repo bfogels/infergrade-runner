@@ -45,8 +45,8 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(picks, {**{ceiling: ceiling for ceiling in range(2, 9)}, 9: 8, 10: 8, 11: 8, 12: 8, 13: 13, 14: 14, 15: 15, 16: 16})
         used, _, against = self.pick(SMALL_MAC, 12)
         self.assertEqual([(one["at_once"], one["than"], one["because"], one["faster_when_full"] > 0, one["faster_with_one_idle"] < 0) for one in against], [(12, 8, at_once.ONE_IDLE, True, True)])
-        self.assertEqual(at_once.against_words(used, against), "12 at once was 2.1% faster when full, but slower than 8 with one place idle, so 8")
-        self.assertEqual(at_once.against_words(8, self.pick(SMALL_MAC, 9)[2]), "9 at once was 18.6% slower than 8 when full, so 8")
+        self.assertEqual(at_once.against_words(used, against), "12 at once was 2.1% faster with every place busy, but slower than 8 with one place idle, so 8")
+        self.assertEqual(at_once.against_words(8, self.pick(SMALL_MAC, 9)[2]), "9 at once was 18.6% slower than 8 with every place busy, so 8")
         self.assertEqual(at_once.against_words(16, self.pick(SMALL_MAC, 16)[2]), "16 at once was the fastest, also with one place idle")
         self.assertEqual([self.pick(EDGE, ceiling)[0] for ceiling in (4, 7, 8, 9, 12, 16)], [4, 7, 8, 8, 8, 16])
 

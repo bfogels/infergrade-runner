@@ -505,13 +505,17 @@ class Progress:
     A benchmark that asks again what ran out of room begins a new count, of the questions that it asks again. Then `now` also says which asking
     it is and under which limit: the lane says when one begins, and the limits are those in its own record of the benchmark, in `runs`.
     Before the first benchmark `now` is a stage: `preparing`, or what is being fetched and how much of it is there (`fetching`).
+    So it is while a run looks at the memory and measures how many questions at once are fastest: that comes before a benchmark's first question,
+    takes minutes, and is no part of the benchmark's own time, by which a Hub says how long a run has left.
     """
     _BENCHMARK = re.compile(r"\[(\d+) of (\d+)\] (.+), ([a-z0-9][a-z0-9._-]*)")
     _ANSWERED = re.compile(r"\s*(\d+) of (\d+) items answered")
+    _SETTING_UP = re.compile(r"\s*(?:looking at the free memory for \d+ seconds|measuring how many at once this server writes fastest: .*|waiting, at most \d+ minutes: it was begun with .*)")
     _LIMIT = re.compile(r"\s*reply limit (\d+): (\d+) of \d+ items(?:, \d+ at once)?")
 
     def __init__(self, say: Callable[[str], None], runs: Optional[Path] = None) -> None:
         self.say, self.runs = say, runs
+        self.aside: Optional[Dict[str, Any]] = None  # the benchmark that a run sets itself up for
         self.now: Optional[Dict[str, Any]] = {"stage": "preparing"}
 
     def fetching(self, stage: Optional[str], there: int, whole: int) -> None:
@@ -524,6 +528,14 @@ class Progress:
         self.say(line)
 
     def _hear(self, line: str) -> None:
+        if self._SETTING_UP.fullmatch(line):
+            if self.now and "component" in self.now:
+                self.aside, self.now = self.now, {"stage": "preparing"}
+            return
+        if self.aside and (line.strip() == "loading the model" or self._ANSWERED.fullmatch(line) or self._LIMIT.fullmatch(line)):
+            self.now = self.aside
+        if self.aside and self.now is self.aside or line.startswith("["):
+            self.aside = None
         begins, answered, limit = self._BENCHMARK.fullmatch(line), self._ANSWERED.fullmatch(line), self._LIMIT.fullmatch(line)
         if begins:
             self.now = None  # the last benchmark's numbers are not this one's

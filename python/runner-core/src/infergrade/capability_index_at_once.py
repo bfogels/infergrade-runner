@@ -101,9 +101,9 @@ def against_words(used: int, against: Sequence[Mapping[str, Any]]) -> str:
         return "%d at once was the fastest, also with one place idle" % used
     one = max(against, key=lambda entry: entry["faster_when_full"])
     if one["because"] == ONE_IDLE:
-        return "%d at once was %.1f%% faster when full, but slower than %d with one place idle, so %d" % (one["at_once"], 100 * one["faster_when_full"], one["than"], used)
+        return "%d at once was %.1f%% faster with every place busy, but slower than %d with one place idle, so %d" % (one["at_once"], 100 * one["faster_when_full"], one["than"], used)
     if one["faster_when_full"] < 0:
-        return "%d at once was %.1f%% slower than %d when full, so %d" % (one["at_once"], -100 * one["faster_when_full"], one["than"], used)
+        return "%d at once was %.1f%% slower than %d with every place busy, so %d" % (one["at_once"], -100 * one["faster_when_full"], one["than"], used)
     return "%d at once was not faster than %d by more than these readings differ, so %d" % (one["at_once"], one["than"], used)
 
 

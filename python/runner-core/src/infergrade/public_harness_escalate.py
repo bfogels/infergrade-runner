@@ -279,6 +279,11 @@ def slots_that_fit(wanted: int, context_tokens: int, seen: Optional[Mapping[str,
                   "memory": {"free_mib": round(free_mib), "model_and_buffers_mib": round(seen["other_mib"]), "each_mib": round(each)}}
 
 
+def needed_and_usable(at_once: int, memory: Mapping[str, float]) -> Tuple[float, float]:
+    """Gigabytes that so many at once take with the model, and that may be used, from a decision's `memory` (`slots_that_fit`)."""
+    return (memory["model_and_buffers_mib"] + at_once * memory["each_mib"]) / 1024, max(0.0, memory["free_mib"] * (1 - MARGIN_SHARE) - MARGIN_MIB) / 1024
+
+
 def first_slots(most: int, usual: int, context_tokens: int, seen: Optional[Mapping[str, float]], free_mib: Optional[float]) -> Tuple[int, Dict[str, Any]]:
     """(how many items at once a first asking begins with, why): as `slots_that_fit`, up to `most`. Where nothing is known of the memory, the `usual` number."""
     if not seen or free_mib is None:

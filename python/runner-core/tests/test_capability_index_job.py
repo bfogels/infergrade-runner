@@ -839,6 +839,23 @@ class StandInRun(Worker):
         for words in ("reply limit %d: %d of %d items" % (8192, 5, 50), "reply limit %d: %d of %d items, %d at once" % (8192, 5, 50, 4)):
             self.assertTrue(index_job.Progress._LIMIT.fullmatch("   " + words))
 
+    def test_while_a_run_measures_how_many_at_once_the_hub_hears_that_it_prepares(self):
+        patch = mock.patch.object(index_job, "index_run", lambda: index)
+        patch.start()
+        self.addCleanup(patch.stop)
+        progress, panel = index_job.Progress(self.said.append), index.TIERS["quick"]["gpqa_diamond"]
+        heard = []
+        for line in ("[1 of 4] GPQA Diamond, %s" % panel, "   looking at the free memory for 45 seconds", "   loading the model once to see how much memory a question needs",
+                     "   9 at once (memory estimate, by this Mac's free memory)", "   measuring how many at once this server writes fastest: 1, 2, 3, 4, 7, 8, 9. A setup measurement, not a result about the model",
+                     "   9 at once was 18.6% slower than 8 with every place busy, so 8. Tokens a second: 8 at once 361 (81 s)", "   loading the model", "   3 of 50 items answered"):
+            progress(line)
+            heard.append(progress.now.get("stage") or (progress.now["component"], progress.now["answered"]))
+        self.assertEqual(heard, [("gpqa_diamond", 0), *["preparing"] * 5, ("gpqa_diamond", 0), ("gpqa_diamond", 3)])
+        self.assertEqual(len(self.said), 8)  # and the worker's own output has every line
+        for line in ("   measuring how many at once this server writes fastest: 7. A", "[2 of 4] MMLU-Pro, %s" % index.TIERS["quick"]["mmlu_pro"]):  # one that ended there takes nothing along
+            progress(line)
+        self.assertEqual((progress.now["component"], progress.now["done"], progress.aside), ("mmlu_pro", 1, None))
+
     def test_an_older_hub_that_refuses_the_progress_field_does_not_lose_the_job(self):
         hub, main, enough = FakeHub(JOB), self.run.main, threading.Event()
         self.run.COMPONENTS = index.COMPONENTS

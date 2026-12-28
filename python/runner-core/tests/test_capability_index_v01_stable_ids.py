@@ -468,6 +468,82 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
         self.assertGreater(sum("Standard" in text for text in said), 15)
         self.assertEqual([line for text in said for line in self.ids_in(text)], [])
 
+    def test_in_what_one_queue_and_the_measured_number_print_and_write(self):
+        run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
+        measured, escalate, plain, together = index.at_once_measured, index.escalate, lane.run, []
+        seen = {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0, "before_mib": 15200.0, "before_lowest": 14000.0, "before_middle": 15200.0,
+                "before_highest": 15300.0, "before_seconds": 45.0}
+
+        def queued(asked, folder, cache, *, say, beside_others=False):
+            together.append((len(asked), asked[0][1]["concurrency"]))
+            ended = {}
+            for name, request, place in asked:
+                ended[name] = report = plain(request, place, cache)
+                report["identity"].update(one_queue=True, concurrency=request["concurrency"])
+                report["one_queue"] = {"replies": 1, "output_tokens": 1}
+                made.left_by_the_lane(place, report, regrade=None)
+            part = {"seconds": 60.0, "output_tokens": 1200, "tokens_per_second": 20.0}
+            folder.mkdir()
+            (folder / index.queue.SPEED).write_text(json.dumps({"places": 8, "whole": part, "full": part, "draining": part}))
+            return ended
+
+        said, not_now = [], {"found": None}
+        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say: seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
+                                    (measured, "burst", lambda _base, _request, count, *_: 100.0 * min(count, 8) - count), (measured, "busy", lambda: not_now["found"]), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()),
+                                    (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "default_cache", lambda: self.root / "cache"), (index.queue, "run", queued),
+                                    (lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named))):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        words = ("--index", STABLE, "--tier-name")
+        for place, more in (("a", ("standard", "--one-queue")), ("b", ("standard",)), ("c", ("complete", "--one-queue")), ("d", ("standard", "--slots", "4")), ("e", ("standard", "--slots", "4", "--one-queue"))):
+            code, text = run(place, *words, *more)
+            self.assertTrue((self.root / place / "index-report.txt").is_file(), text)
+            said += [text, (self.root / place / "index-report.txt").read_text(), (self.root / place / "index-report.html").read_text(), *self.words_of(json.loads((self.root / place / "index-report.json").read_text()))]
+        self.assertEqual(together, [(4, 8), (4, 4)])  # Standard in a queue, with the measured number and with one by hand. Complete asks again, so not in one
+        self.assertIn("not in one queue: GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6, because the Complete tier asks again what ran out, with a larger limit", "\n".join(said))
+        not_now["found"] = "another local model server or benchmark is running"
+        said.append(run("f", *words, "standard", "--measure-again")[1])
+        for more in ((), ("--ceiling", "16"), ("--ceiling", "9")):
+            not_now["found"] = None
+            said.append(self.said("measure-at-once", "--model", self.root / "model.gguf", "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE, "--files", self.root / "files", *more)[1])
+        for sentence in ("slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "was not measured (another local", "How many at once was given for this run", "does not fit in memory now"):
+            self.assertTrue(any(sentence in text for text in said), sentence)
+        self.assertEqual([line for text in said for line in self.ids_in(text)], [])
+
+    def test_one_queue_selects_a_tier_by_the_same_words_as_without_it(self):
+        run, asked = WhatIsStoredAndShown.run_with_stand_ins(self)
+        for tier in (("--tier-name", "standard"), ("--tier", "quick")):
+            found = [parsed("run", "--index", STABLE, "--model", "m", *tier, *more)[0] for more in ((), ("--one-queue",))]
+            self.assertEqual([(one.tier, one.one_queue) for one in found], [("quick", False), ("quick", True)])
+        for typed in ("standard", "Standard"):
+            refused = [parsed("run", "--index", STABLE, "--model", "m", "--tier", typed, *more) for more in ((), ("--one-queue",))]
+            self.assertEqual((refused[0], refused[0][0], "says two tiers of" in refused[0][1]), (refused[1], None, True))
+        # What `plan --json` hands back selects the same tier for a run in one queue.
+        with mock.patch.object(index, "accelerator", lambda: "metal"):
+            self.assertEqual(self.said("plan", "--index", STABLE, "--tier-name", "standard", "--model", "spark-x2.6-4b", "--json", self.root / "plan.json")[0], 0)
+        handed = json.loads((self.root / "plan.json").read_text())["tier"]
+        code, said = run("queue", *handed["arguments"], "--one-queue")  # nothing is known of the memory here, so the queue steps aside and the same questions are asked
+        self.assertEqual((code, asked[0], handed["id"]), (0, SHORT_TIER, json.loads((self.root / "queue/index-run.json").read_text())["setup"]["tier"]), said)
+
+    def test_a_kept_measurement_serves_both_indexes_where_the_server_is_the_same(self):
+        run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
+        keys = {}
+        for name in (CANDIDATE_16, V01, STABLE):
+            with index.working_by(name):
+                for tier in index.TIERS:
+                    for component in ("gpqa_diamond", "livecodebench"):
+                        limits = definition.ladder(index.DEFINITION, component, tier)
+                        for limit in {limits[0], limits[-1]}:
+                            request = index.request_for(component, index.TIERS[tier][component], {"label": "any", "sampler": index.MODELS["lfm3-1.7b"]["sampler"]},
+                                                        {"model": str(self.root / "m"), "model_sha256": "a" * 64, "server": str(self.root / "s"), "server_sha256": "b" * 64}, "metal", 1, 1, limit, 1.0)
+                            keys[name, tier, component, limit] = index.at_once_measured.key_of(request, {}, index.at_once_measured.SETTINGS)
+        for (name, tier, component, limit), key in keys.items():  # nothing of an index, a tier or a benchmark is in a key: the context alone tells two of them apart
+            for (*_, other_component, other_limit), other in keys.items():
+                self.assertEqual(key == other, key["context_tokens"] == other["context_tokens"], (name, tier, component, limit, other_component, other_limit))
+        short = {name: keys[name, tier, "gpqa_diamond", 32768] for name, tier in ((CANDIDATE_16, "quick"), (V01, "standard"), (STABLE, "quick"))}
+        self.assertEqual(len({json.dumps(key, sort_keys=True) for key in short.values()}), 1)
+
     def test_the_guess_of_tokens_names_this_indexs_tiers_and_whose_runs_it_rests_on(self):
         with mock.patch.object(index, "accelerator", lambda: "metal"):
             told = {name: next(line for line in self.said("plan", "--index", name, "--model", "spark-x2.6-4b")[1].splitlines() if line.startswith("About ")).split("a rough guess: ")[1] for name in (CANDIDATE_16, V01, STABLE)}

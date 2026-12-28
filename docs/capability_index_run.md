@@ -466,7 +466,7 @@ read, graded or kept.
   writes more, by more than these readings differ from round to round: two standard errors of the difference between two numbers. *With one
   place idle* it still writes as much as the smaller one does when full. A run is not full all the time, and a number that is faster only while
   nothing is idle loses that again. Where the tests disagree the smaller number stands, and the report says which test decided:
-  "12 at once was 2.1% faster when full, but slower than 8 with one place idle, so 8".
+  "12 at once was 2.1% faster with every place busy, but slower than 8 with one place idle, so 8".
 - **When it ends.** When two rounds after each other give the same number, after 3 to 6 rounds and at most 300 seconds.
 - **Paid once.** The result is kept in the harness cache (`at-once/`) for this machine and system version, model file, server build with its libraries,
   context, sampler and these settings. `--measure-again` measures afresh. Each other context, such as LiveCodeBench's or that of a larger reply limit, has a
@@ -1439,6 +1439,11 @@ running, the command waits up to 30 minutes for it to end, and then ends itself.
 run of the public benchmark lane has the machine without a model server to show for it, as the normal listener
 does while it downloads or uploads: the command waits for the lane's lock, and ends as on a busy machine, with 2
 and the sentence that it stayed busy, never with a fault.
+
+**A run that goes on keeps its number at once, and looks at the memory first.** On a Mac where memory chose the number, the command works out by the
+[same rule](#how-many-at-once-on-a-mac) whether that many still fit. If not, it waits up to 30 minutes for memory, and then ends without
+starting a server and without changing anything. It says what the run needs and what can be used now: close other programs and give the same command again, or begin
+a new folder, whose number is chosen anew. With `--slots` nothing is looked at, as at the start.
 
 **A program that may still run ends the call.** On macOS a program that a model wrote can leave a process
 running. Runner ends it, and the run goes on. If Runner cannot be sure that it ended, in a run or in a regrade,

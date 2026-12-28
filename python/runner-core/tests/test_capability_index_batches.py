@@ -472,7 +472,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
     def on_a_mac(self, output, *extra, free=24564.0, **named):
         """The same run on a stand-in Mac with this much memory for a model server's Metal buffers. nvidia-smi is not asked there."""
         named.setdefault("memory", {**self.SPARK, "working_set_mib": 27648.0, "processor_mib": 300.0})
-        with mock.patch.object(escalate, "free_mac_mib", lambda seen: free if seen else None):
+        with mock.patch.object(escalate, "free_mac_mib", lambda seen: (free() if callable(free) else free) if seen else None), mock.patch.object(escalate, "memory_seen", lambda log: named["memory"]):
             return self.on_cards(output, *extra, kind="metal", free=mock.Mock(side_effect=AssertionError("a Mac has no NVIDIA card to ask")), **named)
 
     def on_cards(self, output, *extra, memory=SPARK, free=24564.0, room=99, tier="quick", kind="cuda"):
@@ -584,7 +584,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertEqual([one["at_once"] for one in why["measurement"]["tried"]], [1, 2, 3, 4, 7, 8, 9])
             self.assertIn("  LiveCodeBench v6: 8 of at most 10 that memory held", said)  # its context is smaller, so it has a measurement of its own
             self.assertIn("GPQA Diamond, MMLU-Pro, IFBench: 8 of at most 9 that memory held. 9 at once was 16.", said)
-            self.assertIn("% slower than 8 when full, so 8 (tokens a second: 1 at once 110, ", said)
+            self.assertIn("% slower than 8 with every place busy, so 8 (tokens a second: 1 at once 110, ", said)
             self.assertIn("no result about the model", said)
             self.assertNotIn("Fewer at once than 16", said)
             # Paid once: the next run of this model uses what was kept, until a person asks for it afresh.
@@ -678,6 +678,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
                 (place / "run.json").write_text(json.dumps({"state": report["state"], "identity": report["identity"], "attempts": [{"asked": True}]}))
                 ended[name] = report
             folder.mkdir(exist_ok=True)
+            (folder / index.queue.LOG).write_text("what the server said while it loaded")
             part = {"seconds": 60.0, "output_tokens": 1200, "tokens_per_second": 20.0}
             (folder / index.queue.SPEED).write_text(json.dumps({"places": asked[0][1]["concurrency"], "whole": part, "full": part, "draining": part}))
             return ended
@@ -741,8 +742,65 @@ class BatchRunTests(made.CandidateFiveRunTests):
         # A later call continues in a queue too, also with a single benchmark, with the number and the context that the folder began with.
         code, said, _, _ = self.queued("later", mac=True, ends={"ifbench": ["server_exited"]})
         self.assertEqual((code, self.read("later", "index-run.json")["notes"]["ifbench"]["outcome"]), (2, "server_exited"), said)
-        code, said, _, _ = self.queued("later", mac=True, free=9000.0)
+        code, said, _, _ = self.queued("later", mac=True)
         self.assertEqual((code, self.together), (0, [(["ifbench"], 16, [40960])]), said)
+
+    def begun(self, output, **asked):
+        """A finished Mac run whose IFBench was stopped in the middle, with this many at once and what else its lane recorded."""
+        self.assertEqual(self.on_a_mac(output)[0], 0)
+        folder = self.root / "runs" / output / "runs/ifbench"
+        for path in folder.glob("*.json"):
+            path.unlink()
+        limits = asked.pop("rungs", None)
+        whole = {"state": "incomplete", "identity": {"concurrency": 16, "server": {"context_tokens": 16384 if limits else 40960}, "limits": {"output_tokens_per_item": 8192 if limits else 32768},
+                                                     **({"escalation": {"escalates": True, "limits": [8192, 32768]}} if limits else {})}, "attempts": [{"asked": True}]}
+        (folder / "run.json").write_text(json.dumps(whole))
+        for limit, state, at_once, context in limits or ():
+            place = folder / "rungs" / str(limit)
+            (place / "private").mkdir(parents=True)
+            (place / "private/server.log").write_text("loading")
+            (place / "run.json").write_text(json.dumps({"state": state, "identity": {"concurrency": at_once, "server": {"context_tokens": context}}, "attempts": [{"asked": True}]}))
+        (folder / "private").mkdir(exist_ok=True)
+        (folder / "private/server.log").write_text("loading")
+        return folder
+
+    def test_a_run_that_goes_on_waits_for_memory_and_then_ends_with_what_to_do(self):
+        folder = self.begun("stopped")
+        before = (folder / "run.json").read_bytes()
+        with mock.patch.object(index, "BUSY_MINUTES", 0.001), mock.patch.object(index, "BUSY_POLL", 0.01):
+            code, said, _, asked = self.on_a_mac("stopped", free=9000.0)  # room for 4 of the 16
+            self.assertEqual((code, asked, (folder / "run.json").read_bytes() == before), (2, [], True), said)
+            self.assertIn("waiting, at most 0 minutes: it was begun with 16 at once, and memory holds 4 now", said)
+            problem = self.read("stopped", "index-run.json")["notes"]["ifbench"]["problem"]
+            self.assertIn("it was begun with 16 questions at once, and a run keeps its number. That needs 22.1 GB with the model, and 8.0 GB can be used. Its replies are kept. "
+                          "Close other programs and give the same command again, or begin a new folder, whose number is chosen anew", problem)
+            self.assertEqual(self.read("stopped")["components"][0]["state"], "complete")  # what is finished stays as it is
+        # Memory that comes back in time: the run goes on with its own number, and no other.
+        left = iter([9000.0, 9000.0])
+        with mock.patch.object(index, "BUSY_POLL", 0):
+            code, said, looks, asked = self.on_a_mac("stopped", free=lambda: next(left, 24564.0))
+        self.assertEqual((code, asked, looks), (0, [(16, 32768)], []), said)
+        # With --slots nobody looks, when it begins and when it goes on.
+        self.assertEqual(self.on_a_mac("hand", "--slots", "16")[0], 0)
+        (self.root / "runs/hand/runs/ifbench/report.json").unlink()
+        (self.root / "runs/hand/runs/ifbench/run.json").write_text(json.dumps(json.loads(before)))
+        self.assertEqual([at_once for at_once, _ in self.on_a_mac("hand", "--slots", "16", free=0.0)[3]], [16])
+
+    def test_of_a_run_with_two_limits_the_asking_that_goes_on_is_the_one_that_has_to_fit(self):
+        for name, rungs, going in (("first", [(8192, "incomplete", 16, 16384)], (16, 16384, 8192)), ("second", [(8192, "complete", 16, 16384), (32768, "incomplete", 6, 40960)], (6, 40960, 32768)),
+                                   ("between", [(8192, "complete", 16, 16384)], None)):
+            folder = self.begun(name, rungs=rungs)
+            found = index.going_on_with(folder)
+            self.assertEqual(found, going and (*going[:2], folder / "rungs" / str(going[2]) / "private/server.log"))
+
+    def test_a_queue_that_goes_on_looks_at_the_memory_too(self):
+        with mock.patch.object(index, "MOST_BREAKDOWNS", 1):
+            self.assertEqual(self.queued("queue", mac=True, ends={"ifbench": ["server_exited"]})[0], 2)
+        with mock.patch.object(index, "BUSY_MINUTES", 0.001), mock.patch.object(index, "BUSY_POLL", 0.01):
+            code, said, _, _ = self.queued("queue", mac=True, free=9000.0)
+        self.assertEqual((code, self.together), (2, []), said)
+        self.assertIn("begun with 16 questions at once, and a run keeps its number", said)
+        self.assertEqual((self.queued("queue", mac=True)[0], self.together), (0, [(["ifbench"], 16, [40960])]))
 
     def test_a_program_that_may_still_run_ends_the_whole_run_before_any_regrade(self):
         left = lane.CleanupUnconfirmed("a program may still run", [500])

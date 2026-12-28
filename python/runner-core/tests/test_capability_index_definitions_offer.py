@@ -155,6 +155,39 @@ class Pairings(worker.RealRunHere):
         outcome, hub, report = self.hand_out(job(DRAFT, SHA[DRAFT], batch=2), WITH)
         self.assertEqual((outcome["status"], self.asked[0][2]["panel"], report["setup"]["batch"]), ("completed", "gpqa-diamond-batch-2-v1", 2))
 
+    def test_a_job_that_names_no_slots_runs_with_the_measured_number_and_the_hub_reads_why(self):
+        measured, escalate, lane, heard, bursts = index.at_once_measured, index.escalate, index.lane, [], []
+        plain = lane.run
+        seen = {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0, "before_mib": 15200.0, "before_lowest": 14000.0, "before_middle": 15200.0,
+                "before_highest": 15300.0, "before_seconds": 45.0}
+
+        class Heard(index_job.Progress):
+            def __call__(self, line):
+                super().__call__(line)
+                heard.append((line.strip(), dict(self.now or {})))
+
+        def burst(_base, _request, count, *_):
+            bursts.append(count)
+            return 100.0 * min(count, 8) - count
+        patches = [mock.patch.object(target, name, value) for target, name, value in (
+            (index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say: say("looking at the free memory for 45 seconds") or seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
+            (measured, "burst", burst), (measured, "busy", lambda: None), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()), (measured.lane, "_wait_ready", lambda *_: None),
+            (index_job, "Progress", Heard), (lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named)))]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            outcome, hub, report = self.hand_out(job(DRAFT, SHA[DRAFT]), WITH)
+            self.assertEqual((outcome["status"], hub.status, self.asked[0][2]["concurrency"], report["setup"]["tier"], "slots_given" in report["setup"]), ("completed", "completed", 8, "quick", False), self.said[-5:])
+            why = report["components"][0]["at_once_chosen"]
+            self.assertEqual((why["used"], why["because"], why["chosen_by"], why["measurement"]["words"]),
+                             (8, "fastest_measured", "measured_on_this_machine", "9 at once was 0.1% slower than 8 with every place busy, so 8"))
+            self.assertEqual({now.get("stage") for line, now in heard if line.startswith(("looking at", "measuring how"))}, {"preparing"})
+            self.assertFalse(report.get("one_queue") or report["setup"].get("one_queue"))
+            # A job that names a number is asked with it: nothing is looked at or measured, and the report says that.
+            bursts.clear()
+            outcome, hub, report = self.hand_out(job(DRAFT, SHA[DRAFT], slots=4), WITH)
+            self.assertEqual((outcome["status"], self.asked[0][2]["concurrency"], report["setup"]["slots_given"], bursts), ("completed", 4, True, []))
+
     def test_a_job_that_this_worker_cannot_run_as_it_is_named_is_refused_before_anything_is_fetched(self):
         wrong, linked = "0" * 64, worker.StandInRun.linked(self)
         on = index_job.Machine(model_fetch=True, drafts=(DRAFT,))

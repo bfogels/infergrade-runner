@@ -210,6 +210,11 @@ there, as `"fetching_model"` or `"fetching_server"`, and otherwise `"preparing"`
 {"stage": "fetching_model", "bytes": 5368709120, "of_bytes": 22017163264}
 ```
 
+A run on a Mac looks at its memory and measures how many questions at once are fastest before a benchmark's first question, once for each context that the benchmarks
+need. Meanwhile `progress` says `{"stage": "preparing"}`, also between two benchmarks. That takes one to three minutes where nothing is kept
+yet, and the measurement itself ends after 300 seconds at the latest. The claim is renewed every 15 seconds from a thread of its own all the while. The report says
+how the number was chosen. A job that names `slots` skips both, and its report says that.
+
 `progress` is left out for other job types. A Hub that does not know the field ignores it. If one refuses it (HTTP 400 or 422), the worker sends the
 same message without it at once, leaves it out for the rest of that claim and says so once.
 

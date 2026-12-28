@@ -1267,7 +1267,7 @@ def one_queue_problem(component: str, panel: str, tier: str, kind: str, model: M
     if not escalate.escalates(lane.load_panel(panel)):
         return "one of its questions is many replies"
     if escalates_ and not (definition.one_limit(DEFINITION, tier) and lane_escalates()):
-        return "this tier asks again what ran out, with a larger limit"
+        return "the %s tier asks again what ran out, with a larger limit" % tier_shown(tier)
     if asks_for_the_card(component, panel, tier, kind, model):
         return "its server samples on the graphics card"
     return None
@@ -1281,12 +1281,54 @@ def queued_before(folder: Path) -> Optional[Dict[str, Any]]:
     return identity if queue.queued(identity) else None
 
 
+def going_on_with(folder: Path) -> Optional[Tuple[int, int, Path]]:
+    """(questions at once, context of each, the server's log) of the asking that a continued run in this folder goes on with. None where none was begun:
+    the next one then gets its number from the memory of that moment. Of a benchmark with several reply limits it is the first that is not complete."""
+    limits = sorted((path for path in (folder / escalate.RUNGS).glob("*") if path.name.isdigit()), key=lambda path: int(path.name))
+    for place in limits or [folder]:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            record = json.loads((place / "run.json").read_text(encoding="utf-8"))
+            if record.get("state") != "complete":
+                return record["identity"].get("concurrency", 1), record["identity"]["server"]["context_tokens"], place / "private/server.log"
+    return None
+
+
+def no_room_to_go_on(at_once: int, context: int, log: Path, say: Callable[[str], None]) -> Optional[str]:
+    """Why a run that was begun with this many questions at once cannot go on now, or None. It keeps its number, because that is part of what it was
+    begun as, and it never starts what this Mac cannot hold: so it waits for memory, for as long as for a busy machine, and then ends with what to do.
+
+    By the memory rule's own figures. What the model and a place take is in the log of the server that asked before. One at a time always goes on, as it always starts."""
+    if at_once < 2:
+        return None
+    try:
+        with log.open("rb") as lines:  # what it wrote while it loaded is at the beginning
+            seen = escalate.memory_seen(lines.read(1 << 20))
+    except OSError:
+        seen = None
+    until, told = time.monotonic() + BUSY_MINUTES * 60, False
+    while True:
+        fits, why = escalate.mac_slots(at_once, context, seen)
+        if fits >= at_once:
+            return None
+        if time.monotonic() > until:
+            break
+        if not told:
+            told = True
+            say("   waiting, at most %d minutes: it was begun with %d at once, and memory holds %s now" % (BUSY_MINUTES, at_once, fits if "memory" in why else "no number that is known"))
+        time.sleep(BUSY_POLL)
+    need = " That needs %.1f GB with the model, and %.1f GB can be used." % (escalate.needed_and_usable(at_once, why["memory"])) if "memory" in why else " This Mac's free memory could not be learned."
+    return "gave up after %d minutes: it was begun with %d questions at once, and a run keeps its number.%s Its replies are kept. Close other programs and give the same command again, or begin a new folder, whose number is chosen anew" % (
+        BUSY_MINUTES, at_once, need)
+
+
 def ask_in_one_queue(output: Path, able: Sequence[str], asks_with: Callable[..., Dict[str, Any]], fit: Callable[[int], Tuple[Optional[Dict[str, Any]], int, Optional[Dict[str, Any]]]],
-                     fastest: Callable[[int, int, Mapping[str, Any]], Tuple[int, Dict[str, Any]]], enough: int, cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool) -> Dict[str, Dict[str, Any]]:
+                     fastest: Callable[[int, int, Mapping[str, Any]], Tuple[int, Dict[str, Any]]], enough: int, cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool,
+                     look_again: bool = False) -> Dict[str, Dict[str, Any]]:
     """Run or continue these benchmarks at one server, and return a note for each as `run_component` does, before any regrade, with `asked_now`.
 
     Benchmarks without a note are asked one after another as usual: those that are finished, those that this folder began by themselves, and all of
-    them where fewer than two can share a server or the memory holds fewer than `enough` questions at once."""
+    them where fewer than two can share a server or the memory holds fewer than `enough` questions at once.
+    `look_again`: a run that goes on looks first whether this Mac still holds what it was begun with."""
     folders = {name: output / "runs" / name for name in able}
     before = {name: queued_before(folder) for name, folder in folders.items() if not unclear(folder)}
     names = [name for name in before if name not in finished_here(output) and not ended_for_good(folders[name]) and (before[name] or not asked_before(folders[name]))]
@@ -1297,6 +1339,9 @@ def ask_in_one_queue(output: Path, able: Sequence[str], asks_with: Callable[...,
     if begun:
         context, at_once = begun[0]["server"]["context_tokens"], begun[0].get("concurrency", 1)
         names = [name for name in names if asks_with(name, at_once)["server"]["context_tokens"] <= context]
+        no_room = no_room_to_go_on(at_once, context, output / QUEUE / queue.LOG, say) if look_again and names else None
+        if no_room:
+            return {name: {"outcome": None, "regrade": None, "problem": no_room, "gave_up": True, "asked_now": False} for name in names}
     else:
         context = max(asks_with(name, 2)["server"]["context_tokens"] for name in names)
         unseen, at_once, chosen = fit(context)
@@ -3554,8 +3599,16 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         def fastest(ceiling: int, context: int, why: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:
             return fastest_under(kind, ceiling, why, asks_with(able[0], 1, context), setup["machine"], cache, say, afresh)
 
-        able = [name for name in panels if name not in unprepared and one_queue_problem(name, panels[name], args.tier, kind, model, name in ladders) is None]
-        together_ = ask_in_one_queue(output, able, asks_with, fit, fastest, enough if by_memory else 2, cards, say, cache, shared)
+        able, by_themselves = [], {}  # type: ignore[var-annotated]
+        for name in panels:
+            why_not = None if name in unprepared else one_queue_problem(name, panels[name], args.tier, kind, model, name in ladders)
+            if why_not:
+                by_themselves.setdefault(why_not, []).append(COMPONENTS[name]["name"])
+            elif name not in unprepared:
+                able.append(name)
+        for why_not, names in by_themselves.items():
+            say("not in one queue: %s, because %s" % (", ".join(names), why_not))
+        together_ = ask_in_one_queue(output, able, asks_with, fit, fastest, enough if by_memory else 2, cards, say, cache, shared, look_again=on_mac)
         for component, note in together_.items():
             asked_now = note.pop("asked_now")
             differed = noted_difference(output / "runs" / component, notes.get(component, {}))
@@ -3590,6 +3643,9 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             decides = bool(by_memory) and not settled_slots(folder) and not COMPONENTS[component].get("one_at_a_time") and not COMPONENTS[component].get("agent")
             on_card = asks_for_the_card(component, panel, args.tier, kind, model) if settled_on_card(folder) is None else settled_on_card(folder)  # a folder keeps what it began with
             stopped = None
+            if on_mac and settled_slots(folder) and component not in finished_here(output) and not ended_for_good(folder) and going_on_with(folder):
+                no_room = no_room_to_go_on(*going_on_with(folder), say)
+                stopped = {"outcome": None, "regrade": None, "problem": no_room, "gave_up": True} if no_room else None
             if decides and not memory:
                 stopped = look_at_memory(memory, request_for(component, panel, model, found, kind, 1, args.seed, limits[component], args.hours), cards, say, cache, shared)
             ladder = ladders.get(component)
@@ -3657,7 +3713,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                 say("   the server could not load the model for %d questions at once; trying %d" % (request["concurrency"], at_once))
                 remove_unasked(folder)  # it holds no reply, and a folder keeps the number it began with
             if stopped:
-                notes[component] = stopped
+                notes[component] = {**stopped, **({"at_once_chosen": chosen_by} if chosen_by else {})}  # why it has its number stays known
             elif chosen_by:
                 notes[component]["at_once_chosen"] = chosen_by
             if record.is_file() and record.read_bytes() != before_call:
@@ -4373,8 +4429,7 @@ def does_not_fit(asked: int, fits: int, context: int, memory: Mapping[str, Any])
     """Why `measure-at-once` refuses a --ceiling, in the memory rule's own figures, and what to ask for instead."""
     smaller = "make each place smaller with a --context below %s" % format(context, ",")
     return "--ceiling %d does not fit in memory now, so no server with that many places was started. With %s tokens of context each they need about %.1f GB with the model, and %.1f GB can be used. %s, or close other programs" % (
-        asked, format(context, ","), (memory["model_and_buffers_mib"] + asked * memory["each_mib"]) / 1024,
-        max(0.0, memory["free_mib"] * (1 - escalate.MARGIN_SHARE) - escalate.MARGIN_MIB) / 1024,
+        asked, format(context, ","), *escalate.needed_and_usable(asked, memory),
         "This machine holds %d: ask for --ceiling %d, or %s" % (fits, fits, smaller) if fits > 1 else "There is no room for a second place: %s" % smaller)
 
 
@@ -4389,8 +4444,9 @@ def measure_at_once(args: argparse.Namespace) -> int:
     with file_lock(files / ".fetch.lock", blocking=True):
         found = server_files(files, kind, args.server_binary, say)
         found["model"], found["model_sha256"] = model_file(model, files, say)
-    first = next(name for name, spec in COMPONENTS.items() if name in TIERS["quick"] and not spec.get("one_at_a_time") and not spec.get("agent"))
-    request = request_for(first, TIERS["quick"][first], model, found, kind, 1, 1, COMPONENTS[first]["reply"], 1.0)
+    panels = TIERS[definition.first_tier(DEFINITION)]
+    first = next(name for name, spec in COMPONENTS.items() if name in panels and not spec.get("one_at_a_time") and not spec.get("agent"))
+    request = request_for(first, panels[first], model, found, kind, 1, 1, COMPONENTS[first]["reply"], 1.0)
     request = {**request, "server": {**request["server"], "context_tokens": args.context}}
     # Also where a number was given: one that memory does not hold would push a Mac into swap, and readings taken then say nothing.
     memory: List[Optional[Dict[str, float]]] = []
