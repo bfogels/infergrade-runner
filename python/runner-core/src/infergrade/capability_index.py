@@ -124,8 +124,8 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # for agent tasks too. `earlier_regrade_differed_on` can stand on any benchmark's row, is null where the number is not known, and such a row is
 # not verified (`regrade_once_differed`). Another reason is `model_not_recorded`. `sampling.counts_as` says with which runs a
 # row's sampling is matched, and is part of what makes two runs the same setup: `as_the_processor`, `card_sampler_not_plain`, or null for none.
-# Added with capability-index-v1.0-candidate.13, as new fields: a row's `reply_limits_count_as`, the last reply limit in tokens, by which runs are
-# matched, beside the real `reply_limits_asked`. In a comparison's file each run has its own `index` and `scores`, a benchmark is left out only
+# Added with capability-index-v1.0-candidate.13, as new fields: a row's `reply_limits_count_as`, the last reply limit in tokens, by which runs were
+# matched until candidate.16 (see there), beside the real `reply_limits_asked`. In a comparison's file each run has its own `index` and `scores`, a benchmark is left out only
 # for the pairs that do not match on it, `components_used` are those that every pair is compared on, `pairs_tested` counts the pairs that are
 # compared, `pairs_not_compared` names the others, and `index_column` says whether the table's indexes are each run's own.
 # Added in the same way, as new fields that change no number: a row's `empty_replies`, how many of its replies came back with nothing or
@@ -1728,7 +1728,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         if spec.get("reply_ceiling") and not rising and limit != last_limit(component, tier):
             # The definition asks this benchmark with escalating limits, and this run had one fixed limit: --reply-limit named it, the
             # folder is from an earlier definition, or this copy of the lane does not escalate yet. The score is counted, and is another measurement.
-            # Not said for the tier's last limit: a run asked once with it is matched with one that reached it by earlier limits.
+            # Not said for the tier's last limit, which is the definition's own where the cards hold it (`one_limit_where_it_fits`). Such a run is
+            # matched all the same only with one that was asked once with it: runs are matched by every limit, in order (`reply_limits_asked`).
             result["caveats"].append({"caveat": "reply_limit_not_escalated", "items": result["questions"], "of": result["questions"], "words": (
                 "one fixed reply limit of %s tokens, where the definition escalates to %s: another measurement than the definition's" % (
                     format(limit, ","), format(spec["reply_ceiling"], ",")))})
