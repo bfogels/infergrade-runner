@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -414,6 +415,61 @@ class WhatIsStoredAndShown(v01.Runs):
     def pooled(self, *folders):
         self.said("pool", *folders, "--json", self.root / "other.json")
         return json.loads((self.root / "other.json").read_text())
+
+
+class NamesOfRuns(v01.Runs):
+    """Runs of one model side by side: each name carries what tells them apart, and every line that speaks of one run says which."""
+
+    def job(self, number, asked, tier, limits=v01.SHORT, **more):
+        """A run as the worker leaves it: every job's folder is called `index`."""
+        return self.run_of("xjob-%d/index" % number, asked, tier, limits, label="m", **more)
+
+    def test_a_name_carries_the_index_first_and_no_more_than_it_takes(self):
+        gpus = {"gpus": [{"name": "RTX 5090"}], "system": "Linux"}
+        for makes, names in ((((STABLE, "quick"), (CANDIDATE_16, "quick")), ["m (v0.1-stable-ids)", "m (candidate.16)"]),
+                             (((CANDIDATE_16, "quick"), (CANDIDATE_16, "standard")), ["m (quick)", "m (standard)"]),
+                             (((STABLE, "quick"), (STABLE, "standard")), ["m (Standard)", "m (Complete)"]),
+                             (((STABLE, "quick"), (STABLE, "standard"), (CANDIDATE_16, "quick")), ["m (v0.1-stable-ids, Standard)", "m (v0.1-stable-ids, Complete)", "m (candidate.16, quick)"]),
+                             (((CANDIDATE_16, "quick"), (CANDIDATE_16, "quick", {"batch": 1})), ["m (no batch)", "m (batch 1)"]),
+                             (((CANDIDATE_16, "quick"), (CANDIDATE_16, "quick", {"machine": gpus})), ["m (RTX 4090)", "m (RTX 5090)"]),
+                             (((CANDIDATE_16, "quick"), (CANDIDATE_16, "quick")), ["m (xjob-0/index)", "m (xjob-1/index)"])):
+            with self.subTest(names=names):
+                folders = [self.job(number, name, tier, v01.SHORT if tier == "quick" else v01.LONG, **(more[0] if more else {})) for number, (name, tier, *more) in enumerate(makes)]
+                found = [index.read_run(folder) for folder in folders]
+                self.assertEqual(index.run_names(folders, found), names)
+                self.assertEqual(index.run_names(folders[:1], found[:1]), ["m"])  # alone, or beside other models, a model's name is enough
+                for folder in folders:
+                    shutil.rmtree(folder.parent)
+        one = self.job(9, STABLE, "quick")
+        self.assertEqual(index.run_names([one, one], [index.read_run(one)] * 2), ["m (run 1)", "m (run 2)"])
+
+    def test_every_line_of_a_comparison_that_speaks_of_one_run_names_it(self):
+        new, old = self.job(1, STABLE, "quick"), self.job(2, CANDIDATE_16, "quick")
+        code, said = self.said("compare", new, old, "--html", self.root / "page.html", "--json", self.root / "found.json")
+        page, found = (self.root / "page.html").read_text(), json.loads((self.root / "found.json").read_text())
+        names = ["m (v0.1-stable-ids)", "m (candidate.16)"]
+        self.assertEqual(code, 0, said)
+        self.assertEqual([line.split("  ")[0] for line in said.splitlines() if line.startswith("m (")][:2], names)  # the table, uncut
+        self.assertIn("\n  %s  vs  %s:  index " % tuple(names), said)
+        note = "%s: This run was asked under %s and is read here with %s. It is no run of that one." % (names[0], STABLE, CANDIDATE_16)
+        self.assertIn("\n%s\n" % note, said)
+        self.assertNotIn("\nindex: ", said)
+        for words in (*names, "%s − %s" % tuple(names), note):
+            self.assertIn(words, page)
+        self.assertNotIn("Run 1", page)
+        self.assertEqual(([run["name"] for run in found["runs"]], [run["label"] for run in found["runs"]], [found["pairs"][0][side] for side in ("first", "second")]), (names, ["m", "m"], names))
+        # Beside another model only the two that share a name carry more, and a long name is never cut where it tells them apart.
+        other = self.run_of("other", CANDIDATE_16, "quick", label="another-model-with-a-long-name-q4_k_m")
+        code, said = self.said("compare", new, other, old)
+        self.assertEqual([line[:30].rstrip() for line in said.splitlines()[3:6]], [names[0], "another-model-with-a-long-name", names[1]], said)
+
+    def test_a_pool_of_the_workers_folders_tells_its_runs_apart(self):
+        new, old = self.job(1, STABLE, "quick"), self.job(2, CANDIDATE_16, "quick")
+        said = self.said("pool", new, old)[1]
+        self.assertIn("Runs      m (v0.1-stable-ids), m (candidate.16)\n", said)
+        self.assertIn("m (v0.1-stable-ids): This run was asked under %s" % STABLE, said)
+        again = self.job(3, CANDIDATE_16, "quick")
+        self.assertIn("Runs      m (xjob-2/index), m (xjob-3/index)\n", self.said("pool", old, again)[1])
 
 
 class Migrating(v01.Runs):

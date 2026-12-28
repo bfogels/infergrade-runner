@@ -1261,8 +1261,9 @@ you named them** and not ranked, because bars sorted by score read as a ranking 
 not carry. Each run has its own colour, in the index rows and in every benchmark's rows (up to three runs;
 more are drawn in one colour). Under the index rows a small table says what each run cost: the output tokens
 and the time, summed over its benchmarks as its report records them; a benchmark whose report holds no figure
-is named and left out of the sum. Several runs of one model file are titled "2 runs of <model>" and
-called Run 1 and Run 2, in the order given. Each run's row says "quant by <owner>" where its report knows the
+is named and left out of the sum. Several runs of one model file are titled "2 runs of <model>".
+Runs that share a model's name carry what tells them apart, on the page and in the printed text: the index that each was asked under
+first, then its tier, batch, machine and folder, and no more of them than it takes: "lfm3-1.7b-q4_k_m (candidate.16)". Each run's row says "quant by <owner>" where its report knows the
 file's repository, and one line says "Files are from different quant providers." where two known ones differ.
 Closed until opened: "Shape by category" (two or three runs that each count three or more categories), "The
 extension", "Read before comparing" (which runs are verified, what the runs differ in, and the caveats beside

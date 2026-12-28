@@ -307,7 +307,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         found = json.loads((self.root / "compare.json").read_text())
         self.assertEqual((code, [(note["what"], note["done"], note["values"]) for note in found["notes"]], found["components_left_out"], found["pairs"], len(found["runs"])),
                          (0, [("reply_limit", "left_out", [[8192, 32768], [8192, 16384, 32768]])] * 4, QUICK, [], 2), said)
-        self.assertEqual(said.count("GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6 are left out of the differences: short and every had other reply limits (8,192 then 32,768; 8,192 then 16,384 then 32,768 tokens)"), 1, said)
+        self.assertEqual(said.count("GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6 are left out of the differences: model (short) and model (every) had other reply limits (8,192 then 32,768; 8,192 then 16,384 then 32,768 tokens)"), 1, said)
         code, said = self.said("pool", self.root / "runs/short", self.root / "runs/every", "--json", self.root / "pool.json")
         pooled = json.loads((self.root / "pool.json").read_text())
         self.assertEqual((pooled["pooled_runs"], [(one["run"], one["component"]) for one in pooled["separated"]]), (["short"], [("every", name) for name in QUICK]))
@@ -388,14 +388,14 @@ class BatchRunTests(made.CandidateFiveRunTests):
         found = json.loads((self.root / "two.json").read_text())
         self.assertEqual((code, found["pairs"], found["components_left_out"], [(run["run"], list(run["scores"]), run["index"]["value"] is not None) for run in found["runs"]]),
                          (0, [], QUICK, [("once", sorted(QUICK), True), ("climbed", sorted(QUICK), True)]), said)
-        self.assertIn("once and climbed had other reply limits (32,768; 8,192 then 32,768 tokens), which is another measurement", said)
+        self.assertIn("model (once) and model (climbed) had other reply limits (32,768; 8,192 then 32,768 tokens), which is another measurement", said)
         self.assertIn(index.NOT_MATCHED, said)
         self.assertNotIn("Differences on the same questions", said)
         # Two that asked in the same way have their difference and are pooled, also beside one that did not.
         code, said = self.said("compare", *folders, "--json", self.root / "three.json")
         found = json.loads((self.root / "three.json").read_text())
         self.assertEqual((code, [sorted(pair["components"]) for pair in found["pairs"]], len(found["pairs_not_compared"]), len(found["runs"])), (0, [sorted(QUICK)], 2, 3), said)
-        self.assertIn("not compared between runs with other reply limits, which is another measurement (32,768: once, once-too; 8,192 then 32,768: climbed)", said)
+        self.assertIn("not compared between runs with other reply limits, which is another measurement (32,768: model (once), model (once-too); 8,192 then 32,768: model (climbed))", said)
         code, said = self.said("pool", *folders, "--json", self.root / "pool.json")
         pooled = json.loads((self.root / "pool.json").read_text())
         self.assertEqual((code, pooled["pooled_runs"], [one["run"] for one in pooled["separated"]]), (0, ["once", "once-too"], ["climbed"] * 4), said)
@@ -581,7 +581,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         found = json.loads((self.root / "compare.json").read_text())
         note = found["notes"][0]
         self.assertEqual((code, len(found["pairs"]), found["components_left_out"], len(found["notes"]), note["what"], note["done"], note["values"][1]["IFBench"]), (0, 1, [], 1, "sampling_place", "noted", "processor"), said)
-        self.assertEqual(said.count("card and processor sampled in other places (card; processor). With these samplers both count as the processor, and that leaves nothing out."), 1, said)
+        self.assertEqual(said.count("model (card) and model (processor) sampled in other places (card; processor). With these samplers both count as the processor, and that leaves nothing out."), 1, said)
         # With a top-k and a penalty the card is another matter: said once for all benchmarks, each run keeps its own index, and none is named as higher.
         kept = {}
         for name in ("card", "processor"):
@@ -1117,7 +1117,7 @@ class PoolTests(made.MadeUpRuns):
     def test_another_scoring_version_or_sandbox_is_neither_pooled_nor_compared(self):
         one, two = self.with_runner("v1", 1, scoring_version=1, lane_sha256="a" * 64), self.with_runner("v2", 1, scoring_version=2, lane_sha256="a" * 64)
         code, said = self.said("compare", one, two)
-        self.assertEqual((code, "GPQA Diamond is left out of the differences: v1 and v2 had other scoring versions (1 and 2)." in said, index.NOT_MATCHED in said), (0, True, True), said)
+        self.assertEqual((code, "GPQA Diamond is left out of the differences: m (v1) and m (v2) had other scoring versions (1 and 2)." in said, index.NOT_MATCHED in said), (0, True, True), said)
         same = self.with_runner("v1-other-code", 1, scoring_version=1, lane_sha256="b" * 64)
         self.assertNotIn(index.NOT_MATCHED, self.said("compare", one, same)[1])  # the digest of the code decides nothing where a version is recorded
         self.assertEqual([index.NOT_MATCHED in self.said("compare", self.with_runner("old-%s" % letter, 1, lane_sha256=letter * 64), self.with_runner("old-%s-2" % letter, 1, lane_sha256=other * 64))[1]

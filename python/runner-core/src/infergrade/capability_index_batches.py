@@ -457,8 +457,8 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     """
     summaries = [(folder, index.read_run(folder)) for folder in folders]
     names = [folder.name for folder in folders]
-    if len(set(names)) != len(names):
-        names = [str(folder) for folder in folders]
+    if len(set(names)) != len(names):  # as a worker's runs, which all lie in a folder `index`: what tells them apart, as in a comparison
+        names = index.run_names(folders, [summary for _, summary in summaries])
     for what, held in (("model file", [summary["setup"]["model"].get("sha256") for _, summary in summaries]), ("mode", [summary["setup"].get("protocol") for _, summary in summaries])):
         for name, value in zip(names, held):
             if not value:

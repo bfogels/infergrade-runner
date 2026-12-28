@@ -1922,7 +1922,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertNotIn("MMLU-Pro         ", said.split("Differences on the same questions")[1])
             # Two runs of one model are named by their folders.
             again = made("again", ("ifbench", "mmlu_pro"), reply_limits={"mmlu_pro": 2048}, model={"label": "both"})
-            self.assertIn("MMLU-Pro is left out of the differences: both and again had other reply limits", compared(both, again)[1])
+            self.assertIn("MMLU-Pro is left out of the differences: both (both) and both (again) had other reply limits", compared(both, again)[1])
             # Another mode is still refused: no question was asked in the same way.
             code, said = self.compared(plain, made("mode", ("ifbench",), protocol="another_v1"))
             self.assertEqual((code, said.strip()), (2, "capability index: plain and mode differ in their mode (reference_v1 and another_v1), so their scores cannot be set side by side."))
@@ -3673,7 +3673,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual((code, found["tier"], found["tiers"], found["components_used"], found["components_left_out"], found["pairs"][0]["shared_questions"]),
                          (0, None, ["quick", "standard"], list(both), [], both))
         self.assertEqual([(note["component"], note["what"], note["done"], note["shared_questions"], note["runs"]) for note in found["notes"]],
-                         [(name, "panel", "compared_on_shared_questions", count, ["model-quick", "model-standard"]) for name, count in both.items()])
+                         [(name, "panel", "compared_on_shared_questions", count, ["model (quick)", "model (standard)"]) for name, count in both.items()])
         self.assertEqual({name: (part["groups"], part["questions"]) for name, part in found["pairs"][0]["components"].items()}, {name: (count, count) for name, count in both.items()})
         # A made-up run has the first questions of its panel right. Of GPQA Diamond's 50 shared questions the quick run has 30 right and
         # the standard run, with 60 of its first 100 right, all 50: the difference is over those 50, and no difference of the two scores.
@@ -3682,9 +3682,9 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertIn("of 50 questions that both asked", said)
         self.assertIn("of 12 conversations that both asked", said)
         self.assertIn(") on the questions both asked  ->  ", said)
-        for words in ("model-quick and model-standard asked other panels of GPQA Diamond (gpqa-diamond-50-v1 and gpqa-diamond-100-v1): their difference rests on the 50 questions that both asked",
-                      "model-quick and model-standard asked other panels of IFBench (ifbench-30-v1 and ifbench-100-v1): their difference rests on the 16 questions that both asked",
-                      "model-quick and model-standard asked other panels of tau2 retail (tau2-retail-12-v1 and tau2-retail-36-v1): their difference rests on the 12 conversations that both asked",
+        for words in ("model (quick) and model (standard) asked other panels of GPQA Diamond (gpqa-diamond-50-v1 and gpqa-diamond-100-v1): their difference rests on the 50 questions that both asked",
+                      "model (quick) and model (standard) asked other panels of IFBench (ifbench-30-v1 and ifbench-100-v1): their difference rests on the 16 questions that both asked",
+                      "model (quick) and model (standard) asked other panels of tau2 retail (tau2-retail-12-v1 and tau2-retail-36-v1): their difference rests on the 12 conversations that both asked",
                       index.SHARED_ONLY):
             self.assertIn(words + ".", said)
             self.assertIn(words + ".", page)

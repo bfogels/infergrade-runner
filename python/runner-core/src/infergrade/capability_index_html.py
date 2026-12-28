@@ -539,15 +539,9 @@ def _spent(summary: Mapping[str, Any]) -> Tuple[Optional[int], Optional[float], 
             [one["name"] for one, value in tokens if not value], [one["name"] for one, value in seconds if not value])
 
 
-def _names(summaries: Sequence[Mapping[str, Any]]) -> List[str]:
-    """What each run is called on a comparison: its model's name, or "Run 1" and "Run 2" where several runs are of one model."""
-    labels = [one["setup"]["model"]["label"] for one in summaries]
-    return labels if len(set(labels)) == len(labels) else ["Run %d" % (place + 1) if labels.count(label) > 1 else label for place, label in enumerate(labels)]
-
-
 def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
                     about_index: str = "", verified_note: Optional[str] = None, said: Sequence[str] = (), told: Sequence[str] = (), extension: Sequence[str] = (),
-                    sides: Optional[Sequence[Tuple[int, int]]] = None, marks: Sequence[str] = ()) -> str:
+                    sides: Optional[Sequence[Tuple[int, int]]] = None, marks: Sequence[str] = (), names: Optional[Sequence[str]] = None) -> str:
     """Several runs on the same panels: what is established between them first, then their index and each component as rows on one scale.
     The runs keep the order they were given in: sorted by score they would read as a ranking, which overlapping intervals do not carry.
     `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
@@ -557,8 +551,10 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     `said` are the sentences about what the runs differ in beyond their model, and what the comparison did about each.
     `told` are the caveats beside the scores that are compared: what counts as not right without a grade that says so, and what grades are not protected against.
     `marks` name the runs with many empty replies, a line for each, and stand open under the indexes: such a number may be no measure of its model.
+    `names` is what each run is called, as in the printed comparison (`capability_index.run_names`). Without it that is its model's label.
     Open on the page are the verdicts, the bars, those marks and at most two short lines a card. What the runs differ in, the caveats and how to read the page are closed sections."""
-    labels, names = [one["setup"]["model"]["label"] for one in summaries], _names(summaries)
+    labels = [one["setup"]["model"]["label"] for one in summaries]
+    names = list(names or labels)
     one_model = len(set(labels)) == 1 and len(labels) > 1
     colours = list(SERIES) if len(summaries) <= len(SERIES) else ["var(--series)"] * len(summaries)  # more than three colours would not stay apart
     parts = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]

@@ -262,6 +262,45 @@ def of_a_draft(summaries: Sequence[Mapping[str, Any]]) -> bool:
     return len(asked) > 1 and bool(asked & set(definition.DRAFTS))
 
 
+def places(folders: Sequence[Path]) -> List[str]:
+    """What tells several run folders apart: their names, or as much of their paths as it takes. A worker's runs all lie in a folder `index`."""
+    for depth in range(1, max((len(folder.parts) for folder in folders), default=1) + 1):
+        found = ["/".join(folder.parts[-depth:]) for folder in folders]
+        if len(set(found)) == len(set(folders)):
+            return found
+    return [str(folder) for folder in folders]
+
+
+def run_names(folders: Sequence[Path], summaries: Sequence[Mapping[str, Any]]) -> List[str]:
+    """What each run is called where several stand together: its model's label. Runs that share one also carry what tells them apart.
+
+    That is the index that each was asked under, then its tier, its batch, its machine and at last its folder, which is
+    what a person typed. Each is
+    taken in this order only where it tells something apart, and no more of them than it takes until every name is another."""
+    labels = [summary["setup"]["model"]["label"] for summary in summaries]
+    where, names = places(folders), list(labels)
+
+    def told(at: int) -> List[str]:
+        setup, asked = summaries[at]["setup"], summaries[at].get("asked_under") or {}
+        batch = "batch %s%s" % (setup["batch"], " asked %d times" % setup["round"] if setup.get("round", 1) > 1 else "") if setup.get("batch") else "no batch"
+        machine = setup.get("machine") or {}
+        return [migrate.short(asked.get("index") or "index not recorded"), tier_as_asked(summaries[at]).rsplit(" (", 1)[0], batch,
+                " and ".join(gpu["name"] for gpu in machine.get("gpus") or []) or machine.get("chip") or machine.get("system") or "machine not recorded", where[at]]
+
+    for label in {label for label in labels if labels.count(label) > 1}:
+        group = [at for at, one in enumerate(labels) if one == label]
+        known, taken = {at: told(at) for at in group}, []
+        for number in range(5):
+            apart = len({tuple(known[at][part] for part in taken) for at in group})
+            if apart == len(group):
+                break
+            if len({tuple(known[at][part] for part in [*taken, number]) for at in group}) > apart:
+                taken.append(number)
+        for place, at in enumerate(group, 1):  # one folder named twice is told apart by its place alone
+            names[at] = "%s (%s)" % (label, ", ".join([known[at][part] for part in taken] + ([] if len({tuple(known[one][part] for part in taken) for one in group}) == len(group) else ["run %d" % place])))
+    return names
+
+
 def tiers_of_drafts(names: Sequence[str], summaries: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """For a pool: each run's tier with its index, where they were asked under several and one is a draft. Nothing otherwise."""
     return {"tiers": {name: tier_as_asked(summary) for name, summary in zip(names, summaries)}} if of_a_draft(summaries) else {}
@@ -3613,13 +3652,9 @@ def compare(args: argparse.Namespace) -> int:
     # done about it: a component is left out of the differences, or compared on the questions that both asked, or compared as it is.
     notes: List[Dict[str, Any]] = []
     between: Dict[Tuple[int, int], Dict[str, List[str]]] = {}  # for a pair of runs, the questions both asked of each component whose panels differ
-    labels = [summary["setup"]["model"]["label"] for summary in summaries]
-    labels = labels if len(set(labels)) == len(labels) else [folder.name for folder in folders]  # two runs of one model: their folders tell them apart
-    for (a, (here, one, mine)), (b, (there, other, theirs)) in itertools.combinations(
-            enumerate((folder, summary["setup"], summary["components"]) for folder, summary in zip(folders, summaries)), 2):
-        both = (one["model"]["label"], other["model"]["label"])
-        if both[0] == both[1]:  # two runs of one model: their folders tell them apart
-            both = (here.name, there.name)
+    labels = run_names(folders, summaries)  # one name for each run, in every line, note and table below
+    for (a, (one, mine)), (b, (other, theirs)) in itertools.combinations(enumerate((summary["setup"], summary["components"]) for summary in summaries), 2):
+        both = (labels[a], labels[b])
         if one.get("protocol") != other.get("protocol"):
             raise IndexError_("%s and %s differ in their mode (%s and %s), so their scores cannot be set side by side." % (*both, one.get("protocol"), other.get("protocol")))
         numbers: Tuple[Dict[str, List[int]], Dict[str, List[int]]] = ({}, {})  # how many each run asked at once, by benchmark
@@ -3736,13 +3771,15 @@ def compare(args: argparse.Namespace) -> int:
     tiers = sorted({str(summary["setup"]["tier"]) for summary in summaries}, key=lambda tier: list(TIERS).index(tier) if tier in TIERS else len(TIERS))
     read = sorted({tier_as_asked(summary) for summary in summaries}) if of_a_draft(summaries) else [tier_shown(tier) for tier in tiers]
     print("Capability index, tier%s %s. Scores in percent with 95%% intervals over the choice of questions.\n" % ("" if len(read) == 1 else "s", " and ".join(read)))
-    print("%-30s %s%s" % ("model", "%-22s " % "index", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
+    wide = max([30] + [len(name) for name, summary in zip(labels, summaries) if name != summary["setup"]["model"]["label"]])  # what tells two runs apart is never cut off
+    print("%-*s %s%s" % (wide, "model", "%-22s " % "index", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
     daggers = False
     # A run is verified here when every score that the comparison uses of it is: the ones that some pair of it is compared on.
     uses = [[name for name in components if any(name in found for pair, found in matched.items() if at in pair)] for at in range(len(folders))]
     unsure = [[{"component": one["component"], "name": one["name"], **why} for one in (part(summary, name) for name in used) for why in one.get("not_verified") or
                ([] if one.get("verified") else [{"reason": "unknown", "words": "its report does not say that it is verified"}])] for summary, used in zip(summaries, uses)]
-    for summary in summaries if own else sorted(summaries, key=lambda one: -(one["index"]["value"] or -1)):  # indexes that are not compared are not ranked
+    order = range(len(summaries)) if own else sorted(range(len(summaries)), key=lambda at: -(summaries[at]["index"]["value"] or -1))  # indexes that are not compared are not ranked
+    for name_of_run, summary in ((labels[at], summaries[at]) for at in order):
         index = summary["index"]
         cells = []
         for name in components:
@@ -3752,12 +3789,12 @@ def compare(args: argparse.Namespace) -> int:
                                     if one["score"] is not None else "no score" if name in summary["setup"]["panels"] else "not asked"))
         shown = "%5.1f%s (%4.1f to %4.1f)%s" % (index["value"], "*" if index.get("estimated") else "", index["interval"][0], index["interval"][1],
                                                 "" if index.get("complete") else " PARTIAL") if index["value"] is not None else "none"
-        print("%-30s %s%s" % (summary["setup"]["model"]["label"][:30], "%-22s " % shown, "  ".join(cells)))
+        print("%-*s %s%s" % (wide, name_of_run[:wide], "%-22s " % shown, "  ".join(cells)))
     if daggers:
         print("\n† shown, and not counted in that model's index.")
     # Runs that are not verified are compared as any others, and it is said once, here.
     verified_note = None if not compared else capability_index_html.ALL_VERIFIED if not any(unsure) else "Not verified, and compared all the same: %s" % ". ".join(
-        "%s: %s" % (summary["setup"]["model"]["label"], not_verified_words(found)) for summary, found in zip(summaries, unsure) if found)
+        "%s: %s" % (name, not_verified_words(found)) for name, found in zip(labels, unsure) if found)
     # Every run's own scores as the table shows them, diagnostics too: such a number may be no measure of the model it stands beside.
     hollow = [[{"component": name, "name": row["name"], **row["empty_replies"]} for name, row in found.items() if row["score"] is not None and (row.get("empty_replies") or {}).get("many")]
               for found in rows]
@@ -3790,7 +3827,7 @@ def compare(args: argparse.Namespace) -> int:
     beside = [[{"component": name, "name": COMPONENTS[name]["name"], **caveat} for name in used for caveat in part(summary, name).get("caveats") or []] for summary, used in zip(summaries, uses)]
     # A standing limit of a benchmark is the same for every run, so it is said once and not once for each model.
     told = list(dict.fromkeys(("%s: %s" % (caveat["name"], caveat["words"])) if caveat["caveat"] == NOT_PROTECTED else
-                              "%s, %s: %s" % (summary["setup"]["model"]["label"], caveat["name"], caveat["words"]) for summary, found in zip(summaries, beside) for caveat in found if caveat["caveat"] != MANY_EMPTY))
+                              "%s, %s: %s" % (run, caveat["name"], caveat["words"]) for run, found in zip(labels, beside) for caveat in found if caveat["caveat"] != MANY_EMPTY))
     if told:
         print("\n" + "\n".join("%s." % line for line in told))
     # Each pair is a test of its own, and among many tests some come out "higher" by luck alone: with six equally good
@@ -3808,7 +3845,7 @@ def compare(args: argparse.Namespace) -> int:
         used = matched[a, b]
         fewer = {name: same for name, same in between.get((a, b), {}).items() if name in used}
         found = difference(folders[a], folders[b], used, alpha, fewer)
-        pair = {"first": summaries[a]["setup"]["model"]["label"], "second": summaries[b]["setup"]["model"]["label"], **found, "pairs_tested": pairs}
+        pair = {"first": labels[a], "second": labels[b], **found, "pairs_tested": pairs}
         # Of which components this pair's difference is over fewer questions than either run asked, and how many those are.
         pair["shared_questions"] = {name: found["components"][name]["groups"] for name in fewer}
         for name in used:  # where each side's programs were tested, and how many the tests' time limit stopped there
@@ -3833,7 +3870,7 @@ def compare(args: argparse.Namespace) -> int:
             print("      %-16s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s%s" % (
                 COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["better_for_first"], part["better_for_second"],
                 part["groups"], unit, " that both asked" if name in fewer else ""))
-    beyond = extension_differences(folders, summaries, FAMILY_ALPHA / max(1, len(folders) * (len(folders) - 1) // 2))
+    beyond = extension_differences(folders, summaries, labels, FAMILY_ALPHA / max(1, len(folders) * (len(folders) - 1) // 2))
     if beyond["lines"]:
         print("\nThe extension, apart from the index and never part of its difference:")
         print("\n".join("  " + line for line in beyond["lines"]))
@@ -3841,7 +3878,7 @@ def compare(args: argparse.Namespace) -> int:
     if args.json:
         # Which report each run is, by the digest of its index-report.json as it lies in the folder: the one that a worker sends with a report, made
         # in the same way. None where the folder has none. The scores compared here are read from the run itself, whatever that file says.
-        described = [{"run": folder.name, "label": summary["setup"]["model"]["label"], "model_sha256": summary["setup"]["model"]["sha256"], "report_sha256": saved_report_digest(folder),
+        described = [{"run": folder.name, "name": labels[at], "label": summary["setup"]["model"]["label"], "model_sha256": summary["setup"]["model"]["sha256"], "report_sha256": saved_report_digest(folder),
                       "asked_under": summary["asked_under"], "many_empty_replies": hollow[at],
                       "index": {key: summary["index"].get(key) for key in ("value", "interval", "estimated", "components_counted")},  # as in the table, see `index_column`
                       "scores": {name: {key: row.get(key) for key in ("score", "interval", "questions", "counted", "reply_limits_asked", "reply_limits_count_as")}
@@ -3852,12 +3889,12 @@ def compare(args: argparse.Namespace) -> int:
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,
                                       "all_verified": not any(unsure) if compared else None, "pairs": result, "extension": {"results": beyond["results"], "pairs": beyond["pairs"]}})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(read), summaries, result, compared, widened, ". ".join(about_index), verified_note, said, told, beyond["lines"], sides, marks), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(read), summaries, result, compared, widened, ". ".join(about_index), verified_note, said, told, beyond["lines"], sides, marks, labels), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
     return 0
 
 
-def extension_differences(folders: Sequence[Path], summaries: Sequence[Mapping[str, Any]], alpha: float) -> Dict[str, Any]:
+def extension_differences(folders: Sequence[Path], summaries: Sequence[Mapping[str, Any]], names: Sequence[str], alpha: float) -> Dict[str, Any]:
     """The extension of several runs side by side: each run's own results, and for each pair the difference on the tasks that both asked.
 
     Task by task, with the interval for paired pass or fail, as a counted benchmark's questions are compared. Never part of an index
@@ -3865,9 +3902,6 @@ def extension_differences(folders: Sequence[Path], summaries: Sequence[Mapping[s
     reply limit are not compared on that benchmark, and the line says so.
     """
     lines, results, pairs = [], [], []
-    names = [summary["setup"]["model"]["label"] for summary in summaries]
-    if len(set(names)) != len(names):
-        names = [folder.name for folder in folders]
     rows = [{one["component"]: one for one in (summary.get("extension") or {}).get("components") or []} for summary in summaries]
     for name, found in zip(names, rows):
         for one in found.values():
