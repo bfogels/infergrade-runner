@@ -877,7 +877,7 @@ Setup     tier standard · thinking on, the makers' sampler · seed 1 · 4 at on
 
 INDEX     51.9   (95% interval 46.4 to 57.4)   416 questions · all counted components of this tier
           Never answered, graded wrong: IFBench 12 of 90 replies
-          Mean of 4 of the draft index's 4 categories, each the mean of its components:
+          Mean of 4 of the index's 4 categories, each the mean of its components:
             Reasoning and knowledge     67.5   from GPQA Diamond, MMLU-Pro
             Context and instructions    50.0   from IFBench
             Coding                      40.0   from LiveCodeBench v6
@@ -924,7 +924,7 @@ A quick run, which asks everything its tier has, counts four benchmarks in three
 ```
 INDEX     52.7*  (95% interval 44.4 to 61.2)   160 questions · all counted components of this tier
           * Estimated: Tool use was not measured
-          Mean of 3 of the draft index's 4 categories, each the mean of its components:
+          Mean of 3 of the index's 4 categories, each the mean of its components:
             Coding                      40.0   from LiveCodeBench v6
             Tool use                       -   not measured (tau2 retail)
 ```

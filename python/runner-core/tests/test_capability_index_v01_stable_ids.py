@@ -417,6 +417,25 @@ class WhatIsStoredAndShown(v01.Runs):
         return json.loads((self.root / "other.json").read_text())
 
 
+class StateOfTheIndex(v01.Runs):
+    def test_every_report_says_the_state_that_the_definition_has(self):
+        for name, tier, state in ((STABLE, "quick", "draft"), (V01, "standard", "draft"), (CANDIDATE_16, "quick", "candidate")):
+            folder = self.run_of(state + name[-4:], name, tier)
+            code, text = self.said("report", "--output", folder)
+            page, other = (folder / "index-report.html").read_text(), "candidate" if state == "draft" else "draft"
+            self.assertEqual((code, text.splitlines()[0]), (0, "InferGrade capability index, experimental %s (%s): measured on this model file, on this machine" % (state, name)))
+            self.assertIn("\nA %s. An interval covers" % state, text)
+            self.assertIn(" of the index's 4 categories", text)
+            self.assertIn('<p class="eyebrow">InferGrade capability index · experimental %s</p>' % state, page)
+            self.assertNotIn(other, re.sub(r"capability-index-\S+", "", text + re.sub(r"<style>.*?</style>", "", page, flags=re.DOTALL)).lower())
+            self.assertEqual(self.said("describe", "--index", name)[1].splitlines()[0], "%s (%s)" % (name, state))
+            second = self.run_of(state + name[-4:] + "-2", name, tier)
+            self.said("compare", folder, second, "--html", self.root / "page.html")
+            self.assertIn("InferGrade capability index · experimental %s · comparison" % state, (self.root / "page.html").read_text())
+            self.assertIn("of one setup (experimental%s, %s)" % (" draft" if state == "draft" else "", name), self.said("pool", folder, second)[1])
+        self.assertEqual(index.capability_index_html.STATE, "experimental candidate")  # and the released words are back
+
+
 class NamesOfRuns(v01.Runs):
     """Runs of one model side by side: each name carries what tells them apart, and every line that speaks of one run says which."""
 

@@ -204,6 +204,11 @@ def first_tier(definition: Mapping[str, Any]) -> str:
     return (definition.get("batches") or {}).get("first_tier", "quick")
 
 
+def state_words(definition: Mapping[str, Any]) -> str:
+    """What a report says the index is, from the definition's own `state`: "experimental candidate", "experimental draft"."""
+    return "experimental %s" % definition["state"]
+
+
 def tier_name(definition: Mapping[str, Any], tier: str) -> str:
     """What a person reads for a tier, and types: its name, or its id in a definition that gives its tiers no names."""
     return (definition["tiers"].get(tier) or {}).get("name") or tier

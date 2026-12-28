@@ -581,7 +581,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     return {"version": POOL_VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
             "asked_under": {name: {**summary["asked_under"], "words": index.asked_under_words(summary["asked_under"])} for name, (_, summary) in zip(names, summaries)},
-            "pooled_runs": [name for name, _ in used], **index.tiers_of_drafts(names, [summary for _, summary in summaries]), "index": found, "components": components, "separated": separated,
+            "pooled_runs": [name for name, _ in used], **index.tiers_of_drafts(names, [summary for _, summary in summaries]), "state": index.DEFINITION["state"], "index": found, "components": components, "separated": separated,
             "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
             "pooled_all_the_same": {name: values for name, values in varies.items() if len({json.dumps(value, sort_keys=True) for value in values}) > 1},
             "many_empty_replies": hollow, "many_empty_replies_words": {counted: index.empty_words([
@@ -604,8 +604,8 @@ def by_benchmark(words: Mapping[str, str]) -> str:
 
 def pooled_text(found: Mapping[str, Any]) -> str:
     index = found["index"]
-    lines = ["InferGrade capability index, pooled over %d run%s of one setup (experimental, %s): measured on this model file, on the machines of these runs" % (
-                 len(found["pooled_runs"]), "" if len(found["pooled_runs"]) == 1 else "s", index["index"]), "",
+    lines = ["InferGrade capability index, pooled over %d run%s of one setup (%s, %s): measured on this model file, on the machines of these runs" % (
+                 len(found["pooled_runs"]), "" if len(found["pooled_runs"]) == 1 else "s", "experimental draft" if found.get("state") == "draft" else "experimental", index["index"]), "",
              "Model     %s  (sha256 %s...)" % (found["model"]["label"], str(found["model"]["sha256"])[:16]),
              "Runs      %s" % ", ".join(found["pooled_runs"]),
              *(["Tiers     %s" % "; ".join("%s: %s" % pair for pair in found["tiers"].items())] if found.get("tiers") else []), ""]

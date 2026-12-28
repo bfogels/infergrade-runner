@@ -25,6 +25,7 @@ from .paths import runner_root
 
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
 _, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
+STATE = definition.state_words(definition.load())
 ESTIMATED = "An estimated index: not everything that the index counts was measured, and the mean of what was measured stands in for the whole."
 # A score is measured when the harness graded it. Verified is more, and is said where it holds. A number that is not verified is shown
 # as any other, with one line of what lacks it and why: it carries no mark, because nothing about the number is less than it says.
@@ -447,7 +448,7 @@ def _read_before(summary: Mapping[str, Any]) -> List[Tuple[str, List[str]]]:
 def page(summary: Mapping[str, Any]) -> str:
     index, setup, components = summary["index"], summary["setup"], summary["components"]
     label, maker = setup["model"]["label"], provider_of(setup["model"])
-    out: List[str] = [head("Capability index: %s" % label, "InferGrade capability index · experimental candidate", label,
+    out: List[str] = [head("Capability index: %s" % label, "InferGrade capability index · %s" % STATE, label,
                            "Measured on this model file, on %s · %s · %s tier%s" % (
                                "%d machines: see each row under All figures" % len(setup["machines"]) if setup.get("machines") else "this machine: %s" % machine_of(setup["machine"]), day(summary["written"]), TIER_NAMES.get(setup["tier"], setup["tier"]), " · quant by %s" % maker if maker else ""))]
     # One block: the headline number, and beside it the categories it is the mean of, each with its interval and its number of questions.
@@ -560,7 +561,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     parts = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
     between = [(names[a], names[b]) for a, b in sides] if sides else [(pair["first"], pair["second"]) for pair in pairs]
     title = "Capability index: %d runs of %s" % (len(summaries), labels[0]) if one_model else "Capability index: %d models" % len(summaries)
-    out: List[str] = [head(title, "InferGrade capability index · experimental candidate · comparison", title, "%s tier · %s · in the order given, not ranked" % (
+    out: List[str] = [head(title, "InferGrade capability index · %s · comparison" % STATE, title, "%s tier · %s · in the order given, not ranked" % (
         tier, "the same mode for every run" if said else "the same questions, limits and mode for every run"))]
     out.append('<section class="card"><h2>Index</h2>')
     estimated = any(one["index"].get("estimated") for one in summaries)

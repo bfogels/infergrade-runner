@@ -205,6 +205,7 @@ def use(found: Mapping[str, Any]) -> None:
     DEFINITION, INDEX, CUSTOMER, PROTOCOL = found, found["index"], found.get("customer") or {}, found["protocol"]
     COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(found)
     capability_index_html.CATEGORIES, capability_index_html.NO_COUNTED = CATEGORIES, NOT_IN_THIS_RUN  # the page's names are the report's
+    capability_index_html.STATE = definition.state_words(found)
     capability_index_html.TIER_NAMES = {tier: definition.tier_name(found, tier) for tier in TIERS}
 
 
@@ -2301,7 +2302,7 @@ def extension_lines(summary: Mapping[str, Any]) -> List[str]:
 
 def text_report(summary: Mapping[str, Any]) -> str:
     index, setup = summary["index"], summary["setup"]
-    lines = ["InferGrade capability index, experimental candidate (%s): %s" % (index["index"], (summary.get("measured_on") or {}).get("words") or "measured on this model file, on this machine"), "",
+    lines = ["InferGrade capability index, %s (%s): %s" % (definition.state_words(DEFINITION), index["index"], (summary.get("measured_on") or {}).get("words") or "measured on this model file, on this machine"), "",
              "Model     %s  (sha256 %s...)%s" % (setup["model"]["label"], setup["model"]["sha256"][:16], " · quant by %s (%s)" % (
                  setup["model"]["source"]["provider"], setup["model"]["source"]["repository"]) if (setup["model"].get("source") or {}).get("provider") else ""),
              "Machine%s" % ("s  %d: see each row" % len(setup["machines"]) if setup.get("machines") else "   %s" % (
@@ -2325,7 +2326,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
             "%d question%s" % (index.get("questions") or 0, "" if index.get("questions") == 1 else "s"), index["holds"]))
         # With the number: at most three caveats, the ones a reader needs before the number is used. The rest is said in full under "Read before using a score".
         lines += ["          " + one["words"] for one in index.get("says_first") or []]
-        lines.append("          Mean of %d of the draft index's %d categories, each the mean of its components:" % (index["categories_measured"], len(CATEGORIES)))
+        lines.append("          Mean of %d of the index's %d categories, each the mean of its components:" % (index["categories_measured"], len(CATEGORIES)))
         for name, label in CATEGORIES.items():
             if name in index["categories"]:
                 one = index["categories"][name]
@@ -2422,7 +2423,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines += ["", "The model's own earlier reasoning was %s." % batches.reasoning_history_words(summary["components"])]
     if setup.get("shared_machine"):
         lines += ["", "This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence."]
-    lines += ["", "A candidate. An interval covers the choice of questions and the luck of this one run. The index's interval comes from the rows' intervals alone.",
+    lines += ["", "A %s. " % DEFINITION["state"] + "An interval covers the choice of questions and the luck of this one run. The index's interval comes from the rows' intervals alone.",
               "Scores belong to this model file, sampler, reply limits and machine. A cut-off reply counts as the harness graded it."]
     differs = [COMPONENTS[one["component"]]["published_differs"] for one in summary["components"] if COMPONENTS[one["component"]].get("published_differs")]
     lines += ["Not comparable with published numbers%s" % (":" if differs else ".")] + ["  %s%s" % (words, ";" if number < len(differs) - 1 else ".") for number, words in enumerate(differs)]
