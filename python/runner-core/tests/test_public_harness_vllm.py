@@ -217,6 +217,26 @@ class RunTests(Lane):
             path.write_text(json.dumps({"index": 0, "model_output": {"id": name, "model": "m"}}) + "\n")
         self.assertEqual(on_vllm.origins(self.work / "private/harness", "m", panel), [("chatcmpl-asked", "m")])
 
+    def test_the_relay_of_livecodebench_passes_on_what_ties_a_reply_to_the_servers_log(self):
+        """The lane's own relay between a harness and the stand-in server. The harness gets placeholders, and still the server's IDs."""
+        request, private = self.reference(), self.work / "private"
+        predictions = private / lane.sandbox.COLLECT / "predictions/stand-in/live_code_bench_v6.jsonl"
+        predictions.parent.mkdir(parents=True)
+        sent = {name: value for name, value in lane.generation_config(request).items() if name not in ("extra_body", "timeout")}
+        with self.server(lane.validate_request(request, vllm=True)) as (server, _seen):
+            before = vllm.metrics(server.base[:-3])
+            with lane.sandbox.relay(server.base, private / lane.sandbox.REPLIES, 30) as base, predictions.open("w") as kept:
+                for number in range(3):
+                    answer = lane._http_json(base + "/chat/completions", {"model": "stand-in", "messages": [{"role": "user", "content": "program %d" % number}],
+                                                                         **sent, **lane.generation_config(request)["extra_body"]})
+                    self.assertNotIn("Blue", json.dumps(answer))
+                    kept.write(json.dumps({"index": number, "model_output": {"id": answer["id"], "model": answer["model"]}}) + "\n")
+            after, said = vllm.metrics(server.base[:-3]), (self.work / "server.log").read_text()
+        saved = on_vllm.origins(private / "harness", "stand-in", {"benchmark": lane.lcb.BENCHMARK, "harness": "evalscope"})
+        items = [{"model_reply": True, "output_tokens": 2}] * 3
+        self.assertIsNone(on_vllm.evidence_problem(request, said, before, after, items, saved))
+        self.assertEqual(on_vllm.evidence_problem(request, said, before, after, items, [("chatcmpl-x", "stand-in"), *saved[1:]]), "replies_are_not_from_this_server")
+
     def test_unknown_stays_unknown_whatever_was_requested(self):
         request = make_request(self.work / "model")
         seen = {"settings": {name: {"requested": "asked", "effective": None, "source": "x"} for name in ("model", "format", "engine_version", "image", "context_tokens", "max_sessions", "prefix_caching")},

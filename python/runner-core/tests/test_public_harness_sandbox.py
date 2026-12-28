@@ -620,10 +620,12 @@ class PlaceTests(unittest.TestCase):
         with mock.patch.object(sandbox, "__file__", lcb.__file__):
             self.assertNotEqual(code(), before)  # the sandbox's own code is part of the run
 
-    def test_managed_vllm_does_not_take_these_panels_yet(self):
+    def test_managed_vllm_takes_these_panels_and_a_sandbox_is_still_asked_for(self):
         from infergrade import public_harness_vllm
-        asked = {"protocol": "paired_v1", "server": {"mode": "managed_vllm"}, "limits": {"output_tokens_per_item": 2048}}
-        self.assertIn("does not run LiveCodeBench yet", public_harness_vllm.request_problem(dict(asked, model_code="runs_in_a_sandbox"), lane.load_panel("livecodebench-v6-30-v1")))
+        panel, asked = lane.load_panel("livecodebench-v6-30-v1"), {"protocol": "paired_v1", "limits": {"output_tokens_per_item": 2048},
+                                                                   "server": {"mode": "managed_vllm", "max_sessions": 1, "context_tokens": 8192, "prefix_caching": False}}
+        self.assertIsNone(public_harness_vllm.request_problem(dict(asked, model_code="runs_in_a_sandbox"), panel))
+        self.assertIn("model_code", lcb.request_problem(asked, panel))
 
     def test_only_the_two_logs_come_out_of_a_passs_folder_and_never_through_a_link(self):
         """The copy runs outside the sandbox, on a folder the programs could write in. A review made it follow links to a private file and to /dev/zero."""
