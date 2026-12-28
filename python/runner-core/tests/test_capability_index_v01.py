@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -67,6 +69,14 @@ class TheDraft(unittest.TestCase):
         broken = json.loads(json.dumps(self.new))
         broken["extras"]["choose"][0]["component"] = "ifbench"
         self.assertIn("the extra ifbench has to run on request", definition.problem_in(broken, V01))
+
+    def test_its_script_writes_the_committed_file_byte_for_byte(self):
+        """The file is made by the script, so a change goes into the script and not into the file."""
+        with tempfile.TemporaryDirectory() as folder:
+            made = Path(folder) / "made.json"
+            done = subprocess.run([sys.executable, str(ROOT / "scripts/make_capability_index_draft.py"), "--output", str(made)], cwd=folder, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(made.read_bytes(), (ROOT / "runtime/capability_index" / (V01 + ".json")).read_bytes())
 
     def test_it_records_what_this_lane_does(self):
         """When this fails, the lane asks or grades a benchmark in another way than the draft says. While it is a draft, write the new values

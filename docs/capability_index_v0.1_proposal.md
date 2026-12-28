@@ -28,6 +28,9 @@ out of a tier, and each benchmark's harness settings written down as data. It is
 
 A file is never edited once published. That is already the rule for the candidates.
 
+**How the draft is made.** `python3 scripts/make_capability_index_draft.py` writes it from `candidate.16`. Change the script, not
+the file: a test compares the two. The scripts that made the candidates were never committed.
+
 **What makes two results the same measurement** is already in the code, and holds no tier or index name:
 `capability_index_batches.setup_of`. It is the model file, sampler, reply limits, context, harness, scoring version, server
 build and customer. So a rename breaks nothing: a `candidate.16` quick run and a v0.1 Standard run already pool and
