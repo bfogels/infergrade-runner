@@ -175,7 +175,8 @@ class RequestTests(unittest.TestCase):
             path.write_bytes(log)
             yield None
             started.append("stopped")
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "leashed", leashed), mock.patch.object(lane, "_wait_ready") as ready:
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "leashed", leashed), mock.patch.object(lane, "_wait_ready") as ready, \
+                mock.patch.object(escalate, "mac_memory", return_value=None):
             asked = lane.validate_request(self.request)
             self.assertEqual(escalate.memory_of(asked, Path(folder), lambda line: None), escalate.memory_seen(log))
             self.assertEqual((started[0][started[0].index("-np") + 1], started[1]), ("1", "stopped"))
@@ -230,7 +231,7 @@ class RequestTests(unittest.TestCase):
         """What `sysctl hw.memsize` and `vm_stat` print on a Mac, in place of this machine's own."""
         said = {"sysctl": "%d\n" % (memory_gib * 2 ** 30), "vm_stat": "Mach Virtual Memory Statistics: (page size of %d bytes)\nPages free: %30d.\nPages active:   343072.\nPages speculative:  1578.\n"
                 "File-backed pages: %20d.\nAnonymous pages:   400067.\n" % (page, empty_mib * 2 ** 20 // page, files_mib * 2 ** 20 // page)}
-        with mock.patch.object(lane, "_output", side_effect=lambda *command: said[command[0]]), mock.patch.object(escalate, "MAC_SETTLES_SECONDS", 0):
+        with mock.patch.object(lane, "_output", side_effect=lambda *command: said[command[0]]), mock.patch.object(escalate, "MAC_SETTLES_SECONDS", 0), mock.patch.object(escalate, "MAC_LOOK_SECONDS", 0):
             yield
 
     def test_a_macs_server_log_says_what_metal_recommends_and_what_lies_on_the_processor(self):
@@ -254,7 +255,7 @@ class RequestTests(unittest.TestCase):
                 self.assertEqual(escalate.free_mac_mib({**seen, "before_mib": before}), free)
         for said in ({"vm_stat": "", "sysctl": "17179869184\n"}, {"vm_stat": "(page size of 16384 bytes)\nPages free: 5.\n", "sysctl": "17179869184\n"},
                      {"vm_stat": "(page size of 16384 bytes)\nPages free: 5.\nFile-backed pages: 5.\n", "sysctl": ""}):
-            with mock.patch.object(lane, "_output", side_effect=lambda *command, said=said: said[command[0]]), mock.patch.object(escalate, "MAC_SETTLES_SECONDS", 0):
+            with mock.patch.object(lane, "_output", side_effect=lambda *command, said=said: said[command[0]]), mock.patch.object(escalate, "MAC_SETTLES_SECONDS", 0), mock.patch.object(escalate, "MAC_LOOK_SECONDS", 0):
                 self.assertIsNone(escalate.free_mac_mib(seen))
 
     def test_the_look_at_a_macs_memory_notes_what_was_not_needed_before_the_load(self):
@@ -263,7 +264,41 @@ class RequestTests(unittest.TestCase):
             path.write_bytes(self.METAL)
             yield None
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "leashed", leashed), mock.patch.object(lane, "_wait_ready"), self.a_mac(16, 1000, 7000):
-            self.assertEqual(escalate.memory_of(lane.validate_request(self.request), Path(folder), lambda line: None), {**escalate.memory_seen(self.METAL), "before_mib": 8000 - 2048})
+            self.assertEqual(escalate.memory_of(lane.validate_request(self.request), Path(folder), lambda line: None), {
+                **escalate.memory_seen(self.METAL), **{"before_" + name: 8000 - 2048 for name in ("mib", "lowest", "middle", "highest")}, "before_seconds": mock.ANY})
+
+    @contextlib.contextmanager
+    def looks(self, figures):
+        """What one look after another says of a 16 GB Mac, in place of this machine's own."""
+        left = iter(figures)
+        with self.a_mac(16, 0, 0), mock.patch.object(escalate, "not_needed_mac_mib", side_effect=lambda: next(left)):
+            yield left
+
+    def test_a_moment_in_which_another_program_borrows_memory_does_not_decide_the_number(self):
+        # As it was seen on a Mac: macOS's own on-device model wires 2 GB for a while, about once a minute.
+        steady, dip = [2750.0] * 26, [1450.0, 1150.0, 1145.0, 1147.0, 545.0, 508.0, 524.0, 513.0, 509.0, 874.0, 1287.0, 1546.0]
+        for figures in (dip + steady + [2620.0] * 7, steady + dip + [2620.0] * 7):
+            with self.looks(figures):
+                found = escalate.mac_memory()
+            # Never more than what is left at the worst moment with the part kept for everything else used up: 508 and 2,048.
+            self.assertEqual((found["mib"], found["lowest"], found["middle"], found["highest"]), (508.0 + 2048, 508.0, 2750.0, 2750.0))
+        with self.looks([2750.0] * 33 + [1500.0] * 12):
+            self.assertEqual(escalate.mac_memory()["mib"], 2750.0)
+
+    def test_memory_that_is_short_most_of_the_time_or_not_told_stays_the_smaller_figure(self):
+        with self.looks([500.0] * 25 + [6000.0] * 20):
+            self.assertEqual(escalate.mac_memory()["mib"], 500.0)
+        with self.looks([-1900.0] + [6000.0] * 44):  # once, almost nothing was left
+            self.assertEqual(escalate.mac_memory()["mib"], 148.0)
+        with self.looks([6000.0, None]):
+            self.assertIsNone(escalate.mac_memory())
+
+    def test_a_later_look_ends_early_when_it_finds_what_was_there_before_the_run_and_waits_out_a_moment(self):
+        seen = {**escalate.memory_seen(self.METAL), "processor_mib": 0.0, "before_mib": 2700.0, "before_lowest": 2500.0}
+        with self.looks([600.0, 600.0, 2600.0, 2550.0, 2800.0, 9.0]) as left:
+            self.assertEqual((escalate.free_mac_mib(seen), next(left)), (2700.0, 9.0))
+        with self.looks([1000.0] * 45):  # other programs have taken more meanwhile, and keep it
+            self.assertEqual(escalate.free_mac_mib(seen), 1000.0)
 
     def test_how_many_a_mac_asks_at_once_and_one_where_nothing_is_known(self):
         seen = {**escalate.memory_seen(self.METAL), "working_set_mib": 27648.0}

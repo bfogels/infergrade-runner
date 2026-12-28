@@ -2453,6 +2453,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
     for one in chosen:
         why = one["at_once_chosen"]
         told_of.setdefault("%d of at most %d that memory held. %s (tokens a second: %s)" % (why["used"], why["measurement"]["ceiling"], why["measurement"]["words"], at_once_measured.tried_words(why["measurement"]["tried"])), []).append(one["name"])
+    looks = next((why["memory"] for one in summary["components"] for why in [one.get("at_once_chosen") or {}] if "looks_middle" in (why.get("memory") or {})), None)
+    if looks:
+        lines += ["", "Memory that no program needed, looked at for %d s before the run, beside what is kept for everything else: %.1f to %.1f GB, %.1f in the middle." % (
+            looks["looks_seconds"], *(max(0, looks["looks_" + name]) / 1024 for name in ("lowest", "highest", "middle")))]
     if told_of:
         lines += ["", "How many at once was measured on this machine, on the model's server alone. That sets up the run and is no result about the model:"]
         lines += ["  %s: %s" % (", ".join(names), words) for words, names in told_of.items()]

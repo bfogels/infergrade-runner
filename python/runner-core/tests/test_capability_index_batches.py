@@ -589,6 +589,8 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertNotIn("Fewer at once than 16", said)
             # Paid once: the next run of this model uses what was kept, until a person asks for it afresh.
             before = len(self.bursts)
+            looked = {**self.SPARK, "working_set_mib": 27648.0, "processor_mib": 300.0, "before_mib": 15000.0, "before_lowest": 11264.0, "before_middle": 15360.0, "before_highest": 16384.0, "before_seconds": 45.0}
+            self.assertIn("looked at for 45 s before the run, beside what is kept for everything else: 11.0 to 16.0 GB, 15.0 in the middle.", self.on_a_mac("looked", free=15200.0, memory=looked)[1])
             self.assertEqual(self.on_a_mac("next", free=15200.0)[3], [(8, 32768)] * 4)
             self.assertEqual((len(self.bursts), self.read("next")["components"][0]["at_once_chosen"]["measurement"]["kept"]), (before, True))
             self.assertEqual(self.on_a_mac("afresh", "--measure-again", free=15200.0)[0], 0)

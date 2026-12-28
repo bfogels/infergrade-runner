@@ -384,6 +384,15 @@ while it loads: it pushes the Mac into swap. The model's Metal buffers may take 
   what the server keeps outside its large buffers, such as copies of its prompts' caches. The run reads this figure
   before it loads the model for the first time too and never counts more than that: on a full Mac the load itself
   pushes other programs into swap, and what they lost would look free.
+  It looks once a second for 45 seconds and takes the middle of those looks, but never more than the lowest look and the part kept for
+  everything else together. One look can fall into a moment in which another program borrows gigabytes: macOS's own on-device model was seen
+  to wire 2 GB for 5 to 30 seconds about once a minute, and one look at such a moment allowed one question at a time where six fit. That moment is
+  what the kept part is for. The report says the lowest, middle and highest look. After the load it looks again, only until three looks in a row
+  are within what it saw before, and waits up to 45 seconds for that; if other programs have taken more and keep it, the lower figure counts.
+
+  This is what Linux calls `MemAvailable`: what a new program can have without swapping. The free pages alone are nearly always few on a Mac, by
+  design. The percentage of `memory_pressure` is no such figure, because it counts pages that would have to be compressed. The pressure level says
+  only that memory is short now, and a run does not start while it is raised.
 
 From the smaller one, 3% and 512 MiB are left alone as on cards, and the model comes off. What remains is divided by one
 question's context: at most the tier's 16, at least 1. A Mac with little free memory therefore asks one at a time, and
