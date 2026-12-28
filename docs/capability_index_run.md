@@ -271,6 +271,10 @@ infergrade capability-index plan --index capability-index-v0.1 --model spark-x2.
 
 `standard` is another tier in each of the two. A saved run is therefore read by what it asked, not by the word.
 
+There is a second draft with the same content, `capability-index-v0.1-stable-ids`. It stores its tiers under the ids of the
+candidates, `quick` and `standard`, and calls them Standard and Complete. On its command line the names count, in any case:
+`--tier standard` is the short tier. `--tier quick` is taken as its old name, with a line that says so. `full` is refused.
+
 `migrate` reads and prints, and changes no run. It says what two versions differ in, benchmark by benchmark, and what
 a finished run is worth under another one: which results are the same measurement, which are not and why, and the smallest
 set of benchmarks to run so that nothing is missing, with a time from that run's own times.

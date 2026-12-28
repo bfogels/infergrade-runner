@@ -4,6 +4,22 @@
 nothing for existing users. Everything else is a plan. Times are marked **measured**, **projected** (one run's own speed
 times the number of questions) or **estimated** (arithmetic).
 
+## First: how should the two tiers be stored?
+
+Both ways are built and tested, ask the same questions, and show you Standard and Complete.
+
+| | A. New ids (`capability-index-v0.1`) | B. Stable ids (`capability-index-v0.1-stable-ids`) |
+|---|---|---|
+| You type and see | `standard`, `complete` | the same, in any case. `quick` still works and says its new name |
+| Stored and sent | `standard`, `complete` | `quick`, `standard`, as in every candidate |
+| Cost in the Runner | two places still to change in the worker's job code, which takes batches for `quick` alone | built: names are read and typed, ids stored. The job code only passes the name on |
+| Cost on the Hub | match tiers between machines by their work; repair the comparison page | show the name from the definition |
+| Mixed history | "standard" is 50 questions in v0.1 and 100 in `candidate.16`. The comparison page groups those two, wrongly, and separates runs that asked the same | an id keeps its meaning. A raw file or URL says `standard` where the page says Complete |
+
+**Recommendation: B.** I proposed A; B costs less and cannot mix up two sets of stored results. Its one trap is that `standard` is a name
+and an id at once. Tests hold that no typed word starts the wrong tier. Under both, `--tier standard` is shorter than it was in `candidate.16`.
+The one you do not choose is deleted before v0.1 is published. The rest of this page was written with A and holds for B, except where B is named.
+
 ## In short
 
 1. **v0.1 is today's `candidate.16` under a public name.** It counts the same benchmarks, questions and limits. **Built.**
@@ -28,8 +44,8 @@ out of a tier, and each benchmark's harness settings written down as data. It is
 
 A file is never edited once published. That is already the rule for the candidates.
 
-**How the draft is made.** `python3 scripts/make_capability_index_draft.py` writes it from `candidate.16`. Change the script, not
-the file: a test compares the two. The scripts that made the candidates were never committed.
+**How the draft is made.** `python3 scripts/make_capability_index_draft.py` writes it from `candidate.16`. With `--stable-ids`
+it writes the second draft. Change the script, not the files: a test compares them. The scripts that made the candidates were never committed.
 
 **What makes two results the same measurement** is already in the code, and holds no tier or index name:
 `capability_index_batches.setup_of`. It is the model file, sampler, reply limits, context, harness, scoring version, server
@@ -39,7 +55,7 @@ compare. A test holds that.
 **Results stored under candidate names** stay as they are, under their own names. They are read with v0.1 and say
 "asked under candidate.16".
 
-**One trap, handled.** `standard` means 100 GPQA Diamond questions in `candidate.16` and 50 in v0.1. So a saved run's tier is
+**One trap, handled** (B does not have it between the candidates and v0.1). `standard` means 100 GPQA Diamond questions in `candidate.16` and 50 in v0.1. So a saved run's tier is
 now found by what it asked, never by the word, and a folder of one is not continued as the other.
 
 *Rejected:* calling it v1.0 (the definition itself lists what it cannot do yet); renaming inside `candidate.16` (stored
