@@ -213,12 +213,13 @@ def busy(shared: bool = False) -> Optional[str]:
 
 
 def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any], cache: Path, say: Callable[[str], None], *, afresh: bool = False,
-             locked: bool = False, settings: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+             locked: bool = False, settings: Optional[Mapping[str, Any]] = None, most: Optional[int] = None) -> Dict[str, Any]:
     """{"used", "tried", "seconds", "kept", ...} for the most that memory allows, or {"not_measured": why}. Never raises for a machine or a server that
     cannot be measured; a stop is the lane's own "interrupted" error. `request` is a benchmark's, for the model, the server, the context of one question and
-    the sampler: nothing that it asks is asked here. `locked`: the caller holds the lane's lock already."""
+    the sampler: nothing that it asks is asked here. `locked`: the caller holds the lane's lock already.
+    `most`: numbers above it are left out, for a ceiling that was given by hand and that memory does not hold."""
     settings = {**SETTINGS, **(settings or {})}
-    counts = counts_to_try(ceiling, settings["counts"])
+    counts = [count for count in counts_to_try(ceiling, settings["counts"]) if not most or count <= most]
     if len(counts) < 2:
         return {"not_measured": "memory allows one at a time, so there is nothing to choose"}
     folder, began = cache / KEPT, time.monotonic()

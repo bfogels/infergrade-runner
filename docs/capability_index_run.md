@@ -431,7 +431,9 @@ The row then has `because: fastest_measured`, `chosen_by: measured_on_this_machi
 tokens a second for each and every reading. It is made on Macs only so far (`MEASURED_ON`).
 
 `infergrade capability-index measure-at-once --model M --files DIR` makes the same measurement by hand. `--every-number` tries each number,
-`--one-server-each` starts a server for each, and `--tokens`, `--rounds` and `--ceiling` set the rest. The defaults above are provisional
+`--one-server-each` starts a server for each, and `--tokens`, `--rounds` and `--ceiling` set the rest. It looks at the memory as a run does, also where
+`--ceiling` names a number. One that does not fit is refused before a server with that many places is started, with the number that does. With
+`--one-server-each` only the numbers that do not fit are left out. A smaller `--context` makes room for more. The defaults above are provisional
 until sweeps on more machines say how short a burst can be.
 
 Measured on an M1 Pro with 16 GB, LFM3 1.7B Q4_K_M and b13368, tokens a second at a context of 4,096: 94 at 1, 111 at 2, 208 at 4, 356 at 8, 292 at
@@ -439,7 +441,7 @@ Measured on an M1 Pro with 16 GB, LFM3 1.7B Q4_K_M and b13368, tokens a second a
 seconds, and gave the same number each time. Bursts of 16 to 512 tokens, one server or a server for each number, and a context of 40,960
 put the numbers in the same order.
 
-`--slots N` asks exactly N at every limit, with no look at the memory. A Mac run that an earlier version began
+`--slots N` asks exactly N at every limit, with no look at the memory and no measurement, and the report says so (`slots_given` in the setup). A Mac run that an earlier version began
 one at a time continues with `--slots 1`.
 
 ### One queue

@@ -141,6 +141,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # and `because`: null. A reader takes `resolves_to` where it stands, and `sent` otherwise.
 # Since capability-index-v1.0-candidate.16 runs are matched by the whole of `reply_limits_asked`, in order. `reply_limits_count_as` is still the last
 # limit and matches nothing by itself. In a comparison's file a note `reply_limit` has both lists as its `values`, and the note `reply_limits_asked` is gone.
+# Added in the same way: the setup's `slots_given` (true) where --slots named the number, so that neither memory nor a measurement had a say.
 # Added in the same way: a row's `at_once_chosen` can say `because`: fastest_measured and `chosen_by`: measured_on_this_machine, with the readings of
 # that setup measurement in `measurement`, or in `measurement.not_measured` why there are none. It is part of nothing that makes two runs the same setup.
 # Added in the same way, for a run that was asked with --one-queue: the setup's `one_queue` (true), and `one_queue` on the row of each benchmark that
@@ -2453,6 +2454,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     for one in chosen:
         why = one["at_once_chosen"]
         told_of.setdefault("%d of at most %d that memory held. %s (tokens a second: %s)" % (why["used"], why["measurement"]["ceiling"], why["measurement"]["words"], at_once_measured.tried_words(why["measurement"]["tried"])), []).append(one["name"])
+    if setup.get("slots_given"):
+        lines += ["", GIVEN_BY_HAND % setup["slots"]]
     looks = next((why["memory"] for one in summary["components"] for why in [one.get("at_once_chosen") or {}] if "looks_middle" in (why.get("memory") or {})), None)
     if looks:
         lines += ["", "Memory that no program needed, looked at for %d s before the run, beside what is kept for everything else: %.1f to %.1f GB, %.1f in the middle." % (
@@ -2799,6 +2802,7 @@ def asks_once_first(component: str, tier: str, kind: str, slots: int, by_memory:
     return bool(definition.one_limit(DEFINITION, tier) and (kind == "cuda" or kind == "metal" and by_memory) and slots > 1 and not COMPONENTS[component].get("one_at_a_time") and lane_escalates())
 
 
+GIVEN_BY_HAND = "How many at once was given for this run (--slots %d). Whether memory holds that many was not looked at, and which number is fastest was not measured."
 MAC_NOT_KNOWN = "This Mac's free memory could not be learned, so one question was asked at a time"
 
 
@@ -3302,6 +3306,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
              **({"at_once": chosen_by_memory(kind, by_memory)} if by_memory else {}),
+             **({"slots_given": True} if args.slots else {}),  # by --slots: neither memory nor a measurement had a say
              **({queue.FIELD: True} if getattr(args, "one_queue", False) else {}),
              "sampling_on_card": card_for_sampling(args.tier, kind, model),
              **({"batch": args.batch} if args.batch else {}),  # only a run that asked a batch records one
@@ -4130,7 +4135,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     again.add_argument("--files", required=True, help="Folder with the model and the server, as for `run`.")
     again.add_argument("--server-binary")
     again.add_argument("--context", type=int, default=context_for(32768), help="Context of one question. Default: as in the quick tier with its last limit.")
-    again.add_argument("--ceiling", type=int, choices=range(2, 17), metavar="2-16", help="Default: what this machine's free memory holds.")
+    again.add_argument("--ceiling", type=int, choices=range(2, 17), metavar="2-16", help="Default: what this machine's free memory holds. More than that is refused.")
     again.add_argument("--every-number", action="store_true", help="Try each number up to the ceiling, not only those that could plausibly win.")
     again.add_argument("--one-server-each", action="store_true", help="Start a server for each number, in place of one with the ceiling's places.")
     again.add_argument("--tokens", type=int, default=at_once_measured.SETTINGS["tokens"], help="Tokens that each request of a burst writes.")
@@ -4153,6 +4158,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
 
 
+def does_not_fit(asked: int, fits: int, context: int, memory: Mapping[str, Any]) -> str:
+    """Why `measure-at-once` refuses a --ceiling, in the memory rule's own figures, and what to ask for instead."""
+    smaller = "make each place smaller with a --context below %s" % format(context, ",")
+    return "--ceiling %d does not fit in memory now, so no server with that many places was started. With %s tokens of context each they need about %.1f GB with the model, and %.1f GB can be used. %s, or close other programs" % (
+        asked, format(context, ","), (memory["model_and_buffers_mib"] + asked * memory["each_mib"]) / 1024,
+        max(0.0, memory["free_mib"] * (1 - escalate.MARGIN_SHARE) - escalate.MARGIN_MIB) / 1024,
+        "This machine holds %d: ask for --ceiling %d, or %s" % (fits, fits, smaller) if fits > 1 else "There is no room for a second place: %s" % smaller)
+
+
 def measure_at_once(args: argparse.Namespace) -> int:
     """The measurement that `run` makes by itself, by hand and always afresh. With other settings than `run`'s, `run` does not use what it kept."""
     def say(text: str) -> None:
@@ -4167,19 +4181,25 @@ def measure_at_once(args: argparse.Namespace) -> int:
     first = next(name for name, spec in COMPONENTS.items() if name in TIERS["quick"] and not spec.get("one_at_a_time") and not spec.get("agent"))
     request = request_for(first, TIERS["quick"][first], model, found, kind, 1, 1, COMPONENTS[first]["reply"], 1.0)
     request = {**request, "server": {**request["server"], "context_tokens": args.context}}
-    ceiling, why = args.ceiling, None
-    if not ceiling:
-        if kind != "metal":
-            raise IndexError_("--ceiling is needed here: only a Mac's free memory is looked at by this command")
-        memory: List[Optional[Dict[str, float]]] = []
-        stopped = look_at_memory(memory, request, None, say, cache, False)
-        if stopped:
-            raise IndexError_(stopped["problem"] or "stopped")
-        ceiling, why = escalate.mac_slots(16, args.context, memory[0])
-        say("memory holds %d at once" % ceiling)
+    # Also where a number was given: one that memory does not hold would push a Mac into swap, and readings taken then say nothing.
+    memory: List[Optional[Dict[str, float]]] = []
+    stopped = look_at_memory(memory, request, None, say, cache, False)
+    if stopped:
+        raise IndexError_(stopped["problem"] or "stopped")
+    most = 16
+    fits, why = escalate.first_slots(most, 1, args.context, memory[0], escalate.free_gpu_mib()) if kind == "cuda" else escalate.mac_slots(most, args.context, memory[0])
+    if why["because"] == escalate.NO_FIGURES:
+        raise IndexError_("the free memory of this machine could not be learned, so nothing was measured: a server that takes too much would push it into swap")
+    say("memory holds %d at once with %s tokens of context each" % (fits, format(args.context, ",")))
+    ceiling = args.ceiling or fits
+    if ceiling > fits:
+        left_out = [count for count in at_once_measured.counts_to_try(ceiling, at_once_measured.EVERY if args.every_number else at_once_measured.POWERS) if count > fits]
+        if not args.one_server_each or fits < 2:
+            raise IndexError_(does_not_fit(ceiling, fits, args.context, why["memory"]))
+        say("left out, because memory does not hold them now: %s at once" % ", ".join(map(str, left_out)))
     seen = at_once_measured.measured(request, ceiling, machine(kind), cache, say, afresh=True, settings={
         "counts": at_once_measured.EVERY if args.every_number else at_once_measured.POWERS, "servers": at_once_measured.ONE_EACH if args.one_server_each else at_once_measured.ONE_SERVER,
-        "tokens": args.tokens, "rounds": args.rounds, "most_rounds": args.most_rounds or max(args.rounds, at_once_measured.SETTINGS["most_rounds"]), "seconds": args.seconds})
+        "tokens": args.tokens, "rounds": args.rounds, "most_rounds": args.most_rounds or max(args.rounds, at_once_measured.SETTINGS["most_rounds"]), "seconds": args.seconds}, most=fits)
     for one in seen.get("tried", []):
         say("%3d at once  %7.1f tokens a second   %s" % (one["at_once"], one["tokens_per_second"], "  ".join("%.1f" % reading for reading in one["readings"])))
     say("chosen: %d at once. %s. Numbers within %.1f%% of each other count as equal, by the spread of these readings (%.0f s)" % (seen["used"], seen["words"], 100 * seen["told_apart_from"], seen["seconds"])

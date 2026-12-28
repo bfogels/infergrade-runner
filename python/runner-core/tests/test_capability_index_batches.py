@@ -603,6 +603,47 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.said("pool", self.root / "runs/nine", self.root / "runs/hand", "--json", self.root / "pool.json")
         self.assertNotIn("gpqa_diamond", {one["component"] for one in json.loads((self.root / "pool.json").read_text())["separated"]})
 
+    def by_hand(self, ceiling, *extra, free=15200.0, memory=None, context=40960):
+        looked = {**self.SPARK, "working_set_mib": 27648.0, "processor_mib": 300.0} if memory is None else memory
+        with self.measuring(self.STUDIO), mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(escalate, "memory_of", lambda *_: looked or None), \
+                mock.patch.object(escalate, "free_mac_mib", lambda seen: free if seen else None):
+            return self.said("measure-at-once", "--model", self.file, "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--files", self.root / "files",
+                             "--context", context, *(["--ceiling", ceiling] if ceiling else []), *extra)
+
+    def test_a_ceiling_by_hand_that_memory_does_not_hold_is_refused_before_its_server_is_started(self):
+        code, said = self.by_hand(12)
+        self.assertEqual((code, self.bursts), (2, []), said)
+        self.assertIn("--ceiling 12 does not fit in memory now, so no server with that many places was started. With 40,960 tokens of context each they need about 17.3 GB with the model, "
+                      "and 13.9 GB can be used. This machine holds 9: ask for --ceiling 9, or make each place smaller with a --context below 40,960, or close other programs", said)
+        code, said = self.by_hand(2, free=4500.0)
+        self.assertEqual((code, self.bursts), (2, []), said)
+        self.assertIn("There is no room for a second place: make each place smaller with a --context below 40,960, or close other programs", said)
+        code, said = self.by_hand(2, memory={})
+        self.assertEqual((code, self.bursts, "could not be learned, so nothing was measured" in said), (2, [], True), said)
+
+    def test_a_ceiling_by_hand_that_fits_goes_on_also_above_what_a_runs_context_would_allow(self):
+        for ceiling, context, most in ((9, 40960, 9), (16, 4096, 16), (None, 40960, 9)):
+            if most == 16:
+                self.STUDIO = {**self.STUDIO, 15: 443.0}
+            code, said = self.by_hand(ceiling, context=context)
+            self.assertEqual((code, max(count for count, _, _ in self.bursts)), (0, most), said)
+
+    def test_with_a_server_for_each_number_only_those_that_do_not_fit_are_left_out(self):
+        code, said = self.by_hand(16, "--one-server-each")
+        self.assertEqual((code, sorted({count for count, _, _ in self.bursts})), (0, [1, 2, 3, 4, 7, 8]), said)
+        self.assertIn("left out, because memory does not hold them now: 16 at once", said)
+        code, said = self.by_hand(16, "--one-server-each", free=4500.0)
+        self.assertEqual((code, self.bursts), (2, []), said)
+
+    def test_a_number_given_for_the_run_is_said_to_be_that(self):
+        words = "How many at once was given for this run (--slots 6). Whether memory holds that many was not looked at, and which number is fastest was not measured."
+        code, said, looks, asked = self.on_a_mac("given", "--slots", "6")
+        self.assertEqual((code, looks, {count for count, _ in asked}, self.read("given", "index-run.json")["setup"]["slots_given"]), (0, [], {6}, True))
+        self.assertIn(words, said)
+        self.assertIn("6, given for this run. Memory was not looked at", (self.root / "runs/given/index-report.html").read_text())
+        code, said, _, _ = self.on_a_mac("chosen")
+        self.assertEqual(("given for this run" in said, "slots_given" in self.read("chosen", "index-run.json")["setup"]), (False, False))
+
     def test_a_machine_that_cannot_be_measured_now_goes_by_memory_and_says_so(self):
         with self.measuring(self.STUDIO, busy="another local model server or benchmark is running"):
             for name, run in (("busy", self.on_a_mac), ("queue", lambda *given, **named: self.queued(*given, mac=True, **named))):
