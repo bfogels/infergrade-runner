@@ -31,8 +31,8 @@ from infergrade.observed_runtime import (
 )
 from infergrade.observed_quick_suite import run_observed_quick_suite
 from infergrade.pairing import (
+    clear_rejected_pairing,
     clear_runner_profile,
-    load_runner_profile,
     preferred_local_execution_mode,
     resolve_runner_api_token,
     resolve_runner_api_url,
@@ -41,6 +41,7 @@ from infergrade.pairing import (
     runner_api_credential_source,
     runner_profile_path,
     save_runner_profile,
+    token_identity,
 )
 from infergrade.profiles import DEPLOYMENT_PROFILES
 from infergrade.request import request_from_cli, request_from_file
@@ -720,15 +721,14 @@ def _resolve_pair_code(args) -> str:
     return ""
 
 
-def _exit_for_invalid_runner_token(exc: RunnerTokenInvalidError) -> None:
-    """Clear stale pairing state after Hub rejects the saved runner token.
+def _exit_for_invalid_runner_token(exc: RunnerTokenInvalidError, api_token: Optional[str]) -> None:
+    """Stop after Hub rejected a token, and remove the saved pairing if that is the one whose token it was.
 
-    A profile that holds another token than the one from the environment is another pairing, and stays.
+    The error says which token its request carried. Where it does not, it is the one that the command handed over.
+    Nothing is resolved again here: the profile or the environment can hold another token by now.
     """
-    profile_path = runner_profile_path()
-    saved = str((load_runner_profile() or {}).get("access_token") or "").strip()
-    removed = clear_runner_profile() if not saved or saved == resolve_runner_api_token() else False
-    suffix = " Cleared saved runner profile at %s." % profile_path if removed else ""
+    removed = clear_rejected_pairing(exc.rejected or token_identity(api_token))
+    suffix = " Cleared saved runner profile at %s." % runner_profile_path() if removed else ""
     raise SystemExit("%s%s" % (str(exc), suffix))
 
 
@@ -1428,6 +1428,7 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "run-job":
         execution_mode = _resolve_local_execution_mode(args.execution_mode, allow_cloud=True)
+        api_token = resolve_runner_api_token(args.api_token)
         try:
             result = run_worker_once(
                 api_url=_require_runner_api_url(args.api_url, args.api_token, args.run_token),
@@ -1438,13 +1439,13 @@ def main(argv: Optional[list] = None) -> int:
                 provider_id=args.provider_id,
                 instance_type_id=args.instance_type_id,
                 hostname=args.hostname,
-                api_token=resolve_runner_api_token(args.api_token),
+                api_token=api_token,
                 run_token=args.run_token,
                 simulate=bool(args.simulate),
                 emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
             )
         except RunnerTokenInvalidError as exc:
-            _exit_for_invalid_runner_token(exc)
+            _exit_for_invalid_runner_token(exc, api_token)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
 
@@ -1478,7 +1479,7 @@ def main(argv: Optional[list] = None) -> int:
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
         elif args.once:
             try:
                 result = run_worker_once(
@@ -1492,7 +1493,7 @@ def main(argv: Optional[list] = None) -> int:
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
         else:
             try:
                 result = run_worker_loop(
@@ -1508,7 +1509,7 @@ def main(argv: Optional[list] = None) -> int:
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
             except RunnerConnectionError as exc:
                 raise SystemExit(str(exc))
         if args.json:
@@ -1539,6 +1540,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "worker":
         execution_mode = _resolve_local_execution_mode(args.execution_mode, allow_cloud=True)
         worker_id = _resolve_runner_worker_id(args.worker_id, execution_mode)
+        api_token = resolve_runner_api_token(args.api_token)
         if args.once:
             try:
                 result = run_worker_once(
@@ -1550,13 +1552,13 @@ def main(argv: Optional[list] = None) -> int:
                     provider_id=args.provider_id,
                     instance_type_id=args.instance_type_id,
                     hostname=args.hostname,
-                    api_token=resolve_runner_api_token(args.api_token),
+                    api_token=api_token,
                     run_token=None,
                     simulate=bool(args.simulate),
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
         else:
             try:
                 result = run_worker_loop(
@@ -1568,7 +1570,7 @@ def main(argv: Optional[list] = None) -> int:
                     provider_id=args.provider_id,
                     instance_type_id=args.instance_type_id,
                     hostname=args.hostname,
-                    api_token=resolve_runner_api_token(args.api_token),
+                    api_token=api_token,
                     run_token=None,
                     simulate=bool(args.simulate),
                     poll_interval_seconds=args.poll_interval_seconds,
@@ -1576,7 +1578,7 @@ def main(argv: Optional[list] = None) -> int:
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
             except RunnerConnectionError as exc:
                 raise SystemExit(str(exc))
         print(json.dumps(result, indent=2, sort_keys=True))

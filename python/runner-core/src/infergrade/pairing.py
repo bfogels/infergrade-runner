@@ -1,9 +1,12 @@
 """Persist and resolve paired local runner configuration."""
 
+import contextlib
+import hashlib
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
+from infergrade.process_locks import file_lock
 from infergrade.utils import ensure_dir, env_value
 
 
@@ -32,6 +35,19 @@ def load_runner_profile() -> Optional[Dict[str, Any]]:
         return json.load(handle)
 
 
+def token_identity(token: Optional[str]) -> str:
+    """What tells one token from another without saying it, for an error to carry. Empty where there is no token."""
+    text = str(token or "").strip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else ""
+
+
+@contextlib.contextmanager
+def _changing_profile() -> Iterator[None]:
+    """One program at a time saves a pairing or removes a rejected one."""
+    with file_lock(runner_profile_path() + ".lock"):
+        yield
+
+
 def save_runner_profile(profile: Dict[str, Any]) -> str:
     """Persist the paired runner profile to disk with user-only permissions."""
     path = runner_profile_path()
@@ -40,13 +56,14 @@ def save_runner_profile(profile: Dict[str, Any]) -> str:
         os.makedirs(config_dir, mode=0o700, exist_ok=True)
     else:
         ensure_dir(config_dir)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(profile, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    with _changing_profile():
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(profile, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     return path
 
 
@@ -57,6 +74,23 @@ def clear_runner_profile() -> bool:
         return False
     os.unlink(path)
     return True
+
+
+def clear_rejected_pairing(rejected: str) -> bool:
+    """Delete the saved pairing if its token is, at this moment, the one with this identity.
+
+    A profile with another token, without one, or that cannot be read is not the pairing that was rejected, and stays.
+    """
+    if not rejected or not os.path.exists(runner_profile_path()):
+        return False
+    with _changing_profile():
+        try:
+            saved = load_runner_profile()
+        except (OSError, ValueError):
+            return False
+        if not isinstance(saved, dict) or token_identity(saved.get("access_token")) != rejected:
+            return False
+        return clear_runner_profile()
 
 
 def resolve_runner_api_url(api_url: Optional[str] = None) -> Optional[str]:
