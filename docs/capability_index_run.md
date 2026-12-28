@@ -627,7 +627,7 @@ python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier standa
 |---|---|---|
 | Tasks | `sample_12` or `sample_30` of 89; also `all` or one task's name | `sample_6` or `sample_12` of the 52 that run here; also `all` or one task's name |
 | Time for the agent | each task's own, 15 minutes to hours | one hour a task, where upstream gives eight |
-| Pointless under | about 8B: such models pass almost none of its tasks | about 25B: published scores are 0 for a 15B and an older 31B model, about 5.6 for a 27B, and about 22 and 35 for two recent models of 30 to 35B |
+| Pointless under | about 8B: such models pass almost none of its tasks | about 25B: expect such models to pass none of its tasks. That is a judgement, and nothing was measured here |
 | Needs | Linux on x86_64 with Docker, 30 GB of free disk | the same, with 8 CPUs and 8 to 16 GB for Docker, 60 GB of free disk, and a download of 460 MB of task files |
 | Has run here | one task, on a Mac under emulation, in the lane | no: built and tested with stand-ins only |
 
