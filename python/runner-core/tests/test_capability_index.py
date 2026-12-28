@@ -1250,7 +1250,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 held = one["conversations"]["counted_as_not_passed"]
                 self.assertEqual((held["conversations"], held["in_words"], held["rate_if_they_had_passed"], one.get("caveats"), one.get("score_if_all_right")), (2 if final else 0, None, None, None, None))
                 self.assertEqual((summary["index"]["value"], summary["index"]["components_counted"], summary["index"]["complete"]), (50.0, ["ifbench"], False))
-                self.assertIn("Tool use (tau2 retail, no score: %s)" % words, summary["index"]["not_measured"])
+                self.assertIn("Tool use (tau2 retail, asked and not measured: %s)" % words, summary["index"]["not_measured"])
                 text = (folder / "index-report.txt").read_text()
                 self.assertIn("no score: %s (%d of 12 answered)" % (words, answered), text)
                 self.assertIn("Tool use                       -   not measured (no counted score: tau2 retail)", text)
@@ -1314,6 +1314,24 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             (folder / "runs/tau2_retail/report.json").write_text(json.dumps(report))
             one = index.component_result("tau2_retail", "tau2-retail-12-v1", folder / "runs" / "tau2_retail", {})
             self.assertEqual((one["score"], one["counted"], one["problem"]), (None, False, "its saved run says that 3 of its tasks pass when nothing is done, and the panel says 0"))
+
+    def test_the_note_of_an_estimate_says_that_a_benchmark_was_asked_and_not_measured(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "accuracy", 0, [500] * 9, 16384, state="incomplete"))
+            for outcome, words in (("wall_time_limit", "wall_time_limit"), (None, "its record does not say how it ended")):
+                with self.subTest(outcome):
+                    summary = index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro")), {"mmlu_pro": {"outcome": outcome, "regrade": None, "problem": None}})
+                    text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
+                    note = "Reasoning and knowledge (MMLU-Pro, asked and not measured: %s)" % words
+                    self.assertEqual(summary["index"]["not_measured"][0], note)
+                    self.assertRegex(text, r"\n          \* Estimated: Reasoning and knowledge, .* were not measured\n")
+                    self.assertIn("Not measured: %s, " % note, text)
+                    self.assertIn("Not measured: %s, " % note, page)
+                    self.assertIn("no score: %s (9 of 28 answered)" % words, text)
+                    self.assertIn("No score: %s (9 of 28 answered)" % words, page)
+                    self.assertNotIn("None", text + page)
 
     def test_a_count_of_one_is_said_in_the_singular(self):
         def said(count, component, **row):

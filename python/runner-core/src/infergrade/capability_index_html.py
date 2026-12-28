@@ -25,6 +25,7 @@ from .paths import runner_root
 
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
 _, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
+NO_ENDING = "its record does not say how it ended"  # in the place of a reason that nobody wrote down
 ESTIMATED = "An estimated index: not everything that the index counts was measured, and the mean of what was measured stands in for the whole."
 # A score is measured when the harness graded it. Verified is more, and is said where it holds. A number that is not verified is shown
 # as any other, with one line of what lacks it and why: it carries no mark, because nothing about the number is less than it says.
@@ -135,7 +136,7 @@ def _state(one: Mapping[str, Any]) -> str:
         return "OK, verified" if one.get("verified") else "OK" if one.get("regrade") in ("matches", "graded once") else "OK, regrade %s" % (one.get("regrade") or "missing")
     if one["state"] == "not_run":
         return "Not run"
-    return "No score: %s (%s of %d answered)" % (one.get("outcome_in_words") or one.get("outcome"), one.get("answered", 0), one["questions"])
+    return "No score: %s (%s of %d answered)" % (one.get("outcome_in_words") or one.get("outcome") or NO_ENDING, one.get("answered", 0), one["questions"])
 
 
 def _budget(one: Mapping[str, Any], which: str) -> str:

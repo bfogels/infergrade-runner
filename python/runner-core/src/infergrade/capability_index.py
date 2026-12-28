@@ -2070,7 +2070,7 @@ def why_not_counted(one: Mapping[str, Any]) -> str:
     if one.get("problem"):
         return str(one["problem"])
     if one["score"] is None:
-        return "not run" if one["state"] == "not_run" else "no score: %s" % in_words(one)
+        return "not run" if one["state"] == "not_run" else "no score: %s" % (in_words(one) or capability_index_html.NO_ENDING)
     if one.get("too_few_to_count"):
         return "asked and shown: it counts from %d %ss on" % (one["too_few_to_count"]["counted_from"], unit_of(one["component"]))
     if one["diagnostic"]:
@@ -2087,7 +2087,14 @@ def why_not_counted(one: Mapping[str, Any]) -> str:
 def not_measured(index: Mapping[str, Any], results: List[Mapping[str, Any]], setup: Mapping[str, Any]) -> List[str]:
     """What the index is meant to hold and this run lacks, each with its reason. With any of it, the number is an estimate:
     the mean of the categories that were measured stands in for the whole."""
-    left, lacking, why = setup.get("left_out") or {}, [], why_not_counted
+    left, lacking = setup.get("left_out") or {}, []
+
+    def why(one: Mapping[str, Any]) -> str:
+        """As `why_not_counted`, and plainly where the benchmark was asked and gave no score."""
+        if one["score"] is None and one["state"] != "not_run":
+            return "asked and not measured: %s" % (one.get("problem") or in_words(one) or capability_index_html.NO_ENDING)
+        return why_not_counted(one)
+
     tier, meant = TIERS.get(setup["tier"], {}), expected()
     not_asked = "not part of the %s tier" % setup["tier"]  # a tier may leave a counted component out. The index lacks it all the same
 
@@ -2254,7 +2261,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         if one.get("problem"):
             state = "refused: %s" % one["problem"]
         elif one["state"] == "incomplete":
-            state = "no score: %s (%s of %d answered)" % (in_words(one), one.get("answered", 0), one["questions"])
+            state = "no score: %s (%s of %d answered)" % (in_words(one) or capability_index_html.NO_ENDING, one.get("answered", 0), one["questions"])
         if setup.get("machines") and one["machine"]:
             state += " · on %s" % capability_index_html.row_machine(one, setup["machines"])
         budget = one.get("reply_budget") or {}
