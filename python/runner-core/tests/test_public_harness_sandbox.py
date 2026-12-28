@@ -1197,7 +1197,7 @@ class LeftoverTests(unittest.TestCase):
         """A pass of three problems with no harness. `leaves` runs when a problem's test begins, with its number. `regrade`: as `rescore` starts it."""
         panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a", "b", "c"], "sent_sha256": ["%064d" % number for number in range(3)]}
         (self.private / sandbox.REPLIES).write_text("".join(json.dumps({"sent_sha256": said, "seconds": 1, "response": {"id": said, "choices": [{"message": {"content": "x"}}]}}) + "\n" for said in panel["sent_sha256"]))
-        self.tested = []
+        self.tested, self.counted = [], []
 
         @contextlib.contextmanager
         def leashed(*_given):
@@ -1211,11 +1211,12 @@ class LeftoverTests(unittest.TestCase):
                 mock.patch.object(lane, "read_rows", return_value=[]), mock.patch.object(lane, "_asked", return_value={}), mock.patch.object(lcb, "regrade_seconds", return_value=1):
             if regrade:
                 return sandbox.regrade(self.private, self.private, self.private / "again", panel, "m", {"limits": {"output_tokens_per_item": 10}})
-            return sandbox.grade(self.private, self.private, panel, "m", {}, self.private / "harness", watch)
+            return sandbox.grade(self.private, self.private, panel, "m", {}, self.private / "harness", watch, lambda *said: self.counted.append(said))
 
     def test_a_process_that_is_the_one_that_was_found_is_ended_and_its_problem_has_no_grade(self):
         self.assertIsNone(self.grade())
         self.assertEqual((self.sent, self.running, self.tested), ([500], {}, [0, 1, 2]))
+        self.assertEqual(self.counted, [(1, 3), (2, 3), (3, 3)])  # each problem when it is done, also one without a grade
         self.assertEqual(lane._load(self.private / "harness/not_graded.json"), {"000": "program_left_a_process_running"})
 
     def test_a_pid_that_goes_to_another_process_after_the_last_look_is_not_signalled(self):

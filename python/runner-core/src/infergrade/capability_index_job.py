@@ -419,10 +419,12 @@ class Progress:
 
     A benchmark that asks again what ran out of room begins a new count, of the questions that it asks again. Then `now` also says which asking
     it is and under which limit: the lane says when one begins, and the limits are those in its own record of the benchmark, in `runs`.
+    Once every answer of an asking is there, `now` says that the benchmark is being checked (`doing`), and while programs are tested how many are done.
     Before the first benchmark `now` is a stage: `preparing`, or what is being fetched and how much of it is there (`fetching`).
     """
     _BENCHMARK = re.compile(r"\[(\d+) of (\d+)\] (.+), ([a-z0-9][a-z0-9._-]*)")
     _ANSWERED = re.compile(r"\s*(\d+) of (\d+) items answered")
+    _TESTED = re.compile(r"\s*(\d+) of (\d+) programs tested")
     _LIMIT = re.compile(r"\s*reply limit (\d+): (\d+) of \d+ items(?:, \d+ at once)?")
 
     def __init__(self, say: Callable[[str], None], runs: Optional[Path] = None) -> None:
@@ -440,6 +442,7 @@ class Progress:
 
     def _hear(self, line: str) -> None:
         begins, answered, limit = self._BENCHMARK.fullmatch(line), self._ANSWERED.fullmatch(line), self._LIMIT.fullmatch(line)
+        tested = self._TESTED.fullmatch(line)
         if begins:
             self.now = None  # the last benchmark's numbers are not this one's
             component = {spec["name"]: key for key, spec in index_run().COMPONENTS.items()}[begins.group(3)]
@@ -449,7 +452,18 @@ class Progress:
             plain = {name: self.now[name] for name in ("component", "done", "components")}
             self.now = {**plain, "answered": 0, "of": int(limit.group(2)), **self._asking(plain["component"], int(limit.group(1)))}
         elif answered and self.now:
-            self.now = {**self.now, "answered": int(answered.group(1)), "of": int(answered.group(2))}
+            there, of = int(answered.group(1)), int(answered.group(2))
+            # With the last answer the harness grades, and after it the saved replies are graded again. Neither has a count.
+            self.now = {**self._plain(), "answered": there, "of": of, **({"doing": "checking"} if there >= of > 0 else {})}
+        elif self.now and line.strip() == "loading the model":  # it goes on asking, also after a stop at the last answer
+            self.now = self._plain()
+        elif tested and self.now:
+            count, whole = int(tested.group(1)), int(tested.group(2))
+            self.now = {**self._plain(), "doing": "checking", **({"tested": count, "of_programs": whole} if count < whole else {})}
+
+    def _plain(self) -> Dict[str, Any]:
+        """`now` without what the run was doing beside asking."""
+        return {name: value for name, value in (self.now or {}).items() if name not in ("doing", "tested", "of_programs")}
 
     def _asking(self, component: str, limit: int) -> Dict[str, int]:
         """Which asking of this benchmark this limit is, from the second on. Nothing for the first, and where the lane's record does not say it."""

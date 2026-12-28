@@ -203,6 +203,18 @@ what ran out of room begins a new count, of those questions only, so both number
 `asking` counts from 1, `reply_limit` is the limit of this asking in tokens, and `cut_off_at` the limit at which the replies that are asked again were cut off.
 All three are absent on the first asking. A Hub that does not know them ignores them.
 
+When every answer of an asking is there, the benchmark is graded, which can take minutes. Then `doing` is `"checking"`. LiveCodeBench tests the programs that
+the model wrote, one problem after another, and says how many are done:
+
+```json
+{"component": "livecodebench", "answered": 30, "of": 30, "done": 2, "components": 4,
+ "doing": "checking", "tested": 12, "of_programs": 30}
+```
+
+`tested` and `of_programs` are absent for other benchmarks, before the first program is tested, and after the last one, when the saved replies are graded
+a second time. `of_programs` counts the replies there are, so it can be less than `of`. All three fields are absent while questions are asked, and a Hub
+that does not know them ignores them.
+
 Before the first question `progress` is a stage, with none of the fields above. While the model or the server is fetched it says how much of the file is
 there, as `"fetching_model"` or `"fetching_server"`, and otherwise `"preparing"`:
 

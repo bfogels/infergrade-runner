@@ -829,6 +829,24 @@ class StandInRun(Worker):
         progress("[2 of 4] IFBench, %s" % index.TIERS["quick"]["ifbench"])
         self.assertFalse({"asking", "reply_limit", "cut_off_at"} & set(progress.now))
 
+    def test_progress_says_that_a_benchmark_is_checked_once_its_answers_are_in(self):
+        self.run.COMPONENTS = index.COMPONENTS
+        progress, at = index_job.Progress(self.said.append), {"component": "livecodebench", "done": 2, "components": 4}
+        progress("[3 of 4] %s, %s" % (index.COMPONENTS["livecodebench"]["name"], index.TIERS["quick"]["livecodebench"]))
+        tested, whole = "   " + lane.sandbox.TESTED, {"answered": 30, "of": 30}
+        for line, now in (("   0 of 30 items answered", {"answered": 0, "of": 30}), ("   29 of 30 items answered", {"answered": 29, "of": 30}),
+                          ("   30 of 30 items answered", {**whole, "doing": "checking"}), ("   testing the programs in the sandbox", {**whole, "doing": "checking"}),
+                          (tested % (1, 30), {**whole, "doing": "checking", "tested": 1, "of_programs": 30}), (tested % (29, 30), {**whole, "doing": "checking", "tested": 29, "of_programs": 30}),
+                          (tested % (30, 30), {**whole, "doing": "checking"}),  # the regrade that follows has no count
+                          ("   loading the model", whole),  # a run that broke off at the last answer goes on
+                          ("   30 of 30 items answered", {**whole, "doing": "checking"}), (tested % (4, 30), {**whole, "doing": "checking", "tested": 4, "of_programs": 30}),
+                          ("   reply limit 32768: 7 of 30 items", {"answered": 0, "of": 7}), ("   6 of 7 items answered", {"answered": 6, "of": 7})):
+            progress(line)
+            self.assertEqual(progress.now, {**at, **now}, line)
+        progress(tested % (3, 7))
+        progress("[4 of 4] IFBench, %s" % index.TIERS["quick"]["ifbench"])
+        self.assertFalse({"doing", "tested", "of_programs"} & set(progress.now))
+
     def test_the_lane_says_a_limit_in_the_words_that_progress_listens_for(self):
         """The line is the lane's own (`public_harness_escalate.run_locked`), and so is the record. Another wording must fail here."""
         import inspect

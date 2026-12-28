@@ -2107,7 +2107,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                             return "memory_pressure_critical"
                     return None
                 say("testing the programs in the sandbox")
-                reason = sandbox.grade(home, private, panel, label, request, work, watch) or reason
+                reason = sandbox.grade(home, private, panel, label, request, work, watch,
+                                       lambda count, whole: say(sandbox.TESTED % (count, whole))) or reason
             if container:
                 if reason in ("finished", "harness_failed") and (process.poll() is not None or not vllm.alive(base[:-3])):
                     reason = "server_exited"  # its web server can outlive the engine and refuse every question politely

@@ -51,6 +51,7 @@ COLLECT, REPLIES, LOG, PLACE, HEARD = "collect", "replies.jsonl", "grading.log",
 PLACEHOLDER = "```python\n```"
 MACOS, LINUX, DOCKER = "macos_sandbox_exec", "linux_confine", "docker"
 INSTANCES = "one_per_problem"  # each problem's program is tested in a sandbox of its own, with its own start of the harness
+TESTED = "%d of %d programs tested"  # what the lane prints after each problem of a pass
 PROBLEMS = "not_graded.json"  # in a pass's logs: the problems whose sandbox gave nothing that could be taken, and why
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 CHOICE = "INFERGRADE_LIVECODEBENCH_SANDBOX"  # "docker" uses the container where another sandbox would be used
@@ -1028,13 +1029,14 @@ def _test_one(chosen: str, private: Path, place: Mapping[str, Any], command: Lis
 
 
 def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, request: Mapping[str, Any], target: Path,
-          watch: Callable[[Any], Optional[str]]) -> Optional[str]:
+          watch: Callable[[Any], Optional[str]], tested: Callable[[int, int], None] = lambda count, whole: None) -> Optional[str]:
     """The second pass: for each problem, the harness and a repeating server in a sandbox of that problem's own. None if it finished and `target` holds its logs.
 
     The harness is started once for each problem, with a dataset of that one row and the one kept answer. So a program
     finds nothing of another problem: not its tests, not its program, not its grade. The logs of a problem are taken out
     when its sandbox has ended and before the next one starts, into a folder named for the problem's place.
 
+    `tested` hears after each problem how many are done, of how many.
     `watch` waits for a process and returns why the pass had to stop, if it had to. A pass that did not finish leaves no
     logs. A problem whose sandbox gave nothing that could be taken has no grade, and `target` says why in a note; if that
     is so for every problem, it was not one program's doing and the pass has failed. If something that a program started may
@@ -1075,6 +1077,7 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
             if problem:
                 problems[name] = problem
             _remove(folder)
+            tested(count + 1, len(places))
         if problems and len(problems) == len(places):
             shutil.rmtree(str(target), ignore_errors=True)
             return problems[_name(places[0])] if len(set(problems.values())) == 1 else "grading_failed"
