@@ -318,11 +318,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status, 200);
+        let token = body["runner_profile"]["access_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let tokens = MemoryTokenStore::default();
         let profiles = MemoryProfileStore::default();
         let completion =
             complete_pairing_response(body, &profiles, &tokens, "in-memory-protocol-only").unwrap();
-        let token = tokens.load_runner_token().unwrap().unwrap();
+        assert!(tokens.load_runner_token().unwrap().is_some());
         assert!(!completion.ui_response.to_string().contains(&token));
         assert!(profiles.load_profile().unwrap().is_some());
         assert!(completion.ui_response["runner_profile"]

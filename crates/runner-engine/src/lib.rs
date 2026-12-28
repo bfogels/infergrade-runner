@@ -3,6 +3,7 @@ mod errors;
 mod events;
 mod host_compat;
 mod hub_client;
+mod paired_token;
 mod pairing;
 mod profile;
 mod runtime_catalog;
@@ -20,9 +21,10 @@ pub use errors::RunnerError;
 pub use events::{RunnerEvent, RuntimeInfo};
 pub use hub_client::{
     build_hub_json_request, build_run_bundle_upload_request, build_run_claim_request,
-    build_run_completion_request, execute_hub_json_request, hub_api_url, shared_hub_client,
-    shared_hub_upload_client, validate_hub_path_id, HubJsonRequest, HubJsonResponse, HubMethod,
+    build_run_completion_request, execute_hub_json_request, hub_api_url, send_hub_json_request,
+    shared_hub_client, validate_hub_path_id, HubJsonRequest, HubJsonResponse, HubMethod,
 };
+pub use paired_token::{same_hub_origin, PairedToken};
 pub use pairing::{
     build_pairing_redeem_request, complete_pairing_response, pairing_status_payload,
     reset_pairing_state, PairingCompletion, PairingInput, PairingRedeemRequest,
@@ -34,6 +36,8 @@ pub use runtime_catalog::{
     RuntimeCatalogFiles,
 };
 
+/// The official Hub: the address that a blank one stands for.
+const OFFICIAL_HUB_URL: &str = "https://api.infergrade.com";
 pub const DEFAULT_RUNTIME_CATALOG_URL: &str = "https://api.infergrade.com/runtime-catalog/";
 pub const PINNED_RUNTIME_CATALOG_ROOT: &[u8] =
     include_bytes!("../../../runtime/catalog/signed/root.json");
@@ -123,10 +127,11 @@ fn is_local_http_host(host: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn normalize_api_url(raw: &str) -> Result<String, String> {
+/// The URL that a person may shorten, with the scheme and host it stands for.
+fn api_url_with_scheme(raw: &str) -> String {
     let trimmed = raw.trim();
-    let with_scheme = if trimmed.is_empty() {
-        "https://api.infergrade.com".to_string()
+    if trimmed.is_empty() {
+        OFFICIAL_HUB_URL.to_string()
     } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_string()
     } else if trimmed.starts_with("localhost")
@@ -136,9 +141,11 @@ pub fn normalize_api_url(raw: &str) -> Result<String, String> {
         format!("http://{trimmed}")
     } else {
         format!("https://{trimmed}")
-    };
+    }
+}
 
-    let parsed = Url::parse(&with_scheme).map_err(|_| {
+pub fn normalize_api_url(raw: &str) -> Result<String, String> {
+    let parsed = Url::parse(&api_url_with_scheme(raw)).map_err(|_| {
         "Hub URL is invalid. Use https://api.infergrade.com or a local http://localhost URL."
             .to_string()
     })?;
@@ -366,11 +373,8 @@ pub fn profile_token_available(profile: Option<&Value>) -> bool {
     profile_string(profile, "access_token").is_some()
 }
 
-fn profile_api_url_matches(profile: Option<&Value>, normalized_api_url: &str) -> bool {
-    profile_string(profile, "api_url")
-        .and_then(|value| normalize_api_url(&value).ok())
-        .map(|profile_api_url| profile_api_url == normalized_api_url)
-        .unwrap_or(false)
+fn profile_api_url_matches(profile: Option<&Value>, api_url: &str) -> bool {
+    profile_string(profile, "api_url").is_some_and(|paired| same_hub_origin(&paired, api_url))
 }
 
 pub fn build_listener_start_plan(
@@ -382,7 +386,7 @@ pub fn build_listener_start_plan(
     let normalized_api_url = normalize_api_url(api_url)?;
     let profile_available = profile.is_some();
     let profile_has_token = profile_token_available(profile);
-    let profile_api_url_matches = profile_api_url_matches(profile, &normalized_api_url);
+    let profile_api_url_matches = profile_api_url_matches(profile, api_url);
     let credential_source = if typed_token_present {
         "typed_input"
     } else if profile_available && os_token_available && profile_api_url_matches {
@@ -5300,6 +5304,23 @@ mod tests {
             .expect("typed token plan");
         assert_eq!(typed["credential_source"], "typed_input");
         assert_eq!(typed["can_start"], true);
+    }
+
+    #[test]
+    fn listener_start_plan_uses_the_same_rule_as_every_request() {
+        let can_start = |profile: Value, asked: &str| {
+            build_listener_start_plan(asked, false, Some(&profile), true).expect("listener plan")
+                ["can_start"]
+                == true
+        };
+        let paired = || json!({"api_url": "https://api.infergrade.com", "runner_id": "runner_123"});
+        assert!(can_start(paired(), "https://API.infergrade.com.:443/base"));
+        assert!(!can_start(paired(), "https://user@api.infergrade.com"));
+        assert!(!can_start(paired(), "https://api.infergrade.com\\path"));
+        assert!(!can_start(
+            json!({"runner_id": "runner_123"}),
+            "https://api.infergrade.com"
+        ));
     }
 
     #[test]

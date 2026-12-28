@@ -1,6 +1,6 @@
 use infergrade_runner_engine::{
     build_hub_json_request, build_run_bundle_upload_request, build_run_claim_request,
-    build_run_completion_request, execute_hub_json_request, hub_api_url, HubMethod,
+    build_run_completion_request, execute_hub_json_request, hub_api_url, HubMethod, PairedToken,
 };
 use serde_json::json;
 use std::io::{Read, Write};
@@ -367,6 +367,70 @@ async fn execute_hub_json_error_redacts_before_truncating() {
 
     assert!(!error.message().contains("rtok"));
     assert!(!error.message().contains("rtok_secret_for_run"));
+}
+
+/// A redirect to `location` for the first request, and what that request said.
+fn spawn_redirect_server(status: u16, location: String) -> (String, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+    let address = listener.local_addr().expect("server address");
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept request");
+        let request = read_http_request(&mut stream);
+        sender.send(request).expect("send request");
+        write!(
+            stream,
+            "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write response");
+    });
+    (format!("http://{address}"), receiver)
+}
+
+#[tokio::test]
+async fn a_request_with_a_token_follows_no_redirect() {
+    for status in [301, 302, 303, 307, 308] {
+        for upload in [false, true] {
+            let other = TcpListener::bind("127.0.0.1:0").expect("bind other server");
+            other.set_nonblocking(true).expect("nonblocking");
+            let there = format!("http://{}/there", other.local_addr().expect("address"));
+            let (api_url, received) = spawn_redirect_server(status, there);
+            let token = PairedToken::new("paired_secret", &api_url, "runner_1").expect("token");
+            let request = if upload {
+                let bundle = json!({"manifest": {}, "results": []});
+                build_run_bundle_upload_request(&api_url, "run_1", bundle, None)
+            } else {
+                build_hub_json_request(HubMethod::Get, &api_url, "/v1/runs/run_1", None, None)
+            }
+            .and_then(|request| request.with_paired_token(&token))
+            .expect("request to the paired Hub");
+
+            let error = execute_hub_json_request(&request)
+                .await
+                .expect_err("a redirect is not a result");
+
+            assert!(error.message().contains(&format!("HTTP {status}")));
+            assert!(received
+                .recv()
+                .expect("first request")
+                .contains("authorization: Bearer paired_secret"));
+            let untouched = other.accept().expect_err("nothing follows the redirect");
+            assert_eq!(untouched.kind(), std::io::ErrorKind::WouldBlock);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_request_without_a_token_still_follows_a_redirect() {
+    let (there, followed) = spawn_json_server(200, r#"{"ok":true}"#);
+    let (api_url, _received) = spawn_redirect_server(307, format!("{there}/there"));
+    let request = build_hub_json_request(HubMethod::Post, &api_url, "/x", Some(json!({})), None)
+        .expect("request");
+    let response = execute_hub_json_request(&request).await.expect("followed");
+    assert_eq!(response.body["ok"], true);
+    let second = followed.recv().expect("second request");
+    assert!(second.starts_with("POST /there"));
+    assert!(!second.contains("authorization"));
 }
 
 fn spawn_json_server(status: u16, body: &'static str) -> (String, mpsc::Receiver<String>) {

@@ -36,6 +36,16 @@ incremental changes only — see the git history.
 - **The pairing's token stays with its Hub.** Runner sends it only to the scheme, host and port that it was paired with. With another `--api-url`, `start`, `worker`,
   `experimental-worker`, `capability-index deliver` and the other commands that ask a Hub stop with one sentence before they send anything. A different token given in
   `INFERGRADE_HUB_TOKEN` goes where you point it. No token follows a redirect, and pairing with a Hub sends it no token of an earlier pairing.
+- **Desktop app: the pairing's token stays with its Hub.** The app sends it only to the scheme, host and port that it was paired with.
+  The connection check, the check of an assigned run and its retry took the address from the window and did not compare it. With another
+  address they now stop with one sentence before anything is sent. No request with a token follows a redirect, also in the Rust command line.
+  The app now keeps its token, its Hub and its runner together in the system's credential store.
+- **The desktop app and the command line can be paired side by side.** `infergrade pair` no longer changes which runner the app is, and pairing or disconnecting the app no longer
+  removes the command line's pairing. `INFERGRADE_HUB_TOKEN` goes before a saved pairing in `start` and `worker` too, as in every other command.
+- When the Hub refuses a token as revoked or expired, `start`, `worker` and `run-job` remove the saved pairing only if it holds that same token at that moment. A pairing saved
+  meanwhile, or beside a token given with `--api-token` or in the environment, stays.
+- **After this update the desktop app must be paired once more**, whichever Hub it was paired with. Earlier versions saved its token without the Hub and the runner it belongs to.
+  Until then the app sends it nowhere and leaves it as it is.
 
 ## 0.4.1 (contract 0.3.43)
 

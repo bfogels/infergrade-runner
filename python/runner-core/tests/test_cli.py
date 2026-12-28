@@ -1,20 +1,137 @@
 import io
 import json
+import os
 import sys
+import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 sys.path.insert(0, "python/runner-core/src")
 
+from infergrade import transport
 from infergrade.cli import main
 from infergrade.models import RunRequest
+from infergrade.pairing import TokenIdentity, load_runner_profile, runner_profile_path, save_runner_profile
 from infergrade.transport import RunnerConnectionError
 from own_harness_cache import use_own_harness_cache
 
 
 def setUpModule():
     use_own_harness_cache()
+
+
+class RejectedTokenTests(unittest.TestCase):
+    """A Hub that ended a token ends the saved pairing only if that was the pairing's token."""
+
+    COMMANDS = {
+        "start": ["start", "--once", "--simulate", "--execution-mode", "local_native", "--worker-id", "runner_fixture"],
+        "worker": ["worker", "--once", "--simulate", "--execution-mode", "local_native", "--worker-id", "runner_fixture"],
+        "run-job": ["run-job", "--simulate", "--execution-mode", "local_native", "--worker-id", "runner_fixture", "--run-id", "run_fixture"],
+    }
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        environ = mock.patch.dict(os.environ, {"INFERGRADE_CONFIG_DIR": folder.name, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"})
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN"):
+            os.environ.pop(name, None)
+        self.heard, self.meanwhile = [], lambda: None
+        test = self
+
+        class Hub(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):  # noqa: N802
+                self.rfile.read(int(self.headers["Content-Length"]))
+                test.heard.append(self.headers.get("Authorization"))
+                test.meanwhile()
+                data = b'{"error": "runner_token_revoked"}'
+                self.send_response(401)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.hub = "http://127.0.0.1:%d" % server.server_port
+
+    def save(self, token):
+        profile = {"api_url": self.hub, "runner_id": "runner_fixture"}
+        save_runner_profile({**profile, "access_token": token} if token else profile)
+
+    def rejected(self, command, *flags, says_which=True):
+        """Runs the command up to its first request, which the Hub refuses, and returns whether the saved pairing is still there."""
+        self.heard.clear()
+
+        def first_request(**options):
+            try:
+                transport.heartbeat_runner(options["api_url"], options["worker_id"], api_token=options["api_token"])
+            except transport.RunnerTokenInvalidError as error:
+                self.assertNotIn("token-", "%s %r %r" % (error, error, vars(error)))
+                if says_which:
+                    raise
+                raise transport.RunnerTokenInvalidError(str(error))
+        with mock.patch("infergrade.cli.run_worker_once", side_effect=first_request), mock.patch("infergrade.cli.prepare_native_listener_runtime"):
+            with self.assertRaises(SystemExit) as caught:
+                main([*self.COMMANDS[command], "--api-url", self.hub, *flags])
+        message, kept = str(caught.exception), os.path.exists(runner_profile_path())
+        self.assertIn("re-pair", message)
+        self.assertNotIn("token-", message)
+        self.assertEqual("Cleared saved runner profile" in message, not kept)
+        self.assertEqual(len(self.heard), 1)
+        return kept
+
+    def test_a_rejected_saved_token_removes_the_pairing(self):
+        for command in self.COMMANDS:
+            for says_which in (True, False):
+                with self.subTest(command, says_which=says_which):
+                    self.save("token-saved")
+                    self.assertFalse(self.rejected(command, says_which=says_which))
+                    self.assertEqual(self.heard, ["Bearer token-saved"])
+        with self.subTest("the same token, given by hand beside another one in the environment"), mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": "token-environment"}):
+            self.save("token-saved")
+            self.assertFalse(self.rejected("start", "--api-token", "token-saved"))
+
+    def test_a_rejected_token_that_is_not_the_saved_one_leaves_the_pairing(self):
+        for command in self.COMMANDS:
+            for says_which in (True, False):
+                with self.subTest(command, says_which=says_which):
+                    self.save("token-saved")
+                    self.assertTrue(self.rejected(command, "--api-token", "token-explicit", says_which=says_which))
+                    self.assertEqual(self.heard, ["Bearer token-explicit"])
+                    with mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": "token-environment"}):
+                        self.assertTrue(self.rejected(command, says_which=says_which))
+                        self.assertEqual(self.heard, ["Bearer token-environment"])
+                    self.assertEqual(load_runner_profile()["access_token"], "token-saved")
+        # A run's own token goes before the pairing's, and the error says that it was the one.
+        with mock.patch.dict(os.environ, {"INFERGRADE_RUN_TOKEN": "token-run"}):
+            self.assertTrue(self.rejected("start"))
+            self.assertEqual(self.heard, ["Bearer token-run"])
+
+    def test_a_pairing_that_was_replaced_during_the_request_stays(self):
+        for command in self.COMMANDS:
+            for says_which in (True, False):
+                with self.subTest(command, says_which=says_which):
+                    self.save("token-saved")
+                    self.meanwhile = lambda: self.save("token-new")
+                    self.assertTrue(self.rejected(command, says_which=says_which))
+                    self.assertEqual(self.heard, ["Bearer token-saved"])
+                    self.assertEqual(load_runner_profile()["access_token"], "token-new")
+
+    def test_a_profile_without_a_token_stays(self):
+        self.save(None)  # the desktop app's, which hands its token over in the environment
+        with mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": "token-of-app"}):
+            self.assertTrue(self.rejected("start"))
 
 
 class CliTests(unittest.TestCase):
@@ -713,7 +830,7 @@ class CliTests(unittest.TestCase):
             "infergrade.cli.resolve_runner_api_token",
             return_value="qbhr_revoked",
         ), mock.patch(
-            "infergrade.cli.clear_runner_profile",
+            "infergrade.cli.clear_rejected_pairing",
             return_value=True,
         ) as clear_mock, mock.patch(
             "infergrade.cli.runner_profile_path",
@@ -722,7 +839,7 @@ class CliTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 main(["start", "--once"])
 
-        clear_mock.assert_called_once_with()
+        clear_mock.assert_called_once_with(TokenIdentity("qbhr_revoked"))
         self.assertIn("re-pair", str(caught.exception))
         self.assertIn("Cleared saved runner profile", str(caught.exception))
 

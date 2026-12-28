@@ -1,5 +1,5 @@
 use infergrade_runner_engine::{
-    pairing_status_payload, reset_pairing_state, MemoryProfileStore, MemoryTokenStore,
+    pairing_status_payload, reset_pairing_state, MemoryProfileStore, MemoryTokenStore, PairedToken,
     ProfileStore, RunnerProfile, TokenStore,
 };
 
@@ -48,7 +48,11 @@ fn reset_pairing_clears_profile_and_token_through_store_traits() {
     let profiles = MemoryProfileStore::default();
     let tokens = MemoryTokenStore::default();
     profiles.save_profile(&profile()).unwrap();
-    tokens.save_runner_token("qbhr_secret").unwrap();
+    tokens
+        .save_runner_token(
+            &PairedToken::new("qbhr_secret", "https://api.infergrade.com", "runner_123").unwrap(),
+        )
+        .unwrap();
 
     let result = reset_pairing_state(&profiles, &tokens, "/tmp/infergrade/runner_profile.json")
         .expect("reset");
