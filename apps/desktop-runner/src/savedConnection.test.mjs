@@ -25,7 +25,7 @@ function app(saved, { read = true, refused = false, yes = false, listening = fal
   const calls = [], questions = [], noop = () => {};
   const page = vm.createContext({
     createLatestRead, tokenState: {}, pairState: {}, pairingReadinessStatus: null, pairingAuthFailure: refused ? { invalid: true } : null,
-    codePairing: false, devicePairingCompleting: false, devicePairingStatus: "", browserPairing: null, childProcess: listening ? {} : null, removingConnection: false, connectionChange: null, listenerSpawn: null, connectionLabel: "",
+    indexWorker: null, indexRunning: () => false, codePairing: false, devicePairingCompleting: false, devicePairingStatus: "", browserPairing: null, childProcess: listening ? {} : null, removingConnection: false, connectionChange: null, listenerSpawn: null, connectionLabel: "",
     pairedForUi: () => page.savedTokenAvailable && page.runnerProfileAvailable, stopListening: async () => { calls.push("stop"); page.childProcess = null; },
     focusLost: () => false, focusPairState: noop, showConnection: noop, dismissRun: noop, stoppedRunOnScreen: () => false, renderAssignmentIdle: noop, clearFirstRunHandoff: noop, connectingFailure: String,
     savedTokenAvailable: false, runnerProfileAvailable: false, hubConnectionVerified: false, listenerEnded: "", currentAssignmentPhase: "",
@@ -387,6 +387,7 @@ test("the update waits for its yes, and then also stops a listener that was just
   for (const yes of [false, true]) {
     let begun;
     const calls = [], page = vm.createContext({
+      indexRunning: () => false, indexWorker: { pause: async () => { calls.push("pause"); } },
       childProcess: null, listenerStarting: true, listenerSpawn: new Promise((resolve) => { begun = resolve; }), pageState: () => ({}), updateStatus: {}, setUpdateStatus() {},
       askKnowingListener: async () => { calls.push("question"); return yes; }, stopListening: async () => { calls.push("stop"); page.childProcess = null; },
     });
@@ -396,8 +397,24 @@ test("the update waits for its yes, and then also stops a listener that was just
     page.childProcess = {};
     begun();
     assert.equal(await answer, yes);
-    assert.deepEqual(calls, yes ? ["question", "yes", "stop"] : ["question"]);
+    assert.deepEqual(calls, yes ? ["question", "yes", "stop", "pause"] : ["question"]);
   }
+});
+test("an index worker that only waits ends before a restart too, without a question, and a run is named in the question", async () => {
+  const calls = [], page = vm.createContext({
+    indexRunning: () => false, indexWorker: { pause: async () => { calls.push("pause"); } }, childProcess: null, listenerStarting: false, listenerSpawn: null, pageState: () => ({}),
+    updateStatus: {}, setUpdateStatus() {}, askFirst: async (question) => { calls.push(question.message); return true; },
+  });
+  vm.runInContext([section("async function endsWorkForUpdate(", "async function relaunchAfterUpdate("), section("async function askKnowingListener(", "// One change at a time")].join("\n"), page);
+  assert.equal(await page.endsWorkForUpdate("Relaunch"), true);
+  assert.deepEqual(calls.splice(0), ["pause"]);
+  page.indexRunning = () => true;
+  assert.equal(await page.endsWorkForUpdate("Relaunch"), true);
+  assert.match(calls[0], /capability index run stops and goes back to the queue/);
+  assert.equal(calls[1], "pause");
+  // One that does not stop keeps the app open.
+  page.indexWorker.pause = async () => { throw "The capability index run has not stopped yet."; };
+  await assert.rejects(async () => { try { await page.endsWorkForUpdate("Relaunch"); } catch (words) { throw new Error(words); } }, /has not stopped yet/);
 });
 test("the native side says which connection a listener began with, also when it has only just begun", () => {
   const native = readFileSync(new URL("../src-tauri/src/listener.rs", import.meta.url), "utf8");

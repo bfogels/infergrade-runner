@@ -20,6 +20,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Model discovery](desktop_model_discovery.md) and [Hugging Face credentials](desktop_hugging_face_credentials.md)
 - [Download limits and cache controls](desktop_cache_controls.md)
 - [Pause new benchmarks](desktop_admission.md) and [background operation](desktop_background_running.md)
+- [Capability index runs in the desktop app](desktop_index_worker.md) (a prototype, off by default)
 - [Open at login](desktop_startup.md) and [finish notifications](desktop_finish_notifications.md)
 - [Results from Home](desktop_home_results.md) and [results from Activity](desktop_result_navigation.md)
 

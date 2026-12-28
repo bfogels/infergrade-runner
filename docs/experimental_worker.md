@@ -94,7 +94,10 @@ Runner's settings folder. Only one step runs at a time, and the app stays open u
 the worker in order on macOS and Linux. On Windows it ends it by force, as in the second row below.
 The app shows fixed sentences of its own and never the text that a process printed.
 
-**`--only-ready`**, which the app always uses, keeps the worker to work that can really run. Before each
+Capability index runs that name their own model are taken by another worker of the app's, with a switch in its Settings. See
+[capability index runs in the desktop app](desktop_index_worker.md).
+
+**`--only-ready`**, which these steps always use, keeps the worker to work that can really run. Before each
 claim, also after a restart, it offers the Hub only:
 - setups whose server Runner starts itself and whose two files are there. A server that somebody else runs is
   not offered.

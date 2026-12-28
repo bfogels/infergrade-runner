@@ -5,6 +5,7 @@ mod device_pairing;
 mod finish_notifications;
 mod gpu_settings;
 mod hf_credentials;
+mod index_worker;
 mod listener;
 mod storage_controls;
 use gpu_settings::{desktop_gpu_status, set_desktop_gpu_choice};
@@ -369,6 +370,8 @@ fn read_runner_token_entry() -> Result<Option<String>, String> {
 
 #[tauri::command]
 async fn clear_runner_token() -> Result<(), String> {
+    // Goes last, when the pairing is free again.
+    let _quiet = index_worker::quiet().await?;
     let _pairing_guard = PAIRING_STATE_LOCK.write().await;
     device_pairing::invalidate();
     clear_runner_token_value()
@@ -1453,6 +1456,8 @@ async fn run_observed_runtime(
 
 #[tauri::command]
 async fn reset_runner_pairing() -> Result<Value, String> {
+    // Goes last, when the pairing is free again.
+    let _quiet = index_worker::quiet().await?;
     let _pairing_guard = PAIRING_STATE_LOCK.write().await;
     device_pairing::invalidate();
     let profile_path = runner_profile_path()?;
@@ -2258,6 +2263,8 @@ async fn redeem_runner_pairing(
     pair_code: String,
     label: Option<String>,
 ) -> Result<Value, String> {
+    // Before the code is used up: a run that does not stop must not cost it.
+    let _quiet = index_worker::quiet().await?;
     let pairing_generation = {
         let _guard = PAIRING_STATE_LOCK.write().await;
         device_pairing::invalidate()
@@ -2335,6 +2342,7 @@ pub fn run() {
         .manage(experiments::Experiments::default())
         .setup(|app| {
             background::initialize(app.handle());
+            index_worker::initialize(app.handle());
             Ok(())
         })
         .on_window_event(background::window_event)
@@ -2353,6 +2361,12 @@ pub fn run() {
             experiments::check_desktop_experiments,
             experiments::start_desktop_experiment,
             experiments::stop_desktop_experiment,
+            index_worker::desktop_index_worker_status,
+            index_worker::set_desktop_index_worker,
+            index_worker::retry_desktop_index_worker,
+            index_worker::pause_desktop_index_worker,
+            index_worker::resume_desktop_index_worker,
+            index_worker::clear_desktop_index_hold,
             finish_notifications::desktop_notification_status,
             finish_notifications::set_desktop_notifications,
             finish_notifications::notify_desktop_run_completed,

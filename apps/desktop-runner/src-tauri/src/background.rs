@@ -10,12 +10,16 @@ use tauri::{AppHandle, Emitter, Manager};
 enum CloseAction {
     Hide,
     Block,
+    /// Only work that gives way is active: it is stopped first, and then the app closes.
+    Yield,
     Close,
 }
 
 #[derive(Default)]
 struct Lifecycle {
     active: usize,
+    /// How many of the active ones give way when a person quits.
+    yielding: usize,
     maintenance: bool,
     exclusive: bool,
     exiting: bool,
@@ -54,12 +58,22 @@ impl Lifecycle {
         self.exiting = true;
         true
     }
+    /// Whether what is active gives way. Then nothing new is admitted until the app has closed.
+    fn request_yield(&mut self) -> bool {
+        if self.active == 0 || self.active > self.yielding || self.maintenance {
+            return false;
+        }
+        self.exiting = true;
+        true
+    }
     fn close_action(&mut self) -> CloseAction {
         if self.can_hide() {
             return CloseAction::Hide;
         }
         if self.request_exit() {
             CloseAction::Close
+        } else if self.request_yield() {
+            CloseAction::Yield
         } else {
             CloseAction::Block
         }
@@ -75,6 +89,7 @@ fn lifecycle() -> &'static Mutex<Lifecycle> {
 pub(crate) struct WorkGuard {
     _lease: crate::cache_lease::ReadLease,
     exclusive: bool,
+    yielding: bool,
 }
 impl WorkGuard {
     pub(crate) fn begin() -> Result<Self, String> {
@@ -86,7 +101,18 @@ impl WorkGuard {
         Ok(Self {
             _lease: lease,
             exclusive: false,
+            yielding: false,
         })
+    }
+    /// For work that can be stopped at any time and goes on later. It does not keep the app from closing.
+    pub(crate) fn begin_yielding() -> Result<Self, String> {
+        let mut guard = Self::begin()?;
+        lifecycle()
+            .lock()
+            .map_err(|_| "Runner lifecycle is unavailable")?
+            .yielding += 1;
+        guard.yielding = true;
+        Ok(guard)
     }
     pub(crate) fn begin_exclusive() -> Result<Self, String> {
         let lease = crate::cache_lease::ReadLease::acquire(&crate::desktop_artifact_cache_dir()?)?;
@@ -97,6 +123,7 @@ impl WorkGuard {
         Ok(Self {
             _lease: lease,
             exclusive: true,
+            yielding: false,
         })
     }
 }
@@ -106,6 +133,9 @@ impl Drop for WorkGuard {
             state.active = state.active.saturating_sub(1);
             if self.exclusive {
                 state.exclusive = false;
+            }
+            if self.yielding {
+                state.yielding = state.yielding.saturating_sub(1);
             }
         }
     }
@@ -218,6 +248,25 @@ fn blocked_exit(app: &AppHandle) {
     show_window(app);
     let _=app.emit("infergrade-background-exit-blocked",json!({"message":"Runner is working. Stop listening or wait for the local check to finish before quitting."}));
 }
+/// Stop what gives way, and then close. If it does not stop, the app stays open and says so.
+fn close_after_yield(app: &AppHandle) {
+    let _ = app.emit("infergrade-background-exit-blocked", json!({"message":"Runner stops its capability index run, which goes back to the queue, and then quits."}));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match crate::index_worker::quiet().await {
+            Ok(quiet) => {
+                std::mem::forget(quiet); // nothing starts any more
+                app.exit(0);
+            }
+            Err(_) => {
+                if let Ok(mut state) = lifecycle().lock() {
+                    state.exiting = false;
+                }
+                blocked_exit(&app);
+            }
+        }
+    });
+}
 pub(crate) fn initialize(app: &AppHandle) {
     use tauri::{
         menu::{Menu, MenuItem},
@@ -273,20 +322,41 @@ pub(crate) fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                 api.prevent_close();
                 blocked_exit(window.app_handle());
             }
+            CloseAction::Yield => {
+                api.prevent_close();
+                close_after_yield(window.app_handle());
+            }
             CloseAction::Close => {}
         }
     }
 }
 pub(crate) fn run_event(app: &AppHandle, event: tauri::RunEvent) {
     if let tauri::RunEvent::ExitRequested { api, .. } = event {
-        let allowed = lifecycle()
+        let (leaving, allowed, yields) = lifecycle()
             .lock()
-            .map(|mut s| s.request_exit())
-            .unwrap_or(false);
-        if !allowed {
-            api.prevent_exit();
+            .map(|mut s| {
+                (
+                    s.exiting && s.active > 0,
+                    s.request_exit(),
+                    s.request_yield(),
+                )
+            })
+            .unwrap_or((false, false, false));
+        if allowed {
+            return;
+        }
+        // An exit for a restart cannot be held back: `RunEvent::Exit` below still tells the worker.
+        api.prevent_exit();
+        if leaving {
+            return; // asked again while the worker is ending
+        }
+        if yields {
+            close_after_yield(app);
+        } else {
             blocked_exit(app);
         }
+    } else if let tauri::RunEvent::Exit = event {
+        crate::index_worker::interrupt_now();
     }
 }
 #[cfg(test)]
@@ -313,6 +383,26 @@ mod tests {
         state.active -= 1;
         assert!(state.request_exit());
         assert!(state.admit().is_err());
+    }
+    #[test]
+    fn work_that_gives_way_lets_the_app_close_after_it_and_other_work_does_not() {
+        let mut state = Lifecycle::default();
+        state.admit().unwrap();
+        state.yielding = 1;
+        assert!(!state.request_exit());
+        assert_eq!(state.close_action(), CloseAction::Yield);
+        assert!(state.admit().is_err());
+        (state.active, state.yielding) = (0, 0);
+        assert!(state.request_exit());
+        // Beside it, a benchmark of the listener is still running.
+        let mut busy = Lifecycle::default();
+        busy.admit().unwrap();
+        busy.admit().unwrap();
+        busy.yielding = 1;
+        assert_eq!(busy.close_action(), CloseAction::Block);
+        assert!(!busy.exiting);
+        // Nothing active is no reason to wait.
+        assert!(!Lifecycle::default().request_yield());
     }
     #[test]
     fn idle_window_close_fences_admission_before_destroying_the_window() {

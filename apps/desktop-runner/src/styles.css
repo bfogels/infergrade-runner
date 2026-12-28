@@ -708,6 +708,28 @@ button.ghost:hover:not(:disabled) {
   color: var(--red);
   font-size: 12px;
 }
+.desktop-index-worker .index-note,
+.desktop-index-worker .index-now,
+.desktop-index-worker .index-folder {
+  flex-basis: 100%;
+  margin: 0;
+}
+.desktop-index-worker .index-folder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.desktop-index-worker .index-folder strong {
+  overflow-wrap: anywhere;
+}
+.desktop-index-worker .index-folder p,
+.desktop-index-worker .index-now p {
+  margin: 2px 0 0;
+}
+.desktop-index-worker .index-now:empty {
+  display: none;
+}
 .setting-row form {
   display: flex;
   align-items: center;

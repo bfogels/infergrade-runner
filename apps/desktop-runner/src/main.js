@@ -5,6 +5,7 @@ import {initAdmissionSettings} from './admissionSettings.js';
 import {initGpuSettings} from './gpuSettings.js';
 import {initStorageControls} from './storageControls.js';
 import { askFirst } from './askFirst.js';
+import { initIndexWorker } from './indexWorker.js';
 import { inTurn } from './ownChecks.js';
 import {initMachineSettings} from './machineSettings.js';
 import {initBackgroundSettings,listenerEventMatches} from './backgroundSettings.js';
@@ -256,6 +257,8 @@ let pairingRetrying = false;
 const pairingReads = createLatestRead();
 const modelCacheReads = createLatestRead();
 let desktopActivity = null;
+let indexWorker = null;
+const indexRunning = () => indexWorker?.current()?.state === "running";
 let homeResults = null;
 let finishNotifications = null;
 let desktopConnectionKey = "", savedConnectionKey = "";
@@ -1204,9 +1207,11 @@ async function installPendingUpdate() {
 
 // The last step of an update closes the app, and nothing on the native side asks before that.
 async function endsWorkForUpdate(yes, onYes = () => {}) {
-  const working = () => Boolean(childProcess || listenerStarting || pageState("home").running || pageState("home").privateRunning);
+  const working = () => Boolean(childProcess || listenerStarting || pageState("home").running || pageState("home").privateRunning || indexRunning());
   if (!working()) {
     onYes();
+    // The index worker can be waiting for a run. It would live on without the app.
+    await indexWorker?.pause();
     return true;
   }
   const agreed = await askKnowingListener({ title: "Close Runner for the update?", yes }, (listening) => listening
@@ -1222,6 +1227,7 @@ async function endsWorkForUpdate(yes, onYes = () => {}) {
     await stopListening();
     setUpdateStatus(before);
   }
+  await indexWorker?.pause();
   return true;
 }
 
@@ -1230,13 +1236,15 @@ async function relaunchAfterUpdate() {
     if (!await endsWorkForUpdate("Relaunch")) return;
   } catch (error) {
     appendLog(`Could not stop listening before the relaunch: ${error.message || error}`);
-    setUpdateStatus(error.unasked ? error.message : "Listening did not stop, so Runner stays open. Choose Stop listening, then Relaunch.");
+    // The index worker's own sentence comes as plain text.
+    setUpdateStatus(error.unasked ? error.message : String(error).startsWith("The capability index run") ? String(error) : "Listening did not stop, so Runner stays open. Choose Stop listening, then Relaunch.");
     return;
   }
   try {
     const { relaunch } = await import("@tauri-apps/plugin-process");
     await relaunch();
   } catch (error) {
+    indexWorker?.resume().catch(() => {});
     appendLog(`Could not relaunch automatically: ${error.message || error}`);
     setUpdateStatus("Relaunch failed. Quit and reopen the app.");
   }
@@ -3876,7 +3884,7 @@ async function resetPairing(question = {
 async function askKnowingListener({ title, yes }, message) {
   for (;;) {
     const listening = Boolean(childProcess);
-    if (!await askFirst({ title, yes, message: message(listening) })) return false;
+    if (!await askFirst({ title, yes, message: message(listening) + (indexRunning() ? " The capability index run stops and goes back to the queue." : "") })) return false;
     if (listening || !childProcess) return true;
   }
 }
@@ -4555,6 +4563,7 @@ finishNotifications?.setConnectionKey(desktopConnectionKey);
 
 initStartupSettings({invoke:loadTauriInvoke});
 initGpuSettings({invoke:loadTauriInvoke});
+indexWorker=initIndexWorker({invoke:loadTauriInvoke});
 initStorageControls({invoke:loadTauriInvoke,confirmed:()=>refreshModelCache().catch(()=>{})});
 initAdmissionSettings({invoke:loadTauriInvoke,onState:state=>{
  setPageState('home',{admissionError:!!state.error});

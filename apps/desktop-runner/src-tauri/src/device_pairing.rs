@@ -238,6 +238,7 @@ pub(super) async fn poll_runner_device_pairing(session_id: String) -> Result<Val
             runner_profile_path()?.display().to_string(),
         )
         .map_err(|error| error.message().to_string())?;
+        crate::index_worker::paired();
         return Ok(json!({"status": "paired", "pairing": completion.ui_response}));
     }
     match body["error"].as_str() {

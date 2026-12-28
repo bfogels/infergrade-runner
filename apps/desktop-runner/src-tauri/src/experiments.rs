@@ -370,7 +370,7 @@ fn known(sentence: &str) -> Option<&'static str> {
 }
 
 /// What the window shows for a line of Runner, or nothing if the line is not on the list.
-fn shown_line(line: &str) -> Option<String> {
+pub(crate) fn shown_line(line: &str) -> Option<String> {
     let mut line = line.trim();
     if line.starts_with("job xjob-") {
         return Some("Running a job from the queue".into());
@@ -454,7 +454,7 @@ fn setups_file() -> Result<String, String> {
         .ok_or_else(|| "The settings folder has an unusual name.".into())
 }
 
-fn spawn(
+pub(crate) fn spawn(
     app: &AppHandle,
     words: Vec<String>,
     token: Option<String>,
@@ -520,6 +520,11 @@ pub(crate) async fn check_desktop_experiments(
 
 /// The paired Hub and the token for it, for the worker alone.
 pub(crate) fn worker_connection() -> Result<(String, String), String> {
+    paired_worker().map(|(api_url, secret, _)| (api_url, secret))
+}
+
+/// The same with the runner that the token was issued for, all three from the one record.
+pub(crate) fn paired_worker() -> Result<(String, String, String), String> {
     // Released on return, before the worker is started.
     let _pairing_guard = pairing_held_still()?;
     let token = load_runner_token_value()?.ok_or("Pair this machine first.")?;
@@ -528,7 +533,7 @@ pub(crate) fn worker_connection() -> Result<(String, String), String> {
         .for_hub(&api_url)
         .map_err(|error| error.message().to_string())?
         .to_string();
-    Ok((api_url, secret))
+    Ok((api_url, secret, token.runner_id().to_string()))
 }
 
 #[tauri::command]
