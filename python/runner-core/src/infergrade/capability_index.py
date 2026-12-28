@@ -47,6 +47,7 @@ from infergrade.paths import runner_root
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place: runtime/ is below it
 from infergrade import capability_index_definition as definition  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402 - `run --batch` and `pool`
+from infergrade import capability_index_engine as engines  # noqa: E402 - llama.cpp, and vLLM where a run names it
 from infergrade import capability_index_html  # noqa: E402
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
@@ -137,6 +138,8 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # and `because`: null. A reader takes `resolves_to` where it stands, and `sent` otherwise.
 # Since capability-index-v1.0-candidate.16 runs are matched by the whole of `reply_limits_asked`, in order. `reply_limits_count_as` is still the last
 # limit and matches nothing by itself. In a comparison's file a note `reply_limit` has both lists as its `values`, and the note `reply_limits_asked` is gone.
+# Added in the same way, only in a run that named another engine than llama.cpp (`--engine vllm`): the setup's `engine`, what that engine is and how it
+# was started, and a row's `engine_seen`, what it said about its memory. Its `sampling.ran_on` is `vllm`. A run on llama.cpp has none of these.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -609,6 +612,8 @@ def machines_of(folder: Path, report: Mapping[str, Any]) -> List[Dict[str, Any]]
     parts = (*(attempts if isinstance(attempts, list) else []), report)
     system = next((seen["system"] for part in parts for seen in (part.get("machine_before") or {}, part.get("machine") or {}) if seen.get("system")), None)
     logs = [path for path in (folder / "private/server.log", *folder.glob(escalate.RUNGS + "/*/private/server.log")) if path.is_file()]
+    if engines.of_request(report.get("identity") or {}).name == engines.VLLM:
+        return engines.machine(report)
     found: Dict[Any, Dict[str, Any]] = {}
     for log in sorted(logs, key=lambda path: path.stat().st_mtime):
         starts: List[Dict[str, Any]] = []
@@ -666,6 +671,7 @@ def context_for(reply: int, panel: Optional[Mapping[str, Any]] = None) -> int:
 def request_for(component: str, panel: str, model: Mapping[str, Any], found: Mapping[str, str], kind: str,
                 slots: int, seed: int, reply: int, hours: float, turns: Optional[int] = None, free_disk: int = 30, ceiling: Optional[int] = None,
                 ladder: Optional[List[int]] = None, on_card: bool = False) -> Dict[str, Any]:
+    engine = engines.of(found)
     hours = max(hours, COMPONENTS[component].get("hours") or 0)  # a benchmark can have a longer time budget than the others
     if COMPONENTS[component].get("agent"):
         spec, tasks = COMPONENTS[component], size_of(component, panel)
@@ -675,9 +681,7 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
             free_disk = max(free_disk, spec.get("free_disk_gb") or 0)
         named = {} if agent_benchmark(component) == agent_tasks.BENCHMARKS[0] else {"benchmark": agent_benchmark(component)}  # without a name the lane runs 2.1, as it always did
         return {"request_version": agent_tasks.REQUEST_VERSION, **named, "tasks": panel[len(agent_prefix(component)):], "trials": 1, "protocol": PROTOCOL,
-                "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
-                "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
-                           "context_tokens": spec["context"], "gpu_layers": 0 if kind == "cpu" else 99},
+                "model": engine.model_part(model, found), "server": engine.server_part(found, kind, spec["context"], 1),
                 # The agent asks more often than it takes turns: it also summarizes, and asks again after a reply it cannot read.
                 "limits": {"turns_per_task": turns or spec["turns"], "output_tokens_per_reply": reply,
                            "total_output_tokens": min(50_000_000, tasks * (2 * (turns or spec["turns"]) + 8) * reply),
@@ -686,18 +690,18 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
     pinned = lane.load_panel(panel)
     count = scheduled(pinned)
     count *= COMPONENTS[component].get("replies_per_item", 1)  # for the limit on all tokens: a conversation is many replies
+    at_once = 1 if COMPONENTS[component].get("one_at_a_time") else slots
     request: Dict[str, Any] = {
         "request_version": lane.REQUEST_VERSION, "panel": panel, "protocol": PROTOCOL,
-        "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
-        "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
-                   "context_tokens": COMPONENTS[component].get("context") or context_for(reply, pinned), "gpu_layers": 0 if kind == "cpu" else 99},
+        "model": engine.model_part(model, found),
+        "server": engine.server_part(found, kind, COMPONENTS[component].get("context") or context_for(reply, pinned), at_once),
         "limits": {"output_tokens_per_item": reply, "total_output_tokens": min(50_000_000, (count + 8) * reply),
                    "wall_seconds": int(hours * 3600), "request_timeout_seconds": REQUEST_SECONDS},
         "sampler": model["sampler"]}
     if model["sampler"]["settings"]["temperature"] > 0:
         request["seed"] = seed
-    if slots > 1 and not COMPONENTS[component].get("one_at_a_time"):
-        request["concurrency"] = slots
+    if at_once > 1:
+        request["concurrency"] = at_once
     if COMPONENTS[component].get("needs_customer"):  # the second model of a conversation, on the processor
         request["customer"] = {"label": found["customer_label"], "path": found["customer"], "sha256": found["customer_sha256"],
                                "context_tokens": CUSTOMER["context_tokens"], "threads": CUSTOMER["threads"]}
@@ -1033,11 +1037,17 @@ def _run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], 
         say("   not asked again: %s" % ending_in_words(json.loads((folder / "report.json").read_text(encoding="utf-8"))))
         note["outcome"] = ended
         return note
-    heard = lane._Stop.heard
+    heard, continues = lane._Stop.heard, engines.of_request(request).continues
     for _ in range(MOST_BREAKDOWNS):
         record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else None
         if record and record.get("state") == "complete" and (folder / "report.json").is_file():
             break
+        if record and not continues:
+            if asked_before(folder):  # nothing that holds a reply is removed here
+                note["problem"] = "%s. Move %s away to ask this benchmark from the start" % (engines.CANNOT_GO_ON, folder)
+                return note
+            remove_unasked(folder)
+            record = None
         busy = wait_until_free(say, shared)
         if busy:
             note.update(problem="gave up after %d minutes: %s" % (BUSY_MINUTES, busy), gave_up=True)
@@ -1061,7 +1071,7 @@ def _run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], 
         note["problem"], note["outcome"] = None, last_outcome(report)
         if lane._Stop.heard != heard:  # stopped. The grades are checked when the same command continues
             return note
-        if report["state"] == "complete" or note["outcome"] not in BREAKDOWNS or note["outcome"] in ("interrupted", "killed"):
+        if report["state"] == "complete" or note["outcome"] not in BREAKDOWNS or note["outcome"] in ("interrupted", "killed") or not continues:
             break
         say("   %s; continuing from the saved replies" % note["outcome"])
     if not (folder / "report.json").is_file():
@@ -1547,7 +1557,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         return result
     if setup is not None:
         recorded = (identity.get("request") or {}) if spec.get("agent") else identity
-        result["model_sha256"] = (recorded.get("model") or {}).get("sha256")
+        result["model_sha256"] = engines.model_sha256(recorded.get("model") or {})
         for what, theirs, ours in (("the model file", result["model_sha256"], setup["model"].get("sha256")), ("the mode", recorded.get("protocol"), setup.get("protocol"))):
             if theirs and theirs != ours:
                 result["problem"] = "its saved run asked %s %s, and this run's setup names %s. It is not this run's score" % (what, str(theirs)[:16], str(ours)[:16])
@@ -1634,6 +1644,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         empty_replies=empty_replies(rows, spec), replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes,
         # BFCL: requests that the server answered with an error and that the harness then asked again.
         failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
+    if engines.of_request(identity).name == engines.VLLM:
+        result.update(sampling=engines.sampling(), engine_seen=engines.seen(report))
     # Beside where it ran: which other runs it is matched with. `pool`, `compare` and a Hub go by this.
     result["sampling"] = {**result["sampling"], "counts_as": batches.counts_as(result["sampling"]["ran_on"], ((setup or {}).get("model") or {}).get("sampler_sent"))}
     if component in REASONING_HISTORY:  # a run from before the lane recorded it sent none
@@ -1684,6 +1696,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result.update({"no_score": report["no_score"]} if report.get("no_score") else {})
         if result.get("outcome") == last_outcome(report) and ending_in_words(report):
             result["outcome_in_words"] = ending_in_words(report)
+        elif engines.failure_words(report):
+            result["outcome_in_words"] = engines.failure_words(report)
         elif result.get("outcome") in ("harness_failed", "server_exited") and ran_out_of_graphics_memory(folder):
             result["outcome_in_words"] = NO_GRAPHICS_MEMORY  # `outcome` keeps the lane's word
         if held:  # the lane's sentence and bound are about a score, and this run has none
@@ -2296,9 +2310,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
     elif fewer:
         lines += ["", "Asked fewer at once than the run's %d, because the server could not load the model for more: %s. Scores are untouched, times are longer." % (
             setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in fewer))]
-    sampled = card_sampling.in_words(summary["components"])
+    sampled = batches.sampling_words(summary["components"])
     if sampled:
         lines += ["", "Sampling ran %s." % sampled]
+    lines += engines.report_lines(setup, summary["components"])
     if batches.reasoning_history_words(summary["components"]):
         lines += ["", "The model's own earlier reasoning was %s." % batches.reasoning_history_words(summary["components"])]
     if setup.get("shared_machine"):
@@ -2401,7 +2416,7 @@ def first_things(summary: Dict[str, Any]) -> None:
     if setup.get("machines"):
         where = "; ".join(capability_index_html.machine_words(seen, setup["machines"]) for seen in setup["machines"])
     summary["measured_on"] = {"model_file": setup["model"].get("file"), "model_sha256": setup["model"]["sha256"], "machine": where,
-                              "words": "measured on this model file, on %s" % ("%d machines" % len(setup["machines"]) if setup.get("machines") else "this machine")}
+                              "words": "measured on %s, on %s" % ("this model's files on vLLM" if engines.of_setup(setup) == engines.VLLM else "this model file", "%d machines" % len(setup["machines"]) if setup.get("machines") else "this machine")}
     index["questions"] = sum(one["questions"] for one in results if one["counted"])
     # A reply that never reached an answer is graded as wrong, whatever the model would have said. Where the lane's rows cannot say
     # whether a reply reached one (conversations), the share with a reply that ran out stands in, from a quarter on as before.
@@ -2613,8 +2628,13 @@ def asks_once_first(component: str, tier: str, kind: str, slots: int) -> bool:
 
 def memory_decides(args: argparse.Namespace, kind: str) -> Optional[int]:
     """The most questions at once where the cards' free memory decides how many: on NVIDIA cards, in a tier whose definition says so,
-    unless --slots names a number. None otherwise."""
-    return definition.most_at_once(DEFINITION, args.tier) if kind == "cuda" and not args.slots else None
+    unless --slots names a number. None otherwise, and with an engine that lets questions in as its memory allows."""
+    return definition.most_at_once(DEFINITION, args.tier) if kind == "cuda" and not args.slots and engine_of(args).memory_decides else None
+
+
+def engine_of(args: argparse.Namespace) -> Any:
+    """The engine that the command names. llama.cpp where it names none."""
+    return engines.named(getattr(args, "engine", None))
 
 
 # Their requests offer tools, and llama-server reads the calls with a grammar, which its sampler on the card cannot apply.
@@ -2627,6 +2647,8 @@ def offers_tools(component: str, panel: str) -> bool:
 
 def card_for_sampling(tier: str, kind: str, model: Mapping[str, Any]) -> Dict[str, Any]:
     """Whether a run of this model asks its servers to sample on the graphics card, and why: where the tier's definition says so, on NVIDIA cards."""
+    if engines.of(model).name == engines.VLLM:
+        return {"asked": False, "because": engines.SAMPLES_ITSELF}
     asked, because = definition.samples_on_card(DEFINITION, tier, lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}))
     if kind != "cuda" and because != "the_tier_does_not_ask_for_it":
         asked, because = False, "no_nvidia_card"
@@ -2685,7 +2707,7 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     folders = named.parent if named else Path("index-runs").resolve()
     mine = {"model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
             "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
-            "sampling_on_card": card_for_sampling(args.tier, accelerator(), model)}
+            "sampling_on_card": card_for_sampling(args.tier, accelerator(), model), **({"engine": {"name": model["engine"]}} if model.get("engine") else {})}
     first_seed = getattr(args, "seed", 1)
     for again in range(1, MOST_ROUNDS + 1):
         args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named, declared=declared, round_=again), declared)
@@ -2808,11 +2830,12 @@ def time_line(args: argparse.Namespace, panels: Mapping[str, str], model: Mappin
 
 
 def plan(args: argparse.Namespace) -> int:
-    model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
+    engine = engine_of(args)
+    model, limits, kind = engine.load_model(sys.modules[__name__], args), reply_limits(args), accelerator()
     ceilings, ladders = reply_ceilings(args), reply_ladders(args)
     choose_batch(args, model, limits, print)
     most = memory_decides(args, kind)
-    usual = args.slots or default_slots(kind, model)
+    usual = args.slots or engine.usual_at_once(sys.modules[__name__], args.tier, kind, model)
     slots = most or usual
     print("%s, tier %s, on %s, %s" % (model["label"], args.tier, kind, "at most %d questions at once: as many as the cards' free memory holds when the run starts" % most if most else
                                       "%d question%s at once" % (slots, "" if slots == 1 else "s")))
@@ -2822,7 +2845,9 @@ def plan(args: argparse.Namespace) -> int:
     elif on_card["because"] == card_sampling.SAMPLER:
         print("Sampling runs on the processor, because this model's sampler has a top-k or a penalty.")
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
-    panels = with_a_sandbox(chosen(args, print), lane.default_cache(), bool(args.components), print)
+    asked = chosen(args, print)
+    engine.refuse(sys.modules[__name__], args, kind, asked, ladders)
+    panels = with_a_sandbox(asked, lane.default_cache(), bool(args.components), print)
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), print)
     expected = time_line(args, panels, model, kind)
     if expected:
@@ -2848,12 +2873,17 @@ def plan(args: argparse.Namespace) -> int:
     rising = [component for component in panels if component in ceilings]
     rule = DEFINITION.get("reply_limits") or {}
     if rising:
-        print("Reply limits escalate for %s: a reply that ran out is asked again with the next limit, up to the last." % (
-            ", ".join(COMPONENTS[component]["name"] for component in rising)))
+        if not engine.asks_once:
+            print("Reply limits escalate for %s: a reply that ran out is asked again with the next limit, up to the last." % (
+                ", ".join(COMPONENTS[component]["name"] for component in rising)))
         once = [component for component in rising if asks_once_first(component, args.tier, kind, slots)]
-        if once:
+        if engine.asks_once:
+            print("On %s every question is asked once with the last limit and nothing again." % engine.name)
+        elif once:
             print("Where the cards hold %d questions at once with the last limit, every question is asked once with it and nothing again." % usual)
-        if slots > 1 and any(not COMPONENTS[component].get("one_at_a_time") for component in rising):
+        if engine.asks_once:  # nothing is asked again, so there is no re-ask to speak of
+            print("%d is the most that are sent at once. How many run at one moment is the engine's own choice, by the room in its cache." % slots)
+        elif slots > 1 and any(not COMPONENTS[component].get("one_at_a_time") for component in rising):
             print("This run asks several at once, so a re-ask is a new draw. --slots 1 asks one at a time throughout.")
         else:
             print("This run asks one at a time throughout, so a re-ask continues the reply that ran out, which its report checks.")
@@ -2904,7 +2934,10 @@ def plan(args: argparse.Namespace) -> int:
         if about.get("not_comparable"):
             print("%s: %s." % (spec["name"], about["not_comparable"][0].upper() + about["not_comparable"][1:]))
     fetched_too = customer and any(COMPONENTS[component].get("needs_customer") for component in panels) and customer["file"] != model.get("file")
-    if not model.get("path") or fetched_too:
+    if engine.name == engines.VLLM:
+        print("Downloads: the model's repository at that commit, vLLM's pinned container (about 10 GB), and about 1.2 GB of benchmark tools on first use.")
+        print("No InferGrade machine has run this container yet, and every time and speed above was measured on llama.cpp.")
+    elif not model.get("path") or fetched_too:
         files = (["the model (%.1f GB)" % (model["bytes"] / 1e9)] if not model.get("path") else []) + (["the customer model (%.1f GB)" % (customer["bytes"] / 1e9)] if fetched_too else [])
         print("Downloads: %s, the pinned llama-server, and about 1.2 GB of benchmark tools on first use." % ", ".join(files))
     data = ["%s (%s)" % (COMPONENTS[component]["name"], "%d MB" % round(size / 1e6) if size < 1e9 else "%.1f GB" % (size / 1e9)) for component, size in (
@@ -3044,15 +3077,17 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         print(text, flush=True)
 
     left: Dict[str, str] = {}
-    model = load_model(args.model, args.sampler, args.sampler_source, args.label)
+    engine, this = engine_of(args), sys.modules[__name__]
+    model = engine.load_model(this, args)
     limits, ceilings, ladders = reply_limits(args), reply_ceilings(args), reply_ladders(args)
     choose_batch(args, model, limits, say)
     output = Path(args.output or batch_folder(args, model)).resolve()
     done = finished_here(output)  # what an earlier call finished here keeps its score, also where this machine could not ask it today
     kind, panels = accelerator(), chosen(args, say, left, done)
     lane._check_sampler(model["sampler"])  # before anything is fetched
+    engine.refuse(this, args, kind, panels, ladders)
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine), done)
-    by_memory, usual = memory_decides(args, kind), args.slots or default_slots(kind, model)
+    by_memory, usual = memory_decides(args, kind), args.slots or engine.usual_at_once(this, args.tier, kind, model)
     slots = by_memory or usual  # where the cards' memory decides, the most: each benchmark's row says how many it was
     cards = card_list(args.cards or model["cards"]) if kind == "cuda" else None
     files = Path(args.files).resolve() if args.files else output.parent / "files"
@@ -3079,8 +3114,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             raise IndexError_("nothing that was asked for could be prepared: %s" % "; ".join("%s %s" % (COMPONENTS[name]["name"], unprepared[name]) for name in missing))
     files.mkdir(parents=True, exist_ok=True)
     with file_lock(files / ".fetch.lock", blocking=True):  # two runs started together must not unpack the same server at once
-        found = server_files(files, kind, args.server_binary, say)
-        found["model"], found["model_sha256"] = model_file(model, files, say)
+        found = engine.fetch(this, args, model, files, kind, cards, say)
         if with_customer:  # the same file for every model under test, named by the index's definition
             found["customer_label"] = MODELS[CUSTOMER["model"]]["label"]
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
@@ -3088,13 +3122,13 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
-                       **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
+                       **({"source": engine.model_source(this, model)} if engine.model_source(this, model) else {})},
              "machine": machine(kind), "commit": commit(), "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "shared_machine": shared, "hours": args.hours, "left_out": left,
              **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
              **({"at_once": {"chosen_by": "the_cards_free_memory", "most": by_memory}} if by_memory else {}),
-             "sampling_on_card": card_for_sampling(args.tier, kind, model),
+             "sampling_on_card": card_for_sampling(args.tier, kind, model), **engine.setup(found),
              **({"batch": args.batch} if args.batch else {}),  # only a run that asked a batch records one
              **({"round": args.batch_round} if args.batch and args.batch_round > 1 else {})}  # and which asking of that batch this is, from the second on
     rising = {name: ceilings[name] for name in panels if name in ceilings}
@@ -3115,7 +3149,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch", "round", "at_once")
         # `sampling_on_card` is not among them: as with how many the cards' memory allows, each benchmark's row says what it was.
         # A folder from before `hours` was saved may continue. Every other key counts also when it is absent.
-        changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
+        changed = [key for key in (*same, "engine") if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
         changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
         # One fixed limit and limits that escalate are two measurements. A benchmark that this folder has not asked yet may come with either.
@@ -3195,7 +3229,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                 context = request_for(component, panel, model, found, kind, 1, args.seed, limit, args.hours)["server"]["context_tokens"]  # noqa: B023 - called here and now
                 return escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
             # One asking with the tier's last limit, where the definition says so and the cards hold it; otherwise the tier's limits one after another.
-            once = bool(ladder) and asks_once_first(component, args.tier, kind, slots)
+            once = bool(ladder) and (engine.asks_once or asks_once_first(component, args.tier, kind, slots))
             if once and settled_limits(folder):  # a folder that has asked keeps the limits it began with
                 once = settled_limits(folder) == [ladder[-1]]
             elif once and record.is_file() and not asked_before(folder):  # begun and never asked, so it holds no reply: the first try is made again
@@ -3260,6 +3294,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         # The signal itself counts too, however the benchmark ended: it may have ended the harness or come after the last question.
         if notes[component].get("outcome") in ("interrupted", "killed") or lane._Stop.heard != heard:
             say("stopped. The same command continues.")
+            if not engine.continues and one["state"] == "incomplete":
+                say("Not with %s, which was stopped in the middle: %s." % (COMPONENTS[component]["name"], engines.CANNOT_GO_ON))
             return 3
         if notes[component].get("gave_up"):
             say("the machine stayed busy, so the run ends here. The same command continues it later.")
@@ -3819,6 +3855,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     for name in ("plan", "run"):
         sub = commands.add_parser(name)
         sub.add_argument("--model", required=True, help="One of: %s. Or a GGUF file with --sampler and --sampler-source, or a model JSON file." % ", ".join(sorted(MODELS)))
+        sub.add_argument("--engine", choices=sorted(engines.ENGINES), help="What serves the model. Default: llama.cpp. vllm is experimental and has not run on a real card yet: "
+                                                                          "Linux with NVIDIA cards and Docker, --model ORG/MODEL@COMMIT, the quick tier.")
+        sub.add_argument("--reasoning-parser", metavar="NAME", help="For --engine vllm: vLLM's own parser for this model's thinking, such as qwen3.")
         sub.add_argument("--sampler", metavar="SETTINGS", help="For a GGUF file: what its model card recommends, such as temperature=0.6,top_p=0.95,top_k=20.")
         sub.add_argument("--sampler-source", metavar="URL", help="The model card that names those settings: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")

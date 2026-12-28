@@ -21,6 +21,7 @@ import re
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from infergrade import capability_index_engine as engines
 from infergrade import public_harness as lane
 from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_tau2 as tau2
@@ -187,6 +188,8 @@ def counts_as(ran_on: Optional[str], sent: Optional[Mapping[str, Any]]) -> Optio
     """
     if ran_on == card_sampling.PROCESSOR:
         return AS_THE_PROCESSOR
+    if ran_on == engines.VLLM:  # another sampler: the same settings in another order, so another distribution
+        return engines.VLLM_SAMPLER
     if ran_on != card_sampling.CARD or not sent:
         return None
     return AS_THE_PROCESSOR if card_sampling.plain_sampler(sent) else CARD_NOT_PLAIN
@@ -200,8 +203,16 @@ def sampled_alike(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
 
 def place_words(row: Mapping[str, Any]) -> str:
     found = row.get("sampling") or {}
+    if found.get("ran_on") == engines.VLLM:
+        return "by vLLM's own sampler"
     return card_sampling._PLACES.get(found.get("ran_on"), "in a place that is not recorded") + (
         " with a sampler that is not plain" if found.get("counts_as") == CARD_NOT_PLAIN else "")
+
+
+def sampling_words(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """Where a report's rows were sampled, as one phrase. The lane's own words for llama-server. None without any."""
+    own = [row for row in rows if (row.get("sampling") or {}).get("ran_on") == engines.VLLM]
+    return "in vLLM, by its own sampler on the graphics card" if own else card_sampling.in_words(list(rows))
 
 
 def at_once_of(row: Mapping[str, Any]) -> List[int]:
@@ -260,7 +271,7 @@ def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     limits = [name for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {})]
     def held(setup: Mapping[str, Any]) -> Tuple[Any, ...]:
         place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
-        return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")))
+        return (engines.of_setup(setup), setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")))
     return held(one) == held(other) and all(
         planned_limits(one, name) == planned_limits(other, name) for name in limits)
 
@@ -367,7 +378,9 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
     # asked with, in order, and the context at the last one: a run that drew again only what ran out is another measurement than one that asked once.
     first, context = (identity.get("limits") or {}).get("output_tokens_per_item"), (identity.get("server") or {}).get("context_tokens")
     last = (rungs.get("ceiling_tokens") or (rungs.get("limits") or [None])[-1] or first) if rungs.get("escalates") else first
-    return {"model file": (identity.get("model") or {}).get("sha256") or model.get("sha256"),
+    # Of an engine other than llama.cpp also how it was started, except how much of a card it may fill, which changes no reply.
+    engine = {name: value for name, value in (setup.get("engine") or {}).items() if name != "memory_share"}
+    return {**({"engine": engine} if engine else {}), "model file": engines.model_sha256(identity.get("model") or {}) or model.get("sha256"),
             "mode": identity.get("protocol") or setup.get("protocol"),
             "sampler": ((identity.get("sampler") or model.get("sampler") or {}).get("settings")),
             "request settings": generation or None,

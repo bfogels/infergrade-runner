@@ -150,6 +150,36 @@ processor and the disk, and the report says so. Without `--share-machine` a run 
 machine to be free and then ends; the same command continues it later. Terminal-Bench never runs beside another run. A model that needs both
 cards runs alone.
 
+## Another engine: vLLM
+
+**State:** experimental, off unless it is named, and never run on a real card. It was built from vLLM's documentation and source and tested
+with a stand-in for the server. [The proposal](engine_vllm_proposal.md) says what is known, what is not, and how to try it.
+
+`--engine vllm` serves the model with [the pinned vLLM container](public_harness_lane.md#vllm) in place of llama-server. The questions, prompts, sampler
+settings, reply limits and graders are the same. It needs Linux on x86-64, NVIDIA cards and Docker.
+
+```bash
+python3 scripts/capability_index.py run --engine vllm --model openbmb/MiniCPM5-15B-A2.5B@060a32668a2363f99451509bac436c103e7c5268 \
+  --sampler temperature=1.0,top_p=0.95,min_p=0.0 \
+  --sampler-source https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B/blob/060a32668a2363f99451509bac436c103e7c5268/README.md \
+  --reasoning-parser qwen3 --cards 0,1 --tier quick
+```
+
+| | llama.cpp | vLLM |
+|---|---|---|
+| The model | One GGUF file, known by its SHA-256 | A Hugging Face repository at a commit, known by one digest over the name and SHA-256 of each file |
+| How many at once | As many as the cards' free memory holds, each with a context of its own | At most the tier's number, or `--slots`. vLLM lets in what its cache holds, and the row says whether a question had to give way |
+| A reply that ran out | Asked again with the next limit, or asked once with the last where it fits | Asked once with the last limit. So the quick tier and its batches, or one `--reply-limit` for each named benchmark |
+| A benchmark that was stopped | Goes on from its saved replies | Cannot go on. Its replies stay in its folder, and it is asked from the start once that folder is moved away |
+| Thinking | Separated by the chat template | Separated by the parser that `--reasoning-parser` names |
+| Not asked yet | | tau2 retail and BFCL, which need a parser for tool calls, SciCode, AutomationBench and the extension |
+
+A run on vLLM is another setup, also of the same model. It is never pooled with one on llama.cpp, `compare` leaves its benchmarks out of the
+differences and says why, `--batch next` does not count the other engine's batches, and `deliver` refuses it until the Hub knows engines.
+
+A JSON file can name the model too: `repository`, `revision` and `sampler`, and if wanted `label`, `cards`, `reasoning_parser` and `memory_share`,
+the part of each card that vLLM may fill (0.9).
+
 ## The index is a definition file
 
 `runtime/capability_index/<index name>.json` is the index: its four categories and the question each answers, the

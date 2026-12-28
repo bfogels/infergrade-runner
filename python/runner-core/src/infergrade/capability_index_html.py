@@ -20,7 +20,7 @@ from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from . import capability_index_batches as batches
 from . import capability_index_definition as definition
-from . import public_harness_card_sampling as card_sampling
+from . import capability_index_engine as engines
 from .paths import runner_root
 
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
@@ -367,7 +367,7 @@ def _setup(summary: Mapping[str, Any]) -> str:
     unnamed = [name for name in ("top_k", "top_p", "min_p") if name in (model.get("sampler_sent") or {}) and name not in (sampler.get("settings") or {})]
     if unnamed:
         rows.append(("Not named there, so sent as off", escape(", ".join("%s %s" % (name.replace("_", " "), model["sampler_sent"][name]) for name in unnamed))))
-    sampled = card_sampling.in_words(components)
+    sampled = batches.sampling_words(components)
     if sampled:
         rows.append(("Sampling ran", escape(sampled)))
     if batches.reasoning_history_words(components):
@@ -376,6 +376,7 @@ def _setup(summary: Mapping[str, Any]) -> str:
         rows.append(("Customer model", escape("%s plays the customer in the tool-use conversations" % setup["customer"]["label"])))
     rows += [("Question sets", escape("; ".join("%s: %s" % (one["name"], one["panel"]) for one in components) or MISSING)),
              ("Server build", escape(setup["runtime"])),
+             *([("Engine", escape(" ".join(line.strip() for line in engines.report_lines(setup, components) if line)))] if setup.get("engine") else []),
              ("Runner version", '<span class="mono">%s</span>%s' % (escape(setup["commit"] or "unknown"), escape("".join(" · " + line for line in summary.get("other_versions") or []))))]
     if index.get("index"):
         rows.append(("Index definition", escape(index["index"])))

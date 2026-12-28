@@ -70,6 +70,8 @@ def finished(output: Path, index: Any) -> Dict[str, Any]:
             _refuse(index, IN_USE % output)
     except (OSError, ValueError) as error:
         _refuse(index, "%s cannot be read: %s" % (output, getattr(error, "strerror", None) or error))
+    if report["setup"].get("engine"):  # a Hub would show it beside llama.cpp's runs as one of them
+        _refuse(index, "this run used %s, and the Hub only knows runs on llama.cpp so far. The run stays as it is in its folder" % report["setup"]["engine"]["name"])
     names = {name: spec["name"] for name, spec in index.COMPONENTS.items()}
     unsettled = [names.get(name, name) for name, note in notes.items() if index.UNSETTLED in note]
     if unsettled:
