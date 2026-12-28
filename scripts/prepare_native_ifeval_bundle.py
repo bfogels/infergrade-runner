@@ -11,16 +11,20 @@ import re
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
-import subprocess
 import tarfile
 import tempfile
 import zipfile
 
-from prepare_desktop_python_runtime import prepare_runtime, _target_triple
+from prepare_desktop_python_runtime import pinned_download, prepare_runtime, _target_triple
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'runtime/native_ifeval_bundle.json'
 RECEIPT = 'infergrade-native-ifeval-receipt.json'
+# Pinned files that this repository holds itself, by SHA-256. See third_party/README.md for their licences.
+VENDORED = {
+    '67ffeee0fcb87c317c5b08a2de85557b4a7e96ada6178aa645b4954fe4b53d49':
+        ROOT / 'third_party/ifeval_prompts/input_data.jsonl',
+}
 TARGET_TAGS = {
     'aarch64-apple-darwin': 'macosx_11_0_arm64',
     'x86_64-pc-windows-msvc': 'win_amd64',
@@ -50,23 +54,12 @@ def fetch(asset, cache):
         'size_bytes' not in asset or path.stat().st_size == asset['size_bytes']
     ):
         return path
-    url = asset['url']
-    if not url.startswith('https://'):
+    vendored = VENDORED.get(expected)
+    if vendored and vendored.is_file() and digest(vendored) == expected:
+        return vendored
+    if not asset['url'].startswith('https://'):
         raise ValueError('evaluator asset must use HTTPS')
-    partial = cache / (expected + '.partial')
-    try:
-        subprocess.run(['curl', '--disable', '--fail', '--silent', '--show-error',
-                        '--location', '--proto', '=https', '--proto-redir', '=https',
-                        '--retry', '2', '--retry-max-time', '60',
-                        '--connect-timeout', '20', '--max-time', '180',
-                        '--output', str(partial), url], check=True, capture_output=True)
-        if partial.stat().st_size > 20 * 1024 * 1024 or digest(partial) != expected:
-            raise ValueError('evaluator asset failed reviewed SHA-256 or size bound')
-        if 'size_bytes' in asset and partial.stat().st_size != asset['size_bytes']:
-            raise ValueError('evaluator asset failed reviewed size')
-        os.replace(partial, path)
-    finally:
-        partial.unlink(missing_ok=True)
+    pinned_download.download(asset['url'], path, expected, asset.get('size_bytes'), most=20 * 1024 * 1024)
     return path
 
 

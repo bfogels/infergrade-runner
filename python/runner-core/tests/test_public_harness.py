@@ -461,7 +461,8 @@ class PinTests(unittest.TestCase):
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
                           for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
                                                 "public_harness_card_sampling", "public_harness_kv_cache", "public_harness_livecodebench", "public_harness_mrcr", "public_harness_sandbox", "managed_vllm", "public_harness_vllm",
-                                                "public_harness_tau2", "public_harness_gpqa", "public_harness_automation", "public_harness_escalate", "public_harness_scoring"})
+                                                "public_harness_tau2", "public_harness_gpqa", "public_harness_automation", "public_harness_escalate", "public_harness_scoring",
+                                            "pinned_download"})  # fetches a pinned file and reads nothing in it
         # These two start and read a server. Their imports are relative, so those are counted here too.
         for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
                               ("public_harness_vllm", {"managed_vllm", "public_harness"})):

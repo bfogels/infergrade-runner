@@ -118,6 +118,7 @@ def _fetch(pin: Mapping[str, Any], target: Path) -> None:
                     break
                 handle.write(block)
                 left -= len(block)
+            lane.pinned_download.check_whole(response, pin["size_bytes"] + 1 - left, pin["size_bytes"] + 1)
 
     lane.patiently(pin["url"], get)
     if partial.stat().st_size != pin["size_bytes"] or lane._sha256_file(partial) != pin["sha256"]:

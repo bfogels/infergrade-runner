@@ -52,6 +52,7 @@ from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers th
 from infergrade import __version__, agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import place_file  # noqa: E402
+from infergrade import pinned_download  # noqa: E402 - when to ask a host again
 from infergrade import pinned_files  # noqa: E402 - where a fetched file goes beside other people's
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
@@ -464,10 +465,13 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                 tries = 0
                 continue
             tries += 1
-            if tries > 8:
+            wait: Optional[float] = min(60, 5 * tries)
+            if isinstance(error, urllib.error.HTTPError):  # "not there" and "not allowed" stay so. A busy host says how long
+                wait = pinned_download.wait_after(error, min(60, 5 * tries), 300)
+            if wait is None or tries > 8:
                 raise IndexError_("could not fetch %s: %s" % (target.name, error or "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
                     format(now, ","), format(size, ",")))) from error
-            time.sleep(min(60, 5 * tries))
+            time.sleep(wait)
         if not pinned_files.is_this_file(partial, sha256, size):
             raise _Refused("%s is not the pinned file" % target.name)
     except _Refused as refused:

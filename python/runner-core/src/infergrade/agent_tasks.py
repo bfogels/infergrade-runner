@@ -33,7 +33,7 @@ import time
 import uuid
 from typing import Tuple, Any, Callable, Dict, Iterator, List, Mapping, Optional, Union
 
-from . import __version__, agent_model_gate, agent_pi, agent_protocol, public_harness as lane
+from . import __version__, agent_model_gate, agent_pi, agent_protocol, pinned_download, public_harness as lane
 from .atomic_json import write_json_atomic
 from .process_locks import file_lock
 from .statistical_bounds import wilson_score_interval
@@ -683,6 +683,7 @@ def _fetch_bundle(folder: Path, bundle: Mapping[str, Any]) -> None:
                         break
                     digest.update(block)
                     handle.write(block)
+                pinned_download.check_whole(response, size, bundle["bytes"] + 1)
             return size, digest.hexdigest()
 
         if lane.patiently(bundle["url"], get) != (bundle["bytes"], bundle["sha256"]):

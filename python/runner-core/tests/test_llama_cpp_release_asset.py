@@ -196,7 +196,7 @@ class LlamaCppReleaseAssetTests(unittest.TestCase):
                 "_download_asset_once",
                 side_effect=flaky_download,
             ):
-                with mock.patch.object(self.module.time, "sleep") as sleep:
+                with mock.patch.object(self.module.pinned_download.time, "sleep") as sleep, mock.patch.object(self.module.pinned_download, "_jitter", return_value=0):
                     digest = self.module.download_asset(
                         "https://example.invalid/runtime",
                         destination,
@@ -205,7 +205,7 @@ class LlamaCppReleaseAssetTests(unittest.TestCase):
 
         self.assertEqual(digest, "digest")
         self.assertEqual(attempts, 3)
-        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [4, 8])
 
     def test_does_not_retry_integrity_failures(self):
         with tempfile.TemporaryDirectory() as tmp:

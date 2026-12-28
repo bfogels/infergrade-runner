@@ -10,17 +10,19 @@ cannot start. Nothing in an archive is executed.
 
 import argparse
 import concurrent.futures
-import hashlib
+import contextlib
 import json
 import pathlib
 import re
 import sys
 import tarfile
-import urllib.request
 import zipfile
 from typing import Any, Dict, List, Tuple
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python/runner-core/src"))
+from infergrade import pinned_download  # noqa: E402
+
 MANIFEST = ROOT / "runtime" / "llama_cpp_native_releases.json"
 
 
@@ -32,11 +34,7 @@ def highest_symbols(data: bytes) -> Tuple[Tuple[int, int], int]:
 
 
 def matches_pin(pin: Dict[str, Any], path: pathlib.Path) -> bool:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest() == pin["sha256"] and path.stat().st_size == pin["size_bytes"]
+    return path.is_file() and path.stat().st_size == pin["size_bytes"] and pinned_download.sha256_of(path) == pin["sha256"]
 
 
 def check(row: Dict[str, Any], path: pathlib.Path) -> List[str]:
@@ -73,9 +71,8 @@ def check(row: Dict[str, Any], path: pathlib.Path) -> List[str]:
 def fetch(pin: Dict[str, Any], cache: pathlib.Path) -> pathlib.Path:
     path = cache / pin["sha256"]
     if not path.exists():
-        partial = path.with_suffix(".part")
-        urllib.request.urlretrieve(pin["url"], partial)
-        partial.rename(path)
+        with contextlib.suppress(pinned_download.NotThePinnedFile):  # the check of the archive reports it, beside the others
+            pinned_download.download(pin["url"], path, pin["sha256"], pin["size_bytes"])
     return path
 
 

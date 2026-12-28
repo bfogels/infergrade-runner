@@ -18,11 +18,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 import urllib.error
 import urllib.request
 import zipfile
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python/runner-core/src"))
+from infergrade import pinned_download  # noqa: E402
 
 
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
@@ -103,23 +106,15 @@ def _download_asset_once(url: str, destination: pathlib.Path, expected_size: int
     return digest.hexdigest()
 
 
-def _retryable_download_error(error: BaseException) -> bool:
-    if isinstance(error, urllib.error.HTTPError):
-        return error.code in {408, 429} or 500 <= error.code <= 599
-    return isinstance(error, (ConnectionError, TimeoutError, urllib.error.URLError))
-
-
 def download_asset(url: str, destination: pathlib.Path, expected_size: int) -> str:
-    attempts = 3
-    for attempt in range(1, attempts + 1):
+    def get() -> str:
         try:
             return _download_asset_once(url, destination, expected_size)
-        except (ConnectionError, TimeoutError, urllib.error.URLError) as exc:
+        except OSError:
             destination.unlink(missing_ok=True)
-            if attempt == attempts or not _retryable_download_error(exc):
-                raise
-            time.sleep(attempt)
-    raise AssertionError("unreachable")
+            raise
+
+    return pinned_download.retrying(get)
 
 
 def _safe_member_path(destination: pathlib.Path, name: str) -> pathlib.Path:

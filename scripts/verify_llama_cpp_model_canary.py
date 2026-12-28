@@ -4,17 +4,17 @@
 import argparse
 import hashlib
 import json
-import os
 import pathlib
-import ssl
 import stat
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from typing import Any, Dict, List, Optional
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python/runner-core/src"))
+from infergrade import pinned_download  # noqa: E402
 
 
 MODEL_REPOSITORY = "ggml-org/tiny-llamas"
@@ -121,33 +121,8 @@ def download_model(destination: pathlib.Path, spec: Dict[str, Any]) -> str:
         f"https://huggingface.co/{spec['repository']}/resolve/"
         f"{spec['revision']}/{spec['filename']}"
     )
-    request = urllib.request.Request(url, headers={"User-Agent": "InferGrade-Runtime-Canary/1"})
-    configured_ca = os.environ.get("SSL_CERT_FILE")
-    ca_candidates = [configured_ca, "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"]
-    ca_file = next((item for item in ca_candidates if item and pathlib.Path(item).is_file()), None)
-    context = ssl.create_default_context(cafile=ca_file) if ca_file else ssl.create_default_context()
-    digest = hashlib.sha256()
-    observed = 0
-    with urllib.request.urlopen(request, timeout=120, context=context) as response, destination.open(
-        "wb"
-    ) as handle:
-        while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
-                break
-            observed += len(chunk)
-            if observed > spec["size_bytes"]:
-                raise ValueError("model canary download exceeded the pinned size")
-            digest.update(chunk)
-            handle.write(chunk)
-    if observed != spec["size_bytes"]:
-        raise ValueError(
-            f"model canary size mismatch: expected {spec['size_bytes']}, observed {observed}"
-        )
-    observed_digest = digest.hexdigest()
-    if observed_digest != spec["sha256"]:
-        raise ValueError("model canary digest does not match the pinned Hugging Face artifact")
-    return observed_digest
+    pinned_download.download(url, destination, spec["sha256"], spec["size_bytes"], timeout=120)
+    return spec["sha256"]
 
 
 def canary_command(binary: pathlib.Path, model: pathlib.Path) -> List[str]:
@@ -263,7 +238,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             canary_id=args.canary_id,
             policy_path=args.policy,
         )
-    except (OSError, ValueError, json.JSONDecodeError, subprocess.SubprocessError, urllib.error.URLError) as exc:
+    except (OSError, ValueError, json.JSONDecodeError, subprocess.SubprocessError) as exc:
         print(f"llama.cpp model canary failed: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(receipt, indent=2, sort_keys=True))

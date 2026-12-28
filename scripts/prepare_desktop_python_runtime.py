@@ -8,22 +8,23 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
-import time
 import warnings
 from pathlib import Path, PurePosixPath
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
-
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python/runner-core/src"))
+_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # that folder is copied into the app as it is
+from infergrade import pinned_download  # noqa: E402
+
+sys.dont_write_bytecode = _bytecode
+
 DEFAULT_MANIFEST = ROOT / "runtime" / "desktop_python_runtime.json"
 DEFAULT_OUTPUT = ROOT / "apps" / "desktop-runner" / "src-tauri" / "desktop-python"
 RECEIPT_NAME = "infergrade-python-runtime-receipt.json"
 PLACEHOLDER_CONTENT = "# Generated at build time; do not commit runtime contents.\n"
-DOWNLOAD_ATTEMPTS = 3
-RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
 
 
 def _sha256(path):
@@ -99,42 +100,6 @@ def _extract_archive(archive, destination):
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="Python 3.14 will, by default, filter extracted tar archives")
             bundle.extractall(destination, members=members)
-
-
-def _download_once(request, output, expected_size):
-    partial = Path(str(output) + ".partial")
-    partial.unlink(missing_ok=True)
-    written = 0
-    try:
-        with urlopen(request, timeout=60) as response, partial.open("wb") as handle:
-            for chunk in iter(lambda: response.read(1024 * 1024), b""):
-                written += len(chunk)
-                if written > expected_size:
-                    raise ValueError("Desktop Python runtime download exceeded its reviewed size")
-                handle.write(chunk)
-        if written != expected_size:
-            raise ValueError("Desktop Python runtime size %s does not match reviewed size %s" % (written, expected_size))
-        os.replace(partial, output)
-    finally:
-        partial.unlink(missing_ok=True)
-
-
-def _download(url, output, expected_size, *, attempts=DOWNLOAD_ATTEMPTS, sleep=time.sleep):
-    if attempts < 1:
-        raise ValueError("Desktop Python runtime download attempts must be positive")
-    request = Request(url, headers={"User-Agent": "infergrade-runner-runtime-preparer/1"})
-    for attempt in range(1, attempts + 1):
-        try:
-            _download_once(request, output, expected_size)
-            return
-        except HTTPError as exc:
-            retryable = exc.code in RETRYABLE_HTTP_STATUS
-            if not retryable or attempt == attempts:
-                raise
-        except (URLError, TimeoutError):
-            if attempt == attempts:
-                raise
-        sleep(attempt)
 
 
 def _runtime_is_current(output, target, archive_sha, manifest_sha, executable, prune_paths=()):
@@ -266,8 +231,7 @@ def prepare_runtime(manifest_path, target, output, cache_dir, archive_override=N
     if not archive.is_file() or archive.stat().st_size != expected_size or _sha256(archive) != expected_sha:
         if archive_override:
             raise ValueError("provided Desktop Python archive does not match reviewed size and SHA-256")
-        archive.unlink(missing_ok=True)
-        _download(selected["url"], archive, expected_size)
+        pinned_download.download(selected["url"], archive, expected_sha, expected_size)
     actual_sha = _sha256(archive)
     if archive.stat().st_size != expected_size or actual_sha != expected_sha:
         raise ValueError("Desktop Python archive failed reviewed size or SHA-256 verification")

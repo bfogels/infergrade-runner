@@ -18,9 +18,10 @@ from collections import Counter
 import concurrent.futures
 import contextlib
 import csv
-import email.utils
 import hashlib
+import http.client
 import http.server
+import itertools
 import json
 import math
 import os
@@ -43,6 +44,7 @@ import urllib.request
 import zipfile
 
 from infergrade import __version__
+from infergrade import pinned_download
 from infergrade import public_harness_automation as automation
 from infergrade import public_harness_bfcl as bfcl
 from infergrade import public_harness_card_sampling as card_sampling
@@ -511,8 +513,7 @@ def harness_home(spec: Mapping[str, Any], cache: Path) -> Path:
     return cache / ("%s-%s-%s" % (spec["name"], spec["packages"][0]["version"], _digest(spec)[:12]))
 
 
-_LONGEST_RETRY_AFTER = 60  # seconds. `prepare` waits this long for a server that asks for it, and no longer
-_PAUSES = (4, 8, 16, 32)  # seconds between the five tries of a download, a minute in all. Longer where the server asks for it
+_PAUSES = pinned_download.PAUSES
 # What other programs say when the server was busy. The datasets library: "503 Server Error: ..." or "Server error '503 Service
 # Unavailable' ...". uv: "HTTP status server error (503 ...". pip: "HTTP error 503 while getting" or "too many 503 error responses".
 # Git: "The requested URL returned error: 503".
@@ -526,44 +527,19 @@ _ONLY_FOR = {("evalscope", "tokenizers/punkt_tab"): "ifbench", ("evalscope", "co
              ("inspect", "TIGER-Lab/MMLU-Pro"): "mmlu_pro", ("inspect", "BBEH/bbeh"): "bbeh_mini"}
 
 
-def _asked_wait(error: OSError) -> Optional[float]:
-    """The seconds for which a server asked to be left alone in `Retry-After`, a number or a date. 0 if it did not ask, None if it cannot be read."""
-    said = (error.headers or {}).get("Retry-After") if isinstance(error, urllib.error.HTTPError) else None
-    if said is None:
-        return 0
-    if re.fullmatch(r"\s*[0-9]{1,9}\s*", said):
-        return int(said)
-    try:
-        return max(0.0, email.utils.parsedate_to_datetime(said).timestamp() - time.time())
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-
-def _transient_download_error(error: OSError) -> bool:
-    if isinstance(error, urllib.error.HTTPError):
-        error.close()
-        # A longer wait is left to a later prepare. Never ask again sooner than the server said.
-        asked = _asked_wait(error)
-        return error.code in (408, 429, 500, 502, 503, 504) and asked is not None and asked <= _LONGEST_RETRY_AFTER
-    reason = error.reason if isinstance(error, urllib.error.URLError) else error
-    return isinstance(reason, (TimeoutError, ConnectionResetError, ConnectionAbortedError)) or (
-        isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN)
-
-
 def patiently(url: str, get: Callable[[], Any], ended: Optional[threading.Event] = None) -> Any:
-    """What `get` returns, which downloads `url` from its start. Tried again after a pause where the server is busy or the
-    connection broke. `ended` is set when nobody waits for it any more."""
-    for tries, pause in enumerate((*_PAUSES, None), 1):
-        try:
-            return get()
-        except OSError as error:
-            if pause is None or not _transient_download_error(error):
-                raise HarnessError("could not download %s: %s (asked %s)" % (url, error, "once" if tries == 1 else "%d times" % tries)) from None
-            wait = max(pause, _asked_wait(error) or 0)
-            if ended is None:
-                time.sleep(wait)
-            elif ended.wait(wait):
-                raise HarnessError("could not download %s: %s" % (url, error)) from None
+    """What `get` returns, which downloads `url` from its start, by the rule of `pinned_download.retrying`."""
+    tries = itertools.count()
+
+    def counted() -> Any:
+        next(tries)
+        return get()
+
+    try:
+        return pinned_download.retrying(counted, _PAUSES, ended)
+    except (OSError, http.client.HTTPException) as error:
+        asked = next(tries)
+        raise HarnessError("could not download %s: %s (asked %s)" % (url, error, "once" if asked == 1 else "%d times" % asked)) from None
 
 
 def run_patiently(command: Sequence[str], **options: Any) -> "subprocess.CompletedProcess[str]":
@@ -582,11 +558,16 @@ def _download(url: str, sha256: str, limit: int, ended: Optional[threading.Event
 
     def get() -> bytes:
         with urllib.request.urlopen(url, timeout=60) as response:
-            return response.read(limit + 1)
+            data = response.read(limit + 1)
+            pinned_download.check_whole(response, len(data), limit + 1)
+            return data
 
-    data = patiently(url, get, ended)
+    kept = pinned_download.kept(sha256)
+    data = patiently(url, get, ended) if kept is None else kept
     if len(data) > limit or hashlib.sha256(data).hexdigest() != sha256:
         raise HarnessError("%s is not the pinned file" % url)
+    if kept is None:
+        pinned_download.keep(sha256, data)
     return data
 
 

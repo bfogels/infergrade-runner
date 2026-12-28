@@ -2,6 +2,7 @@
 import hashlib
 import http.server
 import io
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -21,6 +22,13 @@ from infergrade import public_harness as lane
 from infergrade import public_harness_scicode as scicode
 
 
+def setUpModule():
+    environment = mock.patch.dict(os.environ)
+    environment.start()
+    unittest.addModuleCleanup(environment.stop)
+    os.environ.pop(lane.pinned_download.KEPT_IN, None)  # nothing that an earlier fetch kept, on whatever machine this runs
+
+
 URL = "https://example.invalid/pinned"
 PIN = hashlib.sha256(b"data").hexdigest()
 
@@ -34,8 +42,11 @@ class DownloadTests(unittest.TestCase):
         connect = mock.patch.object(lane.urllib.request, "urlopen")
         pause = mock.patch.object(lane.time, "sleep")
         self.open, self.pause = connect.start(), pause.start()
+        exact = mock.patch.object(lane.pinned_download, "_jitter", return_value=0)
+        exact.start()
         self.addCleanup(connect.stop)
         self.addCleanup(pause.stop)
+        self.addCleanup(exact.stop)
 
     def test_temporary_dns_failure_and_reset_then_success(self):
         self.open.side_effect = [dns_error(), ConnectionResetError(), io.BytesIO(b"data")]

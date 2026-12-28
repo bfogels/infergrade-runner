@@ -74,26 +74,20 @@ class NativeIFEvalBundleTests(unittest.TestCase):
             sha = hashlib.sha256(value).hexdigest()
             (root / sha).write_bytes(value)
             asset = {'sha256': sha, 'size_bytes': len(value), 'url': 'https://example.test/asset'}
-            with mock.patch.object(BUILDER.subprocess, 'run', side_effect=AssertionError('network')):
+            with mock.patch.object(BUILDER.pinned_download, '_open', side_effect=AssertionError('network')):
                 self.assertEqual(BUILDER.fetch(asset, root).read_bytes(), value)
             asset['url'] = 'http://example.test/asset'
             (root / sha).write_bytes(b'changed')
             with self.assertRaises(ValueError):
                 BUILDER.fetch(asset, root)
 
-    def test_transient_download_retries_stay_bounded_and_untrusted_bytes_never_land(self):
-        def download(command, **kwargs):
-            self.assertEqual(command[command.index('--retry') + 1], '2')
-            self.assertEqual(command[command.index('--retry-max-time') + 1], '60')
-            self.assertNotIn('--retry-all-errors', command)
-            Path(command[command.index('--output') + 1]).write_bytes(b'altered')
-
-        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(BUILDER.subprocess, 'run', side_effect=download) as run:
+    def test_untrusted_bytes_never_land(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(BUILDER.pinned_download, '_open', return_value=io.BytesIO(b'altered')) as opened:
             root = Path(temporary)
             asset = {'sha256': hashlib.sha256(b'trusted').hexdigest(), 'size_bytes': 7, 'url': 'https://example.test/asset'}
             with self.assertRaisesRegex(ValueError, 'SHA-256'):
                 BUILDER.fetch(asset, root)
-            run.assert_called_once()
+            opened.assert_called_once()
             self.assertEqual(list(root.iterdir()), [])
 
     def test_targets_require_unique_abi_and_langdetect_uses_reviewed_source(self):
