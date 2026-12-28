@@ -386,7 +386,8 @@ def pull_request(status: Mapping[str, Any]) -> str:
         ", ".join("%d %s" % (read_["kinds"][kind], words) for kind, words in KINDS_IN_WORDS.items())),
         "- %d mentions repeat a third party’s figures. They are marked, and no figure was copied." % read_["repeat_third_party_figures"],
         "- Text in a card that speaks to a reader or an AI: %s." % (read_["text_addressed_to_a_reader"] or "none found"),
-        "- Second reading of a random third: %d of %d verdicts were the same (%s, by %s)." % (read_["same_kind"], read_["read_again"], read_["read_again_on"], read_["read_again_by"]), "",
+        "- Second reading of %s: %d of %d verdicts were the same (%s, by %s)." % (
+            "all mentions" if read_["read_again"] == read_["mentions"] else "a random part", read_["same_kind"], read_["read_again"], read_["read_again_on"], read_["read_again_by"]), "",
         "## Before you merge", "", "- The check on this pull request fetches every card at its revision and looks for every quote in it. It has to be green.",
         "- Open two or three of the records in `runtime/capability_index/card_records/` and follow their links.", "- Merging accepts the counts. A change to the index is a new definition, written by a person.", ""]
     return "\n".join(lines)

@@ -1,23 +1,352 @@
 {
  "schema_version": "infergrade.benchmark_mentions.agreement.experimental_v1",
  "on": "2026-12-28",
- "by": "the same AI agent, in the same session",
+ "by": "an independent second reader: another agent, in another session, that had not seen the first verdicts",
  "mentions": 331,
- "read_again": 110,
- "same_kind": 108,
- "same_third_party_mark": 110,
+ "read_again": 331,
+ "same_kind": 282,
+ "same_third_party_mark": 329,
  "differ": [
   {
-   "repository": "inclusionAI/Ling-3.3-flash",
-   "line": 27,
-   "benchmark": "skillsbench",
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "scicode",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "imo_answerbench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "gdp_pdf",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 150,
+   "benchmark": "swe_bench",
    "first": "reported_evaluation",
    "second": "other"
   },
   {
    "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
-   "line": 105,
+   "line": 578,
+   "benchmark": "gpqa_diamond",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "gdpval",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "livecodebench_v6",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 92,
+   "benchmark": "aa_lcr",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "line": 27,
+   "benchmark": "terminal_bench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "aime_2026",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "imo_answerbench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 152,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "tau3_bench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "gdpval",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "aa_lcr",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 149,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 147,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other"
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "line": 25,
+   "benchmark": "swe_bench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "gdpval",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "line": 25,
+   "benchmark": "terminal_bench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 208,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "scicode",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 442,
+   "benchmark": "graphwalks",
+   "first": "training_data",
+   "second": "other"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "swe_bench_verified",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 148,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "aime_2025",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 151,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "tau3_bench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "hle",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "aa_omniscience",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "scicode",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "automationbench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 153,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "hle",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "ifbench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "swe_bench_verified",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "hle",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "aa_lcr",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 154,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "ifbench",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "aime_2026",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
    "benchmark": "terminal_bench_2_1",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "aa_briefcase",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "aime_2025",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "terminal_bench_2_1",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "aa_lcr",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "terminal_bench_4_0",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "gpqa_diamond",
+   "first": "other",
+   "second": "reported_evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "livecodebench_v6",
    "first": "other",
    "second": "reported_evaluation"
   }

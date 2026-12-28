@@ -4904,7 +4904,8 @@
   "reviewed_by_a_person": false,
   "doubts": [
    "GPQA Diamond lost a citation that it should probably keep. The card of Dory2.0-4B gives its score in a row called “GPQA”, and only its list of test sets says that this is GPQA Diamond. The reader judged that list on its own and called it “something else”.",
-   "The two readings differ on one mention of SkillsBench (Ling-3.3-flash) and one of Terminal-Bench 2.1 (Dory2.0-4B). The first is a note under a picture of results. The second is about cost and gives no score.",
+   "An independent second reader gave 282 of the 331 mentions the same kind. 26 of the 49 others are the two lists of test sets on the card of Dory2.0-4B, the case above. 9 are SWE-bench Live, which the first reader counted as SWE-bench. `second_reading_comparison.json` gives the second reader’s view of each one. The records were not changed.",
+   "When the first reader looked again at 110 mentions, it differed from itself on one of SkillsBench (Ling-3.3-flash) and one of Terminal-Bench 2.1 (Dory2.0-4B). The first is a note under a picture of results. The second is about cost and gives no score.",
    "Four cards of the Ling family give the Artificial Analysis index and do not say who measured most of their other scores. Those scores are treated as that party’s and were not copied."
   ],
   "reading": {
@@ -4920,10 +4921,10 @@
    },
    "repeat_third_party_figures": 25,
    "text_addressed_to_a_reader": 0,
-   "read_again": 110,
-   "same_kind": 108,
+   "read_again": 331,
+   "same_kind": 282,
    "read_again_on": "2026-12-28",
-   "read_again_by": "the same AI agent, in the same session"
+   "read_again_by": "an independent second reader: another agent, in another session, that had not seen the first verdicts"
   },
   "changes": {
    "releases_before": 112,

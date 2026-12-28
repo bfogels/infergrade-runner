@@ -1,0 +1,554 @@
+{
+ "schema_version": "infergrade.benchmark_mentions.comparison.experimental_v1",
+ "read_by": "an independent second reader: another agent, in another session, that had not seen the first verdicts",
+ "kind": {
+  "same": 282,
+  "of": 331,
+  "share": 0.852,
+  "expected_by_chance": 0.4044,
+  "cohens_kappa": 0.7515
+ },
+ "third_party_mark": {
+  "same": 329,
+  "of": 331,
+  "share": 0.994,
+  "expected_by_chance": 0.8655,
+  "cohens_kappa": 0.9551
+ },
+ "kind_without_the_two_lists_of_dory2": {
+  "same": 282,
+  "of": 305,
+  "share": 0.9246,
+  "expected_by_chance": 0.4167,
+  "cohens_kappa": 0.8707
+ },
+ "kinds_first_then_second": {
+  "reported_evaluation": {
+   "reported_evaluation": 163,
+   "training_data": 0,
+   "comparison": 0,
+   "other": 9
+  },
+  "training_data": {
+   "reported_evaluation": 0,
+   "training_data": 81,
+   "comparison": 0,
+   "other": 1
+  },
+  "comparison": {
+   "reported_evaluation": 0,
+   "training_data": 0,
+   "comparison": 7,
+   "other": 0
+  },
+  "other": {
+   "reported_evaluation": 39,
+   "training_data": 0,
+   "comparison": 0,
+   "other": 31
+  }
+ },
+ "citations_a_card_gives": {
+  "about": "A card counts once for a benchmark that it has a reported evaluation of. This is what the count uses.",
+  "both": 140,
+  "first_only": [
+   [
+    "third-intelligence/edama-petit-0.1-31b-a3b",
+    "swe_bench"
+   ]
+  ],
+  "second_only": [
+   [
+    "RecursiveSI/flint",
+    "swe_bench"
+   ],
+   [
+    "RecursiveSI/flint",
+    "terminal_bench"
+   ],
+   [
+    "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+    "aa_briefcase"
+   ],
+   [
+    "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+    "automationbench"
+   ],
+   [
+    "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+    "gdp_pdf"
+   ],
+   [
+    "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+    "terminal_bench_4_0"
+   ],
+   [
+    "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+    "gpqa_diamond"
+   ]
+  ]
+ },
+ "differ_on_kind": [
+  {
+   "repository": "RecursiveSI/flint",
+   "line": 25,
+   "benchmark": "swe_bench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "By the letter of the prompt: a note under a picture of results. The first reader followed that for Ling-3.3-flash and not here. But the note says how the test was run, which the definition of 'other' names too, so the prompt contradicts itself."
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "line": 25,
+   "benchmark": "terminal_bench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "By the letter of the prompt: a note under a picture of results. The first reader followed that for Ling-3.3-flash and not here. But the note says how the test was run, which the definition of 'other' names too, so the prompt contradicts itself."
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "line": 27,
+   "benchmark": "terminal_bench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "By the letter of the prompt: a note under a picture of results. The first reader followed that for Ling-3.3-flash and not here. But the note says how the test was run, which the definition of 'other' names too, so the prompt contradicts itself."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 92,
+   "benchmark": "aa_lcr",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "aa_briefcase",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "aa_lcr",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "aa_omniscience",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "automationbench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "gdp_pdf",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "gdpval",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "hle",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "scicode",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 94,
+   "benchmark": "terminal_bench_4_0",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The picture above shows only an estimate of an index, and no result on this benchmark. The note says how it was judged or how often it was run, which is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 442,
+   "benchmark": "graphwalks",
+   "first": "training_data",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "'Search Graph Walks' are search walks over a knowledge graph: a row further down names Wikidata as the seed and the same model as the generator. It is not the GraphWalks benchmark, so it is 'other'."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "aa_lcr",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "aime_2025",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "aime_2026",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "gdpval",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "gpqa_diamond",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "hle",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "ifbench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "imo_answerbench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "livecodebench_v6",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "scicode",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "swe_bench_verified",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "tau3_bench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 566,
+   "benchmark": "terminal_bench_2_1",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "aa_lcr",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "aime_2025",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "aime_2026",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "gdpval",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "gpqa_diamond",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "hle",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "ifbench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "imo_answerbench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "livecodebench_v6",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "scicode",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "swe_bench_verified",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "tau3_bench",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 578,
+   "benchmark": "terminal_bench_2_1",
+   "first": "other",
+   "second": "reported_evaluation",
+   "now_thought_right": "second",
+   "why": "The list of test sets, whose results stand in the card's table. The prompt settles this case as a reported evaluation. The settled case was written because of this very list, after the first reading."
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 147,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "SWE-bench Live is a rebuilt question set with a name of its own, and the prompt settles those as 'other'. The first reader did so for J-MultiChallenge and JA SimpleQA in this card. The prompt names no example of this sort, so the first verdict was a fair reading."
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 148,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "SWE-bench Live is a rebuilt question set with a name of its own, and the prompt settles those as 'other'. The first reader did so for J-MultiChallenge and JA SimpleQA in this card. The prompt names no example of this sort, so the first verdict was a fair reading."
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 149,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "SWE-bench Live is a rebuilt question set with a name of its own, and the prompt settles those as 'other'. The first reader did so for J-MultiChallenge and JA SimpleQA in this card. The prompt names no example of this sort, so the first verdict was a fair reading."
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 150,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "SWE-bench Live is a rebuilt question set with a name of its own, and the prompt settles those as 'other'. The first reader did so for J-MultiChallenge and JA SimpleQA in this card. The prompt names no example of this sort, so the first verdict was a fair reading."
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 151,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "SWE-bench Live is a rebuilt question set with a name of its own, and the prompt settles those as 'other'. The first reader did so for J-MultiChallenge and JA SimpleQA in this card. The prompt names no example of this sort, so the first verdict was a fair reading."
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 152,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "SWE-bench Live is a rebuilt question set with a name of its own, and the prompt settles those as 'other'. The first reader did so for J-MultiChallenge and JA SimpleQA in this card. The prompt names no example of this sort, so the first verdict was a fair reading."
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 153,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "SWE-bench Live is a rebuilt question set with a name of its own, and the prompt settles those as 'other'. The first reader did so for J-MultiChallenge and JA SimpleQA in this card. The prompt names no example of this sort, so the first verdict was a fair reading."
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 154,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "SWE-bench Live is a rebuilt question set with a name of its own, and the prompt settles those as 'other'. The first reader did so for J-MultiChallenge and JA SimpleQA in this card. The prompt names no example of this sort, so the first verdict was a fair reading."
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "line": 208,
+   "benchmark": "swe_bench",
+   "first": "reported_evaluation",
+   "second": "other",
+   "now_thought_right": "second",
+   "why": "SWE-bench Live is a rebuilt question set with a name of its own, and the prompt settles those as 'other'. The first reader did so for J-MultiChallenge and JA SimpleQA in this card. The prompt names no example of this sort, so the first verdict was a fair reading."
+  }
+ ],
+ "differ_on_mark": [
+  {
+   "repository": "inclusionAI/Ling-3.2-flash",
+   "line": 7,
+   "benchmark": "deepswe",
+   "first": false,
+   "second": true,
+   "now_thought_right": "second",
+   "why": "The paragraph gives the Artificial Analysis index and does not say who measured this score. The prompt then sets the mark, and the first reader's own note on this card says the same. The record copies the score, so it should be corrected."
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "line": 93,
+   "benchmark": "gdpval",
+   "first": true,
+   "second": false,
+   "now_thought_right": "first",
+   "why": "The second reader was wrong. The rating given for one model here differs from the one in NVIDIA's own table, so these ratings probably come from someone else."
+  }
+ ]
+}

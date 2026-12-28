@@ -159,6 +159,58 @@ one version, as the retirement rule says. The two waiting times above are my sug
   prompt for the weekly task now says to count such a list when the results stand elsewhere in the card.
 - **Text that speaks to a reader or an AI:** none found in the 15 cards.
 
+## Independent second reading, 28 Dec 2026
+
+Another agent, in another session, read all 331 mentions of the 14 cards that name a benchmark. The 15th
+names none. It had the cards, the prompt and the names file. It had not seen the first verdicts, and it fixed
+its own before the comparison.
+
+| | Same | Share | Cohen's kappa |
+|---|---:|---:|---:|
+| Kind | 282 of 331 | 85.2% | 0.75 |
+| Third-party mark | 329 of 331 | 99.4% | 0.96 |
+
+The first reader had agreed with itself on 108 of 110, or 98.2%. That figure is replaced in the snapshot and
+kept in `agreement_same_reader.json`.
+
+| First reader said | Second said | Mentions | Where | Who seems right now |
+|---|---|---:|---|---|
+| something else | reported evaluation | 26 | Two lists of test sets, Dory2.0-4B | Second |
+| something else | reported evaluation | 10 | Notes on judging and repeats, Dory1.0-4B | First |
+| something else | reported evaluation | 3 | Notes under a picture, Flint | Second, by the letter of the prompt |
+| reported evaluation | something else | 9 | SWE-bench Live, edama-petit | Second |
+| training data | something else | 1 | "Search Graph Walks", Dory2.0-4B | Second |
+
+"Who seems right" is the second reader's own view, so a person should look at it. On the mark each reader was
+right once: DeepSWE on Ling-3.2-flash should have it, and the GDPval note on Dory1.0-4B rightly has it.
+
+**How to read the figure.**
+
+- The disagreements come in bunches: 49 mentions, but about six decisions. The 26 are one decision. The
+  prompt got its rule for such lists after the first reading, so there the two readers did not work from the
+  same text. Without those lists the figure is 282 of 305, or 92.5%, with a kappa of 0.87.
+- A count uses less than the verdicts: whether a card gives a result on a benchmark at all. There the readers
+  share 140 pairs of card and benchmark. The first has 1 more and the second has 7 more.
+- Both readers are AI agents. This does not replace a person's check.
+
+**What the prompt should spell out.** It has not been changed.
+
+1. **A note under a picture.** The rule makes every such note a reported evaluation, but `other` is defined as
+   "how a test was run, a footnote". This caused 13 disagreements. Better: it counts only if the picture shows
+   results on that benchmark. If the picture shows an index or an average, or the note gives only settings or
+   repeats, it is `other`. Say the same for a note under a table.
+2. **A variant with a name of its own.** Name SWE-bench Live beside JA SimpleQA. Say too what to do with
+   "Verified", "Lite", "+" and "V3". Both readers counted BrowseComp-V3 as BrowseComp without a rule for it.
+3. **A list of test sets.** The rule is there now. The first records still follow the old reading.
+4. **The third-party mark.** It holds for every score in the paragraph that gives the index. For a note with
+   other models' figures, compare them with the maker's own table: if they differ, they are someone else's.
+5. **Training rows that only sound like a benchmark.** "Search Graph Walks" is no GraphWalks. Look for the seed
+   data in the other tables of the card.
+
+The first reader's records and the count were not changed. The files are in
+`runtime/capability_index/benchmark_status/2026-12-28b/`: `second_reading.json` holds the verdicts with a
+reason for each, and `second_reading_comparison.json` every disagreement.
+
 ## Before it can run weekly
 
 A monthly count without a reader already exists: `.github/workflows/benchmark-citations.yml`, on the 3rd of

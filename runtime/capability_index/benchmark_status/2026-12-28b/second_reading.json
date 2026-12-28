@@ -1,0 +1,2996 @@
+{
+ "schema_version": "infergrade.benchmark_mentions.second_pass.experimental_v1",
+ "drawn_from": "a1073f08a660957343373c527652f8e30ddaa5319b1ba5be881fee193adf7938",
+ "of": 331,
+ "kinds": {
+  "reported_evaluation": "The card gives a result of this model on the benchmark, in words, in a table or in a picture that it describes.",
+  "training_data": "The card says that the benchmark, a part of it, or data made from it or after its pattern was used to train the model.",
+  "comparison": "The card names the benchmark for a result of another model, or beside another benchmark, and gives no result of this model there.",
+  "other": "Anything else: how a test was run, a footnote, a link, a list of contents, a word that is not the benchmark at all."
+ },
+ "read_on": "2026-12-28",
+ "read_by": "an independent second reader: another agent, in another session, that had not seen the first verdicts",
+ "sha256_before_comparison": "9a9b4f9bc27f75ba19df317b51e6dbaf0949b5f26f96a58bd43c662cbafe437c",
+ "about": "Every mention, not a random part. The verdicts were fixed before the comparison: the digest is that of the filled sheet, which also held the cards' lines. The lines are left out here because some give a third party's figures.",
+ "mentions": [
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 474,
+   "benchmark": "gpqa",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.1-flash-1019",
+   "revision": "2109a6863fb14361eecc346ef98b3db88b8cdaee",
+   "line": 6,
+   "benchmark": "aa_briefcase",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 131,
+   "benchmark": "cyberseceval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the safety table with a score for this model; the card says the index was reproduced locally"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 65,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 49,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a result of this model, measured by the maker, in the sentence"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "scicode",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 130,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 505,
+   "benchmark": "gpqa",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 211,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a result of this model, measured by the maker with another scaffold"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 93,
+   "benchmark": "gdpval",
+   "kind": "comparison",
+   "repeats_third_party_figures": false,
+   "reason": "a note that gives only other models' Elo ratings"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 491,
+   "benchmark": "ifeval",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 80,
+   "benchmark": "workspace_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 81,
+   "benchmark": "imo_answerbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 159,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 75,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 98,
+   "benchmark": "longbench_v2",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 208,
+   "benchmark": "humaneval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says in words how this model did"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 83,
+   "benchmark": "livecodebench_v6",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 27,
+   "benchmark": "skillsbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of results; the maker describes its own evaluation"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 144,
+   "benchmark": "humaneval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "imo_answerbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 68,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 67,
+   "benchmark": "bfcl_v4",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 525,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 134,
+   "benchmark": "longbench_v2",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 94,
+   "benchmark": "gdp_pdf",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 469,
+   "benchmark": "swe_bench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 115,
+   "benchmark": "bbh",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 157,
+   "benchmark": "terminal_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "advice on the loop count, no result"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 21,
+   "benchmark": "programbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of results; the maker describes its own evaluation"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 69,
+   "benchmark": "toolathlon",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 64,
+   "benchmark": "scicode",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 143,
+   "benchmark": "webarena",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the sentence says this model ties its backbone there"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 63,
+   "benchmark": "agents_last_exam",
+   "kind": "comparison",
+   "repeats_third_party_figures": false,
+   "reason": "the sentence says that DeepSeek leads there and gives nothing of this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 85,
+   "benchmark": "browsecomp",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 67,
+   "benchmark": "tau3_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "amazon/LAR-27B",
+   "revision": "468ca9d8298afc1506daeffafbb3b5405be7a45b",
+   "line": 20,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "heading of the how-to-run section, no result"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 118,
+   "benchmark": "piqa",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 515,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 115,
+   "benchmark": "simpleqa",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "JA SimpleQA is a Japanese set with a name of its own: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 378,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 135,
+   "benchmark": "imo_answerbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 61,
+   "benchmark": "workspace_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "says which split was used; no result in it, and it stands over a table and not under a picture"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 122,
+   "benchmark": "bbeh",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "amazon/LAR-27B",
+   "revision": "468ca9d8298afc1506daeffafbb3b5405be7a45b",
+   "line": 9,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "heads a column of the results table, which has a row for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 521,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 513,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 473,
+   "benchmark": "ifeval",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 75,
+   "benchmark": "tau3_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 172,
+   "benchmark": "swe_bench_verified",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "how benchmarks are counted in the overall rating"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 67,
+   "benchmark": "bfcl",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 205,
+   "benchmark": "bfcl",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says in words how this model did, with the score or a judgement"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 150,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "SWE-bench Live is a rebuilt set of newer tasks with a name of its own, not SWE-bench"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 111,
+   "benchmark": "gpqa",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "gpqa_diamond",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.1-flash-1019",
+   "revision": "2109a6863fb14361eecc346ef98b3db88b8cdaee",
+   "line": 6,
+   "benchmark": "scicode",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "amazon/LAR-27B",
+   "revision": "468ca9d8298afc1506daeffafbb3b5405be7a45b",
+   "line": 25,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "the card says the model was trained on a subset of it"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 76,
+   "benchmark": "terminal_bench_4_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-flash",
+   "revision": "67f7b57f0e4b83cd4b73c895a00ff46dab21280c",
+   "line": 9,
+   "benchmark": "aa_briefcase",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 85,
+   "benchmark": "browsecomp",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "gdpval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 87,
+   "benchmark": "bfcl_v3",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 125,
+   "benchmark": "mmlu_prox",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 388,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "livecodebench_v6",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 480,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 92,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "revision": "2a247be0c0aec895ccb0ac7ca92229ec6df37288",
+   "line": 27,
+   "benchmark": "terminal_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of results: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 50,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says this model has the highest score there"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 132,
+   "benchmark": "fortress",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the safety table with a score for this model; the card says the index was reproduced locally"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 72,
+   "benchmark": "skillsbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 106,
+   "benchmark": "ruler",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the table on the reasoning mode used"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "aime_2026",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 503,
+   "benchmark": "aa_lcr",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 514,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 76,
+   "benchmark": "terminal_bench_4_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 422,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 83,
+   "benchmark": "webarena",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "amazon/LAR-27B",
+   "revision": "468ca9d8298afc1506daeffafbb3b5405be7a45b",
+   "line": 9,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "heads a column of the results table, which has a row for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 85,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 493,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 131,
+   "benchmark": "aime_2026",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 490,
+   "benchmark": "ifeval",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 82,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "a footnote of the table on the harness used"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 510,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "imo_answerbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 50,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says this model has the highest score there"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 337,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 489,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 11,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 70,
+   "benchmark": "gpqa_diamond",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 73,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 146,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 105,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "a saving in cost without a score: the settled case"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 63,
+   "benchmark": "webarena",
+   "kind": "comparison",
+   "repeats_third_party_figures": false,
+   "reason": "the sentence is about the 35B sibling, not this model"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 152,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "SWE-bench Live is a rebuilt set of newer tasks with a name of its own, not SWE-bench"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 68,
+   "benchmark": "mcp_atlas",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 531,
+   "benchmark": "aa_lcr",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "tau3_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 473,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "gdpval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 526,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 11,
+   "benchmark": "hle_diamond",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 78,
+   "benchmark": "gpqa",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 488,
+   "benchmark": "terminal_bench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 82,
+   "benchmark": "scicode",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 508,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 474,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 149,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "SWE-bench Live is a rebuilt set of newer tasks with a name of its own, not SWE-bench"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 132,
+   "benchmark": "hmmt",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 208,
+   "benchmark": "cybergym",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says in words how this model did"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 77,
+   "benchmark": "aa_omniscience",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 446,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 479,
+   "benchmark": "arc_agi",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 147,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "SWE-bench Live is a rebuilt set of newer tasks with a name of its own, not SWE-bench"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 459,
+   "benchmark": "arc_agi_2",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 157,
+   "benchmark": "bfcl_v4",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 474,
+   "benchmark": "truthfulqa",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 63,
+   "benchmark": "webarena",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the sentence says this model ties its backbone there"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 119,
+   "benchmark": "mmlu_pro",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "revision": "2a247be0c0aec895ccb0ac7ca92229ec6df37288",
+   "line": 25,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of results: the settled case"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-flash",
+   "revision": "67f7b57f0e4b83cd4b73c895a00ff46dab21280c",
+   "line": 7,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 94,
+   "benchmark": "gdpval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 68,
+   "benchmark": "swe_bench_verified",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.1-flash-1019",
+   "revision": "2109a6863fb14361eecc346ef98b3db88b8cdaee",
+   "line": 6,
+   "benchmark": "critpt",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 7,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 511,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 531,
+   "benchmark": "mrcr",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 89,
+   "benchmark": "osworld",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "revision": "2a247be0c0aec895ccb0ac7ca92229ec6df37288",
+   "line": 25,
+   "benchmark": "terminal_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of results: the settled case"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-flash",
+   "revision": "67f7b57f0e4b83cd4b73c895a00ff46dab21280c",
+   "line": 9,
+   "benchmark": "gdp_pdf",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 71,
+   "benchmark": "gaia2",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 126,
+   "benchmark": "mmlu_prox",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 503,
+   "benchmark": "mrcr",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 105,
+   "benchmark": "simpleqa",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 121,
+   "benchmark": "aa_omniscience",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 117,
+   "benchmark": "gpqa_diamond",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 208,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "SWE-bench Live is a rebuilt set of newer tasks with a name of its own, not SWE-bench"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 143,
+   "benchmark": "webarena",
+   "kind": "comparison",
+   "repeats_third_party_figures": false,
+   "reason": "the sentence is about the 35B sibling, not this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 531,
+   "benchmark": "ruler",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 13,
+   "benchmark": "aa_omniscience",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 469,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 470,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 473,
+   "benchmark": "mmlu_prox",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 473,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 474,
+   "benchmark": "piqa",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 524,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 82,
+   "benchmark": "multichallenge",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 79,
+   "benchmark": "spreadsheetbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 120,
+   "benchmark": "mmmlu",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 63,
+   "benchmark": "terminal_bench_4_1",
+   "kind": "comparison",
+   "repeats_third_party_figures": false,
+   "reason": "the sentence says that DeepSeek leads there and gives nothing of this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 83,
+   "benchmark": "webarena",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 466,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "scicode",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 84,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 118,
+   "benchmark": "mmlu",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 442,
+   "benchmark": "graphwalks",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "search walks over a knowledge graph (Wikidata seed further down), not the GraphWalks benchmark"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 474,
+   "benchmark": "winogrande",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 100,
+   "benchmark": "mmlu",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 529,
+   "benchmark": "arc_agi",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 529,
+   "benchmark": "arc_agi_2",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 134,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "advice on the loop count, no result"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 33,
+   "benchmark": "officeqa_pro",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of results; the maker describes its own evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 381,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 86,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 11,
+   "benchmark": "terminal_bench_science",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 66,
+   "benchmark": "simpleqa",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 72,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "revision": "2a247be0c0aec895ccb0ac7ca92229ec6df37288",
+   "line": 17,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a result of this model, measured by the maker, in the sentence"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 148,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "SWE-bench Live is a rebuilt set of newer tasks with a name of its own, not SWE-bench"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 412,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 444,
+   "benchmark": "tau3_bench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "fine-tuning data named after tau3: made after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 145,
+   "benchmark": "bigcodebench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 488,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 65,
+   "benchmark": "hmmt",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 66,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 132,
+   "benchmark": "fortress",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the safety table with a score for this model; the card says the index was reproduced locally"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-air",
+   "revision": "3916830cb103f417b20d31ee4bec501627ea5385",
+   "line": 7,
+   "benchmark": "aa_briefcase",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "amazon/LAR-9B",
+   "revision": "b06e5fc205da92ad9a88e06e7e6c0d3600c8da8b",
+   "line": 9,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "heads a column of the results table, which has a row for this model"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 9,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "caption of a picture that compares the Artificial Analysis index"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 109,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 117,
+   "benchmark": "winogrande",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 469,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 134,
+   "benchmark": "terminal_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "advice on the loop count, no result"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 504,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 437,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 436,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 50,
+   "benchmark": "aime_2026",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says this model has the highest score there"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 493,
+   "benchmark": "arc_agi_2",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 151,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "SWE-bench Live is a rebuilt set of newer tasks with a name of its own, not SWE-bench"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-air",
+   "revision": "3916830cb103f417b20d31ee4bec501627ea5385",
+   "line": 9,
+   "benchmark": "harvey_lab",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 72,
+   "benchmark": "skillsbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 524,
+   "benchmark": "terminal_bench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 116,
+   "benchmark": "bbh",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "tau3_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 79,
+   "benchmark": "spreadsheetbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "amazon/LAR-27B",
+   "revision": "468ca9d8298afc1506daeffafbb3b5405be7a45b",
+   "line": 9,
+   "benchmark": "terminal_bench_2_0",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "heads a column of the results table, which has a row for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 76,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 75,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 94,
+   "benchmark": "hle",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 494,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 94,
+   "benchmark": "aa_omniscience",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 480,
+   "benchmark": "livecodebench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 474,
+   "benchmark": "mbpp",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 112,
+   "benchmark": "m_ifeval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 157,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "advice on the loop count, no result"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 107,
+   "benchmark": "multichallenge",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "J-MultiChallenge is a Japanese set with a name of its own"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 94,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 70,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 89,
+   "benchmark": "osworld",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 88,
+   "benchmark": "osworld",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 131,
+   "benchmark": "cyberseceval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the safety table with a score for this model; the card says the index was reproduced locally"
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "revision": "2a247be0c0aec895ccb0ac7ca92229ec6df37288",
+   "line": 17,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a result of this model, measured by the maker, in the sentence"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 49,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a result of this model, measured by the maker, in the sentence"
+  },
+  {
+   "repository": "amazon/LAR-9B",
+   "revision": "b06e5fc205da92ad9a88e06e7e6c0d3600c8da8b",
+   "line": 25,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "the card says the model was trained on a subset of it"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 172,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "how benchmarks are counted in the overall rating"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 105,
+   "benchmark": "scicode",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "a saving in cost without a score: the settled case"
+  },
+  {
+   "repository": "amazon/LAR-9B",
+   "revision": "b06e5fc205da92ad9a88e06e7e6c0d3600c8da8b",
+   "line": 17,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "heading of the how-to-run section, no result"
+  },
+  {
+   "repository": "amazon/LAR-27B",
+   "revision": "468ca9d8298afc1506daeffafbb3b5405be7a45b",
+   "line": 17,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "heading of the how-to-run section, no result"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 488,
+   "benchmark": "swe_bench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 488,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 90,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 94,
+   "benchmark": "scicode",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 167,
+   "benchmark": "cybergym",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 470,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 68,
+   "benchmark": "gdpval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 108,
+   "benchmark": "multichallenge",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 473,
+   "benchmark": "truthfulqa",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 94,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 78,
+   "benchmark": "agents_last_exam",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 96,
+   "benchmark": "ruler",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 71,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 19,
+   "benchmark": "frontiercode",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a note under the picture of results; it says AA evaluated it"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 529,
+   "benchmark": "terminal_bench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 153,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "SWE-bench Live is a rebuilt set of newer tasks with a name of its own, not SWE-bench"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 78,
+   "benchmark": "agents_last_exam",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 138,
+   "benchmark": "minif2f",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 110,
+   "benchmark": "ifeval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "amazon/LAR-9B",
+   "revision": "b06e5fc205da92ad9a88e06e7e6c0d3600c8da8b",
+   "line": 20,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "heading of the how-to-run section, no result"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-air",
+   "revision": "3916830cb103f417b20d31ee4bec501627ea5385",
+   "line": 7,
+   "benchmark": "gdp_pdf",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "hle",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 71,
+   "benchmark": "gaia2",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 88,
+   "benchmark": "osworld",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 454,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 465,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 73,
+   "benchmark": "cybergym",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 137,
+   "benchmark": "math_500",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 208,
+   "benchmark": "livecodebench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says in words how this model did"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 105,
+   "benchmark": "gdpval",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "a saving in cost without a score: the settled case"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 120,
+   "benchmark": "hle",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-flash",
+   "revision": "67f7b57f0e4b83cd4b73c895a00ff46dab21280c",
+   "line": 7,
+   "benchmark": "deepswe",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 124,
+   "benchmark": "humaneval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 101,
+   "benchmark": "mmlu_redux",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 103,
+   "benchmark": "cmmlu",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 79,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 340,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 29,
+   "benchmark": "toolathlon",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of results; the maker describes its own evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 77,
+   "benchmark": "hle",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 479,
+   "benchmark": "arc_agi_2",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.1-flash-1019",
+   "revision": "2109a6863fb14361eecc346ef98b3db88b8cdaee",
+   "line": 6,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "hle",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 536,
+   "benchmark": "ifeval",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 473,
+   "benchmark": "mmlu_pro",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "amazon/LAR-9B",
+   "revision": "b06e5fc205da92ad9a88e06e7e6c0d3600c8da8b",
+   "line": 9,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "heads a column of the results table, which has a row for this model"
+  },
+  {
+   "repository": "amazon/LAR-9B",
+   "revision": "b06e5fc205da92ad9a88e06e7e6c0d3600c8da8b",
+   "line": 9,
+   "benchmark": "terminal_bench_2_0",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "heads a column of the results table, which has a row for this model"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 160,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "RecursiveSI/flint",
+   "revision": "2a247be0c0aec895ccb0ac7ca92229ec6df37288",
+   "line": 17,
+   "benchmark": "swe_bench_pro",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a result of this model, measured by the maker, in the sentence"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 205,
+   "benchmark": "bfcl_v4",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says in words how this model did, with the score or a judgement"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 154,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "SWE-bench Live is a rebuilt set of newer tasks with a name of its own, not SWE-bench"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 80,
+   "benchmark": "aime_2026",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 31,
+   "benchmark": "browsecomp",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of results; the maker describes its own evaluation"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 74,
+   "benchmark": "gdpval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 205,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says in words how this model did, with the score or a judgement"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 470,
+   "benchmark": "swe_bench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-air",
+   "revision": "3916830cb103f417b20d31ee4bec501627ea5385",
+   "line": 7,
+   "benchmark": "terminal_bench_4_0",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 65,
+   "benchmark": "minif2f",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 95,
+   "benchmark": "inverse_ifeval",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 50,
+   "benchmark": "tau3_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says this model has the highest score there"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 63,
+   "benchmark": "terminal_bench_4_1",
+   "kind": "comparison",
+   "repeats_third_party_figures": false,
+   "reason": "the sentence says that DeepSeek leads there and gives nothing of this model"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 13,
+   "benchmark": "gdp_pdf",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 509,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 89,
+   "benchmark": "toolsandbox",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "aime_2026",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 578,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 50,
+   "benchmark": "imo_answerbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "says this model has the highest score there"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 61,
+   "benchmark": "workspace_bench",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "says which split was used; no result in it, and it stands over a table and not under a picture"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 94,
+   "benchmark": "aa_briefcase",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 142,
+   "benchmark": "livecodebench_v6",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 69,
+   "benchmark": "toolathlon",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 80,
+   "benchmark": "workspace_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 94,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 503,
+   "benchmark": "ruler",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 71,
+   "benchmark": "hle",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with scores for this model, measured by NVIDIA"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 487,
+   "benchmark": "tau2_bench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 158,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-air",
+   "revision": "3916830cb103f417b20d31ee4bec501627ea5385",
+   "line": 7,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.1-flash-1019",
+   "revision": "2109a6863fb14361eecc346ef98b3db88b8cdaee",
+   "line": 6,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 474,
+   "benchmark": "mmlu_pro",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 134,
+   "benchmark": "hmmt",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 465,
+   "benchmark": "swe_bench_verified",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+   "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+   "line": 94,
+   "benchmark": "terminal_bench_4_0",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of the estimate: the settled case"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 75,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 438,
+   "benchmark": "terminal_bench",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 129,
+   "benchmark": "aime_2024",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-air",
+   "revision": "3916830cb103f417b20d31ee4bec501627ea5385",
+   "line": 7,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 133,
+   "benchmark": "hmmt",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model, run on the maker's own harness"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 65,
+   "benchmark": "gpqa_diamond",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 102,
+   "benchmark": "mmlu_pro",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 63,
+   "benchmark": "agents_last_exam",
+   "kind": "comparison",
+   "repeats_third_party_figures": false,
+   "reason": "the sentence says that DeepSeek leads there and gives nothing of this model"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+   "line": 25,
+   "benchmark": "frontierswe",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a note under the picture of results; the maker describes its own evaluation"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 125,
+   "benchmark": "mbpp",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-125BA6B",
+   "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+   "line": 68,
+   "benchmark": "mcp_atlas",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "inclusionAI/Ling-3.2-flash",
+   "revision": "67f7b57f0e4b83cd4b73c895a00ff46dab21280c",
+   "line": 7,
+   "benchmark": "terminal_bench_science",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": true,
+   "reason": "a result of this model; the card gives the Artificial Analysis index beside it and does not say who measured"
+  },
+  {
+   "repository": "inclusionAI/Agent-Venus-35BA3B",
+   "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+   "line": 70,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "gpqa_diamond",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 509,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 433,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+   "line": 459,
+   "benchmark": "arc_agi",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the training data lists: the set, a seed of it, or data after its pattern"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+   "line": 566,
+   "benchmark": "livecodebench_v6",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "the list of what the model was tested on, whose results stand in the table: the settled case"
+  },
+  {
+   "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+   "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+   "line": 65,
+   "benchmark": "aime_2024",
+   "kind": "other",
+   "repeats_third_party_figures": false,
+   "reason": "the setup section: how the test was run or scored, no result"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 66,
+   "benchmark": "mrcr",
+   "kind": "training_data",
+   "repeats_third_party_figures": false,
+   "reason": "pre-training data made in the style of MRCR"
+  },
+  {
+   "repository": "baidu/ERNIE-5.5-Flash-Base",
+   "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+   "line": 126,
+   "benchmark": "livecodebench",
+   "kind": "reported_evaluation",
+   "repeats_third_party_figures": false,
+   "reason": "a row of the results table with a score for this model"
+  }
+ ]
+}
