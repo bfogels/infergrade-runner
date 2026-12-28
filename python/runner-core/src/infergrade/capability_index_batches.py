@@ -198,6 +198,15 @@ def sampled_alike(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     return first == second and first is not None
 
 
+def queued_alike(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two rows of a benchmark were both asked in one queue with other benchmarks, or both by themselves.
+
+    The questions, limits, sampler and grading are the same either way, and a reply is another draw as with another number at once, which
+    leaves nothing out. But that scores do not move has not been measured on enough runs, so until then the two kinds are kept apart, in a pool and
+    in a comparison. This is the place to change that."""
+    return bool(one.get("one_queue")) == bool(other.get("one_queue"))
+
+
 def place_words(row: Mapping[str, Any]) -> str:
     found = row.get("sampling") or {}
     return card_sampling._PLACES.get(found.get("ran_on"), "in a place that is not recorded") + (
@@ -256,11 +265,11 @@ def limits_path(identity: Mapping[str, Any]) -> Optional[List[Any]]:
 
 def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     """Whether two run folders hold the same setup, as far as their own records say before anything is asked: the model by its
-    label, the sampler, the mode, what the sampling that they ask for counts as, and the reply limits of each benchmark that both name, in order. `pool` checks more, from what the lane recorded of each run."""
+    label, the sampler, the mode, what the sampling that they ask for counts as, whether they ask in one queue, and the reply limits of each benchmark that both name, in order. `pool` checks more, from what the lane recorded of each run."""
     limits = [name for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {})]
     def held(setup: Mapping[str, Any]) -> Tuple[Any, ...]:
         place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
-        return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")))
+        return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")), bool(setup.get("one_queue")))
     return held(one) == held(other) and all(
         planned_limits(one, name) == planned_limits(other, name) for name in limits)
 
@@ -373,6 +382,7 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
             "request settings": generation or None,
             "sampling counts": sampling,
             "reply limits": limits_path(identity),
+            **({"asked": "in one queue"} if identity.get("one_queue") else {"asked": "by itself"}),
             "context": context + last - first if context and last and first else context,
             "benchmark tools": harness or None,
             "where the model's programs ran": identity.get("model_code"),

@@ -59,6 +59,7 @@ from infergrade import public_harness_bfcl as bfcl  # noqa: E402
 from infergrade import public_harness_card_sampling as card_sampling  # noqa: E402
 from infergrade import public_harness_escalate as escalate  # noqa: E402
 from infergrade import public_harness_livecodebench as lcb  # noqa: E402
+from infergrade import public_harness_queue as queue  # noqa: E402
 from infergrade import public_harness_sandbox as sandbox  # noqa: E402
 from infergrade import public_harness_scicode as scicode  # noqa: E402
 from infergrade import public_harness_tau2 as tau2  # noqa: E402
@@ -139,6 +140,9 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # and `because`: null. A reader takes `resolves_to` where it stands, and `sent` otherwise.
 # Since capability-index-v1.0-candidate.16 runs are matched by the whole of `reply_limits_asked`, in order. `reply_limits_count_as` is still the last
 # limit and matches nothing by itself. In a comparison's file a note `reply_limit` has both lists as its `values`, and the note `reply_limits_asked` is gone.
+# Added in the same way, for a run that was asked with --one-queue: the setup's `one_queue` (true), and `one_queue` on the row of each benchmark that
+# shared its server with others: the server's own figures of its replies. Such a row has no `wall_seconds` and no `tokens_per_second`, because its time
+# overlaps with the others'. The report's `one_queue` has the time and the speed of all of them together.
 VERSION = "infergrade.capability_index_run.candidate_7"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -1069,6 +1073,11 @@ def _run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], 
         if report["state"] == "complete" or note["outcome"] not in BREAKDOWNS or note["outcome"] in ("interrupted", "killed"):
             break
         say("   %s; continuing from the saved replies" % note["outcome"])
+    return graded_again(folder, note, say, cache)
+
+
+def graded_again(folder: Path, note: Dict[str, Any], say: Callable[[str], None], cache: Path) -> Dict[str, Any]:
+    """Grade the saved replies of a finished run again offline, and add to its note how that ended."""
     if not (folder / "report.json").is_file():
         return note
     report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
@@ -1098,6 +1107,116 @@ def _run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], 
                 raise
             note["regrade"] = "failed: %s" % error
     return note
+
+
+# Several benchmarks at one server ------------------------------------------------------------------------
+
+QUEUE = "queue"  # the folder beside runs/ that holds the log and the figures of the server that they shared
+
+
+def one_queue_problem(component: str, panel: str, tier: str, kind: str, model: Mapping[str, Any], escalates_: bool) -> Optional[str]:
+    """Why this benchmark is asked by itself although the run asks in one queue, or None."""
+    spec = COMPONENTS[component]
+    if spec.get("agent") or spec.get("needs_customer") or spec.get("one_at_a_time"):
+        return "it is asked one at a time"
+    if not escalate.escalates(lane.load_panel(panel)):
+        return "one of its questions is many replies"
+    if escalates_ and not (definition.one_limit(DEFINITION, tier) and lane_escalates()):
+        return "this tier asks again what ran out, with a larger limit"
+    if asks_for_the_card(component, panel, tier, kind, model):
+        return "its server samples on the graphics card"
+    return None
+
+
+def queued_before(folder: Path) -> Optional[Dict[str, Any]]:
+    """The identity of the run in this folder, if it was begun in one queue and has asked."""
+    if not asked_before(folder):
+        return None
+    identity = json.loads((folder / "run.json").read_text(encoding="utf-8")).get("identity") or {}
+    return identity if queue.queued(identity) else None
+
+
+def ask_in_one_queue(output: Path, able: Sequence[str], asks_with: Callable[..., Dict[str, Any]], fit: Callable[[int], Tuple[Optional[Dict[str, Any]], int, Optional[Dict[str, Any]]]],
+                     enough: int, cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool) -> Dict[str, Dict[str, Any]]:
+    """Run or continue these benchmarks at one server, and return a note for each as `run_component` does, before any regrade, with `asked_now`.
+
+    Benchmarks without a note are asked one after another as usual: those that are finished, those that this folder began by themselves, and all of
+    them where fewer than two can share a server or the memory holds fewer than `enough` questions at once."""
+    folders = {name: output / "runs" / name for name in able}
+    before = {name: queued_before(folder) for name, folder in folders.items() if not unclear(folder)}
+    names = [name for name in before if name not in finished_here(output) and not ended_for_good(folders[name]) and (before[name] or not asked_before(folders[name]))]
+    begun = [identity for identity in before.values() if identity]  # finished ones too: the folder keeps what it began with
+    if not names or len(names) < 2 and not begun:
+        return {}
+    chosen = None
+    if begun:
+        context, at_once = begun[0]["server"]["context_tokens"], begun[0].get("concurrency", 1)
+        names = [name for name in names if asks_with(name, at_once)["server"]["context_tokens"] <= context]
+    else:
+        context = max(asks_with(name, 2)["server"]["context_tokens"] for name in names)
+        unseen, at_once, chosen = fit(context)
+        if unseen:
+            return {name: {**unseen, "asked_now": False} for name in names}
+        if at_once < enough:
+            say("not in one queue: %d at once fit in memory with %s tokens of context each, and one queue needs %d. Asking one benchmark after another" % (at_once, format(context, ","), enough))
+            return {}
+    notes: Dict[str, Dict[str, Any]] = {name: {"outcome": None, "regrade": None, "problem": None, "asked_now": False} for name in names}
+    heard, todo, tries = lane._Stop.heard, list(names), 0
+    while tries < MOST_BREAKDOWNS:
+        tries += 1
+        busy = wait_until_free(say, shared)
+        if busy:
+            return {name: {**note, "problem": "gave up after %d minutes: %s" % (BUSY_MINUTES, busy), "gave_up": True} if name in todo else note for name, note in notes.items()}
+        for name in todo:  # begun and never asked: it holds no reply, and may name another number
+            if (folders[name] / "run.json").is_file() and not asked_before(folders[name]):
+                remove_unasked(folders[name])
+        say("one queue: %s, %d at once, %s tokens of context each" % (", ".join(COMPONENTS[name]["name"] for name in todo), at_once, format(context, ",")))
+        try:
+            ended, held = when_the_lane_is_free(lambda: packet.on_gpus(cards, lambda: queue.run(  # noqa: B023 - called here and now
+                [(COMPONENTS[name]["name"], asks_with(name, at_once, context), folders[name]) for name in todo], output / QUEUE, cache,  # noqa: B023
+                say=lambda line: say("   " + line), beside_others=shared)), say)
+        except lane.HarnessError as error:
+            words = str(error)
+            if words.startswith("interrupted"):
+                return {name: {**note, "outcome": "interrupted"} if name in todo else note for name, note in notes.items()}
+            if "not started:" in words:
+                say("   %s; trying again" % error)
+                time.sleep(BUSY_POLL)
+                continue
+            if words.startswith(NO_ROOM) and not begun and not any(asked_before(folder) for folder in folders.values()):
+                if chosen and at_once > enough:
+                    at_once -= 1
+                    chosen = {**chosen, "used": at_once, "because": escalate.COULD_NOT_LOAD}
+                    say("   the server could not load the model for %d questions at once; trying %d" % (at_once + 1, at_once))
+                    tries -= 1  # nothing was asked, and there are only so many numbers to try
+                    continue
+                say("   the server could not load the model for %d questions at once in one queue. Asking one benchmark after another" % at_once)
+                return {}
+            return {name: {**note, "problem": words} if name in todo else note for name, note in notes.items()}
+        if held:
+            return {name: {**note, "problem": "gave up after %d minutes: %s" % (BUSY_MINUTES, held), "gave_up": True} if name in todo else note for name, note in notes.items()}
+        again = []
+        for name in todo:
+            found = ended[COMPONENTS[name]["name"]]
+            note = notes[name] = {"outcome": None, "regrade": None, "problem": None, "asked_now": notes[name]["asked_now"] or asked_before(folders[name]), **({"at_once_chosen": chosen} if chosen else {})}
+            if isinstance(found, lane.CleanupUnconfirmed):
+                note.update(problem=str(found), **{UNSETTLED: found.pids})
+            elif isinstance(found, lane.HarnessError):
+                note.update({"outcome": "interrupted"} if str(found).startswith("interrupted") else {"problem": str(found)})
+            elif isinstance(found, BaseException):
+                raise found
+            elif found is None:  # it had not begun when the queue ended
+                note["outcome"] = "interrupted" if lane._Stop.heard != heard else None
+                again.append(name)
+            else:
+                note["outcome"] = last_outcome(found)
+                if found["state"] != "complete" and note["outcome"] in BREAKDOWNS and note["outcome"] not in ("interrupted", "killed"):
+                    again.append(name)
+        if not again or lane._Stop.heard != heard or any(UNSETTLED in note for note in notes.values()):
+            break
+        say("   %s; continuing from the saved replies" % ", ".join("%s: %s" % (COMPONENTS[name]["name"], notes[name]["outcome"] or "not begun") for name in again))
+        todo = again
+    return notes
 
 
 EARLIER_REGRADE = "rescore-earlier.json"  # the first regrade of a benchmark's programs, kept when it differed and a second one was made
@@ -1641,6 +1760,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
     # Beside where it ran: which other runs it is matched with. `pool`, `compare` and a Hub go by this.
     result["sampling"] = {**result["sampling"], "counts_as": batches.counts_as(result["sampling"]["ran_on"], ((setup or {}).get("model") or {}).get("sampler_sent"))}
+    if queue.queued(identity):  # its time holds other benchmarks' questions, so neither it nor a speed made from it is this benchmark's
+        result.update(one_queue={**(report.get(queue.FIELD) or {}), "wall_seconds_with_others": result["wall_seconds"]}, wall_seconds=None, tokens_per_second=None, generation_seconds=None)
     if component in REASONING_HISTORY:  # a run from before the lane recorded it sent none
         result["reasoning_history"] = report.get("reasoning_history") or {"sent": "none", "because": None}
     if rising:  # what each limit gave, in the lane's own figures: the score had the run stopped there, and how many replies ran out
@@ -2306,6 +2427,11 @@ def text_report(summary: Mapping[str, Any]) -> str:
     elif fewer:
         lines += ["", "Asked fewer at once than the run's %d, because the server could not load the model for more: %s. Scores are untouched, times are longer." % (
             setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in fewer))]
+    together_ = [one["name"] for one in summary["components"] if one.get(queue.FIELD)]
+    if together_:
+        told = summary.get(queue.FIELD) or {}
+        lines += ["", "Asked in one queue: %s. Their times overlap, so none has a time or a speed of its own.%s" % (", ".join(together_), " Together %s and %s tokens a second: %s while all %d places were busy, %s after that." % (
+            duration(told["whole"]["seconds"]), *(told[part]["tokens_per_second"] or "-" for part in ("whole", "full")), told["places"], told["draining"]["tokens_per_second"] or "-") if told else "")]
     sampled = card_sampling.in_words(summary["components"])
     if sampled:
         lines += ["", "Sampling ran %s." % sampled]
@@ -2391,6 +2517,9 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         if one.get("outcome") in ENDINGS:
             one["outcome_in_words"] = in_words(one)
         one["why_not_counted"] = "part of the extension"
+    if any(one.get(queue.FIELD) for one in results):
+        with contextlib.suppress(OSError, ValueError):  # a copy of a run can come without it
+            summary[queue.FIELD] = json.loads((output / QUEUE / queue.SPEED).read_text(encoding="utf-8"))
     summary["extension"] = {
         "name": held.get("name"), "question": held.get("question"), "what": held.get("what"), "components": beyond,
         "unfinished": ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one))) for one in beyond if one["score"] is None],
@@ -2712,7 +2841,7 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     folders = named.parent if named else Path("index-runs").resolve()
     mine = {"model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
             "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
-            "sampling_on_card": card_for_sampling(args.tier, accelerator(), model)}
+            "sampling_on_card": card_for_sampling(args.tier, accelerator(), model), **({queue.FIELD: True} if getattr(args, "one_queue", False) else {})}
     first_seed = getattr(args, "seed", 1)
     for again in range(1, MOST_ROUNDS + 1):
         args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named, declared=declared, round_=again), declared)
@@ -3125,6 +3254,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                                "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
              **({"at_once": chosen_by_memory(kind, by_memory)} if by_memory else {}),
+             **({queue.FIELD: True} if getattr(args, "one_queue", False) else {}),
              "sampling_on_card": card_for_sampling(args.tier, kind, model),
              **({"batch": args.batch} if args.batch else {}),  # only a run that asked a batch records one
              **({"round": args.batch_round} if args.batch and args.batch_round > 1 else {})}  # and which asking of that batch this is, from the second on
@@ -3143,7 +3273,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
         earlier = before.get("commit")  # the version of the last call in this folder
-        same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch", "round", "at_once")
+        same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch", "round", "at_once", queue.FIELD)
         # `sampling_on_card` is not among them: as with how many the cards' memory allows, each benchmark's row says what it was.
         # A folder from before `hours` was saved may continue. Every other key counts also when it is absent.
         changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
@@ -3195,10 +3325,40 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     memory: List[Optional[Dict[str, float]]] = []  # what the model's server takes, once it was looked at in this call
     heard = lane._Stop.heard
     started = time.monotonic()
-    for number, (component, panel) in enumerate(panels.items(), 1):
+    together_: Dict[str, Dict[str, Any]] = {}
+    if getattr(args, "one_queue", False):
+        def asks_with(component: str, at_once: int, context: Optional[int] = None) -> Dict[str, Any]:
+            """What this benchmark asks in one queue: once, with its last limit, and with the context that all benchmarks of the queue share."""
+            request = request_for(component, panels[component], model, found, kind, at_once, args.seed, (ladders.get(component) or [limits[component]])[-1], args.hours)
+            return {**request, "server": {**request["server"], **({"context_tokens": context} if context else {})}}
+
+        def fit(context: int) -> Tuple[Optional[Dict[str, Any]], int, Optional[Dict[str, Any]]]:
+            """(a note where the machine cannot be looked at now, how many at once with this context, why)."""
+            if not by_memory:
+                return None, slots, None
+            unseen = None if memory else look_at_memory(memory, asks_with(able[0], 1), cards, say, cache, shared)
+            if unseen:
+                return unseen, 0, None
+            return (None, *(escalate.mac_slots(slots, context, memory[0]) if on_mac else escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))))
+
+        able = [name for name in panels if name not in unprepared and one_queue_problem(name, panels[name], args.tier, kind, model, name in ladders) is None]
+        together_ = ask_in_one_queue(output, able, asks_with, fit, enough if by_memory else 2, cards, say, cache, shared)
+        for component, note in together_.items():
+            asked_now = note.pop("asked_now")
+            differed = noted_difference(output / "runs" / component, notes.get(component, {}))
+            asked_by = setup["commit"] if asked_now else notes.get(component, {}).get("commit")
+            notes[component] = {**note, **({"regrade_differed": differed} if differed else {}), **({"commit": asked_by} if asked_by else {})}
+        write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
+    # What may still run is said before anything else is started, so a benchmark that left such a program behind comes first.
+    for number, (component, panel) in enumerate(sorted(panels.items(), key=lambda one: UNSETTLED not in together_.get(one[0], {})), 1):
         say("[%d of %d] %s, %s" % (number, len(panels), COMPONENTS[component]["name"], panel))
         asked_by = notes.get(component, {}).get("commit")
-        if component in unprepared:  # what was asked earlier stays, and so does the version that asked it
+        if component in together_:
+            if UNSETTLED not in notes[component] and lane._Stop.heard == heard:
+                notes[component] = graded_again(output / "runs" / component, notes[component], say, cache)
+                differed = noted_difference(output / "runs" / component, notes[component])
+                notes[component].update({"regrade_differed": differed} if differed else {})
+        elif component in unprepared:  # what was asked earlier stays, and so does the version that asked it
             notes[component] = {"outcome": None, "regrade": None, "problem": unprepared[component], **({"commit": asked_by} if asked_by else {}),
                                 **{key: value for key, value in notes.get(component, {}).items() if key == "at_once_chosen"}}
         else:
@@ -3451,6 +3611,8 @@ def note_words(note: Mapping[str, Any]) -> str:
     elif note["what"] == "reply_limit":
         what = ("reply limits that are not all recorded (%s; %s), so they are not known to be the same" if None in values else
                 "other reply limits (%s; %s tokens), which is another measurement") % tuple(map(batches.limits_words, values))
+    elif note["what"] == "one_queue":
+        what = "it asked in other ways (%s; %s), which are not yet known to give the same scores" % tuple("in one queue with other benchmarks" if value else "by itself" for value in values)
     elif note["what"] == "terminal_bench_turns":
         what = "another most number of turns (%s and %s), which is another measurement" % tuple("the default" if value is None else value for value in values)
     else:
@@ -3493,6 +3655,7 @@ def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], mad
                     "reply_limit": "with other reply limits, which is another measurement", "scoring_version": "with other scoring versions",
                     "reasoning_history": "of one model file asked with and without its own earlier reasoning, which is another measurement",
                     "sandbox": "that tested the model's programs in other sandboxes", "panel": "whose panels share no question",
+                    "one_queue": "of which one asked it in a queue with other benchmarks and one by itself",
                     "sampling": "whose replies were sampled in other ways, or in ways that are not known to be alike"}[what], told))
     return lines
 
@@ -3585,6 +3748,9 @@ def compare(args: argparse.Namespace) -> int:
             elif places[0] != places[1]:
                 for held, place in zip(sampled, places):
                     held[COMPONENTS[name]["name"]] = place
+            if not batches.queued_alike(*pair):
+                ways = ["in one queue with other benchmarks" if row.get(queue.FIELD) else "by itself" for row in pair]
+                notes.append({**about, "what": "one_queue", "values": [bool(row.get(queue.FIELD)) for row in pair], "done": "left_out", "shown": ways})
             graded = [row.get("lane_sha256") if row.get("scoring_version") is None else row["scoring_version"] for row in pair]
             if graded[0] != graded[1]:
                 notes.append({**about, "what": "scoring_version", "values": graded, "done": "left_out", "shown": ["unknown" if value is None else str(value)[:16] for value in graded]})
@@ -3606,7 +3772,7 @@ def compare(args: argparse.Namespace) -> int:
         if sampled[0]:
             notes.append({"component": None, "name": None, "runs": list(both), "at": (a, b), "what": "sampling_place", "values": list(sampled), "done": "noted"})
     for note in notes:  # one line for all benchmarks of which the same is to be said
-        alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version", "reply_limit") else [note["name"]]
+        alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version", "reply_limit", "one_queue") else [note["name"]]
         note["words"] = note_words({**note, "name": ", ".join(alike) if note["name"] else None})
     scored = [{row["name"]: row for row in summary["components"] if row["score"] is not None and not COMPONENTS[row["component"]].get("extension")} for summary in summaries]
     apart = {(note["at"], note["component"]) for note in notes if note["done"] == "left_out"}  # the pairs of runs that do not match on a benchmark
@@ -3892,6 +4058,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             sub.add_argument("--terminal-bench-turns", type=int, metavar="N", help="Most agent turns for one Terminal-Bench task. Default 100. "
                                                                                 "Fewer is another measurement; it is for rehearsals.")
             sub.add_argument("--terminal-bench-free-disk", type=int, default=30, metavar="GB", help="Free disk that Terminal-Bench keeps for task images. Default 30.")
+            sub.add_argument("--one-queue", action="store_true", help="Experimental. Ask the benchmarks that take several questions at once in one queue at one server, each question once "
+                                                                      "with the tier's last reply limit, so that the server stays busy until the last question. Such a run is not pooled or paired with an ordinary one.")
             sub.add_argument("--share-machine", action="store_true", help="Start although another index run is using other cards. Give each run its own --cards. "
                                                                           "Times measured this way are no timing evidence.")
     shown = commands.add_parser("report")

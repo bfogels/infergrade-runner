@@ -556,6 +556,111 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertNotIn("concurrency", self.requests[0])
             self.assertEqual((self.by_the_macs_memory[0], self.read(name)["components"][0]["at_once_chosen"]["because"]), (False, escalate.BY_MEMORY))
 
+    def queued(self, output, *extra, mac=False, ends=None, room=99, **named):
+        """A run with --one-queue. The queue's own server and harnesses are replaced: each benchmark leaves what the lane would leave."""
+        plain, self.together, self.settings = lane.run, [], []
+
+        def together(asked, folder, cache, *, say, beside_others=False):
+            self.together.append(([Path(place).name for _name, _request, place in asked], asked[0][1]["concurrency"], sorted({request["server"]["context_tokens"] for _name, request, _place in asked})))
+            self.settings += [request for _name, request, _place in asked]
+            if asked[0][1]["concurrency"] > room:
+                raise lane.HarnessError(index.NO_ROOM + "; see private/server.log")
+            ended = {}
+            for name, request, place in asked:
+                found = (ends or {}).get(Path(place).name)
+                if isinstance(found, list):
+                    found = found.pop(0) if found else None
+                if isinstance(found, BaseException):
+                    ended[name] = found
+                    continue
+                with mock.patch.dict(self.breaks, {Path(place).name: found} if found else {}):
+                    report = plain(request, place, cache)
+                report["identity"].update(one_queue=True, concurrency=request["concurrency"], server={**report["identity"].get("server", {}), "context_tokens": request["server"]["context_tokens"]})
+                report["one_queue"] = {"replies": 5, "output_tokens": 100, "tokens_per_second_of_one_question": 20.0, "asked_with": []}
+                made.left_by_the_lane(place, report, regrade=None)
+                (place / "run.json").write_text(json.dumps({"state": report["state"], "identity": report["identity"], "attempts": [{"asked": True}]}))
+                ended[name] = report
+            folder.mkdir(exist_ok=True)
+            part = {"seconds": 60.0, "output_tokens": 1200, "tokens_per_second": 20.0}
+            (folder / index.queue.SPEED).write_text(json.dumps({"places": asked[0][1]["concurrency"], "whole": part, "full": part, "draining": part}))
+            return ended
+        with mock.patch.object(index.queue, "run", together):
+            if mac:
+                return self.on_a_mac(output, "--one-queue", *extra, **named)
+            return (*self.run_tier("quick", "--one-queue", *extra, output="runs/" + output), None, None)
+
+    def test_one_queue_asks_the_four_benchmarks_once_at_one_server_with_one_context(self):
+        code, said, looks, _ = self.queued("queue", mac=True)
+        self.assertEqual((code, self.together, len(looks)), (0, [(QUICK, 16, [40960])], 1), said)
+        self.assertEqual({request["limits"]["output_tokens_per_item"] for request in self.settings} | {str("escalation" in request) for request in self.settings}, {32768, "False"})
+        report, record = self.read("queue"), self.read("queue", "index-run.json")
+        self.assertEqual((record["setup"]["one_queue"], report["one_queue"]["places"], report["projected_hours"], report["index"]["complete"]), (True, 16, {}, True))
+        for row in report["components"]:
+            self.assertEqual((row["reply_limits_asked"], row["wall_seconds"], row["tokens_per_second"], row["generation_seconds"], row["one_queue"]["tokens_per_second_of_one_question"], row["regrade"]),
+                             ([32768], None, None, None, 20.0, "matches"))
+            self.assertEqual((row["at_once_chosen"]["used"], record["notes"][row["component"]]["commit"]), (16, "abc"))
+        self.assertIn("Their times overlap, so none has a time or a speed of its own. Together 1 min and 20.0 tokens a second", said)
+        # The same command again asks nothing. Without the option it is another setup.
+        self.assertEqual((self.queued("queue", mac=True)[0], self.together), (0, []))
+        self.assertIn("another setup (one_queue)", self.on_a_mac("queue")[1])
+
+    def test_a_queue_is_kept_apart_from_ordinary_runs_in_a_pool_a_comparison_and_the_batches(self):
+        self.assertEqual(self.queued("queue", mac=True)[0], 0)
+        self.assertEqual(self.queued("again", mac=True)[0], 0)
+        self.assertEqual(self.on_a_mac("alone")[0], 0)
+        self.said("pool", self.root / "runs/queue", self.root / "runs/again", self.root / "runs/alone", "--json", self.root / "pool.json")
+        apart = json.loads((self.root / "pool.json").read_text())["separated"]
+        self.assertEqual({(one["run"], "asked (in one queue and by itself)" in one["differs_in"]) for one in apart}, {("alone", True)})
+        code, said = self.said("compare", self.root / "runs/queue", self.root / "runs/alone", "--json", self.root / "pair.json")
+        notes = [note for note in json.loads((self.root / "pair.json").read_text())["notes"] if note["what"] == "one_queue"]
+        self.assertEqual((len(notes), {note["done"] for note in notes}), (4, {"left_out"}), said)
+        self.assertIn("not yet known to give the same scores", said)
+        setups = [self.read(name, "index-run.json")["setup"] for name in ("queue", "again", "alone")]
+        self.assertEqual((batches.same_run_setup(*setups[:2]), batches.same_run_setup(*setups[1:])), (True, False))
+
+    def test_too_little_memory_for_several_asks_one_benchmark_after_another(self):
+        code, said, _, asked = self.queued("little", mac=True, free=8000.0)
+        self.assertEqual((code, self.together, len(asked)), (0, [], 4), said)
+        self.assertIn("not in one queue: 3 at once fit in memory with 40,960 tokens of context each, and one queue needs 4", said)
+        self.assertTrue(all("one_queue" not in row for row in self.read("little")["components"]))
+        # A server that cannot load for so many is tried with fewer, and with too few the benchmarks are asked one after another.
+        code, said, _, _ = self.queued("fewer", mac=True, free=10000.0, room=4)
+        self.assertEqual((code, [at_once for _, at_once, _ in self.together]), (0, [5, 4]), said)
+        code, said, _, asked = self.queued("none", mac=True, free=10000.0, room=3)
+        self.assertEqual((code, [at_once for _, at_once, _ in self.together], len(asked)), (0, [5, 4], 4), said)
+
+    def test_a_number_given_by_hand_holds_in_a_queue_and_one_at_a_time_makes_none(self):
+        code, said, _, _ = self.queued("hand", "--slots", "4", "--components", "mmlu_pro,ifbench")
+        self.assertEqual((code, self.together, self.asked), (2 if code == 2 else 0, [(["mmlu_pro", "ifbench"], 4, [40960])], [(name, index.TIERS["quick"][name]) for name in ("mmlu_pro", "ifbench")]), said)
+        for output, extra in (("one", ("--slots", "1")), ("single", ("--slots", "4", "--components", "ifbench"))):
+            code, said, _, _ = self.queued(output, *extra)
+            self.assertEqual(self.together, [], said)
+
+    def test_a_queue_that_broke_down_goes_on_with_what_is_left(self):
+        with mock.patch.object(index, "MOST_BREAKDOWNS", 3):
+            code, said, _, _ = self.queued("broken", mac=True, ends={"ifbench": ["server_exited"], "livecodebench": ["server_exited"]})
+        self.assertEqual((code, [names for names, _, _ in self.together]), (0, [QUICK, ["ifbench", "livecodebench"]]), said)
+        self.assertEqual({row["state"] for row in self.read("broken")["components"]}, {"complete"})
+        # A later call continues in a queue too, also with a single benchmark, with the number and the context that the folder began with.
+        code, said, _, _ = self.queued("later", mac=True, ends={"ifbench": ["server_exited"]})
+        self.assertEqual((code, self.read("later", "index-run.json")["notes"]["ifbench"]["outcome"]), (2, "server_exited"), said)
+        code, said, _, _ = self.queued("later", mac=True, free=9000.0)
+        self.assertEqual((code, self.together), (0, [(["ifbench"], 16, [40960])]), said)
+
+    def test_a_program_that_may_still_run_ends_the_whole_run_before_any_regrade(self):
+        left = lane.CleanupUnconfirmed("a program may still run", [500])
+        code, said, _, _ = self.queued("left", mac=True, ends={"livecodebench": left})
+        self.assertEqual((code, self.regraded), (3, []), said)
+        self.assertIn("Nothing else was started. Check and end PID 500 first", said)
+        self.assertEqual(self.read("left", "index-run.json")["notes"]["livecodebench"][index.UNSETTLED], [500])
+        code, said, _, _ = self.queued("left", mac=True)
+        self.assertEqual((code, self.together[0][0], len(self.regraded)), (0, ["livecodebench"], 4), said)
+
+    def test_a_refused_benchmark_says_why_and_the_others_keep_their_scores(self):
+        code, said, _, _ = self.queued("refused", mac=True, ends={"mmlu_pro": lane.HarnessError("the server did not confirm the requested context size and slots")})
+        rows = {row["component"]: row for row in self.read("refused")["components"]}
+        self.assertEqual((code, rows["mmlu_pro"]["score"], rows["mmlu_pro"]["problem"], rows["ifbench"]["state"]), (2, None, "the server did not confirm the requested context size and slots", "complete"), said)
+
     def test_a_file_of_16_gb_on_a_mac_is_asked_once_from_two_at_once_on(self):
         big = {"cache_mib_per_token": 0.03, "other_mib": 18000.0, "working_set_mib": 27648.0, "processor_mib": 300.0}
         for size, wanted in ((18e9, (2, 32768)), (2.6e9, (6, 8192))):  # room for two of 1,229 MiB, which are six of the first limit's 492
