@@ -264,14 +264,13 @@ a setup whose server Runner starts itself may have it, because the run needs the
 `capability-index` to the Hub only if some setup has the entry. `experimental-setup --check` then lists the job
 type too.
 
-**Options.** A job may hold three fields more. Each is optional, and a job without them is what it was before.
+**Options.** A job may hold four fields more. Each is optional, and a job without them is what it was before.
 
 | Field | Means |
 |---|---|
 | `batch` | A whole number from 1 on, with tier `quick` only: ask [batch N](capability_index_batches.md) of each benchmark, as `run --batch N` does. The word `next` is not taken: the Hub names the number. |
 | `slots` | 1 to 16: how many questions are asked at once, as `run --slots` does. Without it the run chooses. |
 | `model` | In the place of `setup`: the model itself. |
-
 | `index_sha256` | The SHA-256 of the definition file of `index`: the job is for this very version. See [Which definition](#which-definition). |
 
 ### Which definition
@@ -462,12 +461,13 @@ not know `options` does not look at it.
 A job without those fields fits if its index is in `indexes`, its tier and protocol are that index's, its setup is in `setups`, and the
 setup names no sampler or the job's own. A sampler is the same when it has the same settings with the same values,
 `20` and `20.0` being one value, and the same source. A job that names its model needs no setup: it fits if `model_fetch` is
-true and, for a built-in model, the claim names it with the job's sampler and the job's `sha256`, and has `builtin_identity`. A `batch` or `slots` must be at most the number in `options`. The Hub can hold a job against this when it is queued and when
+true and, for a built-in model, the claim names it with the job's sampler and the job's `sha256`, and has `builtin_identity`. A `batch` or `slots` must be at most the number in `options`. A job for a
+draft, or one with `index_sha256`, fits by `definitions` in the place of `indexes`: the same name, version, tier and protocol, and a `batch` with `first_tier` alone. The Hub can hold a job against this when it is queued and when
 it is handed out. `python/runner-core/tests/experimental_offer_v1.examples.json` has one such request with jobs
-that fit and jobs that do not, and Runner's tests run them: the first all run, and the others all fail before the
+that fit and jobs that do not, and under `with_definitions` the same request with that field and rows for it. Runner's tests run them: the first all run, and the others all fail before the
 run is called.
 
-If the run cannot be loaded, the request names no index and no format, and no job fits.
+If the run cannot be loaded, the request names no index, no format and no `definitions`, and no job fits.
 The worker leaves `capability_index` out when it does not name the job type. With more than 64 setups in the file it
 offers no setup, as [above](#experimental-worker), and `setups` is then empty. A Hub that does not read
 `capability_index` is not affected by it: it pairs any job type a machine names with any of its setups, as before,
