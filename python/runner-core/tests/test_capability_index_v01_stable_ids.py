@@ -471,7 +471,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
         with mock.patch.object(index, "accelerator", lambda: "metal"):
             told = {name: next(line for line in self.said("plan", "--index", name, "--model", "spark-x2.6-4b")[1].splitlines() if line.startswith("About ")).split("a rough guess: ")[1] for name in (CANDIDATE_16, V01, STABLE)}
         self.assertEqual(told[CANDIDATE_16], "whole quick runs of thinking models wrote 0.3 to 2.1 times it, and a standard run of a 30B model 2.8 times.")
-        self.assertEqual(told[STABLE], "whole Standard runs of thinking models wrote 0.3 to 2.1 times it, and a Complete run of a 30B model 2.8 times, all asked under earlier candidates that ask the same.")
+        self.assertEqual(told[STABLE], "whole Standard runs of thinking models wrote 0.3 to 2.1 times it, and a Complete run of a 30B model 2.8 times, measured on runs of earlier candidates.")
         self.assertEqual(told[V01], told[STABLE].replace("Standard", "standard").replace("Complete", "complete"))
 
 

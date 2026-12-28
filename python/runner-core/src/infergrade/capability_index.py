@@ -2991,7 +2991,7 @@ def plan(args: argparse.Namespace) -> int:
     # They were runs of the candidates. An index that goes on from one calls its tiers by its own names, and says whose runs they were.
     first, larger = (tier_shown(tier) for tier in (definition.first_tier(DEFINITION), definition.larger_tier(DEFINITION)))
     print("\nAbout %s tokens in all by these figures, a rough guess: whole %s runs of thinking models wrote 0.3 to 2.1 times it, and a %s run of a 30B model 2.8 times%s." % (
-        format(total, ","), first, larger, ", all asked under earlier candidates that ask the same" if DEFINITION.get("succeeds") else ""))
+        format(total, ","), first, larger, ", measured on runs of earlier candidates" if DEFINITION.get("succeeds") else ""))
     for component in panels:
         if COMPONENTS[component].get("diagnostic"):
             print("%s is a diagnostic: shown beside the index, never counted.%s" % (
