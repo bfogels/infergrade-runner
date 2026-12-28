@@ -5,6 +5,7 @@ mod host_compat;
 mod hub_client;
 mod paired_token;
 mod pairing;
+mod pinned_download;
 mod profile;
 mod runtime_catalog;
 mod token_store;
@@ -90,6 +91,7 @@ pub use worker_protocol::{
 };
 
 use flate2::read::GzDecoder;
+use pinned_download::Pin;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -1963,49 +1965,6 @@ fn runtime_archive_sha256(entry: &Value) -> Result<&str, String> {
 /// and expanded archives are separately bounded before selection.
 pub const MAX_MANAGED_RUNTIME_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 
-fn fetch_runtime_archive(url: &str) -> Result<Vec<u8>, String> {
-    let mut response = reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|error| format!("could not initialize runtime downloader: {error}"))?
-        .get(url)
-        .send()
-        .map_err(|error| format!("could not download managed runtime archive: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "managed runtime archive download failed with HTTP {}",
-            response.status()
-        ));
-    }
-    if let Some(declared) = response.content_length() {
-        if declared > MAX_MANAGED_RUNTIME_ARCHIVE_BYTES {
-            return Err(format!(
-                "managed runtime archive declares {} bytes, exceeding the {}-byte cap",
-                declared, MAX_MANAGED_RUNTIME_ARCHIVE_BYTES
-            ));
-        }
-    }
-    let mut bytes: Vec<u8> = Vec::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = response
-            .read(&mut buffer)
-            .map_err(|error| format!("could not read managed runtime archive: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        if (bytes.len() as u64).saturating_add(read as u64) > MAX_MANAGED_RUNTIME_ARCHIVE_BYTES {
-            return Err(format!(
-                "managed runtime archive exceeded the {}-byte cap during download",
-                MAX_MANAGED_RUNTIME_ARCHIVE_BYTES
-            ));
-        }
-        bytes.extend_from_slice(&buffer[..read]);
-    }
-    Ok(bytes)
-}
-
 #[cfg(unix)]
 fn set_executable_if_needed(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -2689,24 +2648,22 @@ pub fn install_managed_llama_cpp_runtime_from_manifest_entry(
     }
     let archive_url = runtime_archive_url(&entry)?;
     let expected_sha256 = runtime_archive_sha256(&entry)?;
-    let bytes = match options.archive_bytes {
-        Some(bytes) => bytes,
-        None => fetch_runtime_archive(archive_url)?,
+    let pin = Pin {
+        sha256: expected_sha256,
+        size_bytes: entry.pointer("/archive/size_bytes").and_then(Value::as_u64),
     };
-    if let Some(expected_size) = entry.pointer("/archive/size_bytes").and_then(Value::as_u64) {
-        if bytes.len() as u64 != expected_size {
-            return Err(format!(
-                "managed runtime archive length mismatch: expected {expected_size}, got {}",
-                bytes.len()
-            ));
+    let bytes = match options.archive_bytes {
+        Some(bytes) => {
+            pin.check("managed runtime archive", &bytes)?;
+            bytes
         }
-    }
-    let actual_sha256 = sha256_hex(&bytes);
-    if actual_sha256 != expected_sha256 {
-        return Err(format!(
-            "managed runtime checksum mismatch: expected {expected_sha256}, got {actual_sha256}"
-        ));
-    }
+        None => pinned_download::fetch(
+            archive_url,
+            "managed runtime archive",
+            &pin,
+            MAX_MANAGED_RUNTIME_ARCHIVE_BYTES,
+        )?,
+    };
 
     let builds_root = runtime_builds_root()?;
     let staging_root = builds_root.join(format!(
@@ -2726,12 +2683,22 @@ pub fn install_managed_llama_cpp_runtime_from_manifest_entry(
         if !url.starts_with("https://github.com/ggml-org/llama.cpp/releases/download/") {
             return Err("dependency must be an official HTTPS release asset".into());
         }
-        let data = fetch_runtime_archive(url)?;
-        if dependency["size_bytes"].as_u64() != Some(data.len() as u64)
-            || dependency["sha256"].as_str() != Some(sha256_hex(&data).as_str())
-        {
-            return Err("managed runtime dependency checksum or length mismatch".into());
-        }
+        let pin = Pin {
+            sha256: dependency["sha256"]
+                .as_str()
+                .ok_or("dependency SHA-256 missing")?,
+            size_bytes: Some(
+                dependency["size_bytes"]
+                    .as_u64()
+                    .ok_or("dependency size missing")?,
+            ),
+        };
+        let data = pinned_download::fetch(
+            url,
+            "managed runtime dependency",
+            &pin,
+            MAX_MANAGED_RUNTIME_ARCHIVE_BYTES,
+        )?;
         safe_extract_runtime_archive(
             &data,
             &staging_root,
