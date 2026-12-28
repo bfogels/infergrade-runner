@@ -5,7 +5,9 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
-## Unreleased
+## 0.4.2 (contract 0.3.43)
+
+- **Reconnect once after updating the desktop app.** Choose Reconnect and pair with your Hub again. Older desktop credentials do not identify their Hub and runner, so the app leaves them unused until you pair again.
 
 - **Capability index jobs from a Hub.** A job can ask one batch of the quick tier, say how many questions are asked at once,
   and name its model itself: a built-in one, or a GGUF file on Hugging Face at a fixed revision with its SHA-256.
@@ -44,9 +46,6 @@ incremental changes only — see the git history.
   removes the command line's pairing. `INFERGRADE_HUB_TOKEN` goes before a saved pairing in `start` and `worker` too, as in every other command.
 - When the Hub refuses a token as revoked or expired, `start`, `worker` and `run-job` remove the saved pairing only if it holds that same token at that moment. A pairing saved
   meanwhile, or beside a token given with `--api-token` or in the environment, stays.
-- **After this update the desktop app must be paired once more**, whichever Hub it was paired with. Earlier versions saved its token without the Hub and the runner it belongs to.
-  Until then the app sends it nowhere and leaves it as it is.
-
 ## 0.4.1 (contract 0.3.43)
 
 - **Mac Capability Index.** Fixes the “different Team IDs” error that prevented benchmark tools from loading
