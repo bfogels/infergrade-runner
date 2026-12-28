@@ -235,9 +235,8 @@ The five cases above are now spelled out in the prompt, each with an example.
 **One figure had to go.** The first reading copied the DeepSWE score of Ling-3.2-flash. That paragraph gives the
 Artificial Analysis index and does not say who measured the score, so it may not be stored. The record is
 corrected. No other record had the same fault, and the check now refuses one that has it. The figure was in that
-record only, in two older commits of this branch (`5e620201` and `7961fe7c`). It was never in a snapshot, in the
-count or on the Hub's branch. Those commits still hold it. If this branch is ever merged, squash it, or leave
-those commits out.
+record only, never in a snapshot, in the count or on the Hub's branch. This branch was replaced on 28 December
+2026 with a history whose commits never held it.
 
 ## Before it can run weekly
 

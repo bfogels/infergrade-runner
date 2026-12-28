@@ -12,7 +12,7 @@
   "The agent that settled the 51 disagreements also made the first reading, so it judged its own work. Look first at the 3 notes on the card of Flint: there it kept its own verdict although the second reader still thought otherwise. Decided the other way, “Terminal-Bench (no version)” and “SWE-bench (no variant)” would each have one citation more.",
   "GPQA Diamond counts Dory2.0-4B again. The table of that card says “GPQA”, and only its list of test sets says “GPQA Diamond”.",
   "SWE-bench Live no longer counts as SWE-bench, because its tasks are others. “Verified”, “Lite”, “+” and “V3” still count as the benchmark they are named after. Nobody has checked that for each of them.",
-  "Four cards of the Ling family give the Artificial Analysis index and do not say who measured their other scores. Every score in such a paragraph now has the mark and none is stored. One had been copied, the DeepSWE score of Ling-3.2-flash. It is gone from the files, but not from the older commits of this branch."
+  "Four cards of the Ling family give the Artificial Analysis index and do not say who measured their other scores. Every score in such a paragraph now has the mark and none is stored. One had been copied, the DeepSWE score of Ling-3.2-flash. It is gone, and the branch was replaced on 28 Dec 2026 with a history that never held it."
  ],
  "records": [
   "RecursiveSI__flint@2a247be0c0ae.json",
