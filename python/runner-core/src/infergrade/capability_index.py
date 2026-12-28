@@ -48,6 +48,7 @@ ROOT = runner_root()  # the checkout, or what an installed Runner carries in its
 from infergrade import capability_index_definition as definition  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402 - `run --batch` and `pool`
 from infergrade import capability_index_html  # noqa: E402
+from infergrade import capability_index_migrate as migrate  # noqa: E402 - `migrate`: what two definitions differ in, and what a run is worth under another
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
@@ -204,6 +205,55 @@ def use(found: Mapping[str, Any]) -> None:
     DEFINITION, INDEX, CUSTOMER, PROTOCOL = found, found["index"], found.get("customer") or {}, found["protocol"]
     COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(found)
     capability_index_html.CATEGORIES, capability_index_html.NO_COUNTED = CATEGORIES, NOT_IN_THIS_RUN  # the page's names are the report's
+
+
+@contextlib.contextmanager
+def working_by(name: Optional[str]) -> Iterator[None]:
+    """Work with the index of this name, as `--index` names it, and put the earlier one back after. Nothing changes without a name."""
+    before = DEFINITION
+    if name and name != INDEX:
+        use(definition.load(name))
+    try:
+        yield
+    finally:
+        if DEFINITION is not before:
+            use(before)
+
+
+def named_index(words: Optional[Sequence[str]]) -> Optional[str]:
+    """The index that a command line names. It is looked for before the line is parsed: which tiers and options there are depends on it.
+    None where it names none, or one that is not here, which the parser or the command then says."""
+    words = list(sys.argv[1:] if words is None else words)
+    found = next((words[at + 1] if word == "--index" else word[8:] for at, word in enumerate(words) if word.startswith("--index=") or word == "--index" and at + 1 < len(words)), None)
+    return found if found in (definition.CURRENT, definition.DRAFT) and (definition.FOLDER / (found + ".json")).is_file() else None
+
+
+def tier_here(setup: Mapping[str, Any]) -> str:
+    """A saved run's tier by the name that the definition in use has for it. `standard` is 100 GPQA Diamond questions in candidate.16
+    and 50 in v0.1, so the word alone does not say what was asked. Without a counterpart here the run keeps its own word."""
+    asked = (setup.get("definition") or {}).get("index") or definition.CURRENT  # only a candidate's folder can lack it, and they name their tiers alike
+    if asked == INDEX or not (definition.FOLDER / (str(asked) + ".json")).is_file():
+        return setup["tier"]
+    return definition.same_tier(definition.load(asked), setup["tier"], DEFINITION) or setup["tier"]
+
+
+def add_extras(args: argparse.Namespace) -> None:
+    """--extras NAME or NAME=SIZE, with commas between them: the same as each one's own option, which this sets."""
+    offered = {one["component"]: DEFINITION["on_request"][one["component"]] for one in (DEFINITION.get("extras") or {}).get("choose", ())}
+    for word in filter(None, (word.strip() for word in (getattr(args, "extras", None) or "").split(","))):
+        name, _, size = word.partition("=")
+        if name not in offered:
+            raise IndexError_("unknown extra: %s. There are: %s" % (name, ", ".join(offered)))
+        if COMPONENTS[name].get("agent"):
+            args.extension = [*(args.extension or []), agent_prefix(name) + (size or DEFINITION["extension"]["components"][name]["samples"][0])]
+        elif "panels" in offered[name]:
+            if size and size not in offered[name]["panels"]:
+                raise IndexError_("the extra %s takes one of: %s" % (name, ", ".join(offered[name]["panels"])))
+            setattr(args, flag_of(name), size or next(iter(offered[name]["panels"])))
+        elif size:
+            raise IndexError_("the extra %s has one size" % name)
+        else:
+            setattr(args, flag_of(name), True)
 
 
 def expected() -> List[str]:
@@ -2313,6 +2363,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
+    setup = {**setup, "tier": tier_here(setup)}  # the same word for a run of this definition
     every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"], setup)
              for component in COMPONENTS if component in setup["panels"]]
     # Each row names the machine that asked it, by its own record. A folder can be continued on another machine: then the setup lists them all.
@@ -2655,7 +2706,8 @@ def at_once_words(setup: Mapping[str, Any]) -> str:
 def batch_folder(args: argparse.Namespace, model: Mapping[str, Any]) -> str:
     """The default folder of a run: one for each tier, one for each batch, and one for each asking of a batch."""
     again = getattr(args, "batch_round", 1) or 1
-    return "index-runs/%s-%s%s%s" % (model["label"], args.tier, "-batch-%d" % args.batch if getattr(args, "batch", None) else "", "-round-%d" % again if again > 1 else "")
+    named = INDEX.replace("capability-index", "") + "-" if INDEX == definition.DRAFT else "-"  # its `standard` is not the current index's
+    return "index-runs/%s%s%s%s" % (model["label"], named + args.tier, "-batch-%d" % args.batch if getattr(args, "batch", None) else "", "-round-%d" % again if again > 1 else "")
 
 
 MOST_ROUNDS = 20  # how often `--batch next` begins again at batch 1 with another seed before it says that there is nothing left to ask
@@ -2676,8 +2728,8 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     args.batch, args.batch_held, args.batch_round = word, None, 1
     if word is None:
         return
-    if args.tier != batches.FIRST:
-        raise IndexError_("--batch goes with --tier %s: a batch is a part of each benchmark of that tier's size" % batches.FIRST)
+    if args.tier != definition.first_tier(DEFINITION):
+        raise IndexError_("--batch goes with --tier %s: a batch is a part of each benchmark of that tier's size" % definition.first_tier(DEFINITION))
     if word != "next":
         return
     declared = DEFINITION.get("batches")
@@ -3114,8 +3166,9 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         earlier = before.get("commit")  # the version of the last call in this folder
         same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch", "round", "at_once")
         # `sampling_on_card` is not among them: as with how many the cards' memory allows, each benchmark's row says what it was.
-        # A folder from before `hours` was saved may continue. Every other key counts also when it is absent.
+        # A folder from before `hours` was saved may continue. Every other key counts also when it is absent. One word for two tiers is no match either.
         changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
+        changed += ["index"] if tier_here(before) != before["tier"] else []
         changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
         # One fixed limit and limits that escalate are two measurements. A benchmark that this folder has not asked yet may come with either.
@@ -3822,14 +3875,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         sub.add_argument("--sampler", metavar="SETTINGS", help="For a GGUF file: what its model card recommends, such as temperature=0.6,top_p=0.95,top_k=20.")
         sub.add_argument("--sampler-source", metavar="URL", help="The model card that names those settings: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
-        sub.add_argument("--tier", choices=sorted(TIERS), default="quick")
+        sub.add_argument("--index", choices=(definition.CURRENT, definition.DRAFT), help="Which index to ask. Default %s. %s is a draft with other tiers." % (definition.CURRENT, definition.DRAFT))
+        sub.add_argument("--tier", choices=sorted(TIERS), default=definition.first_tier(DEFINITION))
+        if DEFINITION.get("extras"):
+            sub.add_argument("--extras", metavar="LIST", help="Also ask these, beside the index and never in it: %s. NAME=SIZE where one has several sizes." % ", ".join(
+                one["component"] for one in DEFINITION["extras"]["choose"]))
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
         sub.add_argument("--slots", type=int, choices=range(1, 17), metavar="1-16", help="Questions asked at once. Default on NVIDIA cards: as many as their free memory holds, "
                                                                                          "at most 16. Elsewhere 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="One fixed reply limit for one component, in place of the definition's, "
                                                                                              "which for most benchmarks escalates. Another measurement.")
-        sub.add_argument("--batch", metavar="N", help="With --tier quick: ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "
-                                                      "Batch 1 is the quick tier itself. `next` takes the lowest batch that the finished runs of this setup beside this one lack, "
+        sub.add_argument("--batch", metavar="N", help="With --tier " + definition.first_tier(DEFINITION) + ": ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "
+                                                      "Batch 1 is that tier itself. `next` takes the lowest batch that the finished runs of this setup beside this one lack, "
                                                       "and after the last one begins again at batch 1 with the next seed.")
         for component, one in DEFINITION["on_request"].items():  # each benchmark that runs only when asked for, with one panel or a choice of them
             if "panel" in one:
@@ -3869,7 +3926,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     together_ = commands.add_parser("pool", help="One report over several runs of one setup that asked different batches, each question counted once.")
     together_.add_argument("runs", nargs="+", metavar="RUN", help="Run folders of one model file and setup. The first one says what the setup is.")
     together_.add_argument("--json", help="Also write the pooled report to this file.")
-    commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
+    for sub in (shown, both, together_):
+        sub.add_argument("--index", choices=(definition.CURRENT, definition.DRAFT), help="Which index to read the runs with. Default: %s, unless every run was asked under %s." % (
+            definition.CURRENT, definition.DRAFT))
+    told = commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
+    told.add_argument("--index", metavar="NAME", help="Any index whose definition is here. Default %s." % definition.CURRENT)
+    migrate.add_arguments(commands)
 
 
 def deliver(args: argparse.Namespace) -> int:
@@ -3879,13 +3941,20 @@ def deliver(args: argparse.Namespace) -> int:
 
 
 def command(args: argparse.Namespace) -> int:
-    if args.index_command == "describe":
-        print(definition.described(DEFINITION))
-        return 0
     try:
-        with orderly_stop():
+        if args.index_command == "describe":
+            print(definition.described(definition.load(args.index) if args.index else DEFINITION))
+            return 0
+        if args.index_command == "migrate":
+            return migrate.command(args, sys.modules[__name__])
+        named = getattr(args, "index", None)
+        if not named and args.index_command in ("report", "compare", "pool"):  # runs of the draft alone are read with it
+            asked = definition.of_folders([args.output] if args.index_command == "report" else args.runs)
+            named = asked if asked == definition.DRAFT else None
+        with working_by(named), orderly_stop():
+            add_extras(args)
             return {"plan": plan, "run": run, "report": report, "deliver": deliver, "compare": compare, "pool": pool}[args.index_command](args)
-    except (IndexError_, lane.HarnessError, packet.PacketError) as error:
+    except (IndexError_, definition.DefinitionError, lane.HarnessError, packet.PacketError) as error:
         print("capability index: %s" % error, file=sys.stderr)
         return 2
     except KeyboardInterrupt:
@@ -3895,7 +3964,8 @@ def command(args: argparse.Namespace) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    add_arguments(parser)
+    with working_by(named_index(argv)):
+        add_arguments(parser)
     return command(parser.parse_args(argv))
 
 

@@ -140,7 +140,7 @@ class Command(unittest.TestCase):
         self.assertNotIn("capability-index", self.said("--help")[1])
         code, text = self.said("capability-index", "--help")
         # `pool` is a prototype (capability_index_batches); with it the usage line no longer fits one line of a terminal.
-        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,report,deliver,compare,pool,describe}"))
+        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,report,deliver,compare,pool,describe,migrate}"))
 
     def test_it_has_the_scripts_commands_and_options(self):
         def options(parser):
@@ -154,7 +154,7 @@ class Command(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ours.parse_args(["describe"]).index_command, "describe")  # its options are read when it is used
         self.assertEqual(options(ours), options(script))
-        self.assertEqual(sorted(options(script)), ["compare", "deliver", "describe", "plan", "pool", "report", "run"])
+        self.assertEqual(sorted(options(script)), ["compare", "deliver", "describe", "migrate", "plan", "pool", "report", "run"])
         self.assertIn("--hours", {flag for row in options(ours)["run"] for flag in row[0]})
 
     def test_describe_and_plan_say_what_the_script_says(self):

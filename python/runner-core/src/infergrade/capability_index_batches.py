@@ -32,7 +32,7 @@ from infergrade.paths import runner_root
 # `rounds` names the runs that asked a batch again with another seed. A run that asked a batch has no format name of its own any
 # more: from the run's candidate_7 on, `batch` is part of every report.
 POOL_VERSION = "infergrade.capability_index_pool.candidate_1"
-FIRST, WHOLE = "quick", "full"  # the tier whose panels are batch 1, and the tier whose panels hold every question of a benchmark
+FIRST, WHOLE = "quick", "full"  # the tier whose panels are batch 1, and the tier whose panels hold every question of a benchmark. A definition can name another first tier
 FAR = 3.0  # a run this many standard errors from the other runs of its setup is said: with ten batches chance does that about once in forty pools
 NOT_MADE = ("its panel for batch %d is not made yet: it needs figures from the benchmark's own data, which only a machine with "
             "this benchmark's harness prepared can take (scripts/capability_index_panels.py)")
@@ -154,8 +154,8 @@ def asked(tiers: Mapping[str, Mapping[str, str]], number: int, already: Optional
     """
     panels: Dict[str, str] = {}
     gone: Dict[str, str] = {}
-    batches = plan(tiers, declared)
-    for component in [*tiers[FIRST], *(name for name in also if name in batches and name not in tiers[FIRST])]:
+    batches, first = plan(tiers, declared), tiers[(declared or {}).get("first_tier", FIRST)]
+    for component in [*first, *(name for name in also if name in batches and name not in first)]:
         one = batches.get(component)
         if one is None:
             gone[component] = "it has no batches"
@@ -311,8 +311,8 @@ def described(tiers: Mapping[str, Mapping[str, str]], number: int, panels: Mappi
                             "of_questions": one["questions"], "whole": one["whole"]}
     again = "" if round_ == 1 else " This is asking %d of these batches, with another seed: the same questions, answered anew." % round_
     return {"number": number, "round": round_, "components": parts,
-            "words": "Batch %d of each benchmark: questions that the batches before it did not ask. Batch 1 is the quick tier's panel. "
-                     "`pool` reports the batches of one setup together.%s" % (number, again)}
+            "words": "Batch %d of each benchmark: questions that the batches before it did not ask. Batch 1 is the %s tier's panel. "
+                     "`pool` reports the batches of one setup together.%s" % (number, (declared or {}).get("first_tier", FIRST), again)}
 
 
 # One report over several run folders ---------------------------------------------------------------------

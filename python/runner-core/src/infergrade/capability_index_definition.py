@@ -25,14 +25,19 @@ candidate.8 also the most questions at once, where the cards' memory decides how
 long a tier takes (`minutes`). Since candidate.9 also that a tier samples on the graphics card where that works
 (`sampling_on_card`), and since candidate.10 that it does so only for a model whose sampler is plain. Since candidate.12
 a tier without a list of limits can say those two as well.
+
+capability-index-v0.1 is a draft beside the candidates, chosen with `--index`. A file can say since: which tier's panels are batch 1
+and which tier asks several batches (`batches.first_tier`, `batches.larger_tier`), because its tiers have other names; the `extras`
+that a person can add to a tier; and for each benchmark `asked_with`, what of the harness decides its replies and grades.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 import re
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import public_harness_card_sampling as card_sampling
 from .paths import runner_root
@@ -41,6 +46,7 @@ from .public_harness_documents import MAX_CONCURRENCY
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
 CURRENT = "capability-index-v1.0-candidate.16"
+DRAFT = "capability-index-v0.1"  # asked only by name, with --index: nothing uses it by itself
 # The values of a tier's `sampling_on_card`: for every model, or only for one with a plain sampler. A wish, never a condition of the run.
 WHERE_IT_WORKS, WHERE_PLAIN = "where_it_works", "where_the_sampler_is_plain"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
@@ -72,6 +78,17 @@ def load(index: str = CURRENT) -> Dict[str, Any]:
         raise DefinitionError("%s: %s" % (path.name, problem))
     definition["sha256"] = hashlib.sha256(text).hexdigest()
     return definition
+
+
+def of_folders(folders: Sequence[Path]) -> Optional[str]:
+    """The index that every one of these run folders records as the one it was asked under. None where they differ or one does not say."""
+    found = set()
+    for folder in folders:
+        try:
+            found.add(json.loads((Path(folder) / "index-run.json").read_text(encoding="utf-8"))["setup"]["definition"]["index"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+    return found.pop() if len(found) == 1 else None
 
 
 def problem_in(definition: Mapping[str, Any], index: str) -> str:
@@ -135,9 +152,9 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
         if not any(components[name]["role"] == "counted" and name not in spec.get("shown", ()) for name in spec["panels"]):
             return "the tier %s asks no counted component, so it has no index" % tier
     for name, one in ((definition.get("batches") or {}).get("components") or {}).items():
-        if name not in components or one.get("order") not in ORDERS or type(one.get("size")) is not int or one["size"] < 1 or type(one.get("standard")) is not int:
-            return "the batches of %s need a component, a size, an order (%s) and the number of batches of the standard tier" % (name, ", ".join(ORDERS))
-        for tier, key in (("quick", "first"), ("full", "whole")):
+        if name not in components or one.get("order") not in ORDERS or type(one.get("size")) is not int or one["size"] < 1 or type(one.get(larger_tier(definition))) is not int:
+            return "the batches of %s need a component, a size, an order (%s) and the number of batches of the %s tier" % (name, ", ".join(ORDERS), larger_tier(definition))
+        for tier, key in ((first_tier(definition), "first"), ("full", "whole")):
             asked_with = (definition["tiers"].get(tier) or {}).get("panels", {}).get(name)
             if asked_with not in (None, one.get(key)):
                 return "the %s tier asks %s with %s, and its batches name %s as their %s panel" % (tier, name, asked_with, one.get(key), key)
@@ -150,6 +167,9 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
                 or type(one.get("most_at_once", 2)) is not int or not 2 <= one.get("most_at_once", 2) <= MAX_CONCURRENCY:
             return "the reply limits of the tier %s have to be a tier's, two or more, and rising; one_limit_where_it_fits is true or false, most_at_once 2 to %d, sampling_on_card %s or %s" % (
                 tier, MAX_CONCURRENCY, WHERE_IT_WORKS, WHERE_PLAIN)
+    for one in (definition.get("extras") or {}).get("choose", ()):
+        if one.get("component") not in definition["on_request"] or not one.get("answers") or not one.get("seen"):
+            return "the extra %s has to run on request, and to say what it answers and how long it was seen to take" % one.get("component")
     flags = [one.get("flag") for one in definition["on_request"].values()]
     for name, one in definition["on_request"].items():
         shape = r"--[a-z]+(-[a-z]+)*" if "panel" in one else r"--[a-z]+(-[a-z]+)* [A-Z]+" if "panels" in one else None  # a switch, or an option that takes the choice
@@ -169,6 +189,32 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
         if bool(counted) == bool(one.get("no_counted_component")):
             return "the category %s needs a counted component, or the reason why it has none" % one["id"]
     return ""
+
+
+def first_tier(definition: Mapping[str, Any]) -> str:
+    """The tier whose panels are batch 1 of each benchmark. Up to candidate.16 it is the quick tier, and no file says so."""
+    return (definition.get("batches") or {}).get("first_tier", "quick")
+
+
+def larger_tier(definition: Mapping[str, Any]) -> str:
+    """The tier of which `batches` says how many batches it asks of each benchmark."""
+    return (definition.get("batches") or {}).get("larger_tier", "standard")
+
+
+def same_tier(asked: Mapping[str, Any], tier: str, here: Mapping[str, Any]) -> Optional[str]:
+    """The tier of the definition `here` that asks what `tier` of the definition `asked` does, whatever the two are called.
+
+    Found by the panels, not by a list of names: every benchmark that the tier here counts was asked with the same panel there. Where
+    several fit, the one with the most benchmarks. None where none fits: candidate.16's full tier has no counterpart in v0.1. Two
+    definitions with the same names of tiers mean the same tiers by them."""
+    if list(asked["tiers"]) == list(here["tiers"]):
+        return tier if tier in here["tiers"] else None
+    theirs, fitting = (asked["tiers"].get(tier) or {}).get("panels", {}), []
+    for name, one in here["tiers"].items():
+        counted = {part: panel for part, panel in one["panels"].items() if here["components"][part]["role"] == "counted"}
+        if all(theirs.get(part) == panel for part, panel in counted.items()):
+            fitting.append((len(counted), name))
+    return max(fitting)[1] if fitting else None
 
 
 def cited_line(count: Mapping[str, Any], name: str) -> str:
@@ -226,6 +272,14 @@ def described(definition: Mapping[str, Any]) -> str:
             lines.append("  asked and shown, not counted in this tier: %s, which counts from %d %s on" % (
                 definition["components"][name]["name"], definition["components"][name]["counted_from_questions"], "conversations" if definition["components"][name].get("conversations") else "questions"))
     lines.append("")
+    extras = definition.get("extras")
+    if extras:
+        lines += ["Extras: " + extras["what"]]
+        for one in extras["choose"]:
+            sizes = list(definition["on_request"][one["component"]].get("panels") or (definition.get("extension") or {}).get("components", {}).get(one["component"], {}).get("samples") or ())
+            lines += ["  %-18s %s%s" % (one["component"], one["answers"], " Sizes: %s." % ", ".join(sizes) if sizes else ""),
+                      "  %-18s seen to take: %s%s" % ("", one["seen"].rstrip("."), ". Needs %s" % one["needs"] if one.get("needs") else "")]
+        lines.append("")
     extension = definition.get("extension")
     if extension:
         lines += ["%s: %s" % (extension["name"], extension["question"]), "  " + extension["what"], "  " + extension["asked"], "  " + extension["needs"], "  " + extension["look_first"]]
@@ -237,7 +291,8 @@ def described(definition: Mapping[str, Any]) -> str:
     batches = definition.get("batches")
     if batches:
         lines += ["Batches: " + batches["what"], "  " + batches["tiers"], "  " + batches["next"], "  " + batches["pooled"], "  " + batches["limit"]]
-        lines += ["  %-18s batches of %d, the standard tier asks %d of them" % (definition["components"][name]["name"], one["size"], one["standard"])
+        lines += ["  %-18s batches of %d, %s" % (definition["components"][name]["name"], one["size"], "the %s tier asks %d of them" % (larger_tier(definition), one[larger_tier(definition)])
+                                                       if one[larger_tier(definition)] else "asked by no tier")
                   for name, one in batches["components"].items()] + [""]
     limits = definition.get("reply_limits")
     if limits:
