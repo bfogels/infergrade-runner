@@ -89,7 +89,7 @@ def validate_job(job: Any) -> Dict[str, Any]:
         # The one job under reference_v1. It quotes the sampler with its source, a citation that neither side opens.
         # The model is that of a setup or one that the job names: `job_problem` holds it to exactly one of the two.
         _closed(job, "job", {"job_version": int, "type": str, "limits": dict, "index": str, "tier": str, "protocol": str, "sampler": dict},
-                {"setup": str, "model": dict, "batch": int, "slots": int})
+                {"setup": str, "model": dict, "batch": int, "slots": int, "index_sha256": str})
         _closed(job["limits"], "limits", {"component_wall_seconds": int})
         problem = index_job.job_problem(job)
         if problem:
@@ -425,6 +425,7 @@ def beginning(api_url: str, machine: index_job.Machine, types: List[str], offere
     lines = ["worker started: Hub %s%s, this machine is %s" % (hub.hostname, ":%d" % hub.port if hub.port else "", label or socket.gethostname()),
              "offers %s" % (" and ".join(offers) or "nothing now, and only finishes the job it has")]
     if index_job.JOB_TYPE in types:
+        lines += ["also offers %s, a draft, because it was started with --offer-draft" % name for name in machine.drafts]
         lines.append("%s are kept in %s" % ("models and servers that it fetches" if machine.model_fetch else "servers that it fetches", index_job.files_folder(state, machine)))
     return lines
 
@@ -437,7 +438,7 @@ def asked_for(job: Any) -> str:
         return ""
     what = [job["type"]]
     if job["type"] == index_job.JOB_TYPE:
-        what += ["tier %s" % job["tier"]] + (["batch %d" % job["batch"]] if "batch" in job else [])
+        what += ([job["index"]] if job["index"] in index_job.definition.DRAFTS else []) + ["tier %s" % job["tier"]] + (["batch %d" % job["batch"]] if "batch" in job else [])
     else:
         what.append(job["panel"] if job["type"] == "public-benchmark" else job["workload"])
     model = job.get("model")
@@ -603,6 +604,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                                          "Needed to run jobs unless --capability-index is given.")
     parser.add_argument("--capability-index", action="store_true", help="Also run capability index jobs that name their own model: a built-in one, or a GGUF file on Hugging Face "
                                                                         "at a fixed revision with its SHA-256. This machine fetches the file.")
+    parser.add_argument("--offer-draft", action="append", metavar="INDEX", help="Also offer and run this draft of the capability index, by its full name. May be given more than once. "
+                                                                                "Without it no draft is offered. No setting or environment variable does the same.")
     parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that the capability index run fetches. A model that is already there is used. "
                                                        "Default: capability_index_files in the --state folder.")
     parser.add_argument("--state", help="Folder for jobs and results. Default: ~/.infergrade/experimental-jobs")
@@ -626,7 +629,8 @@ def command(args: argparse.Namespace, api_url: str) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
     state = Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
     files = getattr(args, "files", None)
-    machine = index_job.Machine(Path(files).expanduser().resolve() if files else None, bool(getattr(args, "capability_index", False)))
+    machine = index_job.Machine(Path(files).expanduser().resolve() if files else None, bool(getattr(args, "capability_index", False)),
+                                tuple(dict.fromkeys(getattr(args, "offer_draft", None) or ())))
     try:
         if getattr(args, "clear_hold", False):
             return clear_hold(state, lane.default_cache())
@@ -644,7 +648,13 @@ def command(args: argparse.Namespace, api_url: str) -> int:
             from .experimental_setup import Usable  # it imports this module
 
             usable = Usable(setups, lane.default_cache(), machine)
+        for name in machine.drafts:
+            wrong = index_job.draft_problem(name)
+            if wrong:
+                raise JobError("--offer-draft: %s" % wrong)
         types, offered, problem = offer_now(setups, usable, machine)
+        if machine.drafts and index_job.JOB_TYPE not in types and not problem:
+            raise JobError("--offer-draft needs a worker that runs the capability index: --capability-index, or a setup that allows it")
         if problem and not (state / "claim.json").is_file():  # an earlier claim may have a result to send
             raise JobError(problem)
         for line in beginning(api_url, machine, types, offered, state):

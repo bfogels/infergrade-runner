@@ -67,6 +67,7 @@ class Machine(NamedTuple):
     """What this worker was started with, beside its setups."""
     files: Optional[Path] = None  # where the run keeps the models and servers it fetches. None: beside the job folders
     model_fetch: bool = False  # whether a job may name a model that this machine then fetches
+    drafts: Tuple[str, ...] = ()  # the drafts of the index that its owner named when the worker was started. No other is offered or run
 
 
 # What a Hub may ask for ---------------------------------------------------------------------------
@@ -90,13 +91,18 @@ def sampler_problem(value: Any) -> Optional[str]:
     return None
 
 
-def known_tiers(index: str) -> Tuple[str, ...]:
-    """The tiers of an index whose definition this Runner has. None for an index it does not have."""
+def _definition(index: str) -> Dict[str, Any]:
+    """The definition file of an index that this Runner has, as it is, or nothing."""
     try:
         found = lane._load(runner_root() / "runtime" / "capability_index" / (index + ".json"))
-        return tuple(found["tiers"]) if found["index"] == index else ()
+        return found if found["index"] == index else {}
     except (OSError, ValueError, KeyError, TypeError):
-        return ()
+        return {}
+
+
+def known_tiers(index: str) -> Tuple[str, ...]:
+    """The tiers of an index whose definition this Runner has, by their stored ids. None for an index it does not have."""
+    return tuple(_definition(index).get("tiers") or ())
 
 
 def model_problem(value: Any, sampler: Any) -> Optional[str]:
@@ -138,8 +144,10 @@ def job_problem(job: Mapping[str, Any]) -> Optional[str]:
         return "the capability index runs under the reference_v1 protocol only"
     if job["tier"] not in known_tiers(job["index"]):
         return "this Runner does not know that index or tier"
-    if "batch" in job and job["tier"] != batches.FIRST:
-        return "a batch goes with the quick tier only"
+    if "batch" in job and job["tier"] != definition.first_tier(_definition(job["index"])):
+        return "a batch goes with the %s tier only" % definition.first_tier(_definition(job["index"]))
+    if "index_sha256" in job and not _SHA.fullmatch(job["index_sha256"]):
+        return "index_sha256 must be the 64 hexadecimal digits of the definition file's SHA-256"
     return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None)
 
 
@@ -185,10 +193,63 @@ def runnable() -> Dict[str, Dict[str, Any]]:
         return {}
 
 
+def draft_problem(name: str) -> Optional[str]:
+    """Why a worker cannot offer this draft, or None. For the person who names it when starting the worker."""
+    if name not in definition.DRAFTS or name == definition.CURRENT:
+        return "%s is no draft of this Runner. It has: %s" % (name, ", ".join(one for one in definition.DRAFTS if one != definition.CURRENT) or "none")
+    try:
+        found = definition.load(name)
+    except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
+        return "this copy of Runner does not carry %s" % name
+    lacks = sorted({panel for tier in found["tiers"].values() for panel in tier["panels"].values() if not batches.is_made(panel)})
+    return "this copy of Runner lacks questions of %s: %s" % (name, ", ".join(lacks)) if lacks or found["protocol"] != PROTOCOL else None
+
+
+def definitions(run: Any, machine: Machine) -> Dict[str, Dict[str, Any]]:
+    """Every index that a job can name here, by name, as a claim says it: its version, whether it is the default or a draft, its tiers by the
+    ids that a job names and the names that a person reads, and the tier that has batches. All of it is read from the definition.
+
+    A sibling of `indexes` and no change to it: a Hub from before this reads `indexes` alone, and so never hears of a draft."""
+    told: Dict[str, Dict[str, Any]] = {}
+    for name in (definition.CURRENT, *machine.drafts):
+        try:
+            found = run.DEFINITION if run.DEFINITION["index"] == name else definition.load(name)  # what the run has in memory is what it would ask
+        except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
+            continue  # gone since the worker was started: not offered
+        first = definition.first_tier(found)
+        told[name] = {"sha256": found["sha256"], "protocol": found["protocol"], "state": found["state"], "default": name == definition.CURRENT, "draft": name in machine.drafts,
+                      "tiers": [{"id": tier, **({"name": one["name"]} if one.get("name") else {})} for tier, one in found["tiers"].items()],
+                      "first_tier": first, "batches": _most_batches({tier: one["panels"] for tier, one in found["tiers"].items()}, found)}
+    return told
+
+
+def definition_problem(job: Mapping[str, Any], run: Any, machine: Machine) -> Optional[str]:
+    """Why this worker does not run the definition that a job names, or None. Fixed words, as for a built-in model that is another file.
+
+    A job without `index_sha256`, from a Hub that does not send it, is held to the rule from before: the current index, by its name."""
+    named, wanted = job["index"], job.get("index_sha256")
+    if named != run.INDEX:
+        if named not in definition.DRAFTS:
+            return "this Runner's index run asks %s under %s, and no other index" % (run.INDEX, run.PROTOCOL)
+        if named not in machine.drafts:  # given back, not failed: its owner can start the worker with it, and what was asked is kept
+            return "not started: this worker was not started with --offer-draft %s" % named
+        if wanted is None:  # a draft changes under one name
+            return "a job for a draft of the index must name its version, and this one does not"
+    try:
+        here = run.DEFINITION["sha256"] if named == run.INDEX else definition.load(named)["sha256"]
+    except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
+        return "this copy of Runner does not carry %s" % named
+    return "this Runner's %s is another version than the job names" % named if wanted not in (None, here) else None
+
+
 def most_batches(run: Any) -> int:
-    """The highest batch of the quick tier that this copy of Runner can ask. Some benchmarks have fewer than others."""
-    made = batches.plan(run.TIERS, run.DEFINITION.get("batches"))
-    return max((number for name in run.TIERS[batches.FIRST] if name in made
+    """The highest batch of the first tier that this copy of Runner can ask. Some benchmarks have fewer than others."""
+    return _most_batches(run.TIERS, run.DEFINITION)
+
+
+def _most_batches(tiers: Mapping[str, Mapping[str, str]], found: Mapping[str, Any]) -> int:
+    made = batches.plan(tiers, found.get("batches"))
+    return max((number for name in tiers[definition.first_tier(found)] if name in made
                 for number in range(1, len(made[name]["batches"]) + 1) if batches.is_made(batches.panel_of(made[name], number))), default=0)
 
 
@@ -270,6 +331,9 @@ def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine
     can keep the job, where otherwise the run would take its hours and the report be refused when it is sent. A run
     that cannot be loaded writes no report: then no index is named, and no job fits.
 
+    `definitions` names every index with its version, drafts too where the worker was started with one. A claim that has it takes a job
+    with `index_sha256`, and refuses one whose version is another. `indexes` stays what it was: the current index alone.
+
     `options` says which of the newer fields of a job this worker takes. A Runner from before them sends none, and a Hub
     must hand it no job that has one: it would refuse the job as one outside its vocabulary.
     """
@@ -278,7 +342,8 @@ def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine
     allowed = {name: dict(setup[SETUP_KEY]) for name, setup in sorted(setups.items()) if SETUP_KEY in setup}
     try:
         run = index_run()
-        return {"capability_index": {"report_format": str(run.VERSION), "indexes": runnable(), "setups": allowed, "options": options(run, machine, ready)}}
+        return {"capability_index": {"report_format": str(run.VERSION), "indexes": runnable(), "setups": allowed, "options": options(run, machine, ready),
+                                     "definitions": definitions(run, machine)}}
     except lane.HarnessError:
         return {"capability_index": {"indexes": {}, "setups": allowed}}
 
@@ -636,7 +701,18 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     before = left_running(record, key)
     if before and not cleanup_hold.cleared(folder, record):  # Runner was killed after the run noted it and before the worker was held
         raise _unconfirmed(before, key)
-    if (job["index"], job["protocol"]) != (index.INDEX, index.PROTOCOL):
+    problem = definition_problem(job, index, machine)  # before anything is fetched or prepared
+    if problem:
+        raise lane.HarnessError(problem)
+    with index.working_by(job["index"]) if job["index"] != index.INDEX else contextlib.nullcontext():
+        return _run(job, folder, setup, say, machine, index, before)
+
+
+def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]], say: Callable[[str], None], machine: Machine, index: Any,
+         before: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    """`run`, with the index run working by the definition that the job names."""
+    record, key = folder / "index" / "index-run.json", index.UNSETTLED
+    if job["protocol"] != index.PROTOCOL:
         raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (index.INDEX, index.PROTOCOL))
     if job["tier"] not in index.TIERS:
         raise lane.HarnessError("this Runner's %s has no tier with that name" % index.INDEX)

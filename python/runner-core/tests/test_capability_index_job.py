@@ -253,7 +253,8 @@ class StandInRun(Worker):
         self.assertEqual(hub.offer["capability_index"], {"report_format": self.run.VERSION,  # the format of the report this Runner's run would write
                                                          "indexes": {CURRENT: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},  # the definition's own order
                                                          "setups": {"named": {"sampler": quoted}, "small-q4": {}},
-                                                         "options": hub.offer["capability_index"]["options"]})  # see the test of the options
+                                                         "options": hub.offer["capability_index"]["options"],  # see the test of the options
+                                                         "definitions": hub.offer["capability_index"]["definitions"]})  # see test_capability_index_definitions_offer
         self.assertEqual(index_job.runnable(), {index.INDEX: {"protocol": index.PROTOCOL, "tiers": list(index.TIERS)}})  # the index the run asks, and no other
         self.assertNotIn(str(self.work), json.dumps(hub.offer))  # names, numbers and a link to a model card: no file and no folder
         with mock.patch.object(index_job, "index_run", REAL_RUN):  # the real run names the format its reports carry
@@ -320,6 +321,7 @@ class StandInRun(Worker):
         with mock.patch.object(index_job.definition, "CURRENT", named):  # the example's index is the current one for as long as the test runs
             hub = FakeHub(dict(JOB, setup="nobody"))
             self.once(hub, machine=machine)
+            self.assertEqual(list(hub.offer["capability_index"].pop("definitions")), [named])  # said since then, and the rest is the claim as it was
             self.assertEqual({key: value for key, value in hub.offer.items() if key != "claim_id"}, {key: value for key, value in claim.items() if key != "claim_id"})
         self.assertTrue(OFFER["fits"] and OFFER["does_not_fit"])
         for rows, expected in ((OFFER["fits"], True), (OFFER["does_not_fit"], False)):

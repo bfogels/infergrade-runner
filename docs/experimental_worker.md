@@ -272,6 +272,34 @@ type too.
 | `slots` | 1 to 16: how many questions are asked at once, as `run --slots` does. Without it the run chooses. |
 | `model` | In the place of `setup`: the model itself. |
 
+| `index_sha256` | The SHA-256 of the definition file of `index`: the job is for this very version. See [Which definition](#which-definition). |
+
+### Which definition
+
+A job names its index, and its `tier` by the id that is stored, never by the name that a person reads. `index_sha256` adds the version. What the worker makes of it,
+before it fetches or starts anything:
+
+| The job names | Then |
+|---|---|
+| the current index, without a version | It runs, as before the field. |
+| the current index or an offered draft, with the version that this Runner has | It runs. |
+| the same name with another version | Refused: "this Runner's capability-index-v1.0-candidate.16 is another version than the job names". |
+| a draft without a version | Refused: "a job for a draft of the index must name its version, and this one does not". A draft changes under one name. |
+| a draft that the worker was not started with | Given back, not failed, and no attempt is used: "not started: this worker was not started with --offer-draft ...". What it asked before is kept. |
+| an index or a tier that this Runner does not have | Refused: "this Runner does not know that index or tier". |
+| an older index that it still has a file of | Refused: "this Runner's index run asks ... under reference_v1, and no other index". |
+
+**A draft** is offered and run only by a worker that was started with its full name:
+
+```bash
+infergrade experimental-worker --capability-index --offer-draft capability-index-v0.1-stable-ids
+```
+
+The worker says so when it starts. No setting and no environment variable does the same, and the desktop app does not do it.
+
+**The report names the definition**, by name and SHA-256: `setup.definition` is the one that the run was asked under, and `index.index` with
+`index.definition_sha256` the one that it is read with. A Hub can hold the first to its job as it holds `setup.model.sha256`.
+
 ### A model that the job names
 
 Either a built-in model of the index run, by its name and SHA-256, or one GGUF file by its link:
@@ -392,8 +420,22 @@ asks for work and names `capability-index`, its request also carries `capability
 - `report_format` is the name of the format this Runner's run writes its report in, the report's own `version`.
   A Hub that cannot read that format can keep the job. Without this, the run would take its hours and the report
   would be refused when it is sent.
-- `indexes` is what this Runner runs: its current index and no other, with the one protocol a job may name and the
-  tiers in the definition's order.
+- `indexes` is this Runner's current index and no other, with the one protocol a job may name and the
+  tiers in the definition's order. It never names a draft, so a Hub from before `definitions` never hears of one.
+- `definitions` holds every index that a job can name here, the current one and each draft that the worker was started with:
+
+  ```json
+  "definitions": {"capability-index-v1.0-candidate.16":
+                    {"sha256": "<sha256>", "protocol": "reference_v1", "state": "candidate", "default": true, "draft": false,
+                     "tiers": [{"id": "quick"}, {"id": "standard"}, {"id": "full"}], "first_tier": "quick", "batches": 10},
+                  "capability-index-v0.1-stable-ids":
+                    {"sha256": "<sha256>", "protocol": "reference_v1", "state": "draft", "default": false, "draft": true,
+                     "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10}}
+  ```
+
+  `default` marks the one that a job without a version is held to. A tier's `id` is what a job names, and `name`, where the definition gives one, what a person reads.
+  A batch goes with `first_tier`, up to `batches`. A claim with this field takes a job with `index_sha256`. A Runner from before it refuses every
+  job that has one, so a Hub sends it only to a worker whose claim has `definitions` with that very SHA-256.
 - `setups` holds the offered setups that allow the index, each with its `capability_index` entry as the setup file
   has it: `{}` for any sampler a job quotes, or the one sampler the setup names. A setup that is not in it does not
   allow the index. Here that is `other-q4`.

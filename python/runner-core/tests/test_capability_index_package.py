@@ -383,7 +383,8 @@ class Installed(unittest.TestCase):
         self.assertEqual({key: value for key, value in said["offer"]["capability_index"].pop("options").items() if key not in machine},
                          {key: value for key, value in options.items() if key not in machine})
         self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},
-                                                             "setups": {"small-q4": {}}})
+                                                             "setups": {"small-q4": {}}, "definitions": said["claim"]["capability_index"]["definitions"]})
+        self.assertEqual({name: one["sha256"] for name, one in said["claim"]["capability_index"]["definitions"].items()}, {index.INDEX: index.DEFINITION["sha256"]})
         self.assertEqual(said["sent"]["version"], said["claim"]["capability_index"]["report_format"])  # the report is in the format the claim named
         self.assertEqual(said["offer"], {"capability_index": said["claim"]["capability_index"]})
         self.assertNotIn(str(self.resources), json.dumps(said["sent"]))  # no folder of the installed Runner in what is sent

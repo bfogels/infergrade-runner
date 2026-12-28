@@ -21,8 +21,8 @@ Both ways are built and tested, ask the same questions, and show you Standard an
 **Recommendation: B.** I proposed A; B costs less and cannot mix up two sets of stored results. Its one trap is that `standard` is a name
 and an id at once. So `--tier standard` is refused there and names both choices, with what each asks. `plan` and `run` begin with the index, the
 tier with its id, and the questions.
-**Open under either, and not solved here:** the Hub's comparison page groups runs by the stored tier name, and a Runner has no agreed way to
-tell a Hub which definitions it offers beyond its current one. Both have to be settled before these branches are joined.
+**Open:** under A, the Hub's comparison page groups runs by the stored tier name; a Hub prototype of B compares them rightly. How a Runner tells a
+Hub which definitions it offers is built on the Runner's side (`feat/index-offered-definitions`), and the Hub does not read it yet: see [section 6](#6-the-index-by-default).
 The one you do not choose is deleted before v0.1 is published. The rest of this page was written with A and holds for B, except where B is named.
 
 ## In short
@@ -232,6 +232,14 @@ Today it is behind `INFERGRADE_EXPERIMENTAL_JOBS` and `INFERGRADE_EXPERIMENTAL_U
 4. **Desktop app runs the index worker itself,** with one clear consent for the 1.2 GB of tools and the model download.
 5. **Benchmark page** offers Standard, Complete, Extras and the speed check, for you alone behind the switch, then for everyone.
 6. **The old suites** stay readable and stop being offered. Their results are not converted.
+
+**What is left before a v0.1 run can be queued.** The worker offers every definition by name and SHA-256, a draft only with `--offer-draft`, and refuses a job
+for another version before it fetches anything. Still to do:
+
+- **The Hub reads the claim's `definitions`,** keeps it, and queues a job with `index_sha256` only where that very version is offered. Today it drops the field.
+- **The Hub takes `index_sha256` in a job** and holds the report's `setup.definition` to it, as it does for the model's file.
+- **A real machine runs one.** Only stand-ins have: no model was asked through this path.
+- **The desktop app** carries no draft and cannot pass the option. It needs neither once v0.1 is the current index.
 
 **What the rename touches.** Runner: the definition file, `FIRST` in `capability_index_batches.py`, the job's "batch goes with the quick
 tier" in `capability_index_job.py`, the desktop's file list, the rehearsal workflow, tests and guides. Hub: `INDEXES`, `TIER_LIMITS`,

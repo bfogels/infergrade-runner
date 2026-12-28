@@ -1,0 +1,247 @@
+"""Which definitions of the capability index a worker offers, and that a job runs the very one that it names.
+
+Old and new are paired on both sides against a stand-in Hub. The index run is the real one, with the lane, the downloads and the machine
+replaced as in test_capability_index_job.py. No model, no Hub and no network.
+"""
+import contextlib
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import test_capability_index_job as worker  # its stand-in machine, worker and Hub
+from test_capability_index_job import CURRENT, FakeHub, JOB, OFFER, index, index_job
+from infergrade import capability_index_definition as definition, cli, experimental_jobs as jobs
+
+DRAFT, OTHER_DRAFT = definition.DRAFT_STABLE_IDS, definition.DRAFT
+SHA = {name: definition.load(name)["sha256"] for name in (CURRENT, DRAFT, OTHER_DRAFT)}
+WITH = index_job.Machine(drafts=(DRAFT,))  # a worker that was started with --offer-draft
+NEW = OFFER["with_definitions"]
+
+
+def old_hub_keeps(field):
+    """What a Hub from before `definitions` keeps of a claim: the fields it reads, and nothing else."""
+    return {"indexes": {name: {"protocol": one["protocol"], "tiers": list(one["tiers"])} for name, one in field["indexes"].items()}, "setups": field["setups"], "options": field["options"]}
+
+
+def old_hub_fits(field, job):
+    """Its rule for a job of a setup. It writes no `index_sha256`, and hands out no job that has one."""
+    one = field["indexes"].get(job["index"])
+    return bool("index_sha256" not in job and one and job["tier"] in one["tiers"] and job["protocol"] == one["protocol"] and job["setup"] in field["setups"]
+                and job.get("batch", 0) <= field["options"]["batch"])
+
+
+def new_hub_fits(field, job):
+    """The rule of docs/experimental_worker.md for a Hub that reads `definitions`. For a claim without it the old rule stands."""
+    if "definitions" not in field:
+        return old_hub_fits(field, job)
+    one = field["definitions"].get(job["index"])
+    return bool(one and job.get("index_sha256", None if one["draft"] else one["sha256"]) == one["sha256"] and job["tier"] in [tier["id"] for tier in one["tiers"]]
+                and job["protocol"] == one["protocol"] and job["setup"] in field["setups"] and ("batch" not in job or job["tier"] == one["first_tier"] and job["batch"] <= one["batches"]))
+
+
+def job(name=CURRENT, sha256=None, **more):
+    return {**JOB, "index": name, **({"index_sha256": sha256} if sha256 else {}), **more}
+
+
+class Offered(worker.RealRunHere):
+    def claim(self, machine=index_job.Machine()):
+        hub = FakeHub(dict(JOB, setup="nobody"))
+        self.once(hub, machine=machine)
+        return hub.offer["capability_index"]
+
+    def test_every_definition_is_offered_by_its_version_with_its_tiers_and_a_draft_only_when_it_was_named(self):
+        plain, drafts = self.claim(), self.claim(WITH)
+        self.assertEqual(list(plain["definitions"]), [CURRENT])
+        self.assertEqual(plain["definitions"][CURRENT], {"sha256": SHA[CURRENT], "protocol": "reference_v1", "state": "candidate", "default": True, "draft": False,
+                                                         "tiers": [{"id": "quick"}, {"id": "standard"}, {"id": "full"}], "first_tier": "quick", "batches": 10})
+        self.assertEqual(drafts["definitions"], {**plain["definitions"], DRAFT: {
+            "sha256": SHA[DRAFT], "protocol": "reference_v1", "state": "draft", "default": False, "draft": True,
+            "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10}})
+        both = self.claim(index_job.Machine(drafts=(DRAFT, OTHER_DRAFT)))["definitions"]
+        self.assertEqual((list(both), both[OTHER_DRAFT]["first_tier"], both[OTHER_DRAFT]["tiers"]), ([CURRENT, DRAFT, OTHER_DRAFT], "standard", [{"id": "standard"}, {"id": "complete"}]))
+        # What is said is what the definition says, and nothing of it is written by hand.
+        for name, one in both.items():
+            found = definition.load(name)
+            self.assertEqual(([tier["id"] for tier in one["tiers"]], [tier.get("name") for tier in one["tiers"]], one["first_tier"], one["state"]),
+                             (list(found["tiers"]), [tier.get("name") for tier in found["tiers"].values()], definition.first_tier(found), found["state"]))
+        # The field that every Hub reads is the same to the last byte, with and without a draft.
+        self.assertEqual(json.dumps(plain["indexes"]), json.dumps(drafts["indexes"]))
+        self.assertEqual(plain["indexes"], {CURRENT: {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}})
+
+    def test_the_command_offers_a_draft_only_by_its_full_name_on_the_line(self):
+        started = []
+
+        def start(*words):
+            err = io.StringIO()
+            with mock.patch.object(jobs, "work_once", side_effect=lambda *given: started.append(given[-1]) or {"claimed": False}), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                return cli.main(["experimental-worker", "--once", "--state", str(self.work / "state"), "--api-url", "https://hub.invalid", *words]), err.getvalue()
+
+        file = self.work / "setups.json"
+        file.write_text(json.dumps({"setups": self.setups}))
+        code, said = start("--capability-index", "--offer-draft", DRAFT, "--offer-draft", DRAFT)
+        self.assertEqual((code, started[-1].drafts), (0, (DRAFT,)))
+        self.assertIn("also offers %s, a draft, because it was started with --offer-draft" % DRAFT, said)
+        self.assertEqual((start("--setups", str(file), "--offer-draft", DRAFT)[0], started[-1].drafts), (0, (DRAFT,)))
+        with mock.patch.dict(os.environ, {"INFERGRADE_OFFER_DRAFT": DRAFT, "INFERGRADE_CAPABILITY_INDEX_DRAFT": DRAFT}):  # no variable does what the option does
+            code, said = start("--capability-index")
+        self.assertEqual((code, started[-1].drafts, "draft" in said), (0, (), False))
+        count = len(started)
+        for words, sentence in ((("--capability-index", "--offer-draft", "v0.1"), "v0.1 is no draft of this Runner. It has: %s, %s" % (OTHER_DRAFT, DRAFT)),
+                                (("--capability-index", "--offer-draft", CURRENT), "is no draft of this Runner")):
+            code, said = start(*words)
+            self.assertEqual((code, sentence in said, len(started)), (2, True, count), said)
+        with mock.patch.object(definition, "load", side_effect=definition.DefinitionError("it is not there")):
+            code, said = start("--capability-index", "--offer-draft", DRAFT)
+        self.assertEqual((code, "this copy of Runner does not carry %s" % DRAFT in said, len(started)), (2, True, count), said)
+        del self.setups["small-q4"][index_job.SETUP_KEY]
+        file.write_text(json.dumps({"setups": self.setups}))
+        code, said = start("--setups", str(file), "--offer-draft", DRAFT)
+        self.assertEqual((code, "--offer-draft needs a worker that runs the capability index" in said, len(started)), (2, True, count), said)
+
+
+class Pairings(worker.RealRunHere):
+    """What each kind of Hub makes of each kind of worker's claim, and what the worker then does with the job."""
+
+    def hand_out(self, given, machine):
+        """A Hub that hands out this job. Returns what became of it and the report that was sent, if one was."""
+        hub, sent = FakeHub(copy.deepcopy(given)), []
+        act = hub.act
+        hub.act = lambda action, claim, payload: (sent.append(payload) if action == "result" else None, act(action, claim, payload))[1]
+        with tempfile.TemporaryDirectory() as folder:
+            before, self.work = self.work, Path(folder)
+            self.asked.clear()
+            outcome = self.once(hub, machine=machine)
+            self.work = before
+        return outcome, hub, sent[0]["report"] if sent else None
+
+    def test_an_old_hub_works_with_a_new_worker_as_before_and_never_hears_of_a_draft(self):
+        claim = Offered.claim(self, WITH)
+        kept = old_hub_keeps(claim)
+        self.assertNotIn("draft", json.dumps(kept))
+        self.assertTrue(old_hub_fits(kept, job()))
+        self.assertFalse(old_hub_fits(kept, job(DRAFT)))
+        outcome, hub, report = self.hand_out(job(), WITH)  # no version in the job: the current index, by its name
+        self.assertEqual((outcome["status"], hub.status, report["index"]["index"], [name for name, _, _ in self.asked][0]), ("completed", "completed", CURRENT, "gpqa_diamond"))
+
+    def test_a_new_hub_gives_an_old_worker_only_what_it_takes(self):
+        old = OFFER["claim"]["capability_index"]  # a claim from before `definitions`
+        name = next(iter(old["indexes"]))
+        setup = {"setup": "any-sampler"}
+        self.assertTrue(new_hub_fits(old, job(name, **setup)))
+        self.assertFalse(new_hub_fits(old, job(name, "0123456789abcdef" * 4, **setup)))
+        self.assertFalse(new_hub_fits(old, job(DRAFT, SHA[DRAFT], **setup)))
+
+    def test_a_new_hub_and_a_new_worker_run_the_very_definition_that_the_job_names(self):
+        claim = Offered.claim(self, WITH)
+        for name, tier, first, limits, words in ((CURRENT, "quick", "gpqa-diamond-50-v1", [8192, 32768], ["--tier", "quick"]),
+                                                 (DRAFT, "quick", "gpqa-diamond-50-v1", [8192, 32768], ["--tier-name", "standard"]),
+                                                 (DRAFT, "standard", "gpqa-diamond-100-v1", [8192, 32768, 65536], ["--tier-name", "complete"])):
+            given, seen, main = job(name, SHA[name], tier=tier), [], index.main
+            self.assertTrue(new_hub_fits(claim, given))
+            with self.subTest(name=name, tier=tier), mock.patch.object(index, "main", side_effect=lambda line: seen.append(line) or main(line)):  # noqa: B023
+                outcome, hub, report = self.hand_out(given, WITH)
+                self.assertEqual((outcome["status"], hub.status), ("completed", "completed"), self.said[-5:])
+                self.assertEqual((self.asked[0][2]["panel"], self.asked[0][2]["escalation"]["limits"], seen[0][3:5]), (first, limits, words))
+                # What goes back names the definition twice, by name and SHA-256: the one it was asked under, and the one it is read with.
+                self.assertEqual(report["setup"]["definition"], {"index": name, "sha256": SHA[name]})
+                self.assertEqual((report["index"]["index"], report["index"]["definition_sha256"], report["asked_under"]["index"], report["setup"]["tier"]), (name, SHA[name], name, tier))
+            self.assertEqual(index.INDEX, CURRENT)  # and the worker is as it was, for its next job
+        outcome, hub, report = self.hand_out(job(DRAFT, SHA[DRAFT], batch=2), WITH)
+        self.assertEqual((outcome["status"], self.asked[0][2]["panel"], report["setup"]["batch"]), ("completed", "gpqa-diamond-batch-2-v1", 2))
+
+    def test_a_job_that_this_worker_cannot_run_as_it_is_named_is_refused_before_anything_is_fetched(self):
+        wrong, linked = "0" * 64, worker.StandInRun.linked(self)
+        on = index_job.Machine(model_fetch=True, drafts=(DRAFT,))
+        with_model = {**{key: value for key, value in job(DRAFT, wrong).items() if key != "setup"}, "model": linked}
+        for given, machine, status, reason in (
+                (job(CURRENT, wrong), WITH, "failed", "this Runner's %s is another version than the job names" % CURRENT),
+                (job(DRAFT, wrong), WITH, "failed", "this Runner's %s is another version than the job names" % DRAFT),
+                (with_model, on, "failed", "this Runner's %s is another version than the job names" % DRAFT),
+                (job(DRAFT), WITH, "failed", "a job for a draft of the index must name its version, and this one does not"),
+                (job(DRAFT, SHA[DRAFT]), index_job.Machine(), "released", "not started: this worker was not started with --offer-draft %s" % DRAFT),
+                (job(OTHER_DRAFT, SHA[OTHER_DRAFT], tier="standard"), WITH, "released", "not started: this worker was not started with --offer-draft %s" % OTHER_DRAFT),
+                (job(DRAFT, SHA[DRAFT], tier="full"), WITH, "failed", "this Runner does not know that index or tier"),
+                (job(DRAFT, SHA[DRAFT], tier="standard", batch=2), WITH, "failed", "a batch goes with the quick tier only"),
+                (job("capability-index-v0.2", wrong), WITH, "failed", "this Runner does not know that index or tier"),
+                (job("capability-index-v1.0-candidate.15", definition.load("capability-index-v1.0-candidate.15")["sha256"]), WITH, "failed",
+                 "this Runner's index run asks %s under reference_v1, and no other index" % CURRENT)):
+            with self.subTest(reason), mock.patch.object(index_job, "fetched_setup", side_effect=AssertionError("nothing may be fetched")), \
+                    mock.patch.object(index, "main", side_effect=AssertionError("nothing may be started")), \
+                    mock.patch.object(FakeHub, "act", autospec=True, side_effect=lambda hub, action, claim, payload, act=FakeHub.act: act(
+                        hub, action, claim, {**payload, "capability_index": {"options": {"ready": True}}} if action == "claim" else payload)):  # a Hub that hands it out all the same
+                outcome, hub, report = self.hand_out(given, machine)
+            self.assertEqual((outcome["status"], outcome["reason"], hub.status, report), (status, reason, "failed" if status == "failed" else "queued", None))
+            self.assertNotIn(str(self.work), outcome["reason"])
+            self.assertEqual((self.fetched, self.asked, index.INDEX), ([], [], CURRENT))
+
+    def test_a_job_that_was_begun_goes_on_under_its_own_version_or_waits(self):
+        hub = FakeHub(job(DRAFT, SHA[DRAFT]))
+        self.ends = lambda component: "interrupted" if component == "mmlu_pro" else "finished"
+        self.assertEqual((self.once(hub, machine=WITH)["status"], hub.status, len(self.asked)), ("interrupted", "queued", 2))
+        # Started again without the option: the job goes back, nothing is lost, and no attempt is used.
+        outcome = self.once(hub)
+        self.assertEqual((outcome["status"], hub.status, hub.started, len(self.asked), (self.folder / "failed.json").exists()), ("released", "queued", False, 2, False))
+        # Another version of the draft under the same name does not go on with it.
+        with mock.patch.object(definition, "load", side_effect=lambda name=CURRENT, load=definition.load: {**load(name), "sha256": "0" * 64}):
+            self.assertEqual(index_job.definition_problem(job(DRAFT, SHA[DRAFT]), index, WITH), "this Runner's %s is another version than the job names" % DRAFT)
+        self.ends = lambda component: "finished"
+        self.assertEqual((self.once(hub, machine=WITH)["status"], hub.status), ("completed", "completed"))
+        self.assertEqual([component for component, _, _ in self.asked].count("gpqa_diamond"), 1)
+
+    def test_a_definition_that_changes_or_goes_while_the_worker_runs_is_told_as_it_is(self):
+        load = definition.load
+        with mock.patch.object(definition, "load", side_effect=lambda name=CURRENT: {**load(name), "sha256": "a" * 64}):
+            told = Offered.claim(self, WITH)["definitions"]
+        self.assertEqual((told[DRAFT]["sha256"], told[CURRENT]["sha256"]), ("a" * 64, SHA[CURRENT]))  # the current one is the one that this process has in memory and would ask
+        with mock.patch.object(definition, "load", side_effect=definition.DefinitionError("gone")):
+            self.assertEqual(list(Offered.claim(self, WITH)["definitions"]), [CURRENT])
+            self.assertEqual(index_job.definition_problem(job(DRAFT, SHA[DRAFT]), index, WITH), "this copy of Runner does not carry %s" % DRAFT)
+
+
+class Examples(worker.StandInRun):
+    locals().update({name: None for name in dir(worker.StandInRun) if name.startswith("test_")})  # its stand-in run, and none of its tests a second time
+
+    def test_the_shared_rows_with_definitions_hold_on_both_sides(self):
+        """experimental_offer_v1.examples.json, `with_definitions`: a worker whose definitions are those of the claim runs what fits and refuses the rest."""
+        field = {**OFFER["claim"]["capability_index"], "definitions": NEW["definitions"]}
+        named = next(name for name, one in field["definitions"].items() if one["default"])
+        load = definition.load
+        found = {name: {**load(name), "sha256": one["sha256"]} for name, one in field["definitions"].items()}
+        found[OTHER_DRAFT] = load(OTHER_DRAFT)
+
+        def use(name):
+            self.run.INDEX, self.run.DEFINITION, self.run.TIERS = name, found[name], {tier: one["panels"] for tier, one in found[name]["tiers"].items()}
+
+        @contextlib.contextmanager
+        def working_by(name):
+            use(name)
+            try:
+                yield
+            finally:
+                use(named)
+
+        use(named)
+        self.run.working_by = working_by
+        self.run.main = lambda words: self.main(["--tier" if word == "--tier-name" else word for word in words])  # the stand-in prints the tier
+        base = {key: value for key, value in self.setups["small-q4"].items() if key != index_job.SETUP_KEY}
+        self.setups = {name: {**base, **({index_job.SETUP_KEY: field["setups"][name]} if name in field["setups"] else {})} for name in OFFER["claim"]["setups"]}
+        machine = index_job.Machine(drafts=tuple(name for name, one in field["definitions"].items() if one["draft"]))
+        with mock.patch.object(definition, "CURRENT", named), mock.patch.object(definition, "load", side_effect=lambda name=named: found[name]):
+            self.assertEqual(index_job.definitions(self.run, machine), field["definitions"])
+            for rows, expected in ((NEW["fits"], True), (NEW["does_not_fit"], False), ([row for row in OFFER["fits"] if "setup" in row["job"]], True)):
+                for row in rows:
+                    with self.subTest(row["why"]), tempfile.TemporaryDirectory() as folder:
+                        self.work, self.calls, hub = Path(folder), [], FakeHub(row["job"])
+                        self.assertEqual(new_hub_fits(field, row["job"]), expected)
+                        self.assertFalse("index_sha256" in row["job"] and old_hub_fits(field, row["job"]))
+                        outcome = self.once(hub, machine=machine)
+                        self.assertEqual((outcome["status"] == "completed", len(self.calls)), (expected, int(expected)), outcome)
+
+
+if __name__ == "__main__":
+    unittest.main()
