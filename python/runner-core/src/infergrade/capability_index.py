@@ -209,12 +209,17 @@ def use(found: Mapping[str, Any]) -> None:
 
 
 @contextlib.contextmanager
-def working_by(name: Optional[str]) -> Iterator[None]:
-    """Work with the index of this name, as `--index` names it, and put the earlier one back after. Nothing changes without a name."""
+def working_by(wanted: Any) -> Iterator[None]:
+    """Work with this index and put the earlier one back after, however it ends. Nothing changes without one.
+
+    `wanted` is a name, as `--index` gives it, or a definition that was loaded before. Whoever has checked or shown a definition hands over
+    that very one: a draft's file can change, and what is read from it a second time may be another."""
     before = DEFINITION
-    if name and name != INDEX:
-        use(definition.load(name))
     try:
+        if isinstance(wanted, str) and wanted and wanted != INDEX:
+            use(definition.load(wanted))
+        elif wanted and not isinstance(wanted, str) and wanted is not DEFINITION:
+            use(wanted)
         yield
     finally:
         if DEFINITION is not before:
@@ -3222,6 +3227,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         # A folder from before `hours` was saved may continue. Every other key counts also when it is absent. One word for two tiers is no match either.
         changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
         changed += ["index"] if tier_here(before) != before["tier"] else []
+        # A draft changes under one name. The folder keeps the definition it began under, so its later benchmarks would be another one's under that label.
+        changed += ["version of %s" % INDEX] if INDEX in definition.DRAFTS and (before.get("definition") or {}).get("index") == INDEX and before["definition"].get("sha256") != DEFINITION["sha256"] else []
         changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
         # One fixed limit and limits that escalate are two measurements. A benchmark that this folder has not asked yet may come with either.
@@ -3978,7 +3985,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
         sub.add_argument("--sampler-source", metavar="URL", help="The model card that names those settings: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
         sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s. The others are drafts with other tiers." % definition.CURRENT)
-        sub.set_defaults(options_of=INDEX)  # the index that these tiers and options are of, see `command`
+        sub.set_defaults(options_of=DEFINITION)  # the index that these tiers and options are of, see `command`
         tier_option(sub, named)
         if DEFINITION.get("extras"):
             sub.add_argument("--extras", metavar="LIST", help="Also ask these, beside the index and never in it: %s. NAME=SIZE where one has several sizes." % ", ".join(
@@ -4052,12 +4059,13 @@ def command(args: argparse.Namespace) -> int:
         if args.index_command == "migrate":
             return migrate.command(args, sys.modules[__name__])
         named = getattr(args, "index", None)
-        if named and getattr(args, "options_of", named) != named:  # --ind, or --index twice: the tier was read by another index's words
+        built_for = getattr(args, "options_of", None)
+        if named and built_for and built_for["index"] != named:  # --ind, or --index twice: the tier was read by another index's words
             raise IndexError_("write --index %s once and in full: the tiers and options of the line depend on it" % named)
         if not named and args.index_command in ("report", "compare", "pool"):  # runs of the draft alone are read with it
             asked = definition.of_folders([args.output] if args.index_command == "report" else args.runs)
             named = asked if asked in definition.DRAFTS else None
-        with working_by(named), orderly_stop():
+        with working_by(built_for if named and built_for else named), orderly_stop():  # what the line was read by is what it runs by
             add_extras(args)
             return {"plan": plan, "run": run, "report": report, "deliver": deliver, "compare": compare, "pool": pool}[args.index_command](args)
     except (IndexError_, definition.DefinitionError, lane.HarnessError, packet.PacketError) as error:

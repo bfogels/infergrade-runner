@@ -223,23 +223,30 @@ def definitions(run: Any, machine: Machine) -> Dict[str, Dict[str, Any]]:
     return told
 
 
-def definition_problem(job: Mapping[str, Any], run: Any, machine: Machine) -> Optional[str]:
-    """Why this worker does not run the definition that a job names, or None. Fixed words, as for a built-in model that is another file.
+def definition_for(job: Mapping[str, Any], run: Any, machine: Machine) -> Mapping[str, Any]:
+    """The definition that a job names, read once and checked, or a refusal. Fixed words, as for a built-in model that is another file.
+    What is returned is what the run has to work by: a draft's file can change, so nothing after this may read it again.
 
     A job without `index_sha256`, from a Hub that does not send it, is held to the rule from before: the current index, by its name."""
     named, wanted = job["index"], job.get("index_sha256")
     if named != run.INDEX:
         if named not in definition.DRAFTS:
-            return "this Runner's index run asks %s under %s, and no other index" % (run.INDEX, run.PROTOCOL)
+            raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (run.INDEX, run.PROTOCOL))
         if named not in machine.drafts:  # given back, not failed: its owner can start the worker with it, and what was asked is kept
-            return "not started: this worker was not started with --offer-draft %s" % named
+            raise lane.HarnessError("not started: this worker was not started with --offer-draft %s" % named)
         if wanted is None:  # a draft changes under one name
-            return "a job for a draft of the index must name its version, and this one does not"
+            raise lane.HarnessError("a job for a draft of the index must name its version, and this one does not")
     try:
-        here = run.DEFINITION["sha256"] if named == run.INDEX else definition.load(named)["sha256"]
+        found = run.DEFINITION if named == run.INDEX else definition.load(named)
     except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
-        return "this copy of Runner does not carry %s" % named
-    return "this Runner's %s is another version than the job names" % named if wanted not in (None, here) else None
+        raise lane.HarnessError("this copy of Runner does not carry %s" % named) from None
+    _hold_to(job, found)
+    return found
+
+
+def _hold_to(job: Mapping[str, Any], found: Mapping[str, Any]) -> None:
+    if job.get("index_sha256") not in (None, found["sha256"]):
+        raise lane.HarnessError("this Runner's %s is another version than the job names" % job["index"])
 
 
 def most_batches(run: Any) -> int:
@@ -701,10 +708,8 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     before = left_running(record, key)
     if before and not cleanup_hold.cleared(folder, record):  # Runner was killed after the run noted it and before the worker was held
         raise _unconfirmed(before, key)
-    problem = definition_problem(job, index, machine)  # before anything is fetched or prepared
-    if problem:
-        raise lane.HarnessError(problem)
-    with index.working_by(job["index"]) if job["index"] != index.INDEX else contextlib.nullcontext():
+    found = definition_for(job, index, machine)  # before anything is fetched or prepared
+    with index.working_by(found) if found is not index.DEFINITION else contextlib.nullcontext():
         return _run(job, folder, setup, say, machine, index, before)
 
 
@@ -712,10 +717,17 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
          before: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """`run`, with the index run working by the definition that the job names."""
     record, key = folder / "index" / "index-run.json", index.UNSETTLED
+    _hold_to(job, index.DEFINITION)  # what is active now, whatever put it there
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # and what this job's folder was begun under, where a run has written it down
+        begun = lane._load(record)["setup"]["definition"]
+        if begun["index"] == job["index"]:
+            _hold_to(job, begun)
     if job["protocol"] != index.PROTOCOL:
         raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (index.INDEX, index.PROTOCOL))
     if job["tier"] not in index.TIERS:
         raise lane.HarnessError("this Runner's %s has no tier with that name" % index.INDEX)
+    if "batch" in job and job["tier"] != definition.first_tier(index.DEFINITION):
+        raise lane.HarnessError("a batch goes with the %s tier only" % definition.first_tier(index.DEFINITION))
     if "batch" in job and job["batch"] > most_batches(index):
         raise lane.HarnessError("this Runner's %s has batches 1 to %d and no other" % (index.INDEX, most_batches(index)))
     known: List[Tuple[str, str]] = []

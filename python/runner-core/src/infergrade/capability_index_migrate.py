@@ -374,7 +374,7 @@ def command(args: argparse.Namespace, index: Any) -> int:
     found = diff(old, new)
     print(diff_text(found), end="")
     if folder:
-        with index.working_by(new["index"]):
+        with index.working_by(new):  # the one that the differences above were read from
             found["run"] = worth(index, folder, tier)
         print("\n" + worth_text(found["run"], new["index"]), end="")
     if args.json:

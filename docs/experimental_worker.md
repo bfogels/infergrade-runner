@@ -296,6 +296,10 @@ infergrade experimental-worker --capability-index --offer-draft capability-index
 
 The worker says so when it starts. No setting and no environment variable does the same, and the desktop app does not do it.
 
+**The file is read once for a job.** What was checked against `index_sha256` is what the run works by, to its end. A draft's file that is changed meanwhile
+changes nothing of that job; the next claim offers the new version, and a job for the old one is refused. A run that was begun under one version of a draft is
+not continued under another, by a job or by hand.
+
 **The report names the definition**, by name and SHA-256: `setup.definition` is the one that the run was asked under, and `index.index` with
 `index.definition_sha256` the one that it is read with. A Hub can hold the first to its job as it holds `setup.model.sha256`.
 

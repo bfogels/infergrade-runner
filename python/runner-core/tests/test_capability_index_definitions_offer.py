@@ -19,6 +19,7 @@ from infergrade import capability_index_definition as definition, cli, experimen
 
 DRAFT, OTHER_DRAFT = definition.DRAFT_STABLE_IDS, definition.DRAFT
 SHA = {name: definition.load(name)["sha256"] for name in (CURRENT, DRAFT, OTHER_DRAFT)}
+ANOTHER = "this Runner's %s is another version than the job names"
 WITH = index_job.Machine(drafts=(DRAFT,))  # a worker that was started with --offer-draft
 NEW = OFFER["with_definitions"]
 
@@ -188,7 +189,9 @@ class Pairings(worker.RealRunHere):
         self.assertEqual((outcome["status"], hub.status, hub.started, len(self.asked), (self.folder / "failed.json").exists()), ("released", "queued", False, 2, False))
         # Another version of the draft under the same name does not go on with it.
         with mock.patch.object(definition, "load", side_effect=lambda name=CURRENT, load=definition.load: {**load(name), "sha256": "0" * 64}):
-            self.assertEqual(index_job.definition_problem(job(DRAFT, SHA[DRAFT]), index, WITH), "this Runner's %s is another version than the job names" % DRAFT)
+            outcome, _, _ = self.hand_out(job(DRAFT, SHA[DRAFT]), WITH)
+            self.assertEqual(outcome["reason"], ANOTHER % DRAFT)
+        self.asked.append(("gpqa_diamond", False, {}))  # `hand_out` begins the list again
         self.ends = lambda component: "finished"
         self.assertEqual((self.once(hub, machine=WITH)["status"], hub.status), ("completed", "completed"))
         self.assertEqual([component for component, _, _ in self.asked].count("gpqa_diamond"), 1)
@@ -200,7 +203,123 @@ class Pairings(worker.RealRunHere):
         self.assertEqual((told[DRAFT]["sha256"], told[CURRENT]["sha256"]), ("a" * 64, SHA[CURRENT]))  # the current one is the one that this process has in memory and would ask
         with mock.patch.object(definition, "load", side_effect=definition.DefinitionError("gone")):
             self.assertEqual(list(Offered.claim(self, WITH)["definitions"]), [CURRENT])
-            self.assertEqual(index_job.definition_problem(job(DRAFT, SHA[DRAFT]), index, WITH), "this copy of Runner does not carry %s" % DRAFT)
+            with self.assertRaisesRegex(index_job.lane.HarnessError, "this copy of Runner does not carry %s" % DRAFT):
+                index_job.definition_for(job(DRAFT, SHA[DRAFT]), index, WITH)
+
+
+class ReadOnce(Pairings):
+    """The definition that is checked against the job is the one that the run works by. A draft's file can change at any moment between."""
+    locals().update({name: None for name in dir(Pairings) if name.startswith("test_")})
+
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.definitions = Path(folder.name)
+        for name in (CURRENT, DRAFT):
+            (self.definitions / (name + ".json")).write_bytes((definition.FOLDER / (name + ".json")).read_bytes())
+        patch = mock.patch.object(definition, "FOLDER", self.definitions)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def change(self):
+        """Another draft under the same name: its Standard tier asks the second batch of GPQA Diamond."""
+        path = self.definitions / (DRAFT + ".json")
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("gpqa-diamond-50-v1", "gpqa-diamond-batch-2-v1"), encoding="utf-8")
+        self.assertNotEqual(definition.load(DRAFT)["sha256"], SHA[DRAFT])
+
+    def restored(self):
+        """The next ordinary job runs under the released index exactly as before any draft was looked at."""
+        self.assertEqual((definition.CURRENT, index.INDEX, index.DEFINITION["sha256"], list(index.TIERS), index_job.most_batches(index)), (CURRENT, CURRENT, SHA[CURRENT], ["quick", "standard", "full"], 10))
+        outcome, _, report = self.hand_out(job(CURRENT, SHA[CURRENT]), WITH)
+        self.assertEqual((outcome["status"], report["setup"]["definition"], report["index"]["index"], report["setup"]["tier"], self.asked[0][2]["panel"]),
+                         ("completed", {"index": CURRENT, "sha256": SHA[CURRENT]}, CURRENT, "quick", "gpqa-diamond-50-v1"))
+
+    def test_a_file_that_changes_after_the_check_changes_nothing_of_the_job(self):
+        # The file is another one from the moment that the check is done: before the model is looked for, and long before a question.
+        check, load, reads = index_job.definition_for, definition.load, []
+
+        def then_changed(*given):
+            found = check(*given)
+            self.change()
+            reads.clear()
+            return found
+        with mock.patch.object(index_job, "definition_for", side_effect=then_changed), mock.patch.object(definition, "load", side_effect=lambda name=CURRENT: reads.append(name) or load(name)):
+            outcome, _, report = self.hand_out(job(DRAFT, SHA[DRAFT]), WITH)
+        self.assertEqual((outcome["status"], reads), ("completed", []))  # nothing read a definition again, to the end of the job
+        self.assertEqual((report["setup"]["definition"], report["index"]["definition_sha256"], self.asked[0][2]["panel"]), ({"index": DRAFT, "sha256": SHA[DRAFT]}, SHA[DRAFT], "gpqa-diamond-50-v1"))
+        # The next job finds the changed file: the old version is refused, and the new one is offered by its own digest and runs.
+        outcome, hub, report = self.hand_out(job(DRAFT, SHA[DRAFT]), WITH)
+        now = load(DRAFT)["sha256"]
+        self.assertEqual((outcome["status"], outcome["reason"], report, hub.offer["capability_index"]["definitions"][DRAFT]["sha256"]), ("failed", ANOTHER % DRAFT, None, now))
+        outcome, _, report = self.hand_out(job(DRAFT, now), WITH)
+        self.assertEqual((outcome["status"], report["setup"]["definition"]["sha256"], self.asked[0][2]["panel"]), ("completed", now, "gpqa-diamond-batch-2-v1"))
+        self.restored()
+
+    def test_whatever_is_active_when_the_work_begins_is_held_to_the_job_before_anything_is_fetched(self):
+        # Should something read the file a second time after all, the job is refused in the same words.
+        working_by = index.working_by
+
+        def read_again(found):
+            self.change()
+            return working_by(definition.load(DRAFT))
+        with mock.patch.object(index, "working_by", side_effect=read_again), mock.patch.object(index_job, "fetched_setup", side_effect=AssertionError("nothing may be fetched")), \
+                mock.patch.object(index, "main", side_effect=AssertionError("nothing may be started")):
+            outcome, hub, report = self.hand_out(job(DRAFT, SHA[DRAFT]), WITH)
+        self.assertEqual((outcome["status"], outcome["reason"], hub.status, report, self.fetched, self.asked), ("failed", ANOTHER % DRAFT, "failed", None, [], []))
+        self.restored()
+
+    def test_the_released_index_is_back_after_every_ending(self):
+        self.hand_out(job(DRAFT, "0" * 64), WITH)
+        self.restored()
+        for ending in (index_job.lane.HarnessError("the model file could not be fetched"), RuntimeError("a fault"), KeyboardInterrupt()):
+            with mock.patch.object(index, "server_files", side_effect=ending):
+                self.assertNotEqual(self.hand_out(job(DRAFT, SHA[DRAFT]), WITH)[0]["status"], "completed")
+            self.restored()
+        # Also where the definition itself cannot be taken up: half of a change is no change.
+        with mock.patch.object(definition, "tables", side_effect=[KeyError("tiers"), definition.tables(index.DEFINITION)]):
+            self.assertEqual(self.hand_out(job(DRAFT, SHA[DRAFT]), WITH)[0]["status"], "failed")
+        self.restored()
+
+    def test_a_folder_that_was_begun_under_another_version_is_not_filled_up_under_this_one(self):
+        hub = FakeHub(job(DRAFT, SHA[DRAFT]))
+        self.ends = lambda component: "interrupted" if component == "mmlu_pro" else "finished"
+        self.assertEqual((self.once(hub, machine=WITH)["status"], len(self.asked)), ("interrupted", 2))
+        record = self.folder / "index" / "index-run.json"
+        held = json.loads(record.read_text())
+        self.assertEqual(held["setup"]["definition"]["sha256"], SHA[DRAFT])
+        record.write_text(json.dumps({**held, "setup": {**held["setup"], "definition": {"index": DRAFT, "sha256": "a" * 64}}}))
+        self.ends, count = lambda component: "finished", len(self.fetched)
+        outcome = self.once(hub, machine=WITH)
+        self.assertEqual((outcome["status"], outcome["reason"], len(self.asked), len(self.fetched)), ("failed", ANOTHER % DRAFT, 2, count))
+        self.restored()
+
+    def test_the_command_line_runs_by_what_it_was_read_by_and_a_run_by_hand_is_held_to_its_folder(self):
+        load, reads = definition.load, []
+        out = io.StringIO()
+
+        def line(*words):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                return index.main([*words, "--index", DRAFT, "--model", str(self.work / "model.json"), "--tier-name", "standard"])
+        (self.work / "model.json").write_text(json.dumps({**{key: self.setups["small-q4"]["model"][key] for key in ("label", "path", "sha256")}, "sampler": JOB["sampler"]}))
+        with mock.patch.object(definition, "load", side_effect=lambda name=CURRENT: reads.append(name) or load(name)):
+            self.assertEqual(line("plan"), 0, out.getvalue())
+        self.assertEqual(reads, [DRAFT])  # read once, for its options and for its questions
+        place = ("run", "--output", str(self.work / "by-hand"), "--files", str(self.work / "files"))
+        self.assertEqual(line(*place), 0, out.getvalue())
+        count = len(self.asked)
+        self.change()
+        self.assertEqual((line(*place), len(self.asked)), (2, count))
+        self.assertIn("holds a run with another setup (version of %s" % DRAFT, out.getvalue())
+        self.assertEqual(index.INDEX, CURRENT)
+
+    def test_migrate_shows_and_uses_one_reading_of_the_newer_index(self):
+        self.once(FakeHub(job(CURRENT, SHA[CURRENT])))
+        load, reads = definition.load, []
+        with mock.patch.object(definition, "load", side_effect=lambda name=CURRENT: reads.append(name) or load(name)), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(index.main(["migrate", str(self.folder / "index"), "--to", DRAFT]), 0)
+        self.assertEqual(reads.count(DRAFT), 1)
 
 
 class Examples(worker.StandInRun):
@@ -218,8 +337,8 @@ class Examples(worker.StandInRun):
             self.run.INDEX, self.run.DEFINITION, self.run.TIERS = name, found[name], {tier: one["panels"] for tier, one in found[name]["tiers"].items()}
 
         @contextlib.contextmanager
-        def working_by(name):
-            use(name)
+        def working_by(wanted):
+            use(wanted["index"])
             try:
                 yield
             finally:
