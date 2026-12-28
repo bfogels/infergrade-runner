@@ -86,6 +86,19 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(grid.DEFAULTS["cuda"][False], ((8192, 32768, grid.LIMIT), (1, 2, 4, 8)))
         self.assertNotIn(grid.LIMIT, grid.DEFAULTS["cpu"][False][0])  # a processor would read a long context for hours
 
+    def test_the_speed_check_is_the_same_two_cells_on_every_machine(self):
+        found = grid.speed_check()
+        self.assertEqual((found["contexts"], found["parallel"], found["reply_tokens"], found["named"]["check"]), ([8192], [1, 4], 256, grid.CHECK))
+        for kind in ("cuda", "metal", "cpu"):
+            with mock.patch.object(index, "accelerator", lambda: kind), redirect_stdout(io.StringIO()) as said, redirect_stderr(io.StringIO()) as refused:
+                self.assertEqual(grid.main(["plan", "--model", "spark-x2.6-4b", "--files", str(Path(self.file).parent / "none"), "--check"]), 0)
+                self.assertIn("Planned contexts: 8,192. Requests at once: 1, 4.", said.getvalue())
+                self.assertEqual(grid.main(["plan", "--model", "spark-x2.6-4b", "--check", "--parallel", "8"]), 2)
+                self.assertIn("--check asks the same cells everywhere", refused.getvalue())
+        # The file is what two machines are compared on, so a command that would ask something else says so instead of asking.
+        with mock.patch.object(grid, "requests_for", lambda *_: 6), self.assertRaisesRegex(grid.GridError, "A changed load or client needs a new check"):
+            grid.speed_check()
+
     def test_a_context_gets_the_lanes_own_workload_that_fills_it(self):
         self.assertEqual([grid.workload_for(context, 256) for context in (2048, 4096, 8192, 16384, 32768, 131072)],
                          ["short-chat-30-v1", "contract-chat-30-4k-v2", "contract-chat-30-8k-v1", "contract-chat-30-16k-v1", "contract-chat-30-32k-v1", "contract-chat-30-32k-v1"])
