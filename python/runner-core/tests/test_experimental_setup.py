@@ -511,7 +511,7 @@ class OnlyReadyTests(Files):
             err = io.StringIO()
             with mock.patch.dict(os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": str(self.cache)}), mock.patch.object(jobs, "Queue", return_value=self), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-                code = cli.main(["experimental-worker", *(more or ("--only-ready",)), "--once", "--setups", str(self.file), "--state", str(self.state), "--api-url", "https://hub.invalid"])
+                code = cli.main(["experimental-worker", *(more or ("--only-ready",)), "--once", "--no-keep-awake", "--setups", str(self.file), "--state", str(self.state), "--api-url", "https://hub.invalid"])
             return code, err.getvalue()
         self.prepare()
         code, err = start()

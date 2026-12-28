@@ -10,6 +10,8 @@
     <string>RUNNER</string>
     <string>experimental-worker</string>
     <string>--for-service</string>
+    <string>--keep-awake</string>
+    <string>always</string>
     <string>--capability-index</string>
     <string>--files</string>
     <string>FILES</string>

@@ -601,6 +601,17 @@ def programs_left(work: Path) -> List[int]:
     return sorted({listed[place] for place in range(count) if owned(listed[place])})
 
 
+def left_by_a_killed_pass(private: Path) -> List[int]:
+    """macOS: what still runs from a grading pass of this run folder that was cut off together with Runner. Only looks. HarnessError if nobody can tell.
+
+    To be asked before `clean`, which removes the folders that such programs are found by. The other sandboxes end their programs themselves.
+    """
+    if platform.system() != "Darwin":
+        return []
+    places = [Path(noted) for noted in _noted(private)]
+    return sorted({pid for place in places if place.name.startswith("ig-lcb-") and place.parent == Path("/private/tmp") for work in sorted(place.glob("*/work")) for pid in _outlived(work)})
+
+
 def _anything_left(work: Path) -> List[int]:
     """What is left, where nothing counts only if several looks in a row found nothing: one look can miss a process that started while it listed them."""
     for _ in range(_LOOKS):

@@ -1,10 +1,10 @@
-"""Keep this computer awake while a job runs, and not a moment longer.
+"""Keep this computer awake while a job runs, and as far around it as its owner chose.
 
 Only against the sleep that comes from idleness: the screen still goes dark, and a person who puts the computer to sleep, closes the
 lid of a laptop or lets its battery run out still gets sleep. Nothing is installed. The system's own tool does it on macOS
 (`caffeinate`) and Linux (`systemd-inhibit`), and a documented call on Windows.
 
-It cannot outlive the job's process. On macOS and Linux the tool itself waits for this process's id and ends with it, also where
+It cannot outlive the process that asked. On macOS and Linux the tool itself waits for this process's id and ends with it, also where
 the process is killed and no cleanup of ours runs. On Windows the request belongs to the thread that made it, and ends with that.
 """
 from __future__ import annotations
@@ -14,9 +14,14 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from typing import Any, Callable, List, Optional
 
 CAFFEINATE = "/usr/bin/caffeinate"
+JOB, QUEUE, ALWAYS = MODES = ("job", "queue", "always")
+# How long QUEUE waits for the next job. A worker looks every 15 seconds, or every minute where the machine is busy. So this is at least
+# thirty looks, and as long as an index run itself waits for a busy machine. After that nobody can say that a job is expected.
+QUEUE_SECONDS = 1800.0
 _CONTINUOUS, _SYSTEM_REQUIRED = 0x80000000, 0x00000001  # SetThreadExecutionState. Without ES_DISPLAY_REQUIRED the screen may sleep
 
 
@@ -40,10 +45,12 @@ def _windows() -> Any:
     return call
 
 
-def in_words(on: bool, during: str = "while a job runs") -> str:
+def in_words(mode: Optional[str], during: Optional[str] = None) -> str:
     """What to expect on this computer, for a line at the start."""
     still = "If it goes to sleep, the work stands still until it wakes up"
-    if not on:
+    during = during or {JOB: "while a job runs, and not between jobs", ALWAYS: "for as long as the worker runs"}.get(
+        str(mode), "while a job runs, and for %d minutes after a job or the start while it waits for the next one" % (QUEUE_SECONDS / 60))
+    if not mode:
         return "does not keep this computer awake. " + still
     if sys.platform == "darwin":
         if tool(0):
@@ -57,19 +64,41 @@ def in_words(on: bool, during: str = "while a job runs") -> str:
 
 
 class Awake:
-    """`with` it, the computer is held awake. It can be used again for the next job, and it never fails one."""
+    """`with` it, the computer is held awake for a job. It can be used again for the next one, and it never fails one.
 
-    def __init__(self, on: bool = True, say: Callable[[str], None] = lambda line: None) -> None:
-        self.on, self.say = on, say
+    A worker also calls `begin` when it starts, `wait` for every pause and `release` at its end. They make the difference between the modes.
+    """
+
+    def __init__(self, mode: Optional[str] = JOB, say: Callable[[str], None] = lambda line: None) -> None:
+        self.mode, self.on, self.say = mode, bool(mode), say
+        self._until: Optional[float] = None  # QUEUE: when it lets go if no job came
         self._holder: Optional[subprocess.Popen] = None
         self._call: Any = None
 
     def __enter__(self) -> "Awake":
+        self._until = None
         self.take()
         return self
 
     def __exit__(self, *_error: Any) -> None:
-        self.release()
+        if self.mode == QUEUE:
+            self._until = time.monotonic() + QUEUE_SECONDS
+        elif self.mode != ALWAYS:
+            self.release()
+
+    def begin(self) -> None:
+        if self.mode in (QUEUE, ALWAYS):
+            self.__enter__()
+            self.__exit__()
+
+    def wait(self, seconds: float) -> None:
+        """A pause of the worker, in which QUEUE lets go when its time has come."""
+        if self._until is not None and self._until - time.monotonic() <= seconds:
+            first = max(0.0, self._until - time.monotonic())
+            time.sleep(first)
+            self.release()
+            seconds -= first
+        time.sleep(seconds)
 
     @property
     def held(self) -> bool:
@@ -98,6 +127,7 @@ class Awake:
             self.say("this computer could not be kept awake. If it goes to sleep, the work stands still until it wakes up")
 
     def release(self) -> None:
+        self._until = None
         call, self._call = self._call, None
         if call is not None:
             call(_CONTINUOUS)

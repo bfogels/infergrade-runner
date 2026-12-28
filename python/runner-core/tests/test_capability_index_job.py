@@ -538,7 +538,7 @@ class StandInRun(Worker):
             out, err = io.StringIO(), io.StringIO()
             with mock.patch.object(jobs, "work_once", side_effect=lambda *given: started.append(given) or {"claimed": False}), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                return cli.main(["experimental-worker", "--once", "--state", str(self.work / "state"), "--api-url", "https://hub.invalid", *words]), err.getvalue()
+                return cli.main(["experimental-worker", "--once", "--no-keep-awake", "--state", str(self.work / "state"), "--api-url", "https://hub.invalid", *words]), err.getvalue()
         code, err = start()
         self.assertEqual((code, started), (2, []))
         self.assertIn("give --setups, or --capability-index to run the capability index jobs that name their own model", err)
@@ -657,7 +657,7 @@ class StandInRun(Worker):
         setups.write_text(json.dumps({"setups": self.setups}))
         source = Path(jobs.__file__).resolve().parents[1]
         env = {**os.environ, "PYTHONPATH": str(source), "INFERGRADE_CONFIG_DIR": str(self.work / "config")}
-        words = [sys.executable, "-m", "infergrade.cli", "experimental-worker", "--state", str(self.work / "state")]
+        words = [sys.executable, "-m", "infergrade.cli", "experimental-worker", "--no-keep-awake", "--state", str(self.work / "state")]
         start = lambda *more: subprocess.run([*words, *more], env=env, capture_output=True, text=True, timeout=120)  # noqa: E731
         run = ("--setups", str(setups), "--api-url", "http://127.0.0.1:1", "--once")
         held = start(*run)

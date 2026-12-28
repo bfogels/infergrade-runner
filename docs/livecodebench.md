@@ -386,7 +386,8 @@ refused before the first question too. We checked this on macOS 27.2.
   tests Runner saw such a chain in every one of 1,200 looks and stopped the benchmark. No number of looks proves
   that a faster one could not be missed.
 - If Runner itself is killed with `kill -9`, nothing ends what a program had left running, and the
-  next start does not look for it.
+  next start does not look for it. Only the experimental worker with `--for-service` does, and
+  [holds the machine](unattended_worker.md#the-hold-comes-first) if it finds one.
 
 ## Never on the machine itself
 

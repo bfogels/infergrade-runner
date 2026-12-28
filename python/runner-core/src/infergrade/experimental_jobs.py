@@ -26,7 +26,7 @@ import urllib.parse
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from . import capability_index_job as index_job, cleanup_hold, cuda_device_policy, endpoint_performance as perf, keep_awake, pairing, public_harness as lane, transport
+from . import capability_index_job as index_job, cleanup_hold, cuda_device_policy, endpoint_performance as perf, keep_awake, pairing, public_harness as lane, transport, worker_crashes
 from .atomic_json import write_json_atomic
 from .process_locks import file_lock
 
@@ -466,10 +466,11 @@ class Seldom:
 
 
 def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path, cache: Path, say: Callable[[str], None], usable: Any = None,
-              machine: index_job.Machine = index_job.Machine(), awake: Optional[keep_awake.Awake] = None) -> Dict[str, Any]:
+              machine: index_job.Machine = index_job.Machine(), awake: Optional[keep_awake.Awake] = None, service: bool = False) -> Dict[str, Any]:
     """Claim and finish at most one job. Returns what happened to it.
 
     `awake` holds the computer awake from the moment a job is taken until it has ended and its result was sent, however it ends.
+    `service`: a crash is followed by a start without a person, so a job that brings the worker down twice is not taken a third time.
 
     With `usable` (--only-ready) the Hub hears only of work that could really run here now.
     OnHold while a program that a model wrote may still run here: then nothing is claimed.
@@ -514,8 +515,12 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
         say("job %s%s" % (job_id, asked_for(claimed.get("job"))))
-        with awake or contextlib.nullcontext():
-            status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable, machine)
+        folder = state / job_id
+        if service:
+            folder.mkdir(exist_ok=True, mode=0o700)
+            worker_crashes.give_up(folder)
+        with awake or contextlib.nullcontext(), worker_crashes.Tally(folder).around() if service else contextlib.nullcontext():
+            status, reason = _finish(queue, claimed, claim_id, folder, setups, cache, stop, say, offered_devices, usable, machine)
         if reason != cleanup_hold.REASON:  # that ending is said where it happens, and the way out of the hold stays the last line
             say(how_it_ended(job_id, status, reason))
             if stop.halt and cleanup_hold.present(state, cache):  # another worker's, which stopped this job
@@ -613,9 +618,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--only-ready", action="store_true", help="Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job.")
     parser.add_argument("--once", action="store_true", help="Run at most one job, then stop.")
     parser.add_argument("--poll-seconds", type=float, default=15.0)
-    parser.add_argument("--no-keep-awake", dest="keep_awake", action="store_false", help="Let this computer go to sleep while a job runs. The job then stands still until it wakes up.")
+    awake = parser.add_mutually_exclusive_group()
+    awake.add_argument("--keep-awake", choices=keep_awake.MODES, default=keep_awake.QUEUE, help="When this computer is kept from going to sleep by itself. job: while a job runs. queue (the default): "
+                       "also for up to %d minutes after a job or the start, while the next one is waited for. always: as long as the worker runs." % (keep_awake.QUEUE_SECONDS / 60))
+    awake.add_argument("--no-keep-awake", dest="keep_awake", action="store_const", const=None, help="Let this computer go to sleep, also while a job runs. The job then stands still until it wakes up.")
     parser.add_argument("--for-service", action="store_true", help="For launchd or systemd: end with 0 where starting again by itself would not help or must not happen, such as a hold on this "
-                                                                   "machine or a Hub that refuses it, and with 1 where it may, such as a folder of --files that is not there yet.")
+                                                                   "machine, a Hub that refuses it or five crashes within two hours, and with 1 where it may. A job that brings the worker down twice "
+                                                                   "is failed. Takes no job while the folder of --files is not there.")
+    parser.add_argument("--clear-crashes", action="store_true", help="Run no job. Forget the crashes that --for-service counted, so that the worker can be started again at once. A hold stays.")
     parser.add_argument("--clear-hold", action="store_true", help="Run no job. End the hold after a program that a model wrote may have been left running. "
                                                                   "Check and end what the worker named first.")
 
@@ -628,30 +638,82 @@ def clear_hold(state: Path, cache: Path) -> int:
     return 0
 
 
+def clear_crashes(state: Path) -> int:
+    try:
+        with _only_service(state):
+            known = worker_crashes.clear(state)
+    except (RuntimeError, OSError) as error:
+        print("error: %s" % error, file=sys.stderr)
+        return 2
+    print("crashes forgotten: %d; the worker can be started again" % known, file=sys.stderr)
+    return 0
+
+
+def _only_service(state: Path) -> Any:
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return file_lock(state / "service.lock", blocking=False, busy_message="another experimental worker for a service uses this folder")
+
+
 def for_service(code: int) -> int:
     """The exit code that makes a service manager do the right thing. It starts a command again that did not end with 0.
 
     A hold, a refusal, a stop and a job after which nothing more may start all wait for a person. A fault that nobody
-    foresaw ends with 1 or by a signal, and then the same claim continues after the next start."""
+    foresaw ends with 1 or by a signal, and then the same claim continues after the next start. How often is up to
+    `worker_crashes`, and not to the service manager: launchd has no limit."""
     return 0 if code in (2, 3, 4, 130) else code
 
 
+def _state(args: argparse.Namespace) -> Path:
+    return Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
+
+
 def command(args: argparse.Namespace, api_url: str) -> int:
-    code = _command(args, api_url)
-    return for_service(code) if getattr(args, "for_service", False) else code
+    if getattr(args, "clear_hold", False):
+        return clear_hold(_state(args), lane.default_cache())
+    if getattr(args, "clear_crashes", False):
+        return clear_crashes(_state(args))
+    return _as_a_service(args, api_url) if getattr(args, "for_service", False) else _command(args, api_url)
+
+
+def _as_a_service(args: argparse.Namespace, api_url: str) -> int:
+    def stop(*_given: Any) -> None:
+        raise KeyboardInterrupt
+
+    state, cache = _state(args), lane.default_cache()
+    before = signal.signal(signal.SIGTERM, stop)  # how both service managers stop it. While it waits, it would otherwise look like a crash
+    try:
+        with _only_service(state):
+            worker_crashes.hold_if_needed(state, cache)
+            if not cleanup_hold.present(state, cache):  # a hold comes first. The worker itself says it, and starts nothing
+                worker_crashes.allow_start(state)
+            tally = worker_crashes.Tally(state)
+            tally.begin()
+            try:
+                code = for_service(_command(args, api_url))
+            except KeyboardInterrupt:
+                code = 0
+            if code == 0:
+                tally.end()
+            return code
+    except KeyboardInterrupt:
+        return 0
+    except RuntimeError as error:  # it crashed too often, or the folder is in use
+        print("error: %s" % error, file=sys.stderr)
+        return 0
+    except OSError as error:  # nothing was taken: without its notes the worker starts no job
+        print("error: %s" % error, file=sys.stderr)
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, before if before is not None else signal.SIG_DFL)
 
 
 def _command(args: argparse.Namespace, api_url: str) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
-    state = Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
+    state, service = _state(args), bool(getattr(args, "for_service", False))
     files = getattr(args, "files", None)
     machine = index_job.Machine(Path(files).expanduser().resolve() if files else None, bool(getattr(args, "capability_index", False)))
+    awake = keep_awake.Awake(getattr(args, "keep_awake", None), say)
     try:
-        if getattr(args, "clear_hold", False):
-            return clear_hold(state, lane.default_cache())
-        if getattr(args, "for_service", False) and machine.files and not machine.files.is_dir():
-            # A drive that is not mounted yet. A job would fail for it, and with it everything that is queued.
-            raise FileNotFoundError("the folder for models is not there: %s" % machine.files)
         # This CLI runs in its own process. Keep transport precedence, but
         # consume all three variables before any helper inherits the environment.
         run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip()
@@ -671,13 +733,19 @@ def _command(args: argparse.Namespace, api_url: str) -> int:
             raise JobError(problem)
         for line in beginning(api_url, machine, types, offered, state):
             say(line)
-        stay = bool(getattr(args, "keep_awake", False))
         if hasattr(args, "keep_awake"):
-            say(keep_awake.in_words(stay))
-        awake, seldom = keep_awake.Awake(stay, say), Seldom(say)
+            say(keep_awake.in_words(args.keep_awake))
+        seldom = Seldom(say)
+        if not cleanup_hold.present(state, lane.default_cache()):
+            awake.begin()
         while True:
+            if service and machine.files and not machine.files.is_dir() and not cleanup_hold.present(state, lane.default_cache()):
+                # A drive that is not there, or not yet. A job would fail for it, and with it everything that is queued.
+                seldom("waiting: the folder for models is not there: %s" % machine.files)
+                awake.wait(max(60.0, args.poll_seconds))
+                continue
             try:
-                outcome = work_once(queue, setups, state, lane.default_cache(), say, usable, machine, awake)
+                outcome = work_once(queue, setups, state, lane.default_cache(), say, usable, machine, awake, service)
             except Unreachable as error:
                 if args.once:
                     raise
@@ -692,12 +760,14 @@ def _command(args: argparse.Namespace, api_url: str) -> int:
                 seldom("waiting for jobs")
             if outcome.get("status") in ("busy", "released"):
                 seldom("waiting: %s" % outcome["reason"])
-                time.sleep(max(60.0, args.poll_seconds))
+                awake.wait(max(60.0, args.poll_seconds))
             elif outcome.get("status") != "completed":
-                time.sleep(max(1.0, args.poll_seconds))
+                awake.wait(max(1.0, args.poll_seconds))
     except KeyboardInterrupt:
         return 130
     except (RuntimeError, OSError) as error:
         print("error: %s" % error, file=sys.stderr)
-        return 1 if isinstance(error, OSError) and getattr(args, "for_service", False) else 2  # a full disk or a missing drive can pass
+        return 1 if isinstance(error, OSError) and service else 2  # a full disk can pass
+    finally:
+        awake.release()
 

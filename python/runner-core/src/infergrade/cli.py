@@ -880,7 +880,7 @@ def main(argv: Optional[list] = None) -> int:
         return experimental_setup.command(args)
     if args.command == "experimental-worker":
         try:
-            api_url = "" if args.clear_hold else _require_runner_api_url(args.api_url)
+            api_url = "" if args.clear_hold or args.clear_crashes else _require_runner_api_url(args.api_url)
         except SystemExit as error:  # not paired, or with another Hub: a person has to pair it, and no restart helps
             if not args.for_service:
                 raise

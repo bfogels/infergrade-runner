@@ -5,9 +5,24 @@ things end such a night: the computer goes to sleep, or the worker crashes.
 
 ## What keeps the computer awake
 
-While a job runs, the worker keeps the computer from going to sleep because nobody uses it, and lets go when the job has
-ended, however it ended. `infergrade capability-index run` does the same for as long as it runs. The screen still goes
-dark. Both say so when they start. `--no-keep-awake` turns it off.
+The worker keeps the computer from going to sleep because nobody uses it. The screen still goes dark. When it does so is one option,
+and the worker says at its start which one is on:
+
+| Option | The computer is kept awake | For |
+|---|---|---|
+| `--keep-awake job` | while a job runs, and not between jobs | a computer that should sleep whenever it can |
+| `--keep-awake queue`, the default | while a job runs, and for up to 30 minutes after a job or the start while the worker waits for the next one | a queue on a computer that you also use |
+| `--keep-awake always` | as long as the worker runs | a machine that is given over to the queue |
+| `--no-keep-awake` | never | |
+
+**Why 30 minutes.** The worker asks for the next job at once after a finished one, 15 seconds after a failed one, and every minute where the
+machine is busy. So 30 minutes are at least 30 looks, and as long as an index run itself waits for a busy machine. They also
+cover a Hub that is away for a short time. The count begins again with each job, and not with each look. So a worker with nothing to do lets go
+once and stays that way. A Hub that is away for longer, or a job queued in the middle of the night, needs `always`. So
+does a `--poll-seconds` of more than 30 minutes.
+
+`infergrade capability-index run`, started by hand, keeps the computer awake until it ends. It has no queue, so its only option is
+`--no-keep-awake`.
 
 | System | How | Tied to the Runner by |
 |---|---|---|
@@ -25,10 +40,7 @@ So it cannot outlive the Runner, also where the Runner is killed and can clean n
 - an empty battery
 - on Linux, a desktop that does not ask systemd before it goes to sleep
 
-**Between two jobs nothing holds it.** After a finished job the worker asks for the next one at once, and after a failed one
-15 seconds later. A computer that is set to sleep soon could go to sleep in that gap, and also while the worker waits: for a job, for
-the Hub, or for a busy machine. A sleeping computer hears of no new job. For a whole night, also set the
-computer itself not to sleep.
+A sleeping computer hears of no new job.
 
 ## What sleep does to a job
 
@@ -44,24 +56,59 @@ This is from the code of the Runner and the Hub. No computer was put to sleep in
 
 ## After a crash
 
-Nothing in the Runner starts the worker again. What it had is safe: the claim is in the state folder, and so is every
+Unless the system does it, nothing starts the worker again. What it had is safe: the claim is in the state folder, and so is every
 finished reply. Started again with the same `--state` folder it takes up the same job where it stopped.
 
-macOS and Linux can start it again by themselves. Two files in `scripts/unattended` tell them how. They start the worker at login, and
-again two minutes after a crash. Both use `--for-service`, which changes how the worker ends:
+Two files in `scripts/unattended` let macOS or Linux start it again. They start the worker at login, and
+again two minutes after a crash. Both use `--keep-awake always`, because a machine that is set up like this is given over to the queue. To
+change that, write `queue` or `job` in its place before you install the file. Both also use `--for-service`, which changes how the worker ends:
 
 | It ended because | Usually | With `--for-service` | Then |
 |---|---|---|---|
 | of a fault that nobody foresaw, or it was killed | 1, or the signal | the same | it starts again |
-| of a full disk, or a drive that is not there | 2 | 1 | it starts again |
+| of a full disk | 2 | 1 | it starts again |
 | the machine is [on hold](experimental_worker.md#when-a-program-may-still-be-running) | 2, or 4 | 0 | it stays down until a person has looked |
+| it crashed five times within two hours | | 0 | it stays down |
 | the Hub refuses it, the feature is off, or it is not paired | 2, or 1 | 0 | it stays down |
 | you stopped it | 130 | 0 | it stays down until the next login |
 
-Nothing here ends a hold. After a login on a machine that is on hold the worker starts, says why it takes no job, and ends.
+While the folder of `--files` is not there, a worker with `--for-service` waits and takes no job, for example until a drive is
+mounted. Otherwise every job in the queue would fail for want of its model.
 
-With `--for-service` the folder of `--files` must be there before the worker takes a job. If a drive is not mounted yet, the worker
-ends and is started again until it is. Otherwise every job in the queue would fail for want of its model.
+### How often
+
+launchd has no limit on how often it starts something again, so the worker counts its crashes itself, on both systems alike.
+It leaves a mark in the state folder when it starts and takes it away when it ends in order. A mark that is still there at the next start
+was a crash: a fault, `kill -9`, a full disk, but also a power cut.
+
+- **Five crashes within two hours:** the next start takes no job, says why and ends with 0, so it stays down. Look at the log. Two hours
+  after the crashes it can be started again. To do it at once, forget them first:
+
+  ```bash
+  infergrade experimental-worker --clear-crashes --state ~/.infergrade/experimental-jobs
+  ```
+
+- **Two crashes in the same job:** the job is not started a third time. It fails in the Hub with "this job ended its worker abruptly twice,
+  so it is not started a third time", and the worker goes on with the next one. A result that was already finished is
+  sent all the same. Queue the job anew to try it again. Two power cuts during one long job count too.
+
+The counts are in `crashes.json`, in the state folder and in the folder of each job. They hold times and nothing else. If the disk
+is too full for them, the worker takes no job and is started again every two minutes until there is room.
+
+### The hold comes first
+
+A crash can leave a program running that a model wrote, and then nobody was there to look for it. Without more, the next
+start would remove the folder that such a program is found by. So with `--for-service`, before the worker counts
+anything or asks for a job, it looks into each job that crashed:
+
+- If the crash came while such programs were tested, it asks macOS whether one of them still runs. If so, or if nobody can tell,
+  the machine is on hold, with the PIDs, as after an orderly stop. It ends no program itself.
+- If the index run had noted such a program and the worker crashed before the hold was written, the hold is written now.
+- If nothing is left, the job goes on, or fails if it was the second crash.
+
+A hold comes before both limits: the worker says that the machine is on hold, and the Hub hears that reason for the job. Neither
+the two hours nor `--clear-crashes` ends a hold. Only `--clear-hold` does. On Linux the sandbox and the container end such programs
+themselves, so there is nothing to ask.
 
 ### macOS
 
@@ -85,8 +132,7 @@ launchctl kickstart "gui/$(id -u)/com.infergrade.experimental-worker"   # start 
 launchctl bootout "gui/$(id -u)/com.infergrade.experimental-worker"     # stop it; remove the file as well to end it for good
 ```
 
-It runs only while you are logged in. After a restart, for example for an update of macOS, somebody has to log in. launchd has
-no limit on how often it starts a worker again: one that crashes every time does so every two minutes until somebody looks.
+It runs only while you are logged in. After a restart, for example for an update of macOS, somebody has to log in.
 
 ### Linux
 
@@ -102,13 +148,13 @@ loginctl enable-linger   # so that it runs while you are not logged in
 journalctl --user -u infergrade-worker -f
 ```
 
-After five starts within two hours it stays down. `systemctl --user reset-failed infergrade-worker` and then
-`systemctl --user start infergrade-worker` start it again.
+After it stayed down, `systemctl --user start infergrade-worker` starts it again.
 
 ### What was tested
 
 The files are read by the tests, and their command is one that the Runner takes. Neither was installed, and the Linux and Windows
-ways to stay awake ran on no such computer. On a Mac, `caffeinate -i -w` was seen to end when its process was killed.
+ways to stay awake ran on no such computer. On a Mac, `caffeinate -i -w` was seen to end when its process was killed,
+and the look after a crash was seen to find a program in a pass's sandbox.
 
 ## In the desktop app: a design, not built
 
@@ -119,6 +165,9 @@ The app keeps its computer awake as above, because it starts the same worker. Th
   ending that it does not understand, so it has to keep the exit code.
 - **How often.** After 1, 5 and 15 minutes. After the third try it stops, says "The worker stopped 4 times. It is not started again
   by itself", and shows Try again. The count begins again when a worker has run for an hour.
+- **The job.** The app should start the worker with `--for-service`. Then the look for left programs, and the job that is failed after
+  two crashes, are the same as above. The worker's own five crashes stay a second limit. With that option some endings are 0 in place of 2 or 4, so
+  the app has to read the reason from the worker's last line, as it does now.
 - **Never** while a hold stands, which is looked at again right before each try, or when the Hub said that the
   feature is off or refused the pairing. Also never when the person switched it off, or another worker has the folder.
 - **What the person sees.** "The worker stopped. Next try in 5 minutes", with Try again beside it.

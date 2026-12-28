@@ -462,7 +462,7 @@ class ExperimentalJobTests(unittest.TestCase):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 try:
-                    code = cli.main(["experimental-worker", "--once", "--state", str(self.work / "state"), "--setups", str(path), "--api-url", api_url])
+                    code = cli.main(["experimental-worker", "--once", "--no-keep-awake", "--state", str(self.work / "state"), "--setups", str(path), "--api-url", api_url])
                 except SystemExit as error:
                     code = str(error)
             return code, err.getvalue()

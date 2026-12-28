@@ -3858,7 +3858,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             sub.add_argument("--terminal-bench-free-disk", type=int, default=30, metavar="GB", help="Free disk that Terminal-Bench keeps for task images. Default 30.")
             sub.add_argument("--share-machine", action="store_true", help="Start although another index run is using other cards. Give each run its own --cards. "
                                                                           "Times measured this way are no timing evidence.")
-            sub.add_argument("--no-keep-awake", dest="keep_awake", action="store_false", help="Let this computer go to sleep while the run goes on. The run then stands still until it wakes up.")
+            sub.add_argument("--no-keep-awake", dest="keep_awake", action="store_const", const=None, default=keep_awake.JOB, help="Let this computer go to sleep while the run goes on. The run then stands still until it wakes up.")
     shown = commands.add_parser("report")
     shown.add_argument("--output", required=True)
     sent = commands.add_parser("deliver", help="Send the report of a finished run to the paired Hub.")
@@ -3893,7 +3893,7 @@ def command(args: argparse.Namespace, by_hand: bool = False) -> int:
     if held:
         say("this run %s" % keep_awake.in_words(args.keep_awake, "until it ends"))
     try:
-        with orderly_stop(), keep_awake.Awake(held and args.keep_awake, say):
+        with orderly_stop(), keep_awake.Awake(args.keep_awake if held else None, say):
             return {"plan": plan, "run": run, "report": report, "deliver": deliver, "compare": compare, "pool": pool}[args.index_command](args)
     except (IndexError_, lane.HarnessError, packet.PacketError) as error:
         print("capability index: %s" % error, file=sys.stderr)

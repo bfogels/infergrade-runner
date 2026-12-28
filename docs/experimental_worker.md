@@ -56,7 +56,7 @@ names one; see [What the worker tells the Hub](#what-the-worker-tells-the-hub). 
 worker started: Hub api.infergrade.com, this machine is Mac Studio
 offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model
 models and servers that it fetches are kept in /Volumes/E/infergrade/files
-keeps this Mac awake while a job runs, also on battery. A closed lid, Sleep in the Apple menu and an empty battery still put it to sleep
+keeps this Mac awake while a job runs, and for 30 minutes after a job or the start while it waits for the next one, also on battery. A closed lid, Sleep in the Apple menu and an empty battery still put it to sleep
 waiting for jobs
 job xjob-0123456789abcdef: capability-index, tier quick, batch 2, model spark-x2.6-4b
 ...
@@ -108,8 +108,9 @@ to the queue and does not fail. A finished result is still sent. Questions that 
 as Inspect, fail with that reason before a server starts, because the Hub's queue does not say which
 questions a machine can ask.
 
-**Sleep and crashes.** While a job runs the worker keeps the computer from going to sleep by itself, unless you give
-`--no-keep-awake`. Nothing starts the worker again after a crash. For a night without anybody there, see
+**Sleep and crashes.** While a job runs, and for up to 30 minutes while it waits for the next one, the worker keeps the computer from
+going to sleep by itself. `--keep-awake job` or `always` changes that, and `--no-keep-awake` turns it off. Nothing starts
+the worker again after a crash, unless you let the system do it. For a night without anybody there, see
 [A worker that runs unattended](unattended_worker.md).
 
 ## Which GPUs the worker uses
