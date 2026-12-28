@@ -1,6 +1,6 @@
 use infergrade_runner_engine::{
     build_pairing_redeem_request, complete_pairing_response, MemoryProfileStore, MemoryTokenStore,
-    PairedToken, PairingInput, ProfileStore, StoredToken, TokenStore,
+    PairedToken, PairingInput, ProfileStore, TokenStore,
 };
 use serde_json::{json, Value};
 
@@ -20,9 +20,8 @@ impl TokenStore for FailingTokenStore {
 
     fn load_runner_token(
         &self,
-    ) -> Result<Option<StoredToken>, infergrade_runner_engine::RunnerError> {
-        PairedToken::new("old_hub_token", "https://old.example", "runner_old")
-            .map(|token| Some(StoredToken::Paired(token)))
+    ) -> Result<Option<PairedToken>, infergrade_runner_engine::RunnerError> {
+        PairedToken::new("old_hub_token", "https://old.example", "runner_old").map(Some)
     }
 
     fn clear_runner_token(&self) -> Result<bool, infergrade_runner_engine::RunnerError> {
@@ -90,9 +89,7 @@ fn pairing_completion_saves_profile_and_token_without_returning_secret_to_ui() {
 
     assert_eq!(
         tokens.load_runner_token().unwrap(),
-        PairedToken::new("qbhr_secret", "https://api.infergrade.com", "runner_123")
-            .ok()
-            .map(StoredToken::Paired)
+        PairedToken::new("qbhr_secret", "https://api.infergrade.com", "runner_123").ok()
     );
     assert_eq!(
         profiles.load_profile().unwrap().unwrap().runner_id,

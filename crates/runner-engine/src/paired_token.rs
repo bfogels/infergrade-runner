@@ -2,7 +2,6 @@
 
 use crate::{
     api_url_with_scheme, normalize_api_url, profile_string, redact_worker_response, RunnerError,
-    TokenStore, OFFICIAL_HUB_URL,
 };
 use serde_json::{json, Value};
 use std::fmt;
@@ -109,6 +108,40 @@ impl PairedToken {
         .to_string()
     }
 
+    /// Reads what a credential store holds. None for a blank text.
+    ///
+    /// Earlier versions stored the bare token, which says neither which Hub issued
+    /// it nor for which runner. Nothing else on the machine proves that: an
+    /// interrupted pairing or another program can have left the profile beside it,
+    /// and asking a Hub would hand it the token. So it is never used and never
+    /// changed here. It stays until this machine is paired again.
+    pub fn read(stored: &str) -> Result<Option<Self>, RunnerError> {
+        let stored = stored.trim();
+        if stored.is_empty() {
+            return Ok(None);
+        }
+        if !stored.starts_with('{') {
+            return Err(RunnerError::new(
+                "pairing_origin_unknown",
+                "An earlier version saved this connection without its Hub. Pair this Runner again.",
+            ));
+        }
+        serde_json::from_str::<Value>(stored)
+            .ok()
+            .filter(|record| record["version"] == RECORD_VERSION)
+            .and_then(|record| {
+                let field = |name: &str| record[name].as_str().unwrap_or_default();
+                Self::new(field("token"), field("hub"), field("runner_id")).ok()
+            })
+            .map(Some)
+            .ok_or_else(|| {
+                RunnerError::new(
+                    "pairing_record_invalid",
+                    "Saved pairing cannot be read. Pair this Runner again.",
+                )
+            })
+    }
+
     /// The token, if `api_url` is the Hub that this machine was paired with.
     /// Pass the URL as it was given, not one that a parser has rewritten.
     pub fn for_hub(&self, api_url: &str) -> Result<&str, RunnerError> {
@@ -152,108 +185,6 @@ impl fmt::Debug for PairedToken {
             .field("runner_id", &self.runner_id)
             .finish()
     }
-}
-
-/// The bare token that earlier versions kept. It does not say whose it is.
-#[derive(Clone, Eq, PartialEq)]
-pub struct OldToken(String);
-
-impl fmt::Debug for OldToken {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("OldToken([redacted])")
-    }
-}
-
-/// What a credential store holds.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum StoredToken {
-    Paired(PairedToken),
-    Old(OldToken),
-}
-
-impl StoredToken {
-    /// None for a blank text. A record that cannot be read is an error, never a guess.
-    pub fn read(stored: &str) -> Result<Option<Self>, RunnerError> {
-        let stored = stored.trim();
-        if !stored.starts_with('{') {
-            let old = || Self::Old(OldToken(stored.to_string()));
-            return Ok((!stored.is_empty()).then(old));
-        }
-        serde_json::from_str::<Value>(stored)
-            .ok()
-            .filter(|record| record["version"] == RECORD_VERSION)
-            .and_then(|record| {
-                let field = |name: &str| record[name].as_str().unwrap_or_default();
-                PairedToken::new(field("token"), field("hub"), field("runner_id")).ok()
-            })
-            .map(|token| Some(Self::Paired(token)))
-            .ok_or_else(|| {
-                RunnerError::new(
-                    "pairing_record_invalid",
-                    "Saved pairing cannot be read. Pair this Runner again.",
-                )
-            })
-    }
-
-    /// Whose token this is. A record says so itself, whatever the profile says.
-    ///
-    /// An old item does not, and the profile beside it is no proof, because other
-    /// programs write that file. Asking a Hub would hand it the token. So an old
-    /// item is adopted only for the official Hub, which is no stranger. Its runner
-    /// is the one in the profile, unless the profile holds another token: then
-    /// the command line saved it and names its own runner. No Hub endpoint tells
-    /// which runner a token was issued for.
-    fn owner(self, profile: Option<&Value>) -> Result<PairedToken, RunnerError> {
-        let secret = match self {
-            Self::Paired(token) => return Ok(token),
-            Self::Old(OldToken(secret)) => secret,
-        };
-        if !profile_string(profile, "api_url")
-            .is_some_and(|address| same_hub_origin(OFFICIAL_HUB_URL, &address))
-        {
-            return Err(RunnerError::new(
-                "pairing_origin_unknown",
-                "An earlier version saved this connection without its Hub. Pair this Runner again.",
-            ));
-        }
-        profile_string(profile, "runner_id")
-            .filter(|_| {
-                profile_string(profile, "access_token").is_none_or(|other| other == secret)
-            })
-            .and_then(|runner_id| PairedToken::new(&secret, OFFICIAL_HUB_URL, &runner_id).ok())
-            .ok_or_else(|| {
-                RunnerError::new(
-                    "pairing_runner_unknown",
-                    "An earlier version saved this connection, and another one was saved over part of it. Pair this Runner again.",
-                )
-            })
-    }
-}
-
-/// The saved pairing, for a command that uses it. An old item that is adopted is
-/// stored as a record, once.
-pub fn load_paired_token<T: TokenStore>(
-    profile: Option<&Value>,
-    tokens: &T,
-) -> Result<Option<PairedToken>, RunnerError> {
-    let Some(stored) = tokens.load_runner_token()? else {
-        return Ok(None);
-    };
-    let old = matches!(stored, StoredToken::Old(_));
-    let token = stored.owner(profile)?;
-    if old {
-        tokens.save_runner_token(&token)?;
-    }
-    Ok(Some(token))
-}
-
-/// The saved pairing, for a command that only shows it. It writes nothing.
-pub fn read_paired_token<T: TokenStore>(
-    profile: Option<&Value>,
-    tokens: &T,
-) -> Result<Option<PairedToken>, RunnerError> {
-    let stored = tokens.load_runner_token()?;
-    stored.map(|stored| stored.owner(profile)).transpose()
 }
 
 #[cfg(test)]
@@ -369,49 +300,10 @@ mod tests {
         PairedToken::new(SECRET, HUB, "runner_a").expect("a token")
     }
 
-    /// The credential store as the app has it: one text, whatever wrote it.
-    struct StoredText(std::sync::Mutex<Option<String>>);
-
-    impl StoredText {
-        fn holding(text: &str) -> Self {
-            Self(std::sync::Mutex::new(Some(text.to_string())))
-        }
-        fn text(&self) -> String {
-            self.0.lock().unwrap().clone().unwrap()
-        }
-    }
-
-    impl TokenStore for StoredText {
-        fn save_runner_token(&self, token: &PairedToken) -> Result<(), RunnerError> {
-            *self.0.lock().unwrap() = Some(token.to_stored());
-            Ok(())
-        }
-        fn load_runner_token(&self) -> Result<Option<StoredToken>, RunnerError> {
-            StoredToken::read(&self.0.lock().unwrap().clone().unwrap_or_default())
-        }
-        fn clear_runner_token(&self) -> Result<bool, RunnerError> {
-            Ok(self.0.lock().unwrap().take().is_some())
-        }
-    }
-
-    fn load(store: &StoredText, profile: Value) -> Result<Option<PairedToken>, String> {
-        load_paired_token(Some(&profile), store).map_err(|error| error.code().to_string())
-    }
-
     #[test]
-    fn a_record_says_whose_token_it_is_whatever_the_profile_says() {
-        let store = StoredText::holding(&paired().to_stored());
-        let before = store.text();
-        for profile in [
-            json!({"api_url": HUB, "runner_id": "runner_a"}),
-            json!({"api_url": HUB, "runner_id": "runner_b", "access_token": "another"}),
-            json!({"api_url": "https://b.example", "runner_id": "runner_b"}),
-            json!({}),
-        ] {
-            assert_eq!(load(&store, profile), Ok(Some(paired())));
-        }
-        assert_eq!(load_paired_token(None, &store), Ok(Some(paired())));
-        assert_eq!(store.text(), before);
+    fn a_record_is_read_as_it_was_written() {
+        assert_eq!(PairedToken::read(&paired().to_stored()), Ok(Some(paired())));
+        assert_eq!(PairedToken::read("  "), Ok(None));
     }
 
     #[test]
@@ -434,67 +326,14 @@ mod tests {
     }
 
     #[test]
-    fn an_old_item_is_adopted_once_for_the_official_hub() {
-        for profile in [
-            json!({"api_url": OFFICIAL_HUB_URL, "runner_id": "runner_a"}),
-            json!({"api_url": "https://API.infergrade.com:443/", "runner_id": "runner_a", "access_token": SECRET}),
-        ] {
-            let store = StoredText::holding(SECRET);
-            let shown = read_paired_token(Some(&profile), &store).unwrap();
-            assert_eq!(store.text(), SECRET, "a look writes nothing");
-            let token = load(&store, profile).unwrap().expect("a token");
-            assert_eq!(shown.as_ref(), Some(&token));
-            assert_eq!(token.for_hub(OFFICIAL_HUB_URL), Ok(SECRET));
-            assert!(token.for_hub(HUB).is_err());
-            assert_eq!(token.runner_id(), "runner_a");
-            assert_eq!(store.text(), token.to_stored());
-            let other = json!({"api_url": HUB, "runner_id": "runner_b"});
-            assert_eq!(load(&store, other), Ok(Some(token)));
-        }
-    }
-
-    #[test]
-    fn an_old_item_is_not_adopted_on_a_guess() {
-        for (profile, code) in [
-            (json!({"api_url": HUB}), "pairing_origin_unknown"),
-            // The same token beside the address proves nothing either.
-            (
-                json!({"api_url": HUB, "runner_id": "runner_a", "access_token": SECRET}),
-                "pairing_origin_unknown",
-            ),
-            (
-                json!({"api_url": "http://localhost:8000"}),
-                "pairing_origin_unknown",
-            ),
-            (
-                json!({"api_url": "https://api.infergrade.com:8443"}),
-                "pairing_origin_unknown",
-            ),
-            (
-                json!({"api_url": "https://api.infergrade.com.evil.example"}),
-                "pairing_origin_unknown",
-            ),
-            (json!({"api_url": " "}), "pairing_origin_unknown"),
-            (json!({}), "pairing_origin_unknown"),
-            // The runner here is the command line's, and is not copied.
-            (
-                json!({"api_url": OFFICIAL_HUB_URL, "runner_id": "runner_b", "access_token": "another"}),
-                "pairing_runner_unknown",
-            ),
-            (
-                json!({"api_url": OFFICIAL_HUB_URL}),
-                "pairing_runner_unknown",
-            ),
-        ] {
-            let store = StoredText::holding(SECRET);
-            assert_eq!(load(&store, profile), Err(code.to_string()));
-            assert_eq!(store.text(), SECRET);
-        }
+    fn a_bare_token_of_an_earlier_version_is_nobodys() {
+        let error = PairedToken::read(SECRET).expect_err("no owner");
+        assert_eq!(error.code(), "pairing_origin_unknown");
+        assert!(!error.message().contains(SECRET));
     }
 
     #[test]
     fn a_damaged_record_is_refused_and_not_taken_for_a_token() {
-        assert_eq!(StoredToken::read("  "), Ok(None));
         for damaged in [
             "{",
             "{}",
@@ -504,14 +343,13 @@ mod tests {
             r#"{"version":1,"token":" ","hub":"https://hub.example","runner_id":"r"}"#,
             r#"{"version":1,"token":"t","hub":"https://user@hub.example","runner_id":"r"}"#,
         ] {
-            let error = StoredToken::read(damaged).expect_err(damaged);
+            let error = PairedToken::read(damaged).expect_err(damaged);
             assert_eq!(error.code(), "pairing_record_invalid");
         }
     }
 
     #[test]
     fn debug_does_not_show_the_token() {
-        let old = StoredToken::read(SECRET).unwrap();
-        assert!(!format!("{:?} {old:?}", paired()).contains(SECRET));
+        assert!(!format!("{:?}", paired()).contains(SECRET));
     }
 }

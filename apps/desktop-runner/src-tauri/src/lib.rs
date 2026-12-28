@@ -23,10 +23,9 @@ use infergrade_runner_engine::{
     complete_pairing_response, desktop_environment, execute_hub_json_request, hostname,
     install_active_runtime_catalog_target as engine_install_active_runtime_catalog_target,
     install_managed_llama_cpp_runtime as engine_install_managed_llama_cpp_runtime,
-    llama_cpp_runtime_status as engine_llama_cpp_runtime_status, load_paired_token,
-    native_first_run_bundle_payload, normalize_api_url, pairing_error_detail,
-    pairing_status_payload, preferred_execution_mode, profile_string, read_paired_token,
-    refresh_default_runtime_catalog as engine_refresh_default_runtime_catalog,
+    llama_cpp_runtime_status as engine_llama_cpp_runtime_status, native_first_run_bundle_payload,
+    normalize_api_url, pairing_error_detail, pairing_status_payload, preferred_execution_mode,
+    profile_string, refresh_default_runtime_catalog as engine_refresh_default_runtime_catalog,
     remove_selected_llama_cpp_runtime as engine_remove_selected_llama_cpp_runtime,
     reset_pairing_state,
     run_native_first_run_with_events as engine_run_native_first_run_with_events,
@@ -36,7 +35,7 @@ use infergrade_runner_engine::{
     write_native_first_run_bundle_payload, HubMethod, LlamaCppRuntime,
     ManagedRuntimeInstallOptions, NativeFirstRunBundleOptions, NativeFirstRunInput,
     NativeFirstRunResult, PairedToken, PairingInput, ProfileStore, RunnerError, RunnerEvent,
-    RunnerProfile, RunnerProtocolPingInput, RunnerProtocolPreviewInput, StoredToken, TokenStore,
+    RunnerProfile, RunnerProtocolPingInput, RunnerProtocolPreviewInput, TokenStore,
 };
 use keyring::{Entry, Error as KeyringError};
 use serde_json::{json, Value};
@@ -123,10 +122,10 @@ impl TokenStore for DesktopTokenStore {
         save_runner_token_value(token).map_err(|error| RunnerError::new("token_save_failed", error))
     }
 
-    fn load_runner_token(&self) -> Result<Option<StoredToken>, RunnerError> {
+    fn load_runner_token(&self) -> Result<Option<PairedToken>, RunnerError> {
         let stored = read_runner_token_entry()
             .map_err(|error| RunnerError::new("token_load_failed", error))?;
-        StoredToken::read(&stored.unwrap_or_default())
+        PairedToken::read(&stored.unwrap_or_default())
     }
 
     fn clear_runner_token(&self) -> Result<bool, RunnerError> {
@@ -338,7 +337,8 @@ fn shown_profile() -> Result<Option<Value>, String> {
     if !runner_token_available()? {
         return Ok(saved.filter(|_| !command_line_is_paired()));
     }
-    Ok(read_paired_token(saved.as_ref(), &DesktopTokenStore)
+    Ok(DesktopTokenStore
+        .load_runner_token()
         .ok()
         .flatten()
         .map(|token| token.profile(saved.as_ref())))
@@ -346,10 +346,11 @@ fn shown_profile() -> Result<Option<Value>, String> {
 
 /// Who this machine is to its Hub: token, Hub and runner. Every request and every
 /// child process that needs the token gets it from here, and it opens only for
-/// that Hub. The saved profile is asked for none of the three.
+/// that Hub. The saved profile is asked for none of the three. A token that an
+/// earlier version saved without its Hub is refused and left as it is.
 fn load_runner_token_value() -> Result<Option<PairedToken>, String> {
-    let profile = load_runner_profile()?;
-    load_paired_token(profile.as_ref(), &DesktopTokenStore)
+    DesktopTokenStore
+        .load_runner_token()
         .map_err(|error| error.message().to_string())
 }
 
@@ -1394,11 +1395,9 @@ async fn run_observed_runtime(
     let _pairing_guard = PAIRING_STATE_LOCK.read().await;
     let observed_run_id = validate_hub_path_id(&observed_run_id, "observed_run_id")
         .map_err(|_| "The observed Hub run ID is invalid.".to_string())?;
-    let token = load_runner_token_value()
-        .map_err(|_| "Pair this machine with Hub before running an observed check.".to_string())?
-        .ok_or_else(|| {
-            "Pair this machine with Hub before running an observed check.".to_string()
-        })?;
+    let token = load_runner_token_value()?.ok_or_else(|| {
+        "Pair this machine with Hub before running an observed check.".to_string()
+    })?;
     let api_url = resolve_observed_hub_api_url(Some(token.hub()), observed_api_url.as_deref())?;
     let endpoint = match normalize_observed_endpoint(&endpoint) {
         Ok(endpoint) => endpoint,
@@ -3745,55 +3744,114 @@ mod tests {
         });
     }
 
-    #[test]
-    fn an_old_token_is_adopted_for_the_official_hub_alone() {
-        use infergrade_runner_engine::OFFICIAL_HUB_URL;
-        with_a_pairing_of_its_own(|| async {
-            let (hub_b, b) = silent_hub();
-            let old_item = || {
-                let entry = runner_token_entry().unwrap();
-                entry.set_password("qbhr_old").unwrap();
-            };
-            let profile = |hub: &str| json!({"api_url": hub, "runner_id": "runner_app"});
-            let refused = |words: &'static str| async move {
-                for (path, outcome) in every_path_with_the_saved_token(OFFICIAL_HUB_URL).await {
-                    let error = outcome.expect_err(path);
-                    assert!(error.contains(words), "{path}: {error}");
-                    assert!(error.contains("Pair this Runner again"), "{path}: {error}");
-                }
-                // The window offers to connect again and does not say connected.
-                let status = runner_pairing_status().unwrap();
-                assert_eq!(status["token"]["status"], "present");
-                assert_eq!(status["profile"]["status"], "missing");
-                let left = read_runner_token_entry().unwrap();
-                assert_eq!(left.as_deref(), Some("qbhr_old"));
-            };
-            old_item();
-            save_runner_profile(&profile(&b)).unwrap();
-            refused("saved this connection without its Hub").await;
-            command_line_pairs_with(&b);
-            refused("saved this connection without its Hub").await;
-            // The runner in this profile is the command line's.
-            command_line_pairs_with(OFFICIAL_HUB_URL);
-            refused("another one was saved over part of it").await;
+    const OFFICIAL_HUB: &str = "https://api.infergrade.com";
 
-            // Adopted with one write, and bound from then on. Only reads: this Hub is real.
-            save_runner_profile(&profile(OFFICIAL_HUB_URL)).unwrap();
-            test_credential_writes().lock().unwrap().clear();
-            assert_eq!(runner_pairing_status().unwrap()["paired"], true);
-            assert!(test_credential_writes().lock().unwrap().is_empty());
-            for cli in [None, Some(OFFICIAL_HUB_URL), Some(&*b)] {
-                if let Some(hub) = cli {
-                    command_line_pairs_with(hub);
-                }
-                let token = load_runner_token_value().unwrap().expect("adopted");
-                assert_eq!(token.runner_id(), "runner_app");
-                assert_eq!(token.for_hub(OFFICIAL_HUB_URL), Ok("qbhr_old"));
-                assert!(token.for_hub(&b).is_err());
+    /// Runner 0.4.1 stored the bare token, and after it the profile without the
+    /// token as indented JSON and a line end (`complete_pairing_response`,
+    /// `save_runner_token_value` and `save_runner_profile` at tag v0.4.1).
+    fn version_0_4_1_stores_the_token(token: &str) {
+        runner_token_entry().unwrap().set_password(token).unwrap();
+    }
+
+    fn version_0_4_1_stores_the_profile(api_url: &str, runner_id: &str) {
+        let profile: RunnerProfile = serde_json::from_value(json!({
+            "api_url": api_url,
+            "access_token": "qbhr_never_in_this_file",
+            "runner_id": runner_id,
+            "label": "Study Mac",
+            "preferred_execution_mode": "local_native",
+            "paired_at": "2026-12-20T10:00:00Z",
+            "expires_at": "2027-12-20T10:00:00Z",
+            "user": {"user_id": "user_1", "handle": "fixture"}
+        }))
+        .unwrap();
+        let text =
+            serde_json::to_string_pretty(&serde_json::to_value(profile).unwrap()).unwrap() + "\n";
+        assert!(!text.contains("qbhr_"));
+        let path = runner_profile_path().unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Every path refuses, the window is told to connect again, and neither the
+    /// item nor the file beside it has changed.
+    async fn an_earlier_versions_token_is_left_alone(token: &str, pages: &[&str]) {
+        let stored = || runner_token_entry().unwrap().get_password().unwrap();
+        assert_eq!(stored(), token);
+        let file = profile_file();
+        test_credential_writes().lock().unwrap().clear();
+        // First, so that a mistake here asks no real Hub below.
+        let error = load_runner_token_value().unwrap_err();
+        assert_eq!(
+            error,
+            "An earlier version saved this connection without its Hub. Pair this Runner again."
+        );
+        for page in pages {
+            for (path, outcome) in every_path_with_the_saved_token(page).await {
+                assert_eq!(outcome, Err(error.clone()), "{path}");
             }
+            let plan = listener::listener_start_plan(page.to_string(), false).unwrap();
+            assert_eq!(plan["can_start"], false);
+        }
+        // A token without a profile: the window offers "Reconnect this machine".
+        let status = runner_pairing_status().unwrap();
+        assert_eq!(status["paired"], false);
+        assert_eq!(status["token"]["status"], "present");
+        assert_eq!(status["profile"]["status"], "missing");
+        assert!(!status.to_string().contains("qbhr_"));
+        assert!(test_credential_writes().lock().unwrap().is_empty());
+        assert_eq!(stored(), token);
+        assert_eq!(profile_file(), file);
+    }
+
+    #[test]
+    fn a_token_of_an_earlier_version_is_never_used_and_never_changed() {
+        with_a_pairing_of_its_own(|| async {
+            let (hub, own) = silent_hub();
+            let pages = [&*own, OFFICIAL_HUB];
+            version_0_4_1_stores_the_token("qbhr_earlier");
+            an_earlier_versions_token_is_left_alone("qbhr_earlier", &pages).await;
+            for profile_of in [OFFICIAL_HUB, &own] {
+                version_0_4_1_stores_the_profile(profile_of, "runner_earlier");
+                an_earlier_versions_token_is_left_alone("qbhr_earlier", &pages).await;
+            }
+            for paired_with in [OFFICIAL_HUB, &own] {
+                command_line_pairs_with(paired_with);
+                an_earlier_versions_token_is_left_alone("qbhr_earlier", &pages).await;
+            }
+            // Even the same token beside an address says nothing about who issued it.
+            let same = pairing_answer(OFFICIAL_HUB, "qbhr_earlier", "runner_earlier");
+            save_runner_profile(&same["runner_profile"]).unwrap();
+            an_earlier_versions_token_is_left_alone("qbhr_earlier", &pages).await;
+            heard_nothing(&hub);
+
+            // Pairing replaces it, with one write.
+            clear_runner_profile().unwrap();
+            let hub = AnsweringHub::open("runner_app");
+            pair_with(&hub.address, "qbhr_token_of_app", "runner_app");
             assert_eq!(test_credential_writes().lock().unwrap().len(), 1);
-            another_hub_is_refused_by_the_commands(&b).await;
-            heard_nothing(&hub_b);
+            every_path_works_as(&hub, "qbhr_token_of_app", "runner_app").await;
+
+            // So does disconnecting, which a person asks for.
+            version_0_4_1_stores_the_token("qbhr_earlier");
+            assert_eq!(reset_runner_pairing().await.unwrap()["token_cleared"], true);
+            assert!(!runner_token_available().unwrap());
+        });
+    }
+
+    #[test]
+    fn a_pairing_that_version_0_4_1_did_not_finish_is_not_guessed_at() {
+        with_a_pairing_of_its_own(|| async {
+            let (hub, own) = silent_hub();
+            // Paired with this Hub, then with another or the same one, and stopped
+            // after the new token and before its profile. Nothing stored tells which.
+            for before in [OFFICIAL_HUB, &own] {
+                version_0_4_1_stores_the_token("qbhr_before");
+                version_0_4_1_stores_the_profile(before, "runner_before");
+                version_0_4_1_stores_the_token("qbhr_after");
+                an_earlier_versions_token_is_left_alone("qbhr_after", &[OFFICIAL_HUB, &own]).await;
+            }
+            heard_nothing(&hub);
         });
     }
 

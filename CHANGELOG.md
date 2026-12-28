@@ -42,7 +42,8 @@ incremental changes only — see the git history.
   The app now keeps its token, its Hub and its runner together in the system's credential store.
 - **The desktop app and the command line can be paired side by side.** `infergrade pair` no longer changes which runner the app is, and pairing or disconnecting the app no longer
   removes the command line's pairing. `INFERGRADE_HUB_TOKEN` goes before a saved pairing in `start` and `worker` too, as in every other command.
-- **A connection that an earlier version of the app saved for another Hub than the official one must be paired once more**, because it does not say which Hub issued its token.
+- **After this update the desktop app must be paired once more**, whichever Hub it was paired with. Earlier versions saved its token without the Hub and the runner it belongs to.
+  Until then the app sends it nowhere and leaves it as it is.
 
 ## 0.4.1 (contract 0.3.43)
 

@@ -24,9 +24,7 @@ pub use hub_client::{
     build_run_completion_request, execute_hub_json_request, hub_api_url, send_hub_json_request,
     shared_hub_client, validate_hub_path_id, HubJsonRequest, HubJsonResponse, HubMethod,
 };
-pub use paired_token::{
-    load_paired_token, read_paired_token, same_hub_origin, PairedToken, StoredToken,
-};
+pub use paired_token::{same_hub_origin, PairedToken};
 pub use pairing::{
     build_pairing_redeem_request, complete_pairing_response, pairing_status_payload,
     reset_pairing_state, PairingCompletion, PairingInput, PairingRedeemRequest,
@@ -39,7 +37,7 @@ pub use runtime_catalog::{
 };
 
 /// The official Hub: the address that a blank one stands for.
-pub const OFFICIAL_HUB_URL: &str = "https://api.infergrade.com";
+const OFFICIAL_HUB_URL: &str = "https://api.infergrade.com";
 pub const DEFAULT_RUNTIME_CATALOG_URL: &str = "https://api.infergrade.com/runtime-catalog/";
 pub const PINNED_RUNTIME_CATALOG_ROOT: &[u8] =
     include_bytes!("../../../runtime/catalog/signed/root.json");
