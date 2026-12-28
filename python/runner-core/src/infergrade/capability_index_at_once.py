@@ -52,7 +52,8 @@ SETTINGS: Dict[str, Any] = {
     "rounds": 3, "most_rounds": 6,
     "seconds": 300}          # for the whole measurement, loading included. Then what is there decides, or the memory rule
 PROMPT = "Write a long, plain description of an ordinary day in a small town by the sea. Go through the day hour by hour."
-GRACE_SECONDS = 20  # a server that was just stopped can leave the memory pressure raised for a moment
+# A server that was just stopped can leave the memory pressure raised for a while. The benchmark that follows waits for the same look, and much longer.
+GRACE_SECONDS = 120
 
 
 def counts_to_try(ceiling: int, rule: str = POWERS) -> List[int]:
@@ -150,15 +151,18 @@ def key_of(request: Mapping[str, Any], machine: Mapping[str, Any], settings: Map
             "settings": dict(settings), "prompt": PROMPT}
 
 
-def _kept(folder: Path, key: Mapping[str, Any], counts: Sequence[int]) -> Optional[Dict[str, Any]]:
-    """A kept result that has a reading for each of these numbers. One under a higher ceiling will do."""
-    for path in sorted(folder.glob("%s-*.json" % lane._digest(key)[:32])):
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, statistics.StatisticsError):
-            found = lane._load(path)
-            readings = {int(count): [float(speed) for speed in speeds] for count, speeds in found["readings"].items()}
-            if found["key"] == key and set(counts) <= set(readings) and all(speed > 0 and math.isfinite(speed) for speeds in readings.values() for speed in speeds):
-                return {**found, "readings": {count: readings[count] for count in counts}}
-    return None
+def _place(folder: Path, key: Mapping[str, Any]) -> Path:
+    return folder / ("%s.json" % lane._digest(key)[:32])
+
+
+def _kept(folder: Path, key: Mapping[str, Any]) -> Dict[str, Any]:
+    """What is kept for this key, with every number that was ever tried under it. Empty where nothing is, or where the file cannot be trusted."""
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        found = lane._load(_place(folder, key))
+        readings = {int(count): [float(speed) for speed in speeds] for count, speeds in found["readings"].items()}
+        if found["key"] == key and readings and all(speeds and all(speed > 0 and math.isfinite(speed) for speed in speeds) for speeds in readings.values()):
+            return {"readings": readings, "seconds": float(found["seconds"]), "measured": str(found["measured"])}
+    return {}
 
 
 # The choice ----------------------------------------------------------------------------------------
@@ -185,13 +189,18 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
     folder, began = cache / KEPT, time.monotonic()
     try:
         key = key_of(request, machine, settings)
-        found = None if afresh else _kept(folder, key, counts)
-        if not found:
+        found = {} if afresh else _kept(folder, key)
+        earlier = {count: speeds for count, speeds in (found.get("readings") or {}).items() if count in counts}
+        # The free memory, and with it the ceiling, is another one from run to run. Then only a number without a reading is tried, beside the
+        # best of those that have one, so that a kept result grows and is not made again.
+        trying = [count for count in counts if count not in earlier]
+        trying = sorted({*trying, choice(earlier)[0]}) if trying and earlier else trying
+        if trying:
             problem = busy()
             if problem:
                 return {"not_measured": problem}
             cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-            say("measuring how many at once this server writes fastest: %s. A setup measurement, not a result about the model" % ", ".join(map(str, counts)))
+            say("measuring how many at once this server writes fastest: %s. A setup measurement, not a result about the model" % ", ".join(map(str, trying)))
             with contextlib.ExitStack() as stack:
                 if not locked:
                     stack.enter_context(file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."))
@@ -205,7 +214,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
                         lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, deadline, lambda: None)
                         yield "http://127.0.0.1:%d" % port
                 try:
-                    readings, settled = readings_of(request, counts, settings, server, deadline, lambda: stop.reason)
+                    readings, settled = readings_of(request, trying, settings, server, deadline, lambda: stop.reason)
                 except lane.HarnessError:
                     if not stop.reason:
                         raise
@@ -214,15 +223,13 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
             if not settled:
                 return {"not_measured": "the readings did not settle on one number in %d s: %s" % (time.monotonic() - began, in_words(readings)),
                         "tried": shown(readings), "seconds": round(time.monotonic() - began, 1)}
-            found = {"key": key, "readings": readings, "seconds": round(time.monotonic() - began, 1), "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            found = {"key": key, "readings": {**(found.get("readings") or {}), **readings}, "seconds": round(time.monotonic() - began, 1), "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
             with contextlib.suppress(OSError):  # a result that cannot be kept is still a result
                 folder.mkdir(exist_ok=True, mode=0o700)
-                write_json_atomic(str(folder / ("%s-%d.json" % (lane._digest(key)[:32], ceiling))), found)
-            kept = False
-        else:
-            kept = True
-        used, apart = choice(found["readings"])
-        return {"used": used, "ceiling": ceiling, "tried": shown(found["readings"]), "told_apart_from": round(apart, 4), "seconds": found["seconds"], "measured": found["measured"], "kept": kept,
+                write_json_atomic(str(_place(folder, key)), found)
+        readings = {count: found["readings"][count] for count in counts}
+        used, apart = choice(readings)
+        return {"used": used, "ceiling": ceiling, "tried": shown(readings), "told_apart_from": round(apart, 4), "seconds": found["seconds"], "measured": found["measured"], "kept": not trying,
                 "context_tokens": request["server"]["context_tokens"]}
     except lane.HarnessError as error:
         if str(error).startswith("interrupted"):

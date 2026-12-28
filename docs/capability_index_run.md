@@ -409,7 +409,7 @@ read, graded or kept.
 - **When it ends.** When two rounds after each other give the same number, after 3 to 6 rounds and at most 300 seconds.
 - **Paid once.** The result is kept in the harness cache (`at-once/`) for this machine and system version, model file, server build with its libraries,
   context, sampler and these settings. `--measure-again` measures afresh. Each other context, such as LiveCodeBench's or that of a larger reply limit, has a
-  measurement of its own.
+  measurement of its own. Where more or less memory is free than last time, only the new ceiling is tried, beside the best number so far.
 - **When it cannot be made** (the machine is busy, memory holds only one, the server does not start, the readings do not settle), the run goes on with what memory
   holds and says so.
 
@@ -419,6 +419,11 @@ tokens a second for each and every reading. It is made on Macs only so far (`MEA
 `infergrade capability-index measure-at-once --model M --files DIR` makes the same measurement by hand. `--every-number` tries each number,
 `--one-server-each` starts a server for each, and `--tokens`, `--rounds` and `--ceiling` set the rest. The defaults above are provisional
 until sweeps on more machines say how short a burst can be.
+
+Measured on an M1 Pro with 16 GB, LFM3 1.7B Q4_K_M and b13368, tokens a second at a context of 4,096: 94 at 1, 111 at 2, 208 at 4, 356 at 8, 292 at
+9, 320 at 10, 366 at 12 and 443 at 16. From 9 to 16 every number was faster than the one before it, as from 2 to 8. The measurement took 22 to 69
+seconds, and gave the same number each time. Bursts of 16 to 512 tokens, one server or a server for each number, and a context of 40,960
+put the numbers in the same order.
 
 `--slots N` asks exactly N at every limit, with no look at the memory. A Mac run that an earlier version began
 one at a time continues with `--slots 1`.

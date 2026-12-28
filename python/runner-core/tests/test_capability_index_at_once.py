@@ -84,6 +84,9 @@ class ServerTests(Machine):
         self.assertIn("A setup measurement, not a result about the model", self.said[0])
         # Used again, also under a lower ceiling whose numbers were all tried, and measured again when a person asks.
         self.assertEqual((self.measure(request)["kept"], self.measure(request, 8)["used"], self.measure(request, 4)["used"], len(self.sent())), (True, 8, 4, len(sent)))
+        # More memory is free today: only the new ceiling is tried, beside the best so far.
+        self.assertEqual((self.measure(request, 12)["used"], {tuple(sorted({body["id_slot"] for body in self.sent()[len(sent):]}))}, len(self.sent()) - len(sent)), (8, {tuple(range(12))}, 4 * (8 + 12)))
+        self.assertEqual([self.measure(request, ceiling)["kept"] for ceiling in (9, 12)], [True, True])
         self.assertFalse(self.measure(request, 2, afresh=True)["kept"])
         self.assertGreater(len(self.sent()), len(sent))
 
