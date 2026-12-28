@@ -3377,7 +3377,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
                       "BBEH mini is a diagnostic: shown beside the index, never counted.", "SciCode is a diagnostic: shown beside the index, never counted."):
             self.assertIn(words, full)
         # What counts is asked first, and what is only shown after it.
-        self.assertEqual([line[:16].strip() for line in full.splitlines()[2:10]], ["GPQA Diamond", "IFBench", "LiveCodeBench v6", "MRCR", "tau2 retail", "MMLU-Pro", "SciCode", "BBEH mini"])
+        self.assertEqual([line[:16].strip() for line in full.split("\ncomponent ")[1].splitlines()[1:9]], ["GPQA Diamond", "IFBench", "LiveCodeBench v6", "MRCR", "tau2 retail", "MMLU-Pro", "SciCode", "BBEH mini"])
         # Without Docker the full tier loses SciCode, which the index does not need. Coding is still measured.
         self.docker = False
         code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full")

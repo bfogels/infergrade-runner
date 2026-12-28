@@ -108,6 +108,7 @@ def left_out_because(one: Dict[str, Any]) -> Optional[str]:
 
 def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str], shared: bool, output: Path) -> List[str]:
     words = RUN + ["run", "--model", model["given"], "--tier", index.tier_shown(args.tier), "--output", str(output), "--files", str(Path(args.folder).resolve() / "files")]
+    words += ["--index", index.INDEX] if index.DEFINITION.get("succeeds") else []  # its own --tier was read and settled here
     if cards is not None:
         words += ["--cards", cards]
     if shared:

@@ -39,8 +39,9 @@ def parsed(*words):
     with contextlib.redirect_stderr(said), contextlib.redirect_stdout(said):
         try:
             parser = index.argparse.ArgumentParser()
-            with index.working_by(index.named_index(words)):
-                index.add_arguments(parser)
+            named = index.named_index(words)
+            with index.working_by(named):
+                index.add_arguments(parser, bool(named))
             return parser.parse_args(list(words)), said.getvalue()
         except SystemExit:
             return None, said.getvalue()
@@ -133,7 +134,7 @@ class WhatAPersonTypes(v01.Runs):
         with index.working_by(STABLE):  # as it will be once such an index is the current one
             args = index.argparse.Namespace(tier="standard", folder="/runs", components=None, slots=None, terminal_bench=None, tool_use_diagnostic=False, python=None, reply_limit=None)
             words = batch.command({"given": "m", "label": "m"}, args, None, False, Path("/runs/m"))
-        self.assertEqual(words[words.index("--tier") + 1], "Complete")
+        self.assertEqual((words[words.index("--tier") + 1], words[words.index("--index") + 1]), ("Complete", STABLE))
 
     def test_a_job_holds_the_id_and_asks_that_tier(self):
         # A job from a Hub names the tier by its id. Its command line is read as a person's is, where that very word means the other tier.
@@ -142,11 +143,130 @@ class WhatAPersonTypes(v01.Runs):
             for tier in ("quick", "standard"):
                 with index.working_by(name), mock.patch.object(index_job, "index_run", lambda: index):
                     words, _ = index_job.arguments({**job, "tier": tier}, {"model": {}}, Path("/jobs/one"), None)
-                args, _ = parsed(words[0], "--index", name, *words[1:])
-                self.assertEqual(args.tier, tier, (name, words))
+                args, said = parsed(*words)
+                self.assertEqual((args.tier, args.index, said), (tier, None if name == CANDIDATE_16 else name, ""), (name, words))
         asked = {"index": STABLE, "tier": "quick", "protocol": index_job.PROTOCOL, "setup": "s", "batch": 2, "sampler": index.MODELS["spark-x2.6-4b"]["sampler"]}
         self.assertIsNone(index_job.job_problem(asked))  # a batch goes with the id quick, as it does in every candidate
         self.assertEqual(index_job.job_problem({**asked, "tier": "standard"}), "a batch goes with the quick tier only")
+
+
+class AScriptOfToday(v01.Runs):
+    """A script that says `--tier standard` and no index was written when candidate.16 was the default. It asks 416 questions that count.
+
+    It keeps that workload, or it is refused before anything is asked. It never runs another one in silence."""
+
+    def said(self, *words):  # a line that the parser refuses ends the program, as in a script
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                code = index.main([str(word) for word in words])
+            except SystemExit as ended:
+                code = ended.code
+        return code, out.getvalue()
+
+    def by_default(self, name):
+        """This Runner once an index of this name is its current one."""
+        patch = mock.patch.object(definition, "CURRENT", name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        index.use(definition.load(name))
+        self.addCleanup(lambda: index.use(definition.load(CANDIDATE_16)))
+
+    def asks(self, *words):
+        with mock.patch.object(index, "accelerator", lambda: "metal"):
+            target = self.root / "plan.json"
+            target.unlink(missing_ok=True)
+            code, said = self.said("plan", "--model", "spark-x2.6-4b", "--json", target, *words)
+        return code, json.loads(target.read_text())["counted_questions"] if target.is_file() else None, said
+
+    def test_it_is_what_it_was_while_candidate_16_is_the_default(self):
+        self.assertEqual([self.asks("--tier", tier)[:2] for tier in ("quick", "standard", "full")], [(0, 160), (0, 416), (0, 980)])
+
+    def test_without_an_index_it_is_refused_once_a_draft_is_the_default_and_told_what_to_say(self):
+        for name in (STABLE, V01):  # the guard goes by what a definition succeeds, so it holds for either way to name the tiers
+            self.by_default(name)
+            for typed in ("standard", "Standard", "STANDARD"):
+                code, asked, said = self.asks("--tier", typed)
+                self.assertEqual((code, asked), (2, None), said)
+                for words in ("%s asks 160 questions in %s, and asked 416 in %s, which was the default before" % (typed, name, CANDIDATE_16), "leave --tier out for the 160", "--tier complete for what asks the 416"):
+                    self.assertIn(words, said)
+            self.assertEqual([self.asks(*words)[:2] for words in ((), ("--tier", "complete"))], [(0, 160), (0, 416)])  # as the refusal says
+            self.assertEqual(self.asks("--tier", "full")[:2], (2, None))
+        self.by_default(STABLE)
+        self.assertEqual(self.asks("--tier", "quick")[:2], (0, 160))  # the old word that still means what it did
+
+    def test_with_an_index_it_asks_what_that_index_calls_standard(self):
+        for default in (CANDIDATE_16, STABLE, V01):
+            self.by_default(default)
+            self.assertEqual([self.asks("--index", name, "--tier", "standard")[:2] for name in (CANDIDATE_16, STABLE, V01)], [(0, 416), (0, 160), (0, 160)], default)
+
+    def test_the_installed_command_and_several_models_in_one_go_are_held_to_it_too(self):
+        self.by_default(STABLE)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+            cli.main(["capability-index", "run", "--model", "spark-x2.6-4b", "--tier", "standard"])
+        with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+            batch.main(["--models", "spark-x2.6-4b", "--tier", "standard", "--folder", str(self.root / "several")])
+        self.assertEqual((said.getvalue().count("and asked 416 in"), (self.root / "several").exists()), (2, False))
+
+    def test_a_job_of_the_worker_names_its_index_and_is_never_refused_for_its_word(self):
+        self.by_default(STABLE)
+        job = {"sampler": {}, "limits": {"component_wall_seconds": 3600}}
+        for tier in ("quick", "standard"):
+            words, _ = index_job.arguments({**job, "tier": tier}, {"model": {}}, Path("/jobs/one"), None)
+            self.assertEqual(parsed(*words)[0].tier, tier)
+
+    def test_a_saved_folder_of_the_other_index_is_not_filled_with_another_workload(self):
+        run, asked = WhatIsStoredAndShown.run_with_stand_ins(self)
+        self.assertEqual(run("older", "--tier", "standard", "--components", "gpqa_diamond")[0], 0)  # candidate.16's, begun and not whole
+        self.assertEqual(run("newer", "--index", STABLE, "--tier", "standard", "--components", "gpqa_diamond")[0], 0)
+        self.assertEqual(asked, [LONG_TIER, SHORT_TIER])
+        # While candidate.16 is the default: its own folder goes on, and the draft's is refused.
+        self.assertEqual((run("newer", "--tier", "standard")[0], asked), (2, [LONG_TIER, SHORT_TIER]))
+        self.by_default(STABLE)
+        for output in ("older", "newer"):  # the word alone is refused before the folder is looked at
+            code, said = run(output, "--tier", "standard")
+            self.assertEqual((code, asked), (2, [LONG_TIER, SHORT_TIER]), said)
+        code, said = run("older", "--index", STABLE, "--tier", "standard")
+        self.assertEqual((code, "holds a run with another setup" in said, asked), (2, True, [LONG_TIER, SHORT_TIER]), said)
+        # Said clearly, each folder goes on with what it began with, and stays a run of its own index.
+        self.assertEqual(run("older", "--index", CANDIDATE_16, "--tier", "standard", "--components", "mmlu_pro")[0], 0)
+        self.assertEqual(run("newer", "--components", "mmlu_pro")[0], 0)
+        self.assertEqual(asked[2:], ["mmlu-pro-compare-batches-1-2-v1", "mmlu-pro-compare-batch-1-v1"])
+        self.assertEqual([json.loads((self.root / name / "index-run.json").read_text())["setup"]["definition"]["index"] for name in ("older", "newer")], [CANDIDATE_16, STABLE])
+        # A folder from before a run recorded its index is a candidate's, whatever the default is now.
+        self.assertEqual(index.tier_here({"tier": "standard"}), "standard")
+        index.use(definition.load(V01))
+        self.assertEqual(index.tier_here({"tier": "standard"}), "complete")
+
+
+class WhatWasSelected(v01.Runs):
+    """The first lines of `plan` and `run`, and `plan --json`: which index, which tier and how many questions."""
+
+    def plan(self, *words):
+        with mock.patch.object(index, "accelerator", lambda: "metal"):
+            return self.said("plan", "--model", "spark-x2.6-4b", *words)
+
+    def test_plan_says_it_in_its_first_lines_and_as_data(self):
+        for name, state, word, line, asks, total in (
+                (CANDIDATE_16, "candidate", "standard", "standard, stored as standard", "GPQA Diamond 100, MMLU-Pro 100, IFBench 90, LiveCodeBench v6 90, tau2 retail 36: 416 questions that count. Beside the index: OpenAI MRCR 48", 416),
+                (V01, "draft", "standard", "standard, stored as standard", "GPQA Diamond 50, MMLU-Pro 50, IFBench 30, LiveCodeBench v6 30: 160 questions that count", 160),
+                (STABLE, "draft", "standard", "Standard, stored as quick", "GPQA Diamond 50, MMLU-Pro 50, IFBench 30, LiveCodeBench v6 30: 160 questions that count", 160),
+                (STABLE, "draft", "complete", "Complete, stored as standard", "GPQA Diamond 100, MMLU-Pro 100, IFBench 90, LiveCodeBench v6 90, tau2 retail 36: 416 questions that count", 416)):
+            code, said = self.plan("--index", name, "--tier", word, "--json", self.root / "plan.json")
+            found, digest = json.loads((self.root / "plan.json").read_text()), definition.load(name)["sha256"]
+            self.assertEqual((code, said.splitlines()[1:4]), (0, ["Index     %s (%s), sha256 %s..." % (name, state, digest[:16]), "Tier      " + line, "Asks      " + asks]))
+            self.assertEqual((found["index"], found["definition_sha256"], "%s, stored as %s" % (found["tier"]["name"], found["tier"]["id"]), found["counted_questions"]), (name, digest, line, total))
+            self.assertEqual({row["component"]: (row["panel"], row["questions"]) for row in found["benchmarks"]},
+                             {part: (panel, len(lane.load_panel(panel)["item_ids"])) for part, panel in definition.load(name)["tiers"][found["tier"]["id"]]["panels"].items()})
+            self.assertEqual(next(row["reply_limits"] for row in found["benchmarks"] if row["component"] == "gpqa_diamond"), v01.LONG if total == 416 else v01.SHORT)
+
+    def test_run_says_it_before_anything_is_prepared_or_asked(self):
+        run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
+        with mock.patch.object(index, "prepare", lambda panels, say, cache=None, python=None: say("preparing") or {}):
+            said = run("run", "--index", STABLE, "--tier", "standard")[1]
+        self.assertEqual([line.split()[0] for line in said.splitlines()[:5]], ["capability", "Index", "Tier", "Asks", "preparing"])
+        self.assertIn("Tier      Standard, stored as quick\nAsks      GPQA Diamond 50, MMLU-Pro 50, IFBench 30, LiveCodeBench v6 30: 160 questions that count\n", said)
 
 
 class WhatIsStoredAndShown(v01.Runs):

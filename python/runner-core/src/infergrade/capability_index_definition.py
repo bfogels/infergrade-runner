@@ -48,6 +48,7 @@ from .public_harness_documents import MAX_CONCURRENCY
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
 CURRENT = "capability-index-v1.0-candidate.16"
+LAST_CANDIDATE = "capability-index-v1.0-candidate.16"  # what a run folder that names no index was asked under, or an earlier candidate: they name their tiers alike
 DRAFT = "capability-index-v0.1"  # asked only by name, with --index: nothing uses it by itself
 DRAFT_STABLE_IDS = "capability-index-v0.1-stable-ids"  # the other way to name the same tiers. One of the two is to be chosen
 DRAFTS = (DRAFT, DRAFT_STABLE_IDS)
@@ -206,6 +207,41 @@ def first_tier(definition: Mapping[str, Any]) -> str:
 def tier_name(definition: Mapping[str, Any], tier: str) -> str:
     """What a person reads for a tier, and types: its name, or its id in a definition that gives its tiers no names."""
     return (definition["tiers"].get(tier) or {}).get("name") or tier
+
+
+def offered() -> Tuple[str, ...]:
+    """The indexes that `--index` takes: the current one, the drafts, and the last candidate, also once it is no longer the current one."""
+    return tuple(dict.fromkeys((CURRENT, *DRAFTS, LAST_CANDIDATE)))
+
+
+def questions(definition: Mapping[str, Any], tier: str) -> int:
+    """How many questions the tier asks of the benchmarks that it counts. A tier's name does not say it, and this does."""
+    from . import public_harness as lane  # here, because that module is large and only this needs it
+    return sum(len(lane.load_panel(panel)["item_ids"]) for name, panel in definition["tiers"][tier]["panels"].items() if definition["components"][name]["role"] == "counted")
+
+
+def ambiguous(definition: Mapping[str, Any], word: str) -> Optional[str]:
+    """Why this word for a tier has to be refused where the line names no index, or None.
+
+    A script that says `--tier standard` was written when another index was the default. Where the index that this one goes on from has a
+    tier of that word with other questions, the script would run another workload than it did and nobody would see it."""
+    before = definition.get("succeeds")
+    if not before or not (FOLDER / (before + ".json")).is_file():
+        return None
+    old, said = load(before), word.casefold()
+    if said not in old["tiers"]:
+        return None
+    try:
+        now = tier_typed(definition, said)[0]
+    except DefinitionError:  # no tier here has that word: it is refused as such
+        return None
+    meant = same_tier(old, said, definition)
+    if meant == now:
+        return None
+    ways = ["leave --tier out for the %d" % questions(definition, now)] if now == first_tier(definition) else []
+    ways += ["--tier %s for what asks the %d" % (tier_name(definition, meant).lower(), questions(old, said))] if meant else []
+    return "%s asks %d questions in %s, and asked %d in %s, which was the default before. Say which: %s, or name the index with --index" % (
+        word, questions(definition, now), definition["index"], questions(old, said), before, " or ".join(ways))
 
 
 def tier_typed(definition: Mapping[str, Any], word: str) -> Tuple[str, Optional[str]]:

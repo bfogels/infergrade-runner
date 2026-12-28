@@ -16,8 +16,12 @@ Both ways are built and tested, ask the same questions, and show you Standard an
 | Cost on the Hub | match tiers between machines by their work; repair the comparison page | show the name from the definition |
 | Mixed history | "standard" is 50 questions in v0.1 and 100 in `candidate.16`. The comparison page groups those two, wrongly, and separates runs that asked the same | an id keeps its meaning. A raw file or URL says `standard` where the page says Complete |
 
+| A script of today that says `--tier standard`, once v0.1 is the default | on `feat/index-v0.1` as pushed it runs 160 questions in place of 416 and says nothing | refused before anything runs, with what to say instead. The guard is on this branch and covers A here too |
+
 **Recommendation: B.** I proposed A; B costs less and cannot mix up two sets of stored results. Its one trap is that `standard` is a name
-and an id at once. Tests hold that no typed word starts the wrong tier. Under both, `--tier standard` is shorter than it was in `candidate.16`.
+and an id at once. Tests hold that no typed word starts the wrong tier, and `plan` and `run` now begin with the index, the tier with its id, and the questions.
+**Open under either, and not solved here:** the Hub's comparison page groups runs by the stored tier name, and a Runner has no agreed way to
+tell a Hub which definitions it offers beyond its current one. Both have to be settled before these branches are joined.
 The one you do not choose is deleted before v0.1 is published. The rest of this page was written with A and holds for B, except where B is named.
 
 ## In short

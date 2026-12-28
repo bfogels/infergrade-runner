@@ -226,13 +226,13 @@ def named_index(words: Optional[Sequence[str]]) -> Optional[str]:
     None where it names none, or one that is not here, which the parser or the command then says."""
     words = list(sys.argv[1:] if words is None else words)
     found = next((words[at + 1] if word == "--index" else word[8:] for at, word in enumerate(words) if word.startswith("--index=") or word == "--index" and at + 1 < len(words)), None)
-    return found if found in (definition.CURRENT, *definition.DRAFTS) and (definition.FOLDER / (found + ".json")).is_file() else None
+    return found if found in definition.offered() and (definition.FOLDER / (found + ".json")).is_file() else None
 
 
 def tier_here(setup: Mapping[str, Any]) -> str:
     """A saved run's tier by the name that the definition in use has for it. `standard` is 100 GPQA Diamond questions in candidate.16
     and 50 in v0.1, so the word alone does not say what was asked. Without a counterpart here the run keeps its own word."""
-    asked = (setup.get("definition") or {}).get("index") or definition.CURRENT  # only a candidate's folder can lack it, and they name their tiers alike
+    asked = (setup.get("definition") or {}).get("index") or definition.LAST_CANDIDATE  # only a candidate's folder can lack it, and they name their tiers alike
     if asked == INDEX or not (definition.FOLDER / (str(asked) + ".json")).is_file():
         return setup["tier"]
     return definition.same_tier(definition.load(asked), setup["tier"], DEFINITION) or setup["tier"]
@@ -245,7 +245,7 @@ def tier_shown(tier: str) -> str:
 
 def tier_as_asked(summary: Mapping[str, Any]) -> str:
     """A run's tier by the name it has in the index that the run was asked under, with that index: "Standard (v0.1-stable-ids)"."""
-    asked = (summary.get("asked_under") or {}).get("index") or definition.CURRENT
+    asked = (summary.get("asked_under") or {}).get("index") or definition.LAST_CANDIDATE
     found = definition.load(asked) if (definition.FOLDER / (asked + ".json")).is_file() else DEFINITION
     tier = summary["setup"]["tier"]
     return "%s (%s)" % (definition.tier_name(found, definition.same_tier(DEFINITION, tier, found) or tier), migrate.short(asked))
@@ -2884,6 +2884,22 @@ def time_line(args: argparse.Namespace, panels: Mapping[str, str], model: Mappin
     return "No time estimate for this run. The whole %s tier takes about %d minutes for %s (%s). It depends mostly on how long a model's replies are, and less on its file." % (tier_shown(args.tier), sum(minutes.values()), about["for"], about["is"])
 
 
+def workload(tier: str, panels: Mapping[str, str], limits: Mapping[str, int], ladders: Mapping[str, List[int]], batch: Optional[int] = None) -> Dict[str, Any]:
+    """What a line asks, as data: the index, the tier by its id and its name, and each benchmark with its panel, its questions and its limits."""
+    rows = [{"component": name, "name": COMPONENTS[name]["name"], "panel": panel, "questions": size_of(name, panel), "counted": counts(name, panel),
+             "reply_limits": list(ladders.get(name) or [limits[name]])} for name, panel in panels.items()]
+    return {"index": INDEX, "definition_sha256": DEFINITION["sha256"], "state": DEFINITION["state"], "tier": {"id": tier, "name": tier_shown(tier)}, "batch": batch,
+            "benchmarks": rows, "questions": sum(row["questions"] for row in rows), "counted_questions": sum(row["questions"] for row in rows if row["counted"])}
+
+
+def workload_lines(found: Mapping[str, Any]) -> List[str]:
+    """The same in the first lines of `plan` and `run`, so that a log shows which workload was selected, whatever the word on the line was."""
+    counted, beside = (", ".join("%s %d" % (row["name"], row["questions"]) for row in found["benchmarks"] if row["counted"] is side) for side in (True, False))
+    return ["Index     %s (%s), sha256 %s..." % (found["index"], found["state"], found["definition_sha256"][:16]),
+            "Tier      %s, stored as %s%s" % (found["tier"]["name"], found["tier"]["id"], ", batch %d" % found["batch"] if found["batch"] else ""),
+            "Asks      %s%s" % ("%s: %d questions that count" % (counted, found["counted_questions"]) if counted else "nothing that counts", ". Beside the index: %s" % beside if beside else "")]
+
+
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
     ceilings, ladders = reply_ceilings(args), reply_ladders(args)
@@ -2893,14 +2909,22 @@ def plan(args: argparse.Namespace) -> int:
     slots = most or usual
     print("%s, tier %s, on %s, %s" % (model["label"], tier_shown(args.tier), kind, "at most %d questions at once: as many as the cards' free memory holds when the run starts" % most if most else
                                       "%d question%s at once" % (slots, "" if slots == 1 else "s")))
+    # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
+    left: List[str] = []  # what this machine cannot ask is said further down
+    panels = with_a_sandbox(chosen(args, left.append), lane.default_cache(), bool(args.components), left.append)
+    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), left.append)
+    selected = workload(args.tier, panels, limits, ladders, getattr(args, "batch", None))
+    for line in workload_lines(selected):
+        print(line)
+    if getattr(args, "json", None):
+        write_json_atomic(args.json, {"version": "infergrade.capability_index_plan.experimental_1", "model": model["label"], **selected})
     on_card = card_for_sampling(args.tier, kind, model)
     if on_card["asked"]:
         print("Sampling runs on the graphics card where llama-server can do that, with the same settings. The report says where it ran.")
     elif on_card["because"] == card_sampling.SAMPLER:
         print("Sampling runs on the processor, because this model's sampler has a top-k or a penalty.")
-    # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
-    panels = with_a_sandbox(chosen(args, print), lane.default_cache(), bool(args.components), print)
-    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), print)
+    for line in left:
+        print(line)
     expected = time_line(args, panels, model, kind)
     if expected:
         print(expected)
@@ -3146,6 +3170,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     output.mkdir(parents=True, exist_ok=True)
     held.enter_context(file_lock(output / RUNNING, shared=True))  # shared: it keeps no other run out, and never did
     say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], tier_shown(args.tier), kind, at_once_words({"slots": slots, "at_once": by_memory}), output))
+    for line in workload_lines(workload(args.tier, panels, limits, ladders, args.batch)):
+        say(line)
     unprepared = prepare(panels, say, cache, python=args.python)
     missing = [name for name in panels if name in unprepared and name not in done]
     if missing:  # said again where the asking begins: the line above it can be far up
@@ -3892,9 +3918,19 @@ def orderly_stop() -> Iterator[None]:
             signal.signal(signal.SIGTERM, before if before is not None else signal.SIG_DFL)
 
 
-def typed_by(found: Mapping[str, Any]) -> Callable[[str], str]:
-    """The tier's id for the word that a person typed, by the definition that the command line was built for."""
+class _Unsaid(str):
+    """The tier of a line that has no --tier. argparse reads a default as if it had been typed, and nobody typed this one."""
+
+
+def typed_by(found: Mapping[str, Any], named: bool = True) -> Callable[[str], str]:
+    """The tier's id for the word that a person typed, by the definition that the command line was built for. Where the line did not name
+    that index, a word that asked other questions while the index before it was the default is refused (`definition.ambiguous`)."""
     def tier(word: str) -> str:
+        if isinstance(word, _Unsaid):
+            return str(word)
+        unclear = None if named else definition.ambiguous(found, word)
+        if unclear:
+            raise argparse.ArgumentTypeError(unclear)
         try:
             meant, note = definition.tier_typed(found, word)
         except definition.DefinitionError as error:
@@ -3905,16 +3941,18 @@ def typed_by(found: Mapping[str, Any]) -> Callable[[str], str]:
     return tier
 
 
-def tier_option(parser: argparse.ArgumentParser) -> None:
-    """--tier. Where the index gives its tiers names, a person types those and the run works with the ids. Otherwise the two are one word."""
-    if any(one.get("name") for one in DEFINITION["tiers"].values()):
-        parser.add_argument("--tier", type=typed_by(DEFINITION), default=tier_shown(definition.first_tier(DEFINITION)), metavar="{%s}" % ",".join(tier_shown(tier).lower() for tier in TIERS))
+def tier_option(parser: argparse.ArgumentParser, named: bool = False) -> None:
+    """--tier. Where the index gives its tiers names, a person types those and the run works with the ids. Otherwise the two are one word.
+    `named`: whether the line names the index. An index that goes on from another one takes every word with care where it does not."""
+    if DEFINITION.get("succeeds"):
+        parser.add_argument("--tier", type=typed_by(DEFINITION, named), default=_Unsaid(definition.first_tier(DEFINITION)), metavar="{%s}" % ",".join(tier_shown(tier).lower() for tier in TIERS))
     else:
         parser.add_argument("--tier", choices=sorted(TIERS), default=definition.first_tier(DEFINITION))
 
 
-def add_arguments(parser: argparse.ArgumentParser) -> None:
-    """The commands and their options: for this module's own command line, and for `infergrade capability-index`."""
+def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
+    """The commands and their options: for this module's own command line, and for `infergrade capability-index`. `named`: whether the
+    line names the index that they are of."""
     commands = parser.add_subparsers(dest="index_command", required=True)
     for name in ("plan", "run"):
         sub = commands.add_parser(name)
@@ -3922,9 +3960,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         sub.add_argument("--sampler", metavar="SETTINGS", help="For a GGUF file: what its model card recommends, such as temperature=0.6,top_p=0.95,top_k=20.")
         sub.add_argument("--sampler-source", metavar="URL", help="The model card that names those settings: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
-        sub.add_argument("--index", choices=(definition.CURRENT, *definition.DRAFTS), help="Which index to ask. Default %s. The others are drafts with other tiers." % definition.CURRENT)
+        sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s. The others are drafts with other tiers." % definition.CURRENT)
         sub.set_defaults(options_of=INDEX)  # the index that these tiers and options are of, see `command`
-        tier_option(sub)
+        tier_option(sub, named)
         if DEFINITION.get("extras"):
             sub.add_argument("--extras", metavar="LIST", help="Also ask these, beside the index and never in it: %s. NAME=SIZE where one has several sizes." % ", ".join(
                 one["component"] for one in DEFINITION["extras"]["choose"]))
@@ -3949,6 +3987,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "Also run agent tasks in a terminal, such as terminal-bench-2.1:sample_12. Takes hours. Needs Linux on x86_64 with Docker."))
         sub.add_argument("--output", help="Folder of this run. Default: index-runs/<model>-<tier>" if name == "run" else
                          "The folder that `run` would use. `plan` reads what the finished runs of this model beside it cost. Default: index-runs/<model>-<tier>")
+        if name == "plan":
+            sub.add_argument("--json", help="Also write what would be asked to this file: the index, the tier's id and name, and each benchmark's panel, questions and reply limits.")
         if name == "run":
             sub.add_argument("--files", help="Folder for the model and the server. Default: beside the run folder.")
             sub.add_argument("--cards", help="NVIDIA cards to use, as nvidia-smi numbers them, such as 0 or 0,1. Default: the model's own.")
@@ -3975,7 +4015,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     together_.add_argument("runs", nargs="+", metavar="RUN", help="Run folders of one model file and setup. The first one says what the setup is.")
     together_.add_argument("--json", help="Also write the pooled report to this file.")
     for sub in (shown, both, together_):
-        sub.add_argument("--index", choices=(definition.CURRENT, *definition.DRAFTS), help="Which index to read the runs with. Default: %s, unless every run was asked under one draft." % definition.CURRENT)
+        sub.add_argument("--index", choices=definition.offered(), help="Which index to read the runs with. Default: %s, unless every run was asked under one draft." % definition.CURRENT)
     told = commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
     told.add_argument("--index", metavar="NAME", help="Any index whose definition is here. Default %s." % definition.CURRENT)
     migrate.add_arguments(commands)
@@ -4013,8 +4053,9 @@ def command(args: argparse.Namespace) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    with working_by(named_index(argv)):
-        add_arguments(parser)
+    named = named_index(argv)
+    with working_by(named):
+        add_arguments(parser, bool(named))
     return command(parser.parse_args(argv))
 
 

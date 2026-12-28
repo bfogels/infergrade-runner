@@ -347,6 +347,8 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
              "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
     for option in ("batch", "slots"):
         words += ["--" + option, str(job[option])] if option in job else []
+    # A job names its index. The line does too where that index goes on from another one: there a tier's word alone can be refused as unclear.
+    words += ["--index", index_run().INDEX] if index_run().DEFINITION.get("succeeds") else []
     return words + (["--cards", chosen_cards] if chosen_cards else []), model
 
 

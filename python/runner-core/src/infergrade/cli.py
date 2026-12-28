@@ -204,8 +204,9 @@ def _capability_index_arguments(parser: argparse.ArgumentParser, words=None) -> 
     """The index run's own commands and options. A copy of Runner without the files of the run gets a command that says so."""
     try:
         index = capability_index_job.index_run()
-        with index.working_by(index.named_index(words)):  # its tiers and options are those of the index that the line names
-            index.add_arguments(parser)
+        named = index.named_index(words)
+        with index.working_by(named):  # its tiers and options are those of the index that the line names
+            index.add_arguments(parser, bool(named))
     except public_harness.HarnessError as error:
         parser.add_argument("words", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
         parser.set_defaults(index_refusal=str(error))

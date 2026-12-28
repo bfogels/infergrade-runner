@@ -275,6 +275,19 @@ There is a second draft with the same content, `capability-index-v0.1-stable-ids
 candidates, `quick` and `standard`, and calls them Standard and Complete. On its command line the names count, in any case:
 `--tier standard` is the short tier. `--tier quick` is taken as its old name, with a line that says so. `full` is refused.
 
+What happens to a script that says `--tier standard`, which is 416 questions in `candidate.16` and 160 in either draft:
+
+| The script | What it gets |
+|---|---|
+| names no index, today | 416, as before |
+| names no index, once a draft is the default | refused before anything runs, with the words that say either one |
+| names `candidate.16` | 416, also once a draft is the default |
+| names a draft | 160: it asked for that index's own Standard |
+| continues a folder of the other index | refused. A folder is filled with one workload only |
+
+`plan` and `run` begin with the index, the tier as shown and as stored, and the questions of each benchmark. `plan --json FILE` writes
+the same as data.
+
 `migrate` reads and prints, and changes no run. It says what two versions differ in, benchmark by benchmark, and what
 a finished run is worth under another one: which results are the same measurement, which are not and why, and the smallest
 set of benchmarks to run so that nothing is missing, with a time from that run's own times.
