@@ -10,15 +10,17 @@ Both ways are built and tested, ask the same questions, and show you Standard an
 
 | | A. New ids (`capability-index-v0.1`) | B. Stable ids (`capability-index-v0.1-stable-ids`) |
 |---|---|---|
-| You type and see | `standard`, `complete` | the same, in any case. `quick` still works and says its new name |
+| You type and see | `--tier standard`, `--tier complete` | `--tier-name standard`, `--tier-name complete`, in any case. `--tier` takes the stored id |
 | Stored and sent | `standard`, `complete` | `quick`, `standard`, as in every candidate |
-| Cost in the Runner | two places still to change in the worker's job code, which takes batches for `quick` alone | built: names are read and typed, ids stored. The job code only passes the name on |
+| Cost in the Runner | two places still to change in the worker's job code, which takes batches for `quick` alone | built: two options, one for names and one for ids. The job code passes the one that cannot be confused |
 | Cost on the Hub | match tiers between machines by their work; repair the comparison page | show the name from the definition |
 | Mixed history | "standard" is 50 questions in v0.1 and 100 in `candidate.16`. The comparison page groups those two, wrongly, and separates runs that asked the same | an id keeps its meaning. A raw file or URL says `standard` where the page says Complete |
-| A script of today that says `--tier standard`, once v0.1 is the default | on `feat/index-v0.1` as pushed it runs 160 questions in place of 416 and says nothing | refused before anything runs, with what to say instead. The guard is on this branch and covers A here too |
+| A script of today that says `--tier standard`, once v0.1 is the default | on `feat/index-v0.1` as pushed it runs 160 questions in place of 416 and says nothing | refused before anything runs, with what to say instead. A guard on this branch covers A here too |
+| A program that hands a saved tier id back | works, while the index is named | `standard` is refused, `quick` works. `plan --json` holds the exact words to hand back |
 
 **Recommendation: B.** I proposed A; B costs less and cannot mix up two sets of stored results. Its one trap is that `standard` is a name
-and an id at once. Tests hold that no typed word starts the wrong tier, and `plan` and `run` now begin with the index, the tier with its id, and the questions.
+and an id at once. So `--tier standard` is refused there and names both choices, with what each asks. `plan` and `run` begin with the index, the
+tier with its id, and the questions.
 **Open under either, and not solved here:** the Hub's comparison page groups runs by the stored tier name, and a Runner has no agreed way to
 tell a Hub which definitions it offers beyond its current one. Both have to be settled before these branches are joined.
 The one you do not choose is deleted before v0.1 is published. The rest of this page was written with A and holds for B, except where B is named.

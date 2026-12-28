@@ -30,7 +30,7 @@ capability-index-v0.1 is a draft beside the candidates, chosen with `--index`. A
 and which tier asks several batches (`batches.first_tier`, `batches.larger_tier`), because its tiers have other names; the `extras`
 that a person can add to a tier; and for each benchmark `asked_with`, what of the harness decides its replies and grades; and
 `succeeds`, the index that it goes on from. capability-index-v0.1-stable-ids is a second draft with the same content. Its tiers keep
-the ids of the candidates, which are stored and sent, and each has a `name`, which is all that a person types and reads.
+the ids of the candidates, which are stored and sent, and each has a `name`, which a person reads and types after --tier-name.
 """
 
 from __future__ import annotations
@@ -232,34 +232,51 @@ def ambiguous(definition: Mapping[str, Any], word: str) -> Optional[str]:
     if said not in old["tiers"]:
         return None
     try:
-        now = tier_typed(definition, said)[0]
-    except DefinitionError:  # no tier here has that word: it is refused as such
+        now = tier_by_id(definition, said)[0]
+    except DefinitionError:  # no tier here has that id, or it is another's name: it is refused as such
         return None
     meant = same_tier(old, said, definition)
     if meant == now:
         return None
     ways = ["leave --tier out for the %d" % questions(definition, now)] if now == first_tier(definition) else []
-    ways += ["--tier %s for what asks the %d" % (tier_name(definition, meant).lower(), questions(old, said))] if meant else []
+    ways += ["%s for what asks the %d" % (" ".join(tier_arguments(definition, meant)), questions(old, said))] if meant else []
     return "%s asks %d questions in %s, and asked %d in %s, which was the default before. Say which: %s, or name the index with --index" % (
         word, questions(definition, now), definition["index"], questions(old, said), before, " or ".join(ways))
 
 
-def tier_typed(definition: Mapping[str, Any], word: str) -> Tuple[str, Optional[str]]:
-    """The id of the tier that a person means by this word, and a line to tell them, or None.
+def tier_arguments(definition: Mapping[str, Any], tier: str) -> List[str]:
+    """The words of a command line that select this tier of this index and can mean no other: its name where tiers have names, else its id.
+    Whatever turns a stored id into a command goes through here."""
+    return ["--tier-name", tier_name(definition, tier).lower()] if definition["tiers"][tier].get("name") else ["--tier", tier]
 
-    Where tiers have names, the names decide, in any case, and before the ids: `standard` is the tier called Standard, never the one that
-    is stored under that id. An id that is no other tier's name is an old name for the same questions, and is taken with a line that
-    gives the new one. Any other word is refused."""
+
+def tier_by_name(definition: Mapping[str, Any], word: str) -> str:
+    """--tier-name: the id of the tier that a person reads under this name, in any case."""
     names = {one["name"].casefold(): tier for tier, one in definition["tiers"].items() if one.get("name")}
     if not names:
-        if word in definition["tiers"]:
-            return word, None
-    elif word.casefold() in names:
-        return names[word.casefold()], None
-    elif word.casefold() in definition["tiers"]:
-        tier = word.casefold()
-        return tier, "%s is the old name of %s, which asks the same questions." % (tier, tier_name(definition, tier))
-    raise DefinitionError("%s has no tier %s. It has: %s" % (definition["index"], word, ", ".join(tier_name(definition, tier) for tier in definition["tiers"])))
+        raise DefinitionError("%s gives its tiers no names. Say --tier with one of: %s" % (definition["index"], ", ".join(definition["tiers"])))
+    if word.casefold() not in names:
+        raise DefinitionError("%s has no tier shown as %s. It has: %s" % (definition["index"], word, ", ".join(tier_name(definition, tier) for tier in definition["tiers"])))
+    return names[word.casefold()]
+
+
+def tier_by_id(definition: Mapping[str, Any], word: str) -> Tuple[str, Optional[str]]:
+    """--tier: the tier with this stored id, and a line that says what it is shown as, or None.
+
+    An id that is also the name of another tier is refused, with what each of the two asks: a person who types it may mean the one, and a
+    script that hands a stored id back the other. Which words those are follows from the definition. A name is no id and is refused too."""
+    named = {one["name"].casefold(): tier for tier, one in definition["tiers"].items() if one.get("name")}.get(word.casefold())
+    stored = {tier.casefold(): tier for tier in definition["tiers"]}.get(word.casefold())
+    if named and stored and named != stored:
+        raise DefinitionError("%s says two tiers of %s: the one shown as %s asks %d questions that count, and the one stored as %s, shown as %s, asks %d. Write %s or %s" % (
+            word, definition["index"], tier_name(definition, named), questions(definition, named), stored, tier_name(definition, stored), questions(definition, stored),
+            *(" ".join(tier_arguments(definition, tier)) for tier in (named, stored))))
+    if word in definition["tiers"]:
+        return word, "%s is the tier shown as %s." % (word, tier_name(definition, word)) if tier_name(definition, word) != word else None
+    if named:
+        raise DefinitionError("--tier takes a stored id, and %s is what a tier of %s is shown as. Write %s" % (word, definition["index"], " ".join(tier_arguments(definition, named))))
+    raise DefinitionError("%s has no tier %s. It has: %s" % (definition["index"], word, ", ".join(
+        "%s (%s)" % (tier, " ".join(tier_arguments(definition, tier))) if definition["tiers"][tier].get("name") else tier for tier in definition["tiers"])))
 
 
 def larger_tier(definition: Mapping[str, Any]) -> str:

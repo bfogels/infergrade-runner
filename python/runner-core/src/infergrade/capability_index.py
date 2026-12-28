@@ -2754,7 +2754,7 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     if word is None:
         return
     if args.tier != definition.first_tier(DEFINITION):
-        raise IndexError_("--batch goes with --tier %s: a batch is a part of each benchmark of that tier's size" % tier_shown(definition.first_tier(DEFINITION)))
+        raise IndexError_("--batch goes with %s: a batch is a part of each benchmark of that tier's size" % " ".join(definition.tier_arguments(DEFINITION, definition.first_tier(DEFINITION))))
     if word != "next":
         return
     declared = DEFINITION.get("batches")
@@ -2885,10 +2885,11 @@ def time_line(args: argparse.Namespace, panels: Mapping[str, str], model: Mappin
 
 
 def workload(tier: str, panels: Mapping[str, str], limits: Mapping[str, int], ladders: Mapping[str, List[int]], batch: Optional[int] = None) -> Dict[str, Any]:
-    """What a line asks, as data: the index, the tier by its id and its name, and each benchmark with its panel, its questions and its limits."""
+    """What a line asks, as data: the index, the tier by its id and its name, and each benchmark with its panel, its questions and its limits.
+    The tier's `arguments` are what a program hands back to select it again. They name the index, so they hold whatever the default is then."""
     rows = [{"component": name, "name": COMPONENTS[name]["name"], "panel": panel, "questions": size_of(name, panel), "counted": counts(name, panel),
              "reply_limits": list(ladders.get(name) or [limits[name]])} for name, panel in panels.items()]
-    return {"index": INDEX, "definition_sha256": DEFINITION["sha256"], "state": DEFINITION["state"], "tier": {"id": tier, "name": tier_shown(tier)}, "batch": batch,
+    return {"index": INDEX, "definition_sha256": DEFINITION["sha256"], "state": DEFINITION["state"], "tier": {"id": tier, "name": tier_shown(tier), "arguments": ["--index", INDEX, *definition.tier_arguments(DEFINITION, tier)]}, "batch": batch,
             "benchmarks": rows, "questions": sum(row["questions"] for row in rows), "counted_questions": sum(row["questions"] for row in rows if row["counted"])}
 
 
@@ -2897,7 +2898,8 @@ def workload_lines(found: Mapping[str, Any]) -> List[str]:
     counted, beside = (", ".join("%s %d" % (row["name"], row["questions"]) for row in found["benchmarks"] if row["counted"] is side) for side in (True, False))
     return ["Index     %s (%s), sha256 %s..." % (found["index"], found["state"], found["definition_sha256"][:16]),
             "Tier      %s, stored as %s%s" % (found["tier"]["name"], found["tier"]["id"], ", batch %d" % found["batch"] if found["batch"] else ""),
-            "Asks      %s%s" % ("%s: %d questions that count" % (counted, found["counted_questions"]) if counted else "nothing that counts", ". Beside the index: %s" % beside if beside else "")]
+            "Asks      %s%s" % ("%s: %d questions that count" % (counted, found["counted_questions"]) if counted else "nothing that counts", ". Beside the index: %s" % beside if beside else ""),
+            "To select this tier again: %s" % " ".join(found["tier"]["arguments"])]
 
 
 def plan(args: argparse.Namespace) -> int:
@@ -3923,7 +3925,7 @@ class _Unsaid(str):
 
 
 def typed_by(found: Mapping[str, Any], named: bool = True) -> Callable[[str], str]:
-    """The tier's id for the word that a person typed, by the definition that the command line was built for. Where the line did not name
+    """--tier: the tier with the id that the line gives, by the definition that the command line was built for. Where the line did not name
     that index, a word that asked other questions while the index before it was the default is refused (`definition.ambiguous`)."""
     def tier(word: str) -> str:
         if isinstance(word, _Unsaid):
@@ -3932,7 +3934,7 @@ def typed_by(found: Mapping[str, Any], named: bool = True) -> Callable[[str], st
         if unclear:
             raise argparse.ArgumentTypeError(unclear)
         try:
-            meant, note = definition.tier_typed(found, word)
+            meant, note = definition.tier_by_id(found, word)
         except definition.DefinitionError as error:
             raise argparse.ArgumentTypeError(str(error)) from None
         if note:
@@ -3941,11 +3943,26 @@ def typed_by(found: Mapping[str, Any], named: bool = True) -> Callable[[str], st
     return tier
 
 
+def named_by(found: Mapping[str, Any]) -> Callable[[str], str]:
+    """--tier-name: the tier's id for the name that a person reads."""
+    def tier(word: str) -> str:
+        try:
+            return definition.tier_by_name(found, word)
+        except definition.DefinitionError as error:
+            raise argparse.ArgumentTypeError(str(error)) from None
+    return tier
+
+
 def tier_option(parser: argparse.ArgumentParser, named: bool = False) -> None:
-    """--tier. Where the index gives its tiers names, a person types those and the run works with the ids. Otherwise the two are one word.
+    """--tier takes a stored id, and --tier-name what a person reads. The second is there only where the index gives its tiers names: under
+    a candidate it would say nothing that --tier does not, and a script that used it there could get another tier from a later index.
     `named`: whether the line names the index. An index that goes on from another one takes every word with care where it does not."""
     if DEFINITION.get("succeeds"):
-        parser.add_argument("--tier", type=typed_by(DEFINITION, named), default=_Unsaid(definition.first_tier(DEFINITION)), metavar="{%s}" % ",".join(tier_shown(tier).lower() for tier in TIERS))
+        one_of = parser.add_mutually_exclusive_group()
+        one_of.add_argument("--tier", type=typed_by(DEFINITION, named), default=_Unsaid(definition.first_tier(DEFINITION)), metavar="{%s}" % ",".join(TIERS), help="A tier by its stored id.")
+        if any(one.get("name") for one in DEFINITION["tiers"].values()):
+            one_of.add_argument("--tier-name", dest="tier", type=named_by(DEFINITION), default=argparse.SUPPRESS, metavar="{%s}" % ",".join(tier_shown(tier).lower() for tier in TIERS),
+                                help="A tier by the name that reports show, in any case. Default: %s." % tier_shown(definition.first_tier(DEFINITION)))
     else:
         parser.add_argument("--tier", choices=sorted(TIERS), default=definition.first_tier(DEFINITION))
 
@@ -3971,7 +3988,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
                                                                                          "at most 16. Elsewhere 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="One fixed reply limit for one component, in place of the definition's, "
                                                                                              "which for most benchmarks escalates. Another measurement.")
-        sub.add_argument("--batch", metavar="N", help="With --tier " + tier_shown(definition.first_tier(DEFINITION)) + ": ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "
+        sub.add_argument("--batch", metavar="N", help="With " + " ".join(definition.tier_arguments(DEFINITION, definition.first_tier(DEFINITION))) + ": ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "
                                                       "Batch 1 is that tier itself. `next` takes the lowest batch that the finished runs of this setup beside this one lack, "
                                                       "and after the last one begins again at batch 1 with the next seed.")
         for component, one in DEFINITION["on_request"].items():  # each benchmark that runs only when asked for, with one panel or a choice of them

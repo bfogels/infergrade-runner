@@ -342,8 +342,8 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
     names its model, `setup` is what `fetched_setup` made of it.
     """
     model = {**setup["model"], "sampler": job["sampler"]}
-    # A job holds the tier's id, and the command line takes the name that a person types. The two are one word in every candidate.
-    words = ["run", "--model", str(folder / "index-model.json"), "--tier", definition.tier_name(index_run().DEFINITION, job["tier"]), "--hours", repr(hours_of(job["limits"]["component_wall_seconds"])),
+    # A job holds the tier's id. The line says it in the one form that can mean no other tier: in every candidate that is --tier and the id.
+    words = ["run", "--model", str(folder / "index-model.json"), *definition.tier_arguments(index_run().DEFINITION, job["tier"]), "--hours", repr(hours_of(job["limits"]["component_wall_seconds"])),
              "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
     for option in ("batch", "slots"):
         words += ["--" + option, str(job[option])] if option in job else []

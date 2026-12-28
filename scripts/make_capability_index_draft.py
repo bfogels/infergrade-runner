@@ -6,7 +6,7 @@
   python3 scripts/make_capability_index_draft.py --check         # exit 1 if the file is not what this script writes
 
 The first stores its tiers as `standard` and `complete`. The second keeps candidate.16's stored ids, `quick` and `standard`, and
-gives each the name that a person types and reads: Standard and Complete. One of them is to be chosen, and the other deleted.
+gives each the name that a person reads, and types after --tier-name: Standard and Complete. One of them is to be chosen, and the other deleted.
 
 To change the draft, change this script and run it: a test holds the file against it. It also reads the harness locks and
 scoring versions of this checkout, so run it again when one of those changes. Once v0.1 is published its file stays as it
@@ -62,7 +62,8 @@ def with_stable_ids(d):
     b = d['batches']
     b['first_tier'], b['larger_tier'] = ids[b['first_tier']], ids[b['larger_tier']]
     b['tiers'] = b['tiers'].replace('(`complete` below)', '(`standard` below, the id that Complete is stored under)')
-    assert 'stored under' in b['tiers']
+    b['tiers'] = b['tiers'].replace('`run --tier standard --batch N`', '`run --tier-name standard --batch N`')
+    assert 'stored under' in b['tiers'] and '--tier-name' in b['tiers']
     for one in b['components'].values():
         one['standard'] = one.pop('complete')
     r = d['reply_limits']

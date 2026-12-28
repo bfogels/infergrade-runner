@@ -272,8 +272,12 @@ infergrade capability-index plan --index capability-index-v0.1 --model spark-x2.
 `standard` is another tier in each of the two. A saved run is therefore read by what it asked, not by the word.
 
 There is a second draft with the same content, `capability-index-v0.1-stable-ids`. It stores its tiers under the ids of the
-candidates, `quick` and `standard`, and calls them Standard and Complete. On its command line the names count, in any case:
-`--tier standard` is the short tier. `--tier quick` is taken as its old name, with a line that says so. `full` is refused.
+candidates, `quick` and `standard`, and shows them as Standard and Complete. There are two ways to name a tier, and a line takes one:
+
+- `--tier-name` takes the name that a person reads: `standard` or `complete`, in any case. Only an index that names its tiers has it.
+- `--tier` takes the stored id, as ever. `quick` works. `standard` is refused, because it is the id of one tier and the name of
+  the other: the refusal gives both ways to say it and what each asks. A name such as `complete` is no id and is refused too.
+
 
 What happens to a script that says `--tier standard`, which is 416 questions in `candidate.16` and 160 in either draft:
 
@@ -282,11 +286,14 @@ What happens to a script that says `--tier standard`, which is 416 questions in 
 | names no index, today | 416, as before |
 | names no index, once a draft is the default | refused before anything runs, with the words that say either one |
 | names `candidate.16` | 416, also once a draft is the default |
-| names a draft | 160: it asked for that index's own Standard |
+| names `capability-index-v0.1` | 160: it asked for that index's own `standard` |
+| names `capability-index-v0.1-stable-ids` | refused, with both ways to say it |
 | continues a folder of the other index | refused. A folder is filled with one workload only |
 
 `plan` and `run` begin with the index, the tier as shown and as stored, and the questions of each benchmark. `plan --json FILE` writes
-the same as data.
+the same as data. A program that wants the same tier again hands back `tier.arguments` from it, such as
+`["--index", "capability-index-v0.1-stable-ids", "--tier-name", "complete"]`, and never has to choose between id and name. The
+text plan prints them too, as "To select this tier again". Batches and extras are not in it.
 
 `migrate` reads and prints, and changes no run. It says what two versions differ in, benchmark by benchmark, and what
 a finished run is worth under another one: which results are the same measurement, which are not and why, and the smallest

@@ -259,8 +259,8 @@ def worth(index: Any, folder: Path, tier: Optional[str]) -> Dict[str, Any]:
     value = summary["index"]
     label = next((key for key, model in index.MODELS.items() if model["sha256"] == setup["model"].get("sha256")), "MODEL")
     began = ["infergrade capability-index run"] + (["--index", index.INDEX] if index.INDEX != definition.CURRENT else []) + ["--model", label]
-    commands = [" ".join([*began, "--tier", index.tier_shown(tier).lower(), *(["--components", ",".join(one["component"] for one in whole)] if len(whole) < len(carried) else []), "--output", "TOP-UP"])] if whole else []
-    commands += [" ".join([*began, "--tier", index.tier_shown(first).lower(), "--batch", str(number), "--components", ",".join(names), "--output", "TOP-UP-%d" % number]) for number, names in sorted(parts.items())]
+    commands = [" ".join([*began, *definition.tier_arguments(found, tier), *(["--components", ",".join(one["component"] for one in whole)] if len(whole) < len(carried) else []), "--output", "TOP-UP"])] if whole else []
+    commands += [" ".join([*began, *definition.tier_arguments(found, first), "--batch", str(number), "--components", ",".join(names), "--output", "TOP-UP-%d" % number]) for number, names in sorted(parts.items())]
     if commands and len(whole) < len(carried):  # the new runs first: `pool` holds the others to the first one's setup
         commands.append(" ".join(["infergrade capability-index pool", *(["TOP-UP"] if whole else []), *("TOP-UP-%d" % number for number in sorted(parts)), str(folder)]))
     asked = summary["asked_under"]["index"]
@@ -354,19 +354,21 @@ def add_arguments(commands: Any) -> None:
     sub.add_argument("run", nargs="?", metavar="RUN", help="A run folder. Without one, only the two versions are compared.")
     sub.add_argument("--from", dest="old", metavar="INDEX", help="Such as candidate.16. Default: the index that RUN was asked under, or the current one.")
     sub.add_argument("--to", dest="new", metavar="INDEX", default=definition.DRAFT, help="Default %s." % definition.DRAFT)
-    sub.add_argument("--tier", help="The tier of the newer index that RUN is held against. Default: the one that asks what RUN asked.")
+    one_of = sub.add_mutually_exclusive_group()
+    one_of.add_argument("--tier", help="The tier of the newer index that RUN is held against, by its stored id. Default: the one that asks what RUN asked.")
+    one_of.add_argument("--tier-name", help="The same by the name that reports show, where the newer index gives its tiers names.")
     sub.add_argument("--json", help="Also write all of it to this file.")
 
 
 def command(args: argparse.Namespace, index: Any) -> int:
-    if args.tier and not args.run:
+    if (args.tier or args.tier_name) and not args.run:
         raise index.IndexError_("--tier goes with a run folder")
     folder = Path(args.run).resolve() if args.run else None
     new = definition.load(full_name(args.new))
     old = definition.load(full_name(args.old) if args.old else (folder and definition.of_folders([folder])) or definition.CURRENT)
-    tier = None
-    if args.tier:  # by the name that the newer index has for it, as on the other commands
-        tier, note = definition.tier_typed(new, args.tier)
+    tier = definition.tier_by_name(new, args.tier_name) if args.tier_name else None
+    if args.tier:  # by the newer index's ids, as on the other commands
+        tier, note = definition.tier_by_id(new, args.tier)
         if note:
             print(note, file=sys.stderr)
     found = diff(old, new)

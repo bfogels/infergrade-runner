@@ -1,6 +1,7 @@
-"""The second draft of index v0.1: the tiers keep the ids that are stored and sent, and a person types and reads their names.
+"""The second draft of index v0.1: the tiers keep the ids that are stored and sent, and have names that a person reads.
 
-What can go wrong with it is one thing above all: `standard` is the name of the short tier and the id of the long one. No model runs here.
+What can go wrong with it is one thing above all: `standard` is the name of the short tier and the id of the long one. So `--tier` takes
+ids, `--tier-name` takes names, and the word that is both is refused by `--tier`. No model runs here.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -95,7 +97,7 @@ class WhatAPersonTypes(v01.Runs):
             return [word for word in said.split() if word.endswith("-v1")]
 
         for word, there, not_there in (("standard", SHORT_TIER, LONG_TIER), ("complete", LONG_TIER, SHORT_TIER)):
-            both = [self.plan("--index", name, "--tier", word) for name in (V01, STABLE)]
+            both = [self.plan("--index", name, option, word) for name, option in ((V01, "--tier"), (STABLE, "--tier-name"))]
             self.assertEqual([code for code, _ in both], [0, 0], both)
             self.assertEqual(panels(both[0][1]), panels(both[1][1]))
             for _, said in both:
@@ -106,35 +108,57 @@ class WhatAPersonTypes(v01.Runs):
         code, said = self.plan("--tier", "standard")
         self.assertEqual((code, " %s " % LONG_TIER in said, "tier standard, on metal" in said), (0, True, True), said)
 
-    def test_no_word_selects_another_workload_than_its_name(self):
-        ids = {"standard": "quick", "complete": "standard", "quick": "quick"}
-        for word, meant in ids.items():
+    def test_no_word_selects_another_workload_than_the_one_it_says(self):
+        def tier(*words):
+            args, said = parsed("plan", "--index", STABLE, "--model", "m", *words)
+            return args and args.tier, said
+
+        for word, meant in (("standard", "quick"), ("complete", "standard")):
             for typed in (word, word.upper(), word.capitalize(), word[0] + word[1:].upper()):
-                for words in (("--tier", typed), ("--tier=" + typed,), ("--tie", typed)):
-                    for command in ("plan", "run"):
-                        args, said = parsed(command, "--index", STABLE, "--model", "m", *words)
-                        self.assertEqual((args.tier, said), (meant, "quick is the old name of Standard, which asks the same questions.\n" if word == "quick" else ""), (command, words))
-        for word in ("full", "stand", "standard ", "", "first", "compl", "quick-standard"):  # nothing is guessed
-            args, said = parsed("plan", "--index", STABLE, "--model", "m", "--tier", word)
-            self.assertEqual((args, "It has: Standard, Complete" in said), (None, True), (word, said))
-        self.assertEqual(parsed("plan", "--index", STABLE, "--model", "m"), (mock.ANY, ""))  # the default is no old name
+                self.assertEqual((tier("--tier-name", typed), tier("--tier-name=" + typed)), ((meant, ""),) * 2, typed)
+        self.assertEqual(tier("--tier", "quick"), ("quick", "quick is the tier shown as Standard.\n"))  # an id that is no other tier's name
+        for typed in ("standard", "Standard", "STANDARD"):  # an id and a name of two tiers: both ways to say it, with what each asks
+            found, said = tier("--tier", typed)
+            self.assertIsNone(found)
+            self.assertIn("%s says two tiers of %s: the one shown as Standard asks 160 questions that count, and the one stored as standard, shown as Complete, asks 416. "
+                          "Write --tier-name standard or --tier-name complete" % (typed, STABLE), said)
+        found, said = tier("--tier", "complete")  # a name is no id, also where it could mean one tier alone
+        self.assertEqual((found, "--tier takes a stored id" in said, "Write --tier-name complete" in said), (None, True, True), said)
+        for words in (("--tier", "full"), ("--tier", "QUICK"), ("--tier", ""), ("--tier", "standard "), ("--tier-name", "quick"), ("--tier-name", "stand"), ("--tier-name", "full"), ("--tie", "quick"),
+                      ("--tier", "quick", "--tier-name", "standard"), ("--tier-name", "complete", "--tier", "quick")):  # nothing is guessed, and only one of the two is taken
+            self.assertIsNone(tier(*words)[0], words)
+        self.assertEqual(tier(), ("quick", ""))
+
+    def test_which_words_are_refused_follows_from_the_definition(self):
+        found = definition.load(STABLE)
+        found["tiers"]["quick"]["name"], found["tiers"]["standard"]["name"] = "Short", "Quick"
+        self.assertEqual(definition.tier_by_id(found, "standard"), ("standard", "standard is the tier shown as Quick."))
+        with self.assertRaisesRegex(definition.DefinitionError, "quick says two tiers of .* Write --tier-name quick or --tier-name short"):
+            definition.tier_by_id(found, "quick")
+        found["tiers"]["standard"]["name"], found["tiers"]["quick"]["name"] = "Standard", "Quick"  # each id its own tier's name: nothing to confuse
+        self.assertEqual([definition.tier_by_id(found, word) for word in ("quick", "standard")], [("quick", "quick is the tier shown as Quick."), ("standard", "standard is the tier shown as Standard.")])
+
+    def test_a_candidate_has_no_tier_names_and_reads_its_ids_as_ever(self):
+        for name in (CANDIDATE_16, V01):
+            args, said = parsed("plan", "--index", name, "--model", "m", "--tier-name", "standard")
+            self.assertEqual((args, "--tier-name" in said), (None, True), said)
         # Under a candidate a word is an id, as it always was, in lower case alone.
         self.assertEqual([getattr(parsed("plan", "--model", "m", "--tier", word)[0], "tier", None) for word in ("quick", "standard", "full", "Standard", "complete")], ["quick", "standard", "full", None, None])
 
     def test_an_index_that_was_named_in_another_way_is_refused_and_not_read_by_another_ones_words(self):
         for words in (("--ind", STABLE), ("--inde=" + STABLE,), ("--index", CANDIDATE_16, "--index", STABLE), ("--index", STABLE, "--index=" + V01)):
-            code, said = self.plan(*words, "--tier", "standard")
+            code, said = self.plan(*words)
             self.assertEqual((code, "once and in full" in said, "-v1 " in said), (2, True, False), (words, said))
 
     def test_the_installed_command_and_the_batch_command_take_the_names_too(self):
         out = io.StringIO()
         with mock.patch.object(index, "accelerator", lambda: "cpu"), contextlib.redirect_stdout(out):
-            self.assertEqual(cli.main(["capability-index", "plan", "--index", STABLE, "--tier", "Complete", "--model", "spark-x2.6-4b"]), 0)
+            self.assertEqual(cli.main(["capability-index", "plan", "--index", STABLE, "--tier-name", "Complete", "--model", "spark-x2.6-4b"]), 0)
         self.assertIn(" %s " % LONG_TIER, out.getvalue())
         with index.working_by(STABLE):  # as it will be once such an index is the current one
             args = index.argparse.Namespace(tier="standard", folder="/runs", components=None, slots=None, terminal_bench=None, tool_use_diagnostic=False, python=None, reply_limit=None)
             words = batch.command({"given": "m", "label": "m"}, args, None, False, Path("/runs/m"))
-        self.assertEqual((words[words.index("--tier") + 1], words[words.index("--index") + 1]), ("Complete", STABLE))
+        self.assertEqual((words[words.index("--tier-name") + 1], words[words.index("--index") + 1], "--tier" in words), ("complete", STABLE, False))
 
     def test_a_job_holds_the_id_and_asks_that_tier(self):
         # A job from a Hub names the tier by its id. Its command line is read as a person's is, where that very word means the other tier.
@@ -185,20 +209,32 @@ class AScriptOfToday(v01.Runs):
     def test_without_an_index_it_is_refused_once_a_draft_is_the_default_and_told_what_to_say(self):
         for name in (STABLE, V01):  # the guard goes by what a definition succeeds, so it holds for either way to name the tiers
             self.by_default(name)
+            told = {V01: ("asks 160 questions in %s, and asked 416 in %s, which was the default before" % (V01, CANDIDATE_16), "leave --tier out for the 160", "--tier complete for what asks the 416"),
+                    STABLE: ("the one shown as Standard asks 160 questions that count", "asks 416", "Write --tier-name standard or --tier-name complete")}[name]
             for typed in ("standard", "Standard", "STANDARD"):
                 code, asked, said = self.asks("--tier", typed)
                 self.assertEqual((code, asked), (2, None), said)
-                for words in ("%s asks 160 questions in %s, and asked 416 in %s, which was the default before" % (typed, name, CANDIDATE_16), "leave --tier out for the 160", "--tier complete for what asks the 416"):
+                for words in told:
                     self.assertIn(words, said)
-            self.assertEqual([self.asks(*words)[:2] for words in ((), ("--tier", "complete"))], [(0, 160), (0, 416)])  # as the refusal says
+            self.assertEqual([self.asks(*words)[:2] for words in ((), ("--tier", "complete") if name == V01 else ("--tier-name", "complete"))], [(0, 160), (0, 416)])  # as the refusal says
             self.assertEqual(self.asks("--tier", "full")[:2], (2, None))
         self.by_default(STABLE)
         self.assertEqual(self.asks("--tier", "quick")[:2], (0, 160))  # the old word that still means what it did
 
-    def test_with_an_index_it_asks_what_that_index_calls_standard(self):
+    def test_the_rehearsals_own_line_is_what_it_was_and_then_refused_with_what_to_type(self):
+        """capability-index-rehearsal.yml plans the standard tier and names no index. Its workload may change only where somebody reads it."""
+        line = re.search(r"scripts/capability_index\.py (plan --model \S+ --tier standard)\n", (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text()).group(1)
+        with mock.patch.object(index, "accelerator", lambda: "cpu"):
+            code, said = self.said(*shlex.split(line))
+            self.assertEqual((code, "tau2 retail 36: 416 questions that count" in said), (0, True), said)
+            self.by_default(STABLE)
+            code, said = self.said(*shlex.split(line))
+        self.assertEqual((code, "Write --tier-name standard or --tier-name complete" in said, "Asks " in said), (2, True, False), said)
+
+    def test_with_an_index_it_asks_that_indexs_own_standard_or_is_refused(self):
         for default in (CANDIDATE_16, STABLE, V01):
             self.by_default(default)
-            self.assertEqual([self.asks("--index", name, "--tier", "standard")[:2] for name in (CANDIDATE_16, STABLE, V01)], [(0, 416), (0, 160), (0, 160)], default)
+            self.assertEqual([self.asks("--index", name, "--tier", "standard")[:2] for name in (CANDIDATE_16, STABLE, V01)], [(0, 416), (2, None), (0, 160)], default)
 
     def test_the_installed_command_and_several_models_in_one_go_are_held_to_it_too(self):
         self.by_default(STABLE)
@@ -207,7 +243,7 @@ class AScriptOfToday(v01.Runs):
             cli.main(["capability-index", "run", "--model", "spark-x2.6-4b", "--tier", "standard"])
         with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
             batch.main(["--models", "spark-x2.6-4b", "--tier", "standard", "--folder", str(self.root / "several")])
-        self.assertEqual((said.getvalue().count("and asked 416 in"), (self.root / "several").exists()), (2, False))
+        self.assertEqual((said.getvalue().count("Write --tier-name standard or --tier-name complete"), (self.root / "several").exists()), (2, False))
 
     def test_a_job_of_the_worker_names_its_index_and_is_never_refused_for_its_word(self):
         self.by_default(STABLE)
@@ -219,7 +255,7 @@ class AScriptOfToday(v01.Runs):
     def test_a_saved_folder_of_the_other_index_is_not_filled_with_another_workload(self):
         run, asked = WhatIsStoredAndShown.run_with_stand_ins(self)
         self.assertEqual(run("older", "--tier", "standard", "--components", "gpqa_diamond")[0], 0)  # candidate.16's, begun and not whole
-        self.assertEqual(run("newer", "--index", STABLE, "--tier", "standard", "--components", "gpqa_diamond")[0], 0)
+        self.assertEqual(run("newer", "--index", STABLE, "--tier-name", "standard", "--components", "gpqa_diamond")[0], 0)
         self.assertEqual(asked, [LONG_TIER, SHORT_TIER])
         # While candidate.16 is the default: its own folder goes on, and the draft's is refused.
         self.assertEqual((run("newer", "--tier", "standard")[0], asked), (2, [LONG_TIER, SHORT_TIER]))
@@ -227,7 +263,7 @@ class AScriptOfToday(v01.Runs):
         for output in ("older", "newer"):  # the word alone is refused before the folder is looked at
             code, said = run(output, "--tier", "standard")
             self.assertEqual((code, asked), (2, [LONG_TIER, SHORT_TIER]), said)
-        code, said = run("older", "--index", STABLE, "--tier", "standard")
+        code, said = run("older", "--index", STABLE, "--tier-name", "standard")
         self.assertEqual((code, "holds a run with another setup" in said, asked), (2, True, [LONG_TIER, SHORT_TIER]), said)
         # Said clearly, each folder goes on with what it began with, and stays a run of its own index.
         self.assertEqual(run("older", "--index", CANDIDATE_16, "--tier", "standard", "--components", "mmlu_pro")[0], 0)
@@ -251,9 +287,9 @@ class WhatWasSelected(v01.Runs):
         for name, state, word, line, asks, total in (
                 (CANDIDATE_16, "candidate", "standard", "standard, stored as standard", "GPQA Diamond 100, MMLU-Pro 100, IFBench 90, LiveCodeBench v6 90, tau2 retail 36: 416 questions that count. Beside the index: OpenAI MRCR 48", 416),
                 (V01, "draft", "standard", "standard, stored as standard", "GPQA Diamond 50, MMLU-Pro 50, IFBench 30, LiveCodeBench v6 30: 160 questions that count", 160),
-                (STABLE, "draft", "standard", "Standard, stored as quick", "GPQA Diamond 50, MMLU-Pro 50, IFBench 30, LiveCodeBench v6 30: 160 questions that count", 160),
-                (STABLE, "draft", "complete", "Complete, stored as standard", "GPQA Diamond 100, MMLU-Pro 100, IFBench 90, LiveCodeBench v6 90, tau2 retail 36: 416 questions that count", 416)):
-            code, said = self.plan("--index", name, "--tier", word, "--json", self.root / "plan.json")
+                (STABLE, "draft", "Standard", "Standard, stored as quick", "GPQA Diamond 50, MMLU-Pro 50, IFBench 30, LiveCodeBench v6 30: 160 questions that count", 160),
+                (STABLE, "draft", "Complete", "Complete, stored as standard", "GPQA Diamond 100, MMLU-Pro 100, IFBench 90, LiveCodeBench v6 90, tau2 retail 36: 416 questions that count", 416)):
+            code, said = self.plan("--index", name, "--tier-name" if name == STABLE else "--tier", word, "--json", self.root / "plan.json")
             found, digest = json.loads((self.root / "plan.json").read_text()), definition.load(name)["sha256"]
             self.assertEqual((code, said.splitlines()[1:4]), (0, ["Index     %s (%s), sha256 %s..." % (name, state, digest[:16]), "Tier      " + line, "Asks      " + asks]))
             self.assertEqual((found["index"], found["definition_sha256"], "%s, stored as %s" % (found["tier"]["name"], found["tier"]["id"]), found["counted_questions"]), (name, digest, line, total))
@@ -261,11 +297,38 @@ class WhatWasSelected(v01.Runs):
                              {part: (panel, len(lane.load_panel(panel)["item_ids"])) for part, panel in definition.load(name)["tiers"][found["tier"]["id"]]["panels"].items()})
             self.assertEqual(next(row["reply_limits"] for row in found["benchmarks"] if row["component"] == "gpqa_diamond"), v01.LONG if total == 416 else v01.SHORT)
 
+    def test_a_saved_plan_handed_back_selects_the_same_tier_or_is_refused(self):
+        def asked(*words):
+            code, said = self.plan(*words, "--json", self.root / "again.json")
+            return (json.loads((self.root / "again.json").read_text()) if code == 0 else None), said
+
+        def saved(*words):
+            found, said = asked(*words)
+            self.assertIn("\nTo select this tier again: %s\n" % " ".join(found["tier"]["arguments"]), said)
+            return found
+
+        complete, standard = (saved("--index", STABLE, "--tier-name", word) for word in ("complete", "standard"))
+        self.assertEqual([(one["tier"], one["counted_questions"]) for one in (complete, standard)],
+                         [({"id": "standard", "name": "Complete", "arguments": ["--index", STABLE, "--tier-name", "complete"]}, 416),
+                          ({"id": "quick", "name": "Standard", "arguments": ["--index", STABLE, "--tier-name", "standard"]}, 160)])
+        for one in (complete, standard):  # through the field that is made for it: the same plan, to the last value
+            self.assertEqual(asked(*one["tier"]["arguments"])[0], one)
+        self.assertEqual(asked("--index", STABLE, "--tier", standard["tier"]["id"])[0], standard)  # an id that means one tier alone
+        with mock.patch.object(lane, "run", side_effect=AssertionError("nothing may be asked")), mock.patch.object(index, "prepare", side_effect=AssertionError("nor prepared")):
+            for command in ("plan", "run"):
+                args, said = parsed(command, "--index", STABLE, "--model", "m", "--tier", complete["tier"]["id"])
+                self.assertEqual((args, "Write --tier-name standard or --tier-name complete" in said), (None, True), said)
+        # And for the other indexes, whose ids are all there is. The index stands in the arguments, so they hold under any default.
+        for name, tier, total in ((CANDIDATE_16, "standard", 416), (V01, "standard", 160)):
+            one = saved("--index", name, "--tier", tier)
+            with mock.patch.object(definition, "CURRENT", STABLE), index.working_by(STABLE):
+                self.assertEqual((asked(*one["tier"]["arguments"])[0], one["counted_questions"]), (one, total))
+
     def test_run_says_it_before_anything_is_prepared_or_asked(self):
         run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
         with mock.patch.object(index, "prepare", lambda panels, say, cache=None, python=None: say("preparing") or {}):
-            said = run("run", "--index", STABLE, "--tier", "standard")[1]
-        self.assertEqual([line.split()[0] for line in said.splitlines()[:5]], ["capability", "Index", "Tier", "Asks", "preparing"])
+            said = run("run", "--index", STABLE, "--tier-name", "standard")[1]
+        self.assertEqual([line.split()[0] for line in said.splitlines()[:6]], ["capability", "Index", "Tier", "Asks", "To", "preparing"])
         self.assertIn("Tier      Standard, stored as quick\nAsks      GPQA Diamond 50, MMLU-Pro 50, IFBench 30, LiveCodeBench v6 30: 160 questions that count\n", said)
 
 
@@ -300,7 +363,7 @@ class WhatIsStoredAndShown(v01.Runs):
 
     def test_a_run_stores_the_id_and_every_page_shows_the_name(self):
         run, asked = self.run_with_stand_ins()
-        code, said = run("run", "--index", STABLE, "--tier", "Standard")
+        code, said = run("run", "--index", STABLE, "--tier-name", "Standard")
         folder = self.root / "run"
         record, report = (json.loads((folder / name).read_text()) for name in ("index-run.json", "index-report.json"))
         self.assertEqual((code, asked[0], record["setup"]["tier"], report["setup"]["tier"], record["setup"]["definition"]["index"]), (0, SHORT_TIER, "quick", "quick", STABLE), said)
@@ -321,10 +384,10 @@ class WhatIsStoredAndShown(v01.Runs):
         self.assertEqual(run("first-draft", "--index", V01, "--tier", "standard")[0], 0)
         before = list(asked)
         # The same questions under the same id: the folder goes on as it does between two candidates, and stays a run of the index it began under.
-        code, said = run("short", "--index", STABLE, "--tier", "standard")
+        code, said = run("short", "--index", STABLE, "--tier-name", "standard")
         self.assertEqual((code, asked, json.loads((self.root / "short/index-run.json").read_text())["setup"]["definition"]["index"]), (0, before, CANDIDATE_16), said)
-        for output, words in (("short", ("--index", STABLE, "--tier", "complete")), ("short", ("--tier", "standard")), ("first-draft", ("--index", STABLE, "--tier", "complete")),
-                              ("first-draft", ("--index", STABLE, "--tier", "complete", "--components", "tau2_retail")), ("first-draft", ("--index", STABLE, "--tier", "standard"))):
+        for output, words in (("short", ("--index", STABLE, "--tier-name", "complete")), ("short", ("--tier", "standard")), ("first-draft", ("--index", STABLE, "--tier-name", "complete")),
+                              ("first-draft", ("--index", STABLE, "--tier-name", "complete", "--components", "tau2_retail")), ("first-draft", ("--index", STABLE, "--tier-name", "standard"))):
             code, said = run(output, *words)
             self.assertEqual((code, "holds a run with another setup" in said, asked), (2, True, before), (output, words, said))
 
@@ -369,15 +432,18 @@ class Migrating(v01.Runs):
 
         older = self.run_of("older", CANDIDATE_16, "standard", v01.LONG, change={"tau2_retail": without_reasoning})
         quick = self.run_of("quick", CANDIDATE_16, "quick")
-        for folder, words, tier in ((older, (), "standard"), (quick, ("--tier", "complete"), "standard"), (quick, ("--tier", "standard"), "quick"), (quick, ("--tier", "Quick"), "quick")):
+        for folder, words, tier in ((older, (), "standard"), (quick, ("--tier-name", "complete"), "standard"), (quick, ("--tier-name", "standard"), "quick"), (quick, ("--tier", "quick"), "quick")):
             run = self.told(folder, "--to", "v0.1-stable-ids", *words)[1]["run"]
             self.assertEqual((run["tier"], run["tier_name"]), (tier, {"quick": "Standard", "standard": "Complete"}[tier]))
             for line in run["top_up"]["commands"]:
                 if " run " in line:
                     args, said = parsed(*shlex.split(line)[2:])
                     self.assertEqual((args.tier, said), (tier, ""), line)
-        code, said = self.said("migrate", quick, "--to", "v0.1-stable-ids", "--tier", "full")
-        self.assertEqual((code, "has no tier full. It has: Standard, Complete" in said), (2, True), said)
+        for words, sentence in ((("--tier", "full"), "has no tier full. It has: quick (--tier-name standard), standard (--tier-name complete)"), (("--tier", "standard"), "Write --tier-name standard or --tier-name complete")):
+            code, said = self.said("migrate", quick, "--to", "v0.1-stable-ids", *words)
+            self.assertEqual((code, sentence in said), (2, True), said)
+        code, said = self.said("migrate", quick, "--to", "v0.1", "--tier-name", "complete")
+        self.assertEqual((code, "gives its tiers no names. Say --tier with one of: standard, complete" in said), (2, True), said)
 
 
 if __name__ == "__main__":
