@@ -631,8 +631,8 @@ def pooled_text(found: Mapping[str, Any]) -> str:
               "An interval that overlaps another model's decides nothing between the two."]
     for one in found["components"]:
         if one["asked_more_than_once"]:
-            lines.append("  %s: %d of its %d questions were asked by more than one run. Each counts once, with the mean of its grades, and the interval is from %s." % (
-                one["name"], one["asked_more_than_once"], one["questions"], one["interval_from"]))
+            lines.append("  %s: %d of its %d questions %s asked by more than one run. Each counts once, with the mean of its grades, and the interval is from %s." % (
+                one["name"], one["asked_more_than_once"], one["questions"], "was" if one["asked_more_than_once"] == 1 else "were", one["interval_from"]))
     shown = (found.get("many_empty_replies_words") or {}).get("shown")
     lines += ["", "Shown, not counted. %s." % shown] if shown else []
     if found["far_from_the_others"]:

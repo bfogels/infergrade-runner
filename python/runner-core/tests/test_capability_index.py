@@ -785,7 +785,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertGreater(one["error"], (mean * (1 - mean) / 23) ** 0.5)
             self.assertTrue(one["counted"])
             self.assertIn("2 passed steps may not have been tested", " ".join(one["remarks"]))
-            self.assertIn("1 steps were stopped by the 5-minute test clock", " ".join(one["remarks"]))
+            self.assertIn("1 step was stopped by the 5-minute test clock", " ".join(one["remarks"]))
             summary = index.write_report(folder, self.setup(components=("scicode",)), {})
             self.assertEqual(summary["index"]["categories"], {"coding": {"value": round(100 * mean, 1), "components": ["scicode"]}})
             self.assertIn("(not in this run: Terminal-Bench)", (folder / "index-report.txt").read_text())
@@ -807,7 +807,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             one = index.component_result("terminal_bench", panel, folder / "runs" / "terminal_bench", {})
             self.assertEqual((one["state"], one["score"], one["passed"], one["questions"], one["without_tests"], one["counted"]), ("complete", 0.25, 3, 12, 1, True))
             said = " ".join(one["remarks"])
-            for words in ("graded once, by each task's own tests", "1 of 12 tasks ended without their tests running and count as not passed", "2 tasks ran out of their time"):
+            for words in ("graded once, by each task's own tests", "1 of 12 tasks ended without its tests running and counts as not passed", "2 tasks ran out of their time"):
                 self.assertIn(words, said)
             summary = index.write_report(folder, {**self.setup(components=()), "panels": {"terminal_bench": panel}}, {})
             self.assertEqual(summary["index"]["categories"], {"coding": {"value": 25.0, "components": ["terminal_bench"]}})
@@ -1107,9 +1107,9 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual(one["remarks"], [
                 "2 of 12 conversations had a reply cut off at 8,192 tokens, so the limit may decide this score",
                 "customer played by spark-x2.6-4b-q4_k_m on the processor. Compare only with runs that had the same customer, not with published numbers",
-                "1 conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood",
-                "1 conversations passed without any tool call, which the agent did not earn: the task wanted nothing changed",
-                "1 of the customer's replies were cut off at its own limit",
+                "1 conversation ended on the limit of turns or messages, not by the customer, and was graded as it stood",
+                "1 conversation passed without any tool call, which the agent did not earn: the task wanted nothing changed",
+                "1 of the customer's replies was cut off at its own limit",
                 "5 replies were thrown away by the harness with their turn, which the limit of replies, a reply that the server could not read or an error "
                 "inside a tool had ended; what they had changed in the shop stayed changed",
                 "no reply shows any thinking, although it was switched on"])
@@ -1217,7 +1217,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.write(folder, "tau2_retail", tau2_report([talk(str(number)) for number in range(7)] + [talk("7", rounds=self.REFUSED)] + [talk(str(number), score="I") for number in (8, 9, 10)]))
             one = index.write_report(folder, self.setup(components=("tau2_retail",)), {})["components"][0]
             self.assertEqual((one["score"], [(said["caveat"], said["items"]) for said in one["caveats"]]), (7 / 12, [("items_without_a_grade", 1), ("conversations_counted_as_not_passed", 1)]))
-            self.assertEqual(one["caveats"][1]["words"], "1 of 12 conversations outgrew a context or came to nothing that can be trusted, and count as not passed")
+            self.assertEqual(one["caveats"][1]["words"], "1 of 12 conversations outgrew a context or came to nothing that can be trusted, and counts as not passed")
             self.assertAlmostEqual(one["score_if_all_right"], 9 / 12)
             # Without such a conversation there is no caveat and no bound.
             folder = Path(temporary) / "none"
@@ -1315,6 +1315,38 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             one = index.component_result("tau2_retail", "tau2-retail-12-v1", folder / "runs" / "tau2_retail", {})
             self.assertEqual((one["score"], one["counted"], one["problem"]), (None, False, "its saved run says that 3 of its tasks pass when nothing is done, and the panel says 0"))
 
+    def test_a_count_of_one_is_said_in_the_singular(self):
+        def said(count, component, **row):
+            return "\n".join(index.remarks({"component": component, "name": "x", "questions": 100, "harness_notes": {}, "thinking_in_answers": 0, "regrade": "matches", "error": 0.1, "score": 0.5,
+                                            "interval": [0.4, 0.6], "floor": 0.0, "passed": 50, **row}))
+        cases = ((lambda n: said(n, "ifbench", harness_notes={"no_response": n}, failed_attempts=n, in_doubt=n, score_without_doubt=0.4, tests_out_of_time=n),
+                  ("1 reply had no readable answer and counts as wrong", "1 request failed at the server and was asked again", "1 step was stopped by the 5-minute test clock",
+                   "1 passed step may not have been tested: its code can end the program before the tests run. Without it the score is 40.0%"),
+                  ("2 replies had no readable answer and count as wrong", "2 requests failed at the server and were asked again", "2 steps were stopped by",
+                   "2 passed steps may not have been tested: their code can end the program before the tests run. Without them the score is")),
+                 (lambda n: said(n, "tau2_retail", failed_attempts=n, customer={"label": "C", "replies_cut_off": n}, conversations={
+                     "ended": {"turn_limit": n}, "passed_on_a_limit": n, "replies_the_server_could_not_read": n, "tool_calls_not_json": 0, "passed_without_a_tool_call": n, "replies_dropped": n}),
+                  ("1 conversation ended on the limit of turns or messages, not by the customer, and was graded as it stood. It passed all the same", "the model wrote 1 tool call that",
+                   "1 conversation passed without any tool call", "1 of the customer's replies was cut off", "1 reply was thrown away by the harness with its turn", "what it had changed",
+                   "1 try of a request to the model got no reply"),
+                  ("2 conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood. 2 of them passed all the same", "2 tool calls that",
+                   "2 conversations passed without", "2 of the customer's replies were cut off", "2 replies were thrown away by the harness with their turn", "what they had changed", "2 tries of requests")),
+                 (lambda n: said(n, "livecodebench", model_code="runs_in_a_sandbox", programs={"no_code_found": n, "programs_out_of_time": n, "programs_without_result": n}),
+                  ("1 reply held no program and fails", "1 program hit the time limit", "1 failed program left no result"),
+                  ("2 replies held no program and fail", "2 programs hit the time limit", "2 failed programs left no result")),
+                 (lambda n: said(n, "bfcl_single", cut_off_and_passed=float(n)), ("1 reply was cut off before any call and still passes, because its request wants no call. Without it the score is 49.0%",),
+                  ("2 replies were cut off before any call and still pass, because their requests want no call. Without them the score is 48.0%",)),
+                 (lambda n: said(n, "terminal_bench", regrade="graded once", without_tests=n, out_of_time=n), ("1 of 100 tasks ended without its tests running and counts as not passed", "1 task ran out of its time"),
+                  ("2 of 100 tasks ended without their tests running and count as not passed", "2 tasks ran out of their time")))
+        for tell, one, two in cases:
+            for count, sentences in ((1, one), (2, two)):
+                text = tell(count)
+                for words in sentences:
+                    with self.subTest(words):
+                        self.assertIn(words, text)
+                if count == 1:  # whatever sentence is added later
+                    self.assertNotRegex(text, r"(?m)(?<![\d.])1 (?!of )(?:[a-z]+ )?(?:replies|steps|tasks|programs|conversations|requests|tries|calls|questions|items)\b")
+
     def test_tool_calls_that_could_not_be_read_and_passes_on_a_limit_are_said(self):
         talk, failed = conversations.talk, "The retail database does not match the expected state."
         unread = "Error code: 500 - Failed to parse input at pos 12: <tool_call>\n<function=cancel_order"
@@ -1341,11 +1373,12 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                              {"replies_the_server_could_not_read": 1, "tool_calls_not_json": 2, "passed_on_a_limit": 1, "replies_cut_by_the_context": 0})
             said = "\n".join(one["remarks"])
             self.assertIn("2 conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood. 1 of them passed all the same", said)
-            self.assertIn("the model wrote 3 tool calls that could not be read: 1 replies that the server could not read at all, each of which cost the model its turn, "
-                          "and 2 calls whose arguments were no JSON, which were refused with a message to the model", said)
+            self.assertIn("the model wrote 3 tool calls that could not be read: 1 reply that the server could not read at all, each of which cost the model its turn, "
+                          "and 2 calls whose arguments were no JSON, each refused with a message to the model", said)
             # The count of tries without a reply is the lane's, with the client's own repeats in it, and is said as that.
             self.assertEqual(one["failed_attempts"], shown["failed_attempts"])
-            self.assertIn("%d tries of requests to the model got no reply. Where a later try was answered, the reply graded here is that later one" % shown["failed_attempts"], said)
+            self.assertEqual(shown["failed_attempts"], 1)
+            self.assertIn("1 try of a request to the model got no reply. Where a later try was answered, the reply graded here is that later one", said)
             self.assertNotIn("most often after a tool call", said)
             # Without any of these, none of it is said.
             self.write(folder / "plain", "tau2_retail", tau2_report([talk(str(number)) for number in range(12)]))
@@ -3556,7 +3589,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
             "programs tested in Linux's own sandbox. Compare only with runs that used the same kind of sandbox",
             "2 replies held no program and fail",
             "3 programs hit the time limit of the tests, which depends on this machine's speed",
-            "1 failed programs left no result: the process crashed, was killed or could not be started"])
+            "1 failed program left no result: the process crashed, was killed or could not be started"])
         self.assertEqual(summary["index"]["categories"], {"coding": {"value": 40.0, "components": ["livecodebench"]}})
         self.assertIn("  LiveCodeBench v6 1024: 12", (folder / "index-report.txt").read_text())  # a reply-limit line like any single reply's
         # A cut-off reply fails here, and many of them are said as for any benchmark.

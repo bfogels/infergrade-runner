@@ -1649,10 +1649,11 @@ def no_score(summary: Mapping[str, Any], reason: str) -> Dict[str, str]:
     """Why a run that asked everything has no score, by name and in a sentence."""
     lost = summary.get("without_a_grade") or {"items": 0, "kinds": {}, "limit": {"items": 0}}
     if reason == RECORDED_TWICE:
-        return {"reason": reason, "words": "%d of %d items were recorded twice, and a question that is graded twice is a wrong count" % (summary["duplicated"], summary["scheduled"])}
+        return {"reason": reason, "words": "%d of %d items %s recorded twice, and a question that is graded twice is a wrong count" % (
+            summary["duplicated"], summary["scheduled"], "was" if summary["duplicated"] == 1 else "were")}
     most = lost["limit"]["items"]
-    return {"reason": reason, "words": "%d of %d items have no grade (%s), and %s. Nothing was scored: this is not a score of 0%%" % (
-        lost["items"], summary["scheduled"], _kinds_in_words(lost["kinds"]),
+    return {"reason": reason, "words": "%d of %d items %s no grade (%s), and %s. Nothing was scored: this is not a score of 0%%" % (
+        lost["items"], summary["scheduled"], "has" if lost["items"] == 1 else "have", _kinds_in_words(lost["kinds"]),
         "a score can stand beside at most %d here" % most if most else "this score needs a grade for every item")}
 
 

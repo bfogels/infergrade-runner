@@ -1721,8 +1721,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result["caveats"] = empty_caveat(result) + [dict(one) for one in report.get("caveats") or []]
         if held and held.get("conversations"):
             result["caveats"].append({"caveat": "conversations_counted_as_not_passed", "items": held["conversations"], "of": result["questions"], "words": (
-                held.get("in_words") or "%d of %d conversations outgrew a context or came to nothing that can be trusted, and count as not passed" % (
-                    held["conversations"], result["questions"])).rstrip(".")})
+                held.get("in_words") or "%d of %d conversations outgrew a context or came to nothing that can be trusted, and %s as not passed" % (
+                    held["conversations"], result["questions"], "counts" if held["conversations"] == 1 else "count")).rstrip(".")})
         if spec.get("model_code"):
             result["caveats"].append(protection_caveat(result))
         if spec.get("reply_ceiling") and not rising and limit != last_limit(component, tier):
@@ -1842,7 +1842,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         if COMPONENTS[one["component"]].get("published_differs"):
             said.append("not comparable with published scores: %s" % COMPONENTS[one["component"]]["published_differs"])
         elif one.get("agent_seconds_per_task"):
-            said.append("the agent had %d minutes a task" % round(one["agent_seconds_per_task"] / 60))
+            said.append("the agent had %s a task" % some(round(one["agent_seconds_per_task"] / 60), "minute", "minutes"))
     elif one.get("diagnostic"):
         said.append("a diagnostic, shown and never counted: %s" % one["why_diagnostic"])
     if one["thinking_in_answers"]:  # a caveat at any share: the score is shown and counted, and can be off by that many
@@ -1853,9 +1853,10 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     if one.get("regrade") == "graded once":
         said.append("graded once, by each task's own tests in its container. There is no offline regrade for agent tasks")
         if one.get("without_tests"):
-            said.append("%d of %d tasks ended without their tests running and count as not passed, as in Harbor's own result" % (one["without_tests"], questions))
+            said.append("%d of %d tasks ended without %s, as in Harbor's own result" % (
+                one["without_tests"], questions, "its tests running and counts as not passed" if one["without_tests"] == 1 else "their tests running and count as not passed"))
         if one.get("out_of_time"):
-            said.append("%d tasks ran out of their time, which depends on this machine's speed" % one["out_of_time"])
+            said.append("%s time, which depends on this machine's speed" % some(one["out_of_time"], "task ran out of its", "tasks ran out of their"))
     elif one.get("regrade") == "differs":
         said.append("%s%s" % ("" if (one.get("regrade_differs_on") or {}).get("programs") else "NOT COUNTED: ", differs_words(one)))
     elif one.get("regrade") == CONTRADICTED:
@@ -1878,35 +1879,41 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
             " and %d had no readable answer" % unread if unread == one["cut_off"] else "", ended))
         unread = 0 if unread == one["cut_off"] else unread
     if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all
-        said.append("%g replies were cut off before any call and still pass, because their requests want no call. Without them the score is %.1f%%" % (
-            one["cut_off_and_passed"], 100 * (one["score"] - one["cut_off_and_passed"] / questions)))
+        said.append("%s no call. Without %s the score is %.1f%%" % (
+            some(one["cut_off_and_passed"], "reply was cut off before any call and still passes, because its request wants", "replies were cut off before any call and still pass, because their requests want"),
+            "it" if one["cut_off_and_passed"] == 1 else "them", 100 * (one["score"] - one["cut_off_and_passed"] / questions)))
     if one.get("customer"):
         said.append("customer played by %s on the processor. Compare only with runs that had the same customer, not with published numbers" % (
             one["customer"].get("label") or "a second model"))
         talks = one.get("conversations") or {}
         limited = sum(count for ending, count in (talks.get("ended") or {}).items() if ending in ("turn_limit", "message_limit"))
         if limited:
-            said.append("%d conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood%s" % (
-                limited, ". %d of them passed all the same" % talks["passed_on_a_limit"] if talks.get("passed_on_a_limit") else ""))
+            said.append("%s%s" % (
+                some(limited, "conversation ended on the limit of turns or messages, not by the customer, and was graded as it stood",
+                     "conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood"),
+                "" if not talks.get("passed_on_a_limit") else ". It passed all the same" if limited == 1 else ". %d of them passed all the same" % talks["passed_on_a_limit"]))
         unread, broken = talks.get("replies_the_server_could_not_read") or 0, talks.get("tool_calls_not_json") or 0
         if unread or broken:  # both are the model's own failure: it wrote a call that nothing could read
-            said.append("the model wrote %d tool calls that could not be read: %d replies that the server could not read at all, each of which cost the model "
-                        "its turn, and %d calls whose arguments were no JSON, which were refused with a message to the model" % (unread + broken, unread, broken))
+            said.append("the model wrote %s that could not be read: %s that the server could not read at all, each of which cost the model "
+                        "its turn, and %s arguments were no JSON, each refused with a message to the model" % (
+                            some(unread + broken, "tool call", "tool calls"), some(unread, "reply", "replies"), some(broken, "call whose", "calls whose")))
         longest, context = talks.get("longest_request_tokens"), one.get("context_tokens")
         if longest and context and one.get("reply_limit") and longest + one["reply_limit"] > context:
             said.append("the longest request had %s tokens of the context's %s, so a reply of full length after it would not have fitted" % (format(longest, ","), format(context, ",")))
         if talks.get("passed_without_a_tool_call"):
-            said.append("%d conversations passed without any tool call, which the agent did not earn: the task wanted nothing changed" % talks["passed_without_a_tool_call"])
+            said.append("%s passed without any tool call, which the agent did not earn: the task wanted nothing changed" % some(talks["passed_without_a_tool_call"], "conversation", "conversations"))
         if one["customer"].get("replies_cut_off"):
-            said.append("%d of the customer's replies were cut off at its own limit" % one["customer"]["replies_cut_off"])
+            said.append("%d of the customer's replies %s cut off at its own limit" % (one["customer"]["replies_cut_off"], "was" if one["customer"]["replies_cut_off"] == 1 else "were"))
         if talks.get("replies_dropped"):
-            said.append("%d replies were thrown away by the harness with their turn, which the limit of replies, a reply that the server could not read or an error "
-                        "inside a tool had ended; what they had changed in the shop stayed changed" % talks["replies_dropped"])
+            said.append("%s turn, which the limit of replies, a reply that the server could not read or an error "
+                        "inside a tool had ended; what %s had changed in the shop stayed changed" % (
+                            some(talks["replies_dropped"], "reply was thrown away by the harness with its", "replies were thrown away by the harness with their"),
+                            "it" if talks["replies_dropped"] == 1 else "they"))
     if one.get("failed_attempts") and one.get("customer"):  # here the count holds every try without a reply, the client's own repeats too
-        said.append("%d tries of requests to the model got no reply. Where a later try was answered, the reply graded here is that later one" % one["failed_attempts"])
+        said.append("%s got no reply. Where a later try was answered, the reply graded here is that later one" % some(one["failed_attempts"], "try of a request to the model", "tries of requests to the model"))
     elif one.get("failed_attempts"):
-        said.append("%d requests failed at the server and were asked again, most often after a tool call that it could not read. "
-                    "A reply graded here can be a later try" % one["failed_attempts"])
+        said.append("%s asked again, most often after a tool call that it could not read. "
+                    "A reply graded here can be a later try" % some(one["failed_attempts"], "request failed at the server and was", "requests failed at the server and were"))
     for name, value in (one.get("also_reported") or {}).items():
         said.append("the benchmark's %s is %.1f%%. It is shown here, and %s is the number of this row" % (name, 100 * value, COMPONENTS[one["component"]]["metric"]))
     if one.get("model_code"):
@@ -1914,21 +1921,21 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("programs tested in %s. Compare only with runs that used the same kind of sandbox" % (
             SANDBOXES.get(one.get("sandbox"), "a sandbox that the report does not name")))
         if programs.get("no_code_found"):
-            said.append("%d %s held no program and fail%s" % (programs["no_code_found"], "reply" if programs["no_code_found"] == 1 else "replies", "s" if programs["no_code_found"] == 1 else ""))
+            said.append(some(programs["no_code_found"], "reply held no program and fails", "replies held no program and fail"))
         if programs.get("programs_out_of_time"):
             said.append("%d program%s hit the time limit of the tests, which depends on this machine's speed" % (
                 programs["programs_out_of_time"], "" if programs["programs_out_of_time"] == 1 else "s"))
         if programs.get("programs_without_result"):
-            said.append("%d failed programs left no result: the process crashed, was killed or could not be started" % programs["programs_without_result"])
+            said.append("%s left no result: the process crashed, was killed or could not be started" % some(programs["programs_without_result"], "failed program", "failed programs"))
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
         said.append("not clearly above %s, which scores %.1f%%" % (one.get("floor_is") or definition.GUESSING, 100 * one["floor"]))
     if unread:
-        said.append("%d replies had no readable answer and count as wrong" % unread)
+        said.append(some(unread, "reply had no readable answer and counts as wrong", "replies had no readable answer and count as wrong"))
     if one.get("in_doubt"):
-        said.append("%d passed steps may not have been tested: their code can end the program before the tests run. Without them the score is %.1f%%" % (
-            one["in_doubt"], 100 * one["score_without_doubt"]))
+        said.append("%s code can end the program before the tests run. Without %s the score is %.1f%%" % (
+            some(one["in_doubt"], "passed step may not have been tested: its", "passed steps may not have been tested: their"), "it" if one["in_doubt"] == 1 else "them", 100 * one["score_without_doubt"]))
     if one.get("tests_out_of_time"):
-        said.append("%d steps were stopped by the 5-minute test clock, which depends on this machine's speed" % one["tests_out_of_time"])
+        said.append("%s stopped by the 5-minute test clock, which depends on this machine's speed" % some(one["tests_out_of_time"], "step was", "steps were"))
     if one.get("replies_with_thinking") == 0:
         said.append("no reply shows any thinking, although it was switched on")
     return said
@@ -1978,6 +1985,11 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
                  verified=all(one.get("verified") for one in counted),
                  not_verified=[{"component": one["component"], "name": one["name"], **why} for one in counted for why in one.get("not_verified") or []])
     return index
+
+
+def some(count: float, one: str, many: str) -> str:
+    """A count with the words that agree with it: "1 reply was", "3 replies were"."""
+    return ("%g %s" if isinstance(count, float) else "%d %s") % (count, one if count == 1 else many)
 
 
 def unit_of(component: str) -> str:
@@ -2358,7 +2370,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     # A counted score in which more than a quarter of the replies were cut off may say how often the model stops in time, and
     # not what its benchmark measures. The row's own remark says so too; this is for a reader who looks at the index alone.
     summary["index"]["cut_off_much"] = ["%d of %d %s cut off at %s tokens%s" % (
-        one["cut_off"], one["questions"], "%s %ss had a reply" % (one["name"], unit_of(one["component"])) if COMPONENTS[one["component"]].get("conversations") else "%s replies were" % one["name"],
+        one["cut_off"], one["questions"], "%s %ss had a reply" % (one["name"], unit_of(one["component"])) if COMPONENTS[one["component"]].get("conversations") else "%s replies %s" % (one["name"], "was" if one["cut_off"] == 1 else "were"),
         cut_off_at(one), ", the last limit" if one.get("reply_ceiling") else "") for one in results if one["counted"] and one.get("reply_limit") and (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]]
     # The same for thinking text inside answers, which no longer takes a score out of the index: where it is in more than a tenth of
     # a counted benchmark's answers, a reader of the index alone is told.
@@ -3779,8 +3791,8 @@ def extension_differences(folders: Sequence[Path], summaries: Sequence[Mapping[s
             verdict = "%s passed more" % names[a] if low > 0 else "%s passed more" % names[b] if high < 0 else "no clear difference"
             pairs.append({**about, "compared": True, "tasks": len(same), "difference": round(100 * mean, 1), "interval": [round(100 * max(-1.0, low), 1), round(100 * min(1.0, high), 1)],
                           "interval_from": how, "level": 1 - alpha, "only_first_passed": gains, "only_second_passed": losses, "verdict": verdict})
-            lines.append("%s vs %s, %s on the %d tasks both asked: %+.1f points (%+.1f to %+.1f), %d passed only by the first, %d only by the second  ->  %s" % (
-                names[a], names[b], COMPONENTS[component]["name"], len(same), 100 * mean, 100 * max(-1.0, low), 100 * min(1.0, high), gains, losses, verdict))
+            lines.append("%s vs %s, %s on the %s both asked: %+.1f points (%+.1f to %+.1f), %d passed only by the first, %d only by the second  ->  %s" % (
+                names[a], names[b], COMPONENTS[component]["name"], some(len(same), "task", "tasks"), 100 * mean, 100 * max(-1.0, low), 100 * min(1.0, high), gains, losses, verdict))
     return {"lines": lines, "results": results, "pairs": pairs}
 
 

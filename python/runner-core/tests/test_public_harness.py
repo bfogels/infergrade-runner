@@ -908,7 +908,7 @@ class RunTests(unittest.TestCase):
         (self.home / "venv/bin/twice").write_text("")
         report = self.run_lane(make_request(self.work))
         self.assertEqual((report["state"], report["attempts"][-1]["outcome"], report["summary"]["scores"], report["summary"]["duplicated"]), ("incomplete", lane.RECORDED_TWICE, None, 1))
-        self.assertEqual(report["no_score"], {"reason": lane.RECORDED_TWICE, "words": "1 of 4 items were recorded twice, and a question that is graded twice is a wrong count"})
+        self.assertEqual(report["no_score"], {"reason": lane.RECORDED_TWICE, "words": "1 of 4 items was recorded twice, and a question that is graded twice is a wrong count"})
 
     def test_a_regrade_says_whether_the_report_contradicts_its_files_or_the_regrade_could_not_run(self):
         report = self.run_lane(make_request(self.work))
