@@ -26,7 +26,7 @@ import urllib.parse
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from . import capability_index_job as index_job, cleanup_hold, cuda_device_policy, endpoint_performance as perf, pairing, public_harness as lane, transport
+from . import capability_index_job as index_job, cleanup_hold, cuda_device_policy, endpoint_performance as perf, keep_awake, pairing, public_harness as lane, transport
 from .atomic_json import write_json_atomic
 from .process_locks import file_lock
 
@@ -466,8 +466,10 @@ class Seldom:
 
 
 def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path, cache: Path, say: Callable[[str], None], usable: Any = None,
-              machine: index_job.Machine = index_job.Machine()) -> Dict[str, Any]:
+              machine: index_job.Machine = index_job.Machine(), awake: Optional[keep_awake.Awake] = None) -> Dict[str, Any]:
     """Claim and finish at most one job. Returns what happened to it.
+
+    `awake` holds the computer awake from the moment a job is taken until it has ended and its result was sent, however it ends.
 
     With `usable` (--only-ready) the Hub hears only of work that could really run here now.
     OnHold while a program that a model wrote may still run here: then nothing is claimed.
@@ -512,7 +514,8 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
         say("job %s%s" % (job_id, asked_for(claimed.get("job"))))
-        status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable, machine)
+        with awake or contextlib.nullcontext():
+            status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable, machine)
         if reason != cleanup_hold.REASON:  # that ending is said where it happens, and the way out of the hold stays the last line
             say(how_it_ended(job_id, status, reason))
             if stop.halt and cleanup_hold.present(state, cache):  # another worker's, which stopped this job
@@ -610,6 +613,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--only-ready", action="store_true", help="Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job.")
     parser.add_argument("--once", action="store_true", help="Run at most one job, then stop.")
     parser.add_argument("--poll-seconds", type=float, default=15.0)
+    parser.add_argument("--no-keep-awake", dest="keep_awake", action="store_false", help="Let this computer go to sleep while a job runs. The job then stands still until it wakes up.")
+    parser.add_argument("--for-service", action="store_true", help="For launchd or systemd: end with 0 where starting again by itself would not help or must not happen, such as a hold on this "
+                                                                   "machine or a Hub that refuses it, and with 1 where it may, such as a folder of --files that is not there yet.")
     parser.add_argument("--clear-hold", action="store_true", help="Run no job. End the hold after a program that a model wrote may have been left running. "
                                                                   "Check and end what the worker named first.")
 
@@ -622,7 +628,20 @@ def clear_hold(state: Path, cache: Path) -> int:
     return 0
 
 
+def for_service(code: int) -> int:
+    """The exit code that makes a service manager do the right thing. It starts a command again that did not end with 0.
+
+    A hold, a refusal, a stop and a job after which nothing more may start all wait for a person. A fault that nobody
+    foresaw ends with 1 or by a signal, and then the same claim continues after the next start."""
+    return 0 if code in (2, 3, 4, 130) else code
+
+
 def command(args: argparse.Namespace, api_url: str) -> int:
+    code = _command(args, api_url)
+    return for_service(code) if getattr(args, "for_service", False) else code
+
+
+def _command(args: argparse.Namespace, api_url: str) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
     state = Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
     files = getattr(args, "files", None)
@@ -630,6 +649,9 @@ def command(args: argparse.Namespace, api_url: str) -> int:
     try:
         if getattr(args, "clear_hold", False):
             return clear_hold(state, lane.default_cache())
+        if getattr(args, "for_service", False) and machine.files and not machine.files.is_dir():
+            # A drive that is not mounted yet. A job would fail for it, and with it everything that is queued.
+            raise FileNotFoundError("the folder for models is not there: %s" % machine.files)
         # This CLI runs in its own process. Keep transport precedence, but
         # consume all three variables before any helper inherits the environment.
         run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip()
@@ -649,10 +671,13 @@ def command(args: argparse.Namespace, api_url: str) -> int:
             raise JobError(problem)
         for line in beginning(api_url, machine, types, offered, state):
             say(line)
-        seldom = Seldom(say)
+        stay = bool(getattr(args, "keep_awake", False))
+        if hasattr(args, "keep_awake"):
+            say(keep_awake.in_words(stay))
+        awake, seldom = keep_awake.Awake(stay, say), Seldom(say)
         while True:
             try:
-                outcome = work_once(queue, setups, state, lane.default_cache(), say, usable, machine)
+                outcome = work_once(queue, setups, state, lane.default_cache(), say, usable, machine, awake)
             except Unreachable as error:
                 if args.once:
                     raise
@@ -674,5 +699,5 @@ def command(args: argparse.Namespace, api_url: str) -> int:
         return 130
     except (RuntimeError, OSError) as error:
         print("error: %s" % error, file=sys.stderr)
-        return 2
+        return 1 if isinstance(error, OSError) and getattr(args, "for_service", False) else 2  # a full disk or a missing drive can pass
 

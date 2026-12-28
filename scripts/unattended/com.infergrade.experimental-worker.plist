@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Starts the experimental worker at login on macOS, and again after a crash. How to use it: docs/unattended_worker.md -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.infergrade.experimental-worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>RUNNER</string>
+    <string>experimental-worker</string>
+    <string>--for-service</string>
+    <string>--capability-index</string>
+    <string>--files</string>
+    <string>FILES</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <!-- Again only after an ending that is not 0. The option for a service makes a hold and a refusal end with 0. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <!-- Never more than one start in this many seconds. -->
+  <key>ThrottleInterval</key>
+  <integer>120</integer>
+  <!-- An orderly stop can take a while. Without this it is ended by force after 20 seconds. -->
+  <key>ExitTimeOut</key>
+  <integer>120</integer>
+  <!-- Without this macOS holds back the processor and the disk, and every measured speed would be wrong. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>StandardOutPath</key>
+  <string>HOME/Library/Logs/infergrade-worker.log</string>
+  <key>StandardErrorPath</key>
+  <string>HOME/Library/Logs/infergrade-worker.log</string>
+</dict>
+</plist>

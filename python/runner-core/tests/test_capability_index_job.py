@@ -543,13 +543,13 @@ class StandInRun(Worker):
         self.assertEqual((code, started), (2, []))
         self.assertIn("give --setups, or --capability-index to run the capability index jobs that name their own model", err)
         self.assertEqual(start("--capability-index")[0], 0)
-        self.assertEqual((started[-1][1], started[-1][-1]), ({}, index_job.Machine(None, True)))
+        self.assertEqual((started[-1][1], started[-1][6]), ({}, index_job.Machine(None, True)))
         self.assertEqual(start("--capability-index", "--only-ready", "--files", str(self.work / "big"))[0], 0)
-        self.assertEqual(started[-1][-1], index_job.Machine(self.work / "big", True))
+        self.assertEqual(started[-1][6], index_job.Machine(self.work / "big", True))
         file = self.work / "setups.json"
         file.write_text(json.dumps({"setups": self.setups}))
         self.assertEqual(start("--setups", str(file))[0], 0)  # as before
-        self.assertEqual((started[-1][1], started[-1][-1]), (self.setups, index_job.Machine()))
+        self.assertEqual((started[-1][1], started[-1][6]), (self.setups, index_job.Machine()))
         with mock.patch.object(index_job, "not_carried", return_value=index_job.NOT_CARRIED):
             before = len(started)
             code, err = start("--capability-index")
@@ -679,7 +679,7 @@ class StandInRun(Worker):
             with mock.patch.object(jobs.Queue, "call", lambda _queue, path, payload: hub.call(path, payload)), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
                 return cli.main(["experimental-worker", "--state", state, *words]), err.getvalue()
-        run = ("--capability-index", "--once", "--api-url", "http://127.0.0.1:1")
+        run = ("--capability-index", "--once", "--no-keep-awake", "--api-url", "http://127.0.0.1:1")
         code, err = start(*run)
         self.assertEqual((code, hub.calls, len(self.calls)), (2, [], 1))
         self.assertIn("error: this machine is on hold", err)

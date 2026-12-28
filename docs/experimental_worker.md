@@ -56,6 +56,7 @@ names one; see [What the worker tells the Hub](#what-the-worker-tells-the-hub). 
 worker started: Hub api.infergrade.com, this machine is Mac Studio
 offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model
 models and servers that it fetches are kept in /Volumes/E/infergrade/files
+keeps this Mac awake while a job runs, also on battery. A closed lid, Sleep in the Apple menu and an empty battery still put it to sleep
 waiting for jobs
 job xjob-0123456789abcdef: capability-index, tier quick, batch 2, model spark-x2.6-4b
 ...
@@ -107,6 +108,10 @@ to the queue and does not fail. A finished result is still sent. Questions that 
 as Inspect, fail with that reason before a server starts, because the Hub's queue does not say which
 questions a machine can ask.
 
+**Sleep and crashes.** While a job runs the worker keeps the computer from going to sleep by itself, unless you give
+`--no-keep-awake`. Nothing starts the worker again after a crash. For a night without anybody there, see
+[A worker that runs unattended](unattended_worker.md).
+
 ## Which GPUs the worker uses
 
 For a managed llama.cpp server, the worker uses the cards saved on this machine
@@ -147,7 +152,8 @@ confirms the job, the claim and the digest of the exact report.
 | What happens | Then |
 |---|---|
 | Ctrl-C, also while the model loads | The job goes back to the queue and the worker stops. A panel or an index run continues where it stopped. A timed run starts over. |
-| The Runner is killed or loses power | Start it again with the same `--state` folder: it picks up the same job and does not repeat what it finished. |
+| The Runner is killed or loses power | Start it again with the same `--state` folder: it picks up the same job and does not repeat what it finished. [The system can do that](unattended_worker.md#after-a-crash). |
+| The computer goes to sleep | Everything stands still, and goes on after it wakes up. The Hub gives the job to no other machine. See [below](unattended_worker.md#what-sleep-does-to-a-job). |
 | The Hub cannot be reached or is overloaded | The worker keeps trying. A saved result or failure is sent again later. |
 | You cancel the job in the Hub | The run stops within about 15 seconds, and nothing is sent. |
 | The machine is busy or short of memory | The worker does not take a job, or gives it back. This does not count as an attempt. It looks again every minute. |

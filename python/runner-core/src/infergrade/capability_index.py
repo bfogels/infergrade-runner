@@ -50,6 +50,7 @@ from infergrade import capability_index_batches as batches  # noqa: E402 - `run 
 from infergrade import capability_index_html  # noqa: E402
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
+from infergrade import keep_awake  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import place_file  # noqa: E402
 from infergrade import pinned_files  # noqa: E402 - where a fetched file goes beside other people's
@@ -3857,6 +3858,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             sub.add_argument("--terminal-bench-free-disk", type=int, default=30, metavar="GB", help="Free disk that Terminal-Bench keeps for task images. Default 30.")
             sub.add_argument("--share-machine", action="store_true", help="Start although another index run is using other cards. Give each run its own --cards. "
                                                                           "Times measured this way are no timing evidence.")
+            sub.add_argument("--no-keep-awake", dest="keep_awake", action="store_false", help="Let this computer go to sleep while the run goes on. The run then stands still until it wakes up.")
     shown = commands.add_parser("report")
     shown.add_argument("--output", required=True)
     sent = commands.add_parser("deliver", help="Send the report of a finished run to the paired Hub.")
@@ -3878,12 +3880,20 @@ def deliver(args: argparse.Namespace) -> int:
     return capability_index_deliver.deliver(args, sys.modules[__name__])
 
 
-def command(args: argparse.Namespace) -> int:
+def command(args: argparse.Namespace, by_hand: bool = False) -> int:
+    """`by_hand`: a person's own command, which keeps the computer awake while it runs. A worker's job is held by the worker."""
     if args.index_command == "describe":
         print(definition.described(DEFINITION))
         return 0
+
+    def say(line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+
+    held = by_hand and args.index_command == "run"
+    if held:
+        say("this run %s" % keep_awake.in_words(args.keep_awake, "until it ends"))
     try:
-        with orderly_stop():
+        with orderly_stop(), keep_awake.Awake(held and args.keep_awake, say):
             return {"plan": plan, "run": run, "report": report, "deliver": deliver, "compare": compare, "pool": pool}[args.index_command](args)
     except (IndexError_, lane.HarnessError, packet.PacketError) as error:
         print("capability index: %s" % error, file=sys.stderr)
@@ -3893,11 +3903,11 @@ def command(args: argparse.Namespace) -> int:
         return 3
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: Optional[List[str]] = None, by_hand: bool = False) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     add_arguments(parser)
-    return command(parser.parse_args(argv))
+    return command(parser.parse_args(argv), by_hand)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(by_hand=True))

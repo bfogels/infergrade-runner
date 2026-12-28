@@ -51,6 +51,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Server packet B (experimental)](server_packet_b.md)
 - [Capability index components (draft rules, experimental)](index_components.md)
 - [Run the capability index (experimental candidate)](capability_index_run.md)
+- [A worker that runs unattended (experimental)](unattended_worker.md)
 - [Which benchmarks do new model cards cite? (experimental)](benchmark_citations.md)
 - [What another setup of the same model loses (experimental)](setup_effects.md)
 - [Reply budget: how much of a score depends on the reply limit (experimental)](reply_budget.md)

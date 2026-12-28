@@ -213,7 +213,7 @@ def _capability_index(args: argparse.Namespace) -> int:
     if getattr(args, "index_refusal", None):
         print("capability index: %s" % args.index_refusal, file=sys.stderr)
         return 2
-    return capability_index_job.index_run().command(args)
+    return capability_index_job.index_run().command(args, by_hand=True)
 
 
 def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
@@ -879,7 +879,14 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "experimental-setup":
         return experimental_setup.command(args)
     if args.command == "experimental-worker":
-        return experimental_jobs.command(args, "" if args.clear_hold else _require_runner_api_url(args.api_url))
+        try:
+            api_url = "" if args.clear_hold else _require_runner_api_url(args.api_url)
+        except SystemExit as error:  # not paired, or with another Hub: a person has to pair it, and no restart helps
+            if not args.for_service:
+                raise
+            print("error: %s" % error, file=sys.stderr)
+            return 0
+        return experimental_jobs.command(args, api_url)
     if args.command == "endpoint-performance":
         return endpoint_performance.command(args)
     if args.command == "engine-qualification":

@@ -19,5 +19,5 @@ if SOURCE not in sys.path:
 from infergrade import capability_index as run  # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(run.main())
+    sys.exit(run.main(by_hand=True))
 sys.modules[__name__] = run

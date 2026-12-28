@@ -1303,6 +1303,9 @@ run-to-run luck of both.
 
 ## Stopping and continuing
 
+While `run` works, it keeps the computer from going to sleep by itself, and says so in its first line. `--no-keep-awake` turns that
+off. A closed lid still puts a laptop to sleep: see [what keeps it awake](unattended_worker.md#what-keeps-the-computer-awake).
+
 Ctrl-C once stops in order within seconds, and so does `kill` (SIGTERM), also while the command fetches, prepares
 or waits. The same command continues: finished replies are kept. A component whose server or harness broke down
 is continued from its saved replies twice more within the same call. If another benchmark or model server is

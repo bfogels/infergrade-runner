@@ -1,0 +1,18 @@
+# Starts the experimental worker on Linux, and again after a crash. How to use it: docs/unattended_worker.md
+[Unit]
+Description=InferGrade experimental worker
+# Five starts within two hours, then it stays down until a person starts it.
+StartLimitIntervalSec=2h
+StartLimitBurst=5
+
+[Service]
+ExecStart=RUNNER experimental-worker --for-service --capability-index --files FILES
+# Only after an ending that is not 0. With --for-service a hold and a refusal end with 0.
+Restart=on-failure
+RestartSec=120
+# An orderly stop: the signal goes to the worker alone, which ends what it started.
+KillMode=mixed
+TimeoutStopSec=120
+
+[Install]
+WantedBy=default.target
