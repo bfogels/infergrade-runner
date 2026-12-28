@@ -382,6 +382,13 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(ended[FIRST]["attempts"][-1]["outcome"], "server_exited")
         self.assertEqual(self.ask(self.request(), panels=(SECOND,))[SECOND]["state"], "complete")
 
+    def test_the_machine_is_looked_at_before_the_server_is_loaded_and_not_again(self):
+        looks = iter([None])  # the server's own memory can raise the pressure once it is loaded
+        with mock.patch.object(lane, "readiness_problem", lambda *_: next(looks, "memory pressure is elevated")):
+            self.assertEqual([report["state"] for report in self.ask(self.request(), panels=(FIRST, SECOND)).values()], ["complete"] * 2)
+            with self.assertRaisesRegex(lane.HarnessError, "^not started: memory pressure"):
+                self.ask(self.request(), panels=(THIRD,))
+
     def test_what_cannot_share_a_server_is_refused_before_anything_starts(self):
         good = {**self.request(), "panel": FIRST}
         for other, words in (({"concurrency": 2}, "all the same number"), ({"server": {**good["server"], "context_tokens": 8192}}, "the context of a question among them"),

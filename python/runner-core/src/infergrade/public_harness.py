@@ -1949,7 +1949,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if spent >= allowed["limits"]["wall_seconds"]:
         raise HarnessError("the wall time limit for this run is already used up")
     before = machine_sample()
-    problem = readiness_problem(before, not beside_others and competing_benchmark(servers=managed or container))
+    # A lent server was started by whoever lends it, after this same look. It takes memory by now, which is no reason against asking it.
+    problem = None if lent else readiness_problem(before, not beside_others and competing_benchmark(servers=managed or container))
     if problem:
         raise HarnessError("not started: %s" % problem)
     own = _OWN.get(panel["benchmark"])
