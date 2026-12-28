@@ -510,7 +510,7 @@ class Progress:
     """
     _BENCHMARK = re.compile(r"\[(\d+) of (\d+)\] (.+), ([a-z0-9][a-z0-9._-]*)")
     _ANSWERED = re.compile(r"\s*(\d+) of (\d+) items answered")
-    _SETTING_UP = re.compile(r"\s*(?:looking at the free memory for \d+ seconds|measuring how many at once this server writes fastest: .*|waiting, at most \d+ minutes: it was begun with .*)")
+    _SETTING_UP = re.compile(r"\s*(?:looking at the free memory for \d+ seconds.*|measuring how many at once this server writes fastest: .*|waiting, at most \d+ minutes: it was begun with .*)")
     _LIMIT = re.compile(r"\s*reply limit (\d+): (\d+) of \d+ items(?:, \d+ at once)?")
 
     def __init__(self, say: Callable[[str], None], runs: Optional[Path] = None) -> None:

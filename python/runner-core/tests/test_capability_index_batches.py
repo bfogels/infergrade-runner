@@ -770,6 +770,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         with mock.patch.object(index, "BUSY_MINUTES", 0.001), mock.patch.object(index, "BUSY_POLL", 0.01):
             code, said, _, asked = self.on_a_mac("stopped", free=9000.0)  # room for 4 of the 16
             self.assertEqual((code, asked, (folder / "run.json").read_bytes() == before), (2, [], True), said)
+            self.assertIn("looking at the free memory for 45 seconds: this run goes on with 16 at once", said)
             self.assertIn("waiting, at most 0 minutes: it was begun with 16 at once, and memory holds 4 now", said)
             problem = self.read("stopped", "index-run.json")["notes"]["ifbench"]["problem"]
             self.assertIn("it was begun with 16 questions at once, and a run keeps its number. That needs 22.1 GB with the model, and 8.0 GB can be used. Its replies are kept. "

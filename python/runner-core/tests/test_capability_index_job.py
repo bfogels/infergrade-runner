@@ -852,6 +852,8 @@ class StandInRun(Worker):
             heard.append(progress.now.get("stage") or (progress.now["component"], progress.now["answered"]))
         self.assertEqual(heard, [("gpqa_diamond", 0), *["preparing"] * 5, ("gpqa_diamond", 0), ("gpqa_diamond", 3)])
         self.assertEqual(len(self.said), 8)  # and the worker's own output has every line
+        progress("   looking at the free memory for 45 seconds: this run goes on with 8 at once")
+        self.assertEqual(progress.now, {"stage": "preparing"})
         for line in ("   measuring how many at once this server writes fastest: 7. A", "[2 of 4] MMLU-Pro, %s" % index.TIERS["quick"]["mmlu_pro"]):  # one that ended there takes nothing along
             progress(line)
         self.assertEqual((progress.now["component"], progress.now["done"], progress.aside), ("mmlu_pro", 1, None))

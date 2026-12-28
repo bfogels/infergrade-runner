@@ -1306,6 +1306,7 @@ def no_room_to_go_on(at_once: int, context: int, log: Path, say: Callable[[str],
     except OSError:
         seen = None
     until, told = time.monotonic() + BUSY_MINUTES * 60, False
+    say("   looking at the free memory for %d seconds: this run goes on with %d at once" % (escalate.MAC_LOOKS * escalate.MAC_LOOK_SECONDS, at_once))
     while True:
         fits, why = escalate.mac_slots(at_once, context, seen)
         if fits >= at_once:
