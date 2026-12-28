@@ -259,6 +259,29 @@ and one sentence stands in the text, on the page, in `compare` and in `pool`. A 
 `candidate.11`. For an older folder the report that lies there tells the latest one it can be, and without that the
 report says that it is not recorded.
 
+### The draft v0.1, and moving between versions
+
+`capability-index-v0.1` is a draft beside the candidates. It counts what `candidate.16` counts, with the tiers `standard`
+(there `quick`) and `complete` (there `standard`) and a list of extras. Nothing uses it unless it is named:
+
+```bash
+infergrade capability-index describe --index capability-index-v0.1
+infergrade capability-index plan --index capability-index-v0.1 --model spark-x2.6-4b --tier standard --extras mrcr,scicode=20
+```
+
+`standard` is another tier in each of the two. A saved run is therefore read by what it asked, not by the word.
+
+`migrate` reads and prints, and changes no run. It says what two versions differ in, benchmark by benchmark, and what
+a finished run is worth under another one: which results are the same measurement, which are not and why, and the smallest
+set of benchmarks to run so that nothing is missing, with a time from that run's own times.
+
+```bash
+infergrade capability-index migrate --from candidate.16 --to v0.1
+infergrade capability-index migrate index-runs/my-run --to v0.1 --tier complete
+```
+
+The reasons, and what is not decided, are in [the proposal](capability_index_v0.1_proposal.md).
+
 ## Tiers
 
 A tier is a number of batches. Every panel is fixed, and each is a stretch of one fixed order of its benchmark,
