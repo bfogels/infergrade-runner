@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from infergrade import public_harness as lane
+from infergrade import public_harness_compare as compare
 from infergrade import public_harness_queue as queue
 from infergrade import public_harness_sandbox as sandbox
 from own_harness_cache import use_own_harness_cache
@@ -296,6 +297,8 @@ class QueueTests(unittest.TestCase):
             self.assertEqual((report["identity"]["one_queue"], report["identity"]["concurrency"] if "concurrency" in report["identity"] else 3, "observed" in report), (True, 3, False))
             self.assertEqual((report["one_queue"]["replies"], report["one_queue"]["asked_with"]), (8, [other for other in ended if other != name]))
             self.assertEqual(self.rescore(name)["harness_regrade_identical"], True)
+        with self.assertRaisesRegex(lane.HarnessError, "asked in one queue with other benchmarks"):
+            compare.load(self.work / "runs" / FIRST)
         # What was asked is what an ordinary run asks, and nothing was asked twice.
         asked = self.sent()
         self.assertEqual(sorted(body["messages"][0]["content"] for body in asked), sorted("question %d." % n for n in range(24)))

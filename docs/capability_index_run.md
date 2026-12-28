@@ -395,6 +395,11 @@ decides.** How a Mac's speed grows with the number at once has not been measured
 the fastest. `--slots N` asks exactly N at every limit, with no look at the memory. A Mac run that an earlier version began
 one at a time continues with `--slots 1`.
 
+### One queue
+
+`--one-queue` (experimental, off by default) asks the benchmarks that take several questions at once at one shared server, so
+that it stays busy until the last question of the run. See [one queue](capability_index_one_queue.md).
+
 ### Sampling on the card
 
 `llama-server` usually picks each token on the processor. With many questions at once a fast card waits for that. A

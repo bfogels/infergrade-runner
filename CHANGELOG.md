@@ -12,6 +12,11 @@ incremental changes only — see the git history.
   (at least 2 GiB) for everything else, and says in the report what decided the number. `--slots` still sets it by hand.
   How a Mac's speed grows with the number has not been measured yet. To continue a Mac run that an earlier version began
   without `--slots`, add `--slots 1`.
+- **`capability-index run --one-queue`, experimental and off by default.** The benchmarks that take several questions at once
+  share one model server and are asked in one queue, each question once with the tier's last reply limit. The server then
+  stays busy until the last question of the run, where it used to run dry at the end of every benchmark. Such a run has a speed
+  for all of its benchmarks together and none for each, and is not pooled or paired with an ordinary one.
+  See [one queue](docs/capability_index_one_queue.md).
 
 ## 0.4.2 (contract 0.3.43)
 
