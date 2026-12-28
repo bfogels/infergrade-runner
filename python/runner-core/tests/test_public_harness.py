@@ -58,7 +58,7 @@ for i, row in enumerate(rows):
     except urllib.error.HTTPError as e:  # what EvalScope does with some 400 replies
         r = {"choices": [{"finish_reason": "model_length", "message": {"content": e.read().decode()}}]}
     c = r["choices"][0]; m = c["message"]; content = m["content"]
-    if m.get("reasoning_content"): content = [{"type": "reasoning", "reasoning": "hidden"}, {"type": "text", "text": content}]
+    if m.get("reasoning_content") or m.get("reasoning"): content = [{"type": "reasoning", "reasoning": "hidden"}, {"type": "text", "text": content}]
     u = r.get("usage"); out = {"id": r.get("id"), "model": r.get("model"), "usage": u and {"input_tokens": 5, "output_tokens": u["completion_tokens"]}, "time": 0.1, "error": None,
            "choices": [{"message": {"content": content}, "stop_reason": {"length": "max_tokens"}.get(c["finish_reason"], c["finish_reason"])}]}
     with files[0].open("a") as f: f.write(json.dumps({"index": i, "model_output": out, "metadata": row,

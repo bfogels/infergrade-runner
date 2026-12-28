@@ -120,7 +120,9 @@ class RequestTests(Lane):
     def test_a_pair_of_server_and_questions_that_cannot_work_is_refused_before_anything_starts(self):
         quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
         good = make_request(self.work / "model")
-        for change, message in (({"protocol": "reference_v1", "sampler": quoted}, "paired_v1 protocol only"), ({"server": {**good["server"], "prefix_caching": True}}, "prefix_caching must be the same"),
+        cold = {**quoted, "settings": {"temperature": 0.005}}
+        for change, message in (({"protocol": "default_v1", "sampler": quoted}, "paired_v1 and reference_v1 protocols only"), ({"protocol": "reference_v1", "sampler": cold}, "raises a temperature"),
+                                ({"protocol": "reference_v1", "sampler": {**quoted, "settings": {"temperature": 0.6, "top_p": 0.0}}}, "no top_p of 0"), ({"server": {**good["server"], "prefix_caching": True}}, "prefix_caching must be the same"),
                                 ({"server": {**good["server"], "context_tokens": 2111}}, "at least 2048 plus")):
             with self.subTest(message):
                 self.refused({**good, **change}, message)
@@ -169,6 +171,51 @@ class RunTests(Lane):
         ran = [call for call in self.calls() if call[0] == "run"]
         self.assertEqual(len(ran), 1)
         self.assertIn("VLLM_LOG_STATS_INTERVAL=1", ran[0])
+
+    CARD = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20}}
+
+    def reference(self, name="model", card=None, server=None, **behavior):
+        """A request as the capability index makes them: thinking on, and the sampler that the model's card names."""
+        return {**make_request(self.work / name, server, **behavior), "protocol": "reference_v1", "sampler": card or self.CARD, "seed": 7}
+
+    def test_the_makers_sampler_with_thinking_on_is_asked_for_and_confirmed_by_the_log(self):
+        report = self.run_lane(self.reference(server={"reasoning_parser": "qwen3"}, thinks="hidden"))
+        self.assertEqual((report["state"], report["summary"]["graded"], report["thinking"]), ("complete", 4, {"requested": "on", "verdict": "thinking_observed"}), report["attempts"])
+        said = (self.out / "private/server.log").read_text()
+        logged = vllm._sampler(vllm.logged_requests(said)[0][1])
+        self.assertEqual({name: logged[name] for name in ("temperature", "top_p", "top_k", "min_p", "seed", "repetition_penalty", "max_tokens")},
+                         {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "seed": 7, "repetition_penalty": 1.0, "max_tokens": 64})
+        self.assertIn("then top-k and top-p", report["settings_not_used_by_the_engine"]["samplers"])
+        self.assertTrue(self.regrade())
+        # The same log is no evidence for a request that asked for another sampler.
+        self.assertIsNone(vllm.sampler_problem(on_vllm._sent(report["identity"]), said))
+        for change in ({"generation": {"seed": 8}}, {"sampler": {**self.CARD, "settings": {"temperature": 0.6, "top_p": 0.95}}}, {"protocol": "paired_v1"}):
+            self.assertEqual(vllm.sampler_problem(on_vllm._sent({**report["identity"], **change}), said), "server_used_another_sampler", change)
+
+    def test_a_maker_who_names_temperature_0_gets_the_greedy_sampler_as_vllm_writes_it(self):
+        request = self.reference(card={**self.CARD, "settings": {"temperature": 0, "top_p": 0.9, "top_k": 20}})
+        del request["seed"]  # nothing is drawn, so the lane takes none
+        report = self.run_lane(request)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("complete", "finished"))
+
+    def test_a_server_that_draws_in_another_way_than_the_card_says_gets_no_score(self):
+        for name, wrong in (("top_k", {"top_k": 0}), ("temperature", {"temperature": 1.0}), ("seed", {"seed": None}), ("penalty", {"repetition_penalty": 1.05})):
+            with self.subTest(name):
+                report = self.run_lane(self.reference("model-" + name, sampler=wrong), "out-" + name)
+                self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "server_used_another_sampler"))
+
+    def test_two_sampled_runs_are_not_compared_as_two_setups_of_one_model(self):
+        first, second = (self.run_lane(self.reference("model-" + name), "out-" + name) for name in ("one", "two"))
+        with self.assertRaisesRegex(lane.HarnessError, "compared under paired_v1 only"):
+            public_harness_compare.compare([first], [second], 0.05, vllm=True)
+
+    def test_the_ids_of_programs_come_from_the_pass_that_asked(self):
+        panel = {"benchmark": lane.lcb.BENCHMARK, "harness": "evalscope"}
+        for place, name in ((lane.sandbox.COLLECT, "chatcmpl-asked"), ("harness/000", "chatcmpl-graded")):
+            path = self.work / "private" / place / "predictions/m/live_code_bench_v6.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"index": 0, "model_output": {"id": name, "model": "m"}}) + "\n")
+        self.assertEqual(on_vllm.origins(self.work / "private/harness", "m", panel), [("chatcmpl-asked", "m")])
 
     def test_unknown_stays_unknown_whatever_was_requested(self):
         request = make_request(self.work / "model")

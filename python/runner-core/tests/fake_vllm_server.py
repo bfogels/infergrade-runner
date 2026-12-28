@@ -182,7 +182,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         read = len(prompt) // BEHAVIOR["characters_per_token"] if BEHAVIOR.get("characters_per_token") else len(words)
         text = reply_to(prompt) if BEHAVIOR.get("letters") else "".join(part for _, field, part in script if field == "content")
         payload = json.dumps({"id": self.reply_id, "object": "chat.completion", "created": 1, "model": BEHAVIOR.get("names_model", LABEL), "choices": [
-            {"index": 0, "message": {"role": "assistant", "content": text, "reasoning": None, "tool_calls": []}, "logprobs": None, "finish_reason": BEHAVIOR.get("finish", "stop"), "stop_reason": None}],
+            {"index": 0, "message": {"role": "assistant", "content": text, "reasoning": BEHAVIOR.get("thinks") if "--reasoning-parser" in sys.argv else None, "tool_calls": []}, "logprobs": None, "finish_reason": BEHAVIOR.get("finish", "stop"), "stop_reason": None}],
             "usage": self.usage(words, read, len(script), same)}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

@@ -565,8 +565,12 @@ without it, and the run keeps its score. Requests with a grammar, as those that 
 
 `model_code` is for [LiveCodeBench](livecodebench.md) panels only, and can only be `runs_in_a_sandbox`. They are refused without it, and every other panel is refused with it.
 
-**Refused before anything starts:** any protocol but `paired_v1`, SciCode, BFCL, tau2, LiveCodeBench and AutomationBench, fewer `max_sessions` than
-`concurrency`, less context than 2,048 tokens plus one reply (for documents, than the longest one plus a reply),
+**Two protocols:** `paired_v1`, and `reference_v1` as the [capability index](capability_index_run.md#another-engine-vllm) asks it, with thinking on and the
+sampler from the model's card. Name a `reasoning_parser` for the second, or vLLM leaves the thinking in the answer.
+LiveCodeBench runs too: the IDs of its replies are those that its relay passed on to the pass that asked. `compare` takes `paired_v1` runs only.
+
+**Refused before anything starts:** `default_v1`, SciCode, BFCL, tau2 and AutomationBench, a temperature between 0 and 0.01, which vLLM would raise,
+a `top_p` of 0, fewer `max_sessions` than `concurrency`, less context than 2,048 tokens plus one reply (for documents, than the longest one plus a reply),
 and a `prefix_caching` that differs from `prompt_cache`, because vLLM decides about reuse when it starts.
 
 **What the report adds.** `operating_point` has one line for each of model, weight format, engine build, image, chat
@@ -586,7 +590,7 @@ beside the digest of the weights Runner found there before the start.
 **What a score needs.** All settings are read again after the last question and must be the same. Docker must confirm that
 the container is gone. And the container's whole log and token counter must fit the saved replies exactly:
 
-- **Sampler.** vLLM logs 24 settings for each request. All must be the expected ones for plain greedy answers with the full
+- **Sampler.** vLLM logs 24 settings for each request. All must be the expected ones for the requested sampler, plain greedy under `paired_v1`, with the full
   reply limit. Any other value, a missing setting or one that Runner does not know gives `server_used_another_sampler`.
 - **Requests and tokens.** The server belongs to this run, so there must be one request per reply, and as many counted
   tokens as the replies hold together. More gives `server_logged_more_than_this_run`, fewer

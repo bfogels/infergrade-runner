@@ -696,6 +696,8 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     """
     if not vllm and any(map(_on_vllm, [*comparator, *candidate, *([repeat] if repeat else [])])):
         raise lane.HarnessError(_NOT_ON_VLLM)
+    if any(_on_vllm(report) and report["identity"]["protocol"] != on_vllm.PROTOCOL for report in [*comparator, *candidate, *([repeat] if repeat else [])]):
+        raise lane.HarnessError("two runs on Runner's vLLM container are compared under %s only" % on_vllm.PROTOCOL)
     sides = {"comparator": comparator, "candidate": candidate}
     pairs = _by_seed(sides, cache_types)
     _no_shared_attempt([*comparator, *candidate, *([repeat] if repeat else [])])
@@ -719,7 +721,7 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     if benchmark == lane.documents.BENCHMARK:  # the rules are in its own module
         judged, notes, own = _document_rules(sides, before, after, limit, margin, alpha, weak)
     engine: Dict[str, Any] = {}
-    if _on_vllm(pairs[0][0]):  # its one protocol is greedy, so each side is one run
+    if _on_vllm(pairs[0][0]):  # the one protocol that is compared there is greedy, so each side is one run
         engine["vllm"], more = on_vllm.compared(*pairs[0])
         notes, own = [*notes, *more], (*own, on_vllm.__file__, on_vllm.vllm.__file__)
     results = {}

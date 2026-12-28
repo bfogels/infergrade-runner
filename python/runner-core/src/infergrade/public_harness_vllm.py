@@ -14,25 +14,35 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from . import managed_vllm as vllm
 from . import public_harness as lane
 
-PROTOCOL = "paired_v1"  # the log check knows the plain greedy sampler and no other
+PROTOCOL = "paired_v1"  # the plain greedy sampler, for two setups of one model
+# reference_v1 as well: thinking on and the sampler from the model's card, as the capability index asks. default_v1 sends no thinking switch, and nobody has looked at what vLLM does then.
+PROTOCOLS = (PROTOCOL, "reference_v1")
 # Where each harness saves the ID and the model name of the server's reply. Checked in the pinned releases:
 # EvalScope 1.16.0 models/utils/openai.py, Inspect 0.3.298 model/_openai.py.
 REPLY_ID = {"evalscope": "id", "inspect": "response_id"}
 
 
-def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
-    """Why this pair of server and questions is refused before anything starts."""
-    server, cap = request["server"], request["limits"]["output_tokens_per_item"]
-    if request["protocol"] != PROTOCOL:
-        return "managed vLLM supports the %s protocol only" % PROTOCOL
+def panel_problem(panel: Mapping[str, Any]) -> Optional[str]:
+    """Why these questions cannot be asked on managed vLLM, whatever the request says."""
     if panel["benchmark"] in lane.MANY_REPLIES:
         return "managed vLLM supports panels with one reply per item only"
-    if lane.lcb.applies(panel):
-        return "managed vLLM does not run LiveCodeBench yet: nobody has checked its replies against vLLM's log there"
     if panel["benchmark"] == lane.bfcl.SINGLE_TURN:
         return "managed vLLM is started without a parser for tool calls, which this panel needs"
     if panel["harness"] not in REPLY_ID:
         return "managed vLLM needs a harness that saves the server's ID of each reply, and %s is not known to" % panel["harness"]
+    return None
+
+
+def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
+    """Why this pair of server and questions is refused before anything starts."""
+    server, cap = request["server"], request["limits"]["output_tokens_per_item"]
+    if request["protocol"] not in PROTOCOLS:
+        return "managed vLLM supports the %s protocols only" % " and ".join(PROTOCOLS)
+    if panel_problem(panel):
+        return panel_problem(panel)
+    chosen = lane.sampler(request)
+    if 0 < chosen["temperature"] < vllm.LEAST_TEMPERATURE or chosen.get("top_p") == 0:
+        return "vLLM takes no top_p of 0, and raises a temperature between 0 and %s to that, so it would not use the requested sampler" % vllm.LEAST_TEMPERATURE
     if server["max_sessions"] < request.get("concurrency", 1):
         return "server.max_sessions must be at least concurrency, or questions would wait for a free place"
     if server["prefix_caching"] != request.get("prompt_cache", False):
@@ -43,7 +53,13 @@ def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Opt
 
 
 def _sent(request: Mapping[str, Any]) -> Dict[str, Any]:
-    return {"reply": {"max_tokens": request["limits"]["output_tokens_per_item"]}}
+    """What vLLM's log has to show. `request` can be a finished run's identity, which keeps the seed among the generation settings."""
+    request = lane._asked(request) if "generation" in request else request
+    return {"reply": {"max_tokens": request["limits"]["output_tokens_per_item"]}, **({} if _greedy(request) else {"sampler": vllm.sampled(lane.generation_config(request))})}
+
+
+def _greedy(request: Mapping[str, Any]) -> bool:
+    return request.get("protocol", PROTOCOL) == PROTOCOL or lane.sampler(request)["temperature"] == 0
 
 
 def _replies(items: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -51,7 +67,12 @@ def _replies(items: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def origins(work: Path, label: str, panel: Mapping[str, Any]) -> List[Tuple[Any, Any]]:
-    """(ID, model name) of every reply, as the server sent them and the harness saved them. For checks only: IDs stay out of the report."""
+    """(ID, model name) of every reply, as the server sent them and the harness saved them. For checks only: IDs stay out of the report.
+
+    LiveCodeBench's are in the logs of the first pass, which asked: its relay passes the server's ID and model name on. The second pass only grades.
+    """
+    if lane.lcb.applies(panel):
+        work = work.parent / lane.sandbox.COLLECT
     if panel["harness"] == "inspect":
         path = lane.inspect_log.latest_log(work)
         outputs = [sample["output"] for sample in lane.inspect_log._finished(lane.inspect_log._read(path))] if path else []
@@ -78,7 +99,7 @@ def early_problem(request: Mapping[str, Any], text: str) -> Optional[str]:
 
 
 def evidence_problem(request: Mapping[str, Any], text: str, before: str, after: str, items: Sequence[Mapping[str, Any]], saved: Sequence[Tuple[Any, Any]]) -> Optional[str]:
-    """The final check: every request and token of this server belongs to a saved reply, every reply to one request, and every request was greedy.
+    """The final check: every request and token of this server belongs to a saved reply, every reply to one request, and every request used the requested sampler.
 
     A question that was asked twice, or got no usable reply, leaves more than the replies explain, and then nothing is scored.
     Still weaker than for llama-server, whose log gives the length of each single reply. See vllm.NOT_IN_THE_LOG.
@@ -139,7 +160,7 @@ def report_fields(request: Mapping[str, Any], seen: Optional[Mapping[str, Any]],
             # Read before the start. The driver in use cannot change while a container computes on the card.
             "cards": [{"card": int(card["index"]), "name": card["name"], "driver_version": card["driver_version"]} for card in cards],
             "server_failure": vllm.diagnose(text, loading=False) if outcome == "server_exited" else None,
-            "settings_not_used_by_the_engine": vllm.NOT_USED_BY_VLLM}
+            "settings_not_used_by_the_engine": vllm.NOT_USED_BY_VLLM if _greedy(request) else vllm.NOT_USED_WHEN_SAMPLING}
 
 
 def report_problem(report: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:

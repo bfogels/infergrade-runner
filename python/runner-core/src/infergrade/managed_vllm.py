@@ -91,6 +91,12 @@ _GREEDY: Dict[str, Any] = {
     "seed": lane.SEED, "stop": [], "stop_token_ids": [], "bad_words": [], "thinking_token_budget": None, "include_stop_str_in_output": False, "ignore_eos": False,
     "max_tokens": None,  # the reply limit of the run
     "min_tokens": 0, "logprobs": None, "prompt_logprobs": None, "skip_special_tokens": True, "spaces_between_special_tokens": True, "structured_outputs": None, "extra_args": None}
+LEAST_TEMPERATURE = 0.01  # sampling_params.py: vLLM raises any other temperature above 0 to this
+# The same for a request that samples. Another order than llama-server's is another distribution wherever the temperature is not 1.
+NOT_USED_WHEN_SAMPLING = {
+    **NOT_USED_BY_VLLM,
+    "repeat_last_n": "vLLM has no such window: a penalty looks at the whole prompt and reply, where llama-server looks at the last tokens",
+    "samplers": "vLLM takes no order: penalties, temperature, min-p, then top-k and top-p. Runner has llama-server apply the temperature last"}
 # What that line leaves out although it can change a reply, and what neither the log nor the counters say.
 NOT_IN_THE_LOG = {
     "logit_bias, allowed_token_ids, repetition_detection and trace_decode_token_ids": "vLLM does not print them. Runner asks for none of them",
@@ -678,9 +684,17 @@ def _sampler(printed: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def sampled(sent: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the log has to show for a request with a temperature above 0, from the settings that the harness was given to send."""
+    more = sent["extra_body"]
+    return {**_GREEDY, "temperature": sent["temperature"], "seed": sent["seed"], "repetition_penalty": more["repetition_penalty"],
+            **{name: more[name] for name in ("presence_penalty", "frequency_penalty", "top_p", "top_k", "min_p")}}
+
+
 def sampler_problem(request: Mapping[str, Any], text: str) -> Optional[str]:
-    """Whether every request logged so far used the plain greedy sampler and no other setting. It says nothing about completeness."""
-    logged, limit = logged_requests(text), request["reply"]["max_tokens"]
+    """Whether every request logged so far used the requested sampler and no other setting: the plain greedy one, unless the request
+    holds what `sampled` made of another. It says nothing about completeness."""
+    logged, limit, wanted = logged_requests(text), request["reply"]["max_tokens"], request.get("sampler") or _GREEDY
     if not logged:
         return "server_log_does_not_account_for_every_reply"
     for line in logged:
@@ -690,7 +704,7 @@ def sampler_problem(request: Mapping[str, Any], text: str) -> Optional[str]:
         if found is None or list(found) != list(_GREEDY):
             return "server_used_another_sampler"
         room = found.pop("max_tokens")
-        if any(isinstance(value, bool) != isinstance(_GREEDY[name], bool) or value != _GREEDY[name] for name, value in found.items()) \
+        if any(isinstance(value, bool) != isinstance(wanted[name], bool) or value != wanted[name] for name, value in found.items()) \
                 or type(room) is not int or room > limit:
             return "server_used_another_sampler"
         if room < limit:
