@@ -12,6 +12,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Decision Workflow](decision_workflow.md)
 - [Run Jobs](run_jobs.md)
 - [Runner Recovery](recovery.md)
+- [Update from the command line](updating.md)
 - [Agent API](agent_api.md)
 - [Bounded Agent Autopilot](bounded_agent_autopilot.md)
 

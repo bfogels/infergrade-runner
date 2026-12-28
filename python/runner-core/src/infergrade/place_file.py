@@ -26,19 +26,16 @@ NO_LINKS_ON_WINDOWS = (1, 50)  # ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED,
 NO_SUCH_RENAME = frozenset((errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS))
 
 
-def rename_exclusive(source: Path, target: Path) -> bool:
-    """Rename where the target does not exist, in one step of the system's. False: this system or filesystem has no such rename, and nothing was done."""
-    if os.name == "nt":
-        os.rename(source, target)  # there it never replaces: MoveFileExW without MOVEFILE_REPLACE_EXISTING
-        return True
+def _special_rename(source: Path, target: Path, on_mac: int, on_linux: int) -> bool:
+    """A rename with a flag of the system's, in one step. False: this system or filesystem has none, and nothing was done."""
     names, call = (os.fsencode(source), os.fsencode(target)), None
     try:
         library = ctypes.CDLL(None, use_errno=True)
         if sys.platform == "darwin":
-            call, given = library.renamex_np, (*names, 0x4)  # RENAME_EXCL
+            call, given = library.renamex_np, (*names, on_mac)
             call.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
         elif sys.platform.startswith("linux"):
-            call, given = library.renameat2, (-100, names[0], -100, names[1], 0x1)  # AT_FDCWD, RENAME_NOREPLACE
+            call, given = library.renameat2, (-100, names[0], -100, names[1], on_linux)  # -100: AT_FDCWD
             call.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     except (OSError, AttributeError):
         return False
@@ -51,7 +48,21 @@ def rename_exclusive(source: Path, target: Path) -> bool:
     number = ctypes.get_errno()
     if number in NO_SUCH_RENAME:
         return False
-    raise OSError(number, os.strerror(number), str(target))  # FileExistsError where the name is taken
+    raise OSError(number, os.strerror(number), str(target))
+
+
+def rename_exclusive(source: Path, target: Path) -> bool:
+    """Rename where the target does not exist, in one step of the system's. False: this system or filesystem has no such rename, and nothing was done.
+    FileExistsError where the name is taken."""
+    if os.name == "nt":
+        os.rename(source, target)  # there it never replaces: MoveFileExW without MOVEFILE_REPLACE_EXISTING
+        return True
+    return _special_rename(source, target, 0x4, 0x1)  # RENAME_EXCL, RENAME_NOREPLACE
+
+
+def exchange(one: Path, other: Path) -> bool:
+    """Let two existing files or folders swap their names in one step, so that neither name is ever without one. False: there is no such step here."""
+    return os.name != "nt" and _special_rename(one, other, 0x2, 0x2)  # RENAME_SWAP, RENAME_EXCHANGE
 
 
 class IncompleteCopy(OSError):

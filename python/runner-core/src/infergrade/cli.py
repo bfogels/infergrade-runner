@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__, agent_tasks, capability_index_job, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, one_benchmark, public_harness, public_harness_helmet
+from infergrade import __version__, agent_tasks, capability_index_job, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, one_benchmark, public_harness, public_harness_helmet, self_update
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
@@ -103,7 +103,7 @@ ADVANCED_COMMANDS = {
     "observe-runtime",
     "bench",
 }
-DEFAULT_COMMANDS = ("benchmark-local", "doctor", "discover-runtimes", "models", "cache", "install-runtime", "pair", "unpair", "start")
+DEFAULT_COMMANDS = ("benchmark-local", "doctor", "discover-runtimes", "models", "cache", "install-runtime", "pair", "unpair", "start", "update")
 
 
 class _InferGradeHelpFormatter(argparse.HelpFormatter):
@@ -579,6 +579,9 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     experimental_setup.add_arguments(setup_parser)
 
+    update_parser = subparsers.add_parser("update", help="Replace this copy of Runner with the latest release, or go back to the one before.")
+    self_update.add_arguments(update_parser)
+
     return parser
 
 
@@ -862,6 +865,9 @@ def main(argv: Optional[list] = None) -> int:
         print(json.dumps(result, sort_keys=True) if args.json else
               "Private benchmarks on this machine: %s" % len(result["results"]))
         return 0
+
+    if args.command == "update":
+        return self_update.command(args)
 
     if args.command == "public-benchmark":
         return public_harness.command(args)

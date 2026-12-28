@@ -5,6 +5,11 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- **`infergrade update` replaces this copy of Runner with the latest release.** It works for the Linux install and the Mac app, and says how other
+  kinds are updated. `--check` changes nothing and `--rollback` goes back. See [the guide](docs/updating.md).
+
 ## 0.4.2 (contract 0.3.43)
 
 - **Reconnect once after updating the desktop app.** Choose Reconnect and pair with your Hub again. Older desktop credentials do not identify their Hub and runner, so the app leaves them unused until you pair again.
