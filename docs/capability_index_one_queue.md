@@ -27,8 +27,8 @@ replies that ran out. Then the saved replies are graded again offline. A stopped
    quick tier, where LiveCodeBench alone would have 34,816). The number comes from free memory at that context, or from
    `--slots`. Fewer than the usual several: the run says so and asks one benchmark after another.
 3. **One server, a door for each benchmark.** Each harness asks an address of its own. The door lets a question through when the
-   server has a free slot: first those of the benchmark that began first, then in the order they came. The request
-   and the reply pass byte for byte.
+   server has a free slot: of those that wait, first the ones of the benchmark that began first, then in the order they
+   came. The request and the reply pass byte for byte.
 4. **The next harness starts early**: when no more questions are left than fill the slots twice. So two harnesses run beside each
    other for a while, and seldom more.
 5. **Programs are tested last.** LiveCodeBench tests the model's programs, in its sandbox as always, when no other benchmark has a
@@ -43,8 +43,20 @@ Both pinned harnesses (Inspect 0.3.298, EvalScope 1.16.0) use the OpenAI client,
 `INSPECT_HTTP_REQUEST_TIMEOUT`, EvalScope's from `timeout` in its generation settings. The index sets both to 3,600 seconds.
 While a question waits at the door, the harness gets the interim answer `HTTP/1.1 100 Continue` every two seconds and once
 more when the question goes on. HTTP allows any number of these before the answer. The client reads them, leaves them out, and its limit
-starts again. So it starts when the server has the question, as in an ordinary run. Tried with both harnesses' own clients, a limit of 1
-second and a wait of 4.5: both got their answer. Without the interim answers both gave up.
+starts again. So it starts when the server has the question, as in an ordinary run: a wait at the door does not count, however long,
+and only the writing of one reply has to fit in the limit.
+
+Tried with whole runs of both real harnesses against a stand-in server, with a limit of 5 seconds
+(`request_timeout_seconds`, the lane's field for both) and every slot taken away for 20 seconds in the middle:
+
+| | Longest wait | Inspect, 50 questions | EvalScope, 30 questions |
+|---|---|---|---|
+| With the interim answers | 22 s | all answered, none tried again, none reached the server twice | the same |
+| Without them | - | 7 answered, then the harness failed | its client gave up and tried again until a slot was free |
+
+If a harness does give up a question, the door drops it, and the server stops writing if it had begun. A question
+that is asked again after that is another draw. It shows as a start without an end in `queue/server.log`, and two whole replies to
+one question would show as more generations than replies in `server_logged`. That is the same as without a queue.
 
 Inspect also stops trying again once a question is older than `--timeout` (3,600 seconds), waiting included. That matters only for a
 question whose request failed: it may then stay without a reply, and the run is continued as after any breakdown.

@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import sys
 import tempfile
 import threading
 import time
@@ -25,6 +24,7 @@ from infergrade import public_harness_compare as compare
 from infergrade import public_harness_escalate as escalate
 from infergrade import public_harness_scoring as scoring
 from test_public_harness import FAKE_HARNESS, make_request
+import own_python
 
 # The stand-in harness of the lane's own tests, which keeps the model's thinking as the real harnesses do.
 HIDDEN = '"reasoning": "hidden"'
@@ -52,7 +52,7 @@ class Lane(unittest.TestCase):
         self.home, self.out = self.work / "home", self.work / "out"
         python = self.home / "venv/bin/python"
         python.parent.mkdir(parents=True)
-        python.write_text(HARNESS % sys.executable)
+        python.write_text(HARNESS % own_python.LINE)
         python.chmod(0o755)
         self.rows = [{"key": str(n), "prompt": "question %d" % n} for n in range(6)]
         data = self.home / "scorers/ifbench/data.jsonl"

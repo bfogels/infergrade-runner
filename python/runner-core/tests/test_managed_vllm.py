@@ -22,6 +22,7 @@ import unittest
 from unittest import mock
 
 from infergrade import endpoint_compare, endpoint_performance as perf, managed_vllm as vllm, public_harness as lane
+import own_python
 
 HERE = Path(__file__).resolve().parent
 LOGS = HERE / "fixtures/vllm"
@@ -62,7 +63,7 @@ class Host(unittest.TestCase):
         self.state = self.work / "bin/state"
         self.state.mkdir(parents=True)
         for name in ("docker", "nvidia-smi"):
-            (self.work / "bin" / name).write_text("#!%s\n" % sys.executable + (HERE / "fake_docker.py").read_text())
+            (self.work / "bin" / name).write_text("#!%s\n" % own_python.LINE + (HERE / "fake_docker.py").read_text())
             (self.work / "bin" / name).chmod(0o755)
         self.world()
         for patch in (mock.patch.dict(os.environ, PATH="%s:%s" % (self.work / "bin", os.environ["PATH"])),

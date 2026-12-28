@@ -5,7 +5,6 @@ import http.client
 import json
 from pathlib import Path
 import signal
-import sys
 import tempfile
 import threading
 import time
@@ -18,6 +17,7 @@ from infergrade import public_harness_queue as queue
 from infergrade import public_harness_sandbox as sandbox
 from own_harness_cache import use_own_harness_cache
 from test_public_harness import FAKE_HARNESS, make_request
+import own_python
 
 
 def setUpModule():
@@ -252,7 +252,7 @@ class QueueTests(unittest.TestCase):
         self.home, self.said = self.work / "home", []
         self.python = self.home / "venv/bin/python"
         self.python.parent.mkdir(parents=True)
-        self.python.write_text(HARNESS % sys.executable)
+        self.python.write_text(HARNESS % own_python.LINE)
         self.python.chmod(0o755)
         rows = [{"key": str(n), "prompt": "question %d." % n} for n in range(24)]
         data = self.home / "scorers/ifbench/data.jsonl"
@@ -315,6 +315,31 @@ class QueueTests(unittest.TestCase):
         self.assertEqual([report["state"] for report in ended.values()], ["complete"] * 2)
         first, second = (queue._records(self.work / "runs" / name / "private")[1:] for name in (FIRST, SECOND))
         self.assertLess(max(row["ended"] for row in second), max(row["ended"] for row in first), "the second benchmark is done before the first one's long reply")
+
+    def test_a_run_whose_questions_wait_longer_than_the_harnesses_limit_loses_none_and_asks_none_twice(self):
+        request, held = self.request(), threading.Event()
+        request["limits"]["request_timeout_seconds"] = 5  # the shortest that a request may name. This harness gives up a silence after it, as the real ones do
+        enter = queue.Door.enter
+
+        def closed_for_a_while(door, order, connection):
+            with door.changed:
+                first, door.held = not getattr(door, "held", False), True
+                door.free -= 3 if first else 0  # every place is taken before the first question can have one
+            if first:
+                def give_back():
+                    for _ in range(3):
+                        door.leave()
+                    held.set()
+                timer = threading.Timer(7, give_back)
+                timer.daemon = True
+                timer.start()
+            return enter(door, order, connection)
+        with mock.patch.object(queue.Door, "enter", closed_for_a_while):
+            ended = self.ask(request, panels=(FIRST, SECOND))
+        self.assertTrue(held.is_set())
+        self.assertEqual([(report["state"], len(report["attempts"])) for report in ended.values()], [("complete", 1)] * 2)
+        self.assertGreater(ended[FIRST]["one_queue"]["longest_wait_seconds"], 6)
+        self.assertEqual(sorted(body["messages"][0]["content"] for body in self.sent()), sorted("question %d." % n for n in range(16)))
 
     def test_a_stop_reaches_every_benchmark_and_the_same_call_continues(self):
         def after_some():

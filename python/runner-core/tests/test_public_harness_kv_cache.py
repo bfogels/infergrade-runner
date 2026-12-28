@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -27,6 +26,7 @@ from infergrade import public_harness_compare as pair
 from infergrade import public_harness_kv_cache as kv_cache
 from infergrade import public_harness_load
 from test_public_harness import FAKE_HARNESS, make_request
+import own_python
 
 REAL_LOG = Path(__file__).with_name("llama_server_b13368_kv_cache.txt")  # saved from llama-server b13368 loading LFM3-1.7B with its default cache
 # Lines the real server could write after it has loaded. None of them is about what the run was started with.
@@ -334,7 +334,7 @@ class Lane:
     def prepare(self):
         python = self.home / "venv/bin/python"
         python.parent.mkdir(parents=True)
-        python.write_text(FAKE_HARNESS % sys.executable)
+        python.write_text(FAKE_HARNESS % own_python.LINE)
         python.chmod(0o755)
         rows = [{"key": str(n), "prompt": "question %d" % n} for n in range(6)]
         data = self.home / "scorers/ifbench/data.jsonl"
@@ -701,7 +701,7 @@ class ContinuousTests(Lane, unittest.TestCase):
     def prepare(self):
         python = self.home / "venv/bin/python"
         python.parent.mkdir(parents=True)
-        python.write_text(FAKE_MRCR % sys.executable)
+        python.write_text(FAKE_MRCR % own_python.LINE)
         python.chmod(0o755)
         rows = [{"random_string_to_prepend": "mark%d" % n, "prompt": json.dumps([{"role": "user", "content": "write a poem about tapirs %d" % n}, {"role": "assistant", "content": "poem %d" % n},
                                                                                 {"role": "user", "content": "Prepend mark%d to the 1st poem about tapirs" % n}])} for n in range(12)]

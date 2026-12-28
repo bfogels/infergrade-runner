@@ -14,7 +14,6 @@ import random
 import re
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -27,6 +26,7 @@ from infergrade import engine_qualification as gate
 from infergrade import public_harness as lane
 import test_public_harness_compare as compare_tests
 from test_public_harness import FAKE_SERVER
+import own_python
 
 ON_GPU = ["CPU_Mapped model 20", "MTL0_Mapped model 1000", "MTL0 KV 100", "MTL0 compute 80", "CPU compute 10"]
 GOOD = {"thinks": "if_asked", "renders": "whole", "buffers": ON_GPU, "gpu": "MTL0 (Test GPU)"}
@@ -127,7 +127,7 @@ class GateCase(unittest.TestCase):
         folder = self.work / name
         folder.mkdir()
         binary = folder / "llama-server"
-        binary.write_text("#!%s\n" % sys.executable + FAKE_SERVER.read_text())
+        binary.write_text("#!%s\n" % own_python.LINE + FAKE_SERVER.read_text())
         binary.chmod(0o755)
         (folder / "libllama.so").write_text(name)
         (folder / "build.json").write_text(json.dumps({"build": "b1-%s" % name, **behavior}))

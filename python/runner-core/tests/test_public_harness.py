@@ -27,6 +27,7 @@ from infergrade import public_harness as lane
 from infergrade import public_harness_escalate
 from infergrade import public_harness_queue
 from infergrade import public_harness_evidence
+import own_python
 
 REAL_WRITE = lane.write_json_atomic
 FAKE_SERVER = Path(__file__).with_name("fake_llama_server.py")
@@ -80,7 +81,7 @@ def make_request(work, **behavior):
     model = work / "model.gguf"
     model.write_text(json.dumps(behavior))
     binary = work / "ig-test-server"  # A real benchmark must not mistake this fixture for a model server.
-    binary.write_text("#!%s\n" % sys.executable + FAKE_SERVER.read_text())
+    binary.write_text("#!%s\n" % own_python.LINE + FAKE_SERVER.read_text())
     binary.chmod(0o755)
 
     def sha(path):
@@ -605,7 +606,7 @@ class RunTests(unittest.TestCase):
         self.home, self.out = self.work / "home", self.work / "out"
         python = self.home / "venv/bin/python"
         python.parent.mkdir(parents=True)
-        python.write_text(FAKE_HARNESS % sys.executable)
+        python.write_text(FAKE_HARNESS % own_python.LINE)
         python.chmod(0o755)
         rows = [{"key": str(n), "prompt": "question %d" % n} for n in range(6)]
         data = self.home / "scorers/ifbench/data.jsonl"
