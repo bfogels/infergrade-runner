@@ -28,6 +28,7 @@ from infergrade import capability_index_deliver as deliver  # noqa: E402
 from infergrade import capability_index_job as index_job  # noqa: E402
 from infergrade import capability_index_migrate as migrate  # noqa: E402
 from infergrade import cli  # noqa: E402
+from infergrade import experimental_jobs as jobs  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 import test_capability_index as made  # noqa: E402
 import test_capability_index_v01 as v01  # noqa: E402 - its made-up runs with the settings that the lane records
@@ -172,7 +173,7 @@ class WhatAPersonTypes(v01.Runs):
                 self.assertEqual((args.tier, args.index, said), (tier, None if name == CANDIDATE_16 else name, ""), (name, words))
         asked = {"index": STABLE, "tier": "quick", "protocol": index_job.PROTOCOL, "setup": "s", "batch": 2, "sampler": index.MODELS["spark-x2.6-4b"]["sampler"]}
         self.assertIsNone(index_job.job_problem(asked))  # a batch goes with the id quick, as it does in every candidate
-        self.assertEqual(index_job.job_problem({**asked, "tier": "standard"}), "a batch goes with the quick tier only")
+        self.assertEqual(index_job.job_problem({**asked, "tier": "standard"}), "a batch goes with the Standard tier only")
 
 
 class AScriptOfToday(v01.Runs):
@@ -340,7 +341,8 @@ class WhatIsStoredAndShown(v01.Runs):
         model.write_bytes(b"gguf")
 
         def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
-            component = next(name for panels in index.TIERS.values() for name, panel in panels.items() if panel == request["panel"])
+            benchmark = lane.load_panel(request["panel"])["benchmark"]  # also for a batch, whose panel is in no tier
+            component = next(name for panels in index.TIERS.values() for name, panel in panels.items() if lane.load_panel(panel)["benchmark"] == benchmark)
             asked.append(request["panel"])
             folder.mkdir(parents=True)
             report = self.report(component, request["panel"], (request.get("escalation") or {}).get("limits") or [8192], model={"sha256": "2" * 64})
@@ -415,6 +417,62 @@ class WhatIsStoredAndShown(v01.Runs):
     def pooled(self, *folders):
         self.said("pool", *folders, "--json", self.root / "other.json")
         return json.loads((self.root / "other.json").read_text())
+
+
+class NoStoredIdWhereAPersonReads(v01.Runs):
+    """Under this draft every sentence names a tier as Standard or Complete. An id stands only where it is said to be one, or where a sentence
+    names the candidate that it is a tier of."""
+    ID = re.compile(r"\b(quick|standard|full)\b")
+    # `standard` as a name after --tier-name is what a person types, and "in full" and "standard errors" are no tiers.
+    MEANT = re.compile(r"--tier-name standard|stored as (quick|standard)|\(`standard` below, the id that Complete is stored under\)|\bin full\b|standard errors?\b")
+
+    def ids_in(self, text):
+        sentences = re.split(r"(?<=[.;:]) |\n|(?<=\.)<", re.sub(r"<style>.*?</style>|<[^>]*>", "\n", text, flags=re.DOTALL))
+        return [one for one in sentences if self.ID.search(self.MEANT.sub("", one)) and "candidate." not in one]
+
+    def words_of(self, value):
+        """Every text of a report's data that is a sentence: ids, panels and other names for programs have no space in them."""
+        if isinstance(value, dict):
+            return [text for one in value.values() for text in self.words_of(one)]
+        return [text for one in value for text in self.words_of(one)] if isinstance(value, list) else [value] if isinstance(value, str) and " " in value else []
+
+    def test_the_guard_itself_sees_an_id_and_lets_pass_what_is_meant(self):
+        self.assertEqual(self.ids_in("whole quick runs wrote 2 times it. The Standard tier, stored as quick. Say --tier-name standard. A quick run of candidate.8"), ["whole quick runs wrote 2 times it."])
+
+    def test_in_everything_that_is_printed_and_written(self):
+        run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
+        said = [self.said("describe", "--index", STABLE)[1]]
+        with mock.patch.object(index, "accelerator", lambda: "metal"):
+            for words in ((), ("--tier-name", "complete"), ("--batch", "2"), ("--components", "ifbench"), ("--extras", "mrcr,scicode")):
+                code, text = self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", *words)
+                self.assertEqual(code, 0, text)
+                said.append(text)
+            said.append(self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", "--tier-name", "complete", "--batch", "2")[1])
+        with mock.patch.object(index, "accelerator", lambda: "cuda"):
+            said.append(self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b")[1])
+        for name, words in (("standard", ()), ("complete", ()), ("standard", ("--batch", "2")), ("standard", ("--components", "ifbench"))):
+            place = "%s%d" % ("a", len(said))
+            said.append(run(place, "--index", STABLE, "--tier-name", name, *words)[1])
+            folder = self.root / place
+            self.assertTrue((folder / "index-report.json").is_file(), said[-1])
+            said += [(folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text(), *self.words_of(json.loads((folder / "index-report.json").read_text()))]
+        both = [self.run_of(name, STABLE, tier, limits, label="m", seed=seed) for name, tier, limits, seed in (("one", "quick", v01.SHORT, 1), ("two", "quick", v01.SHORT, 2), ("three", "standard", v01.LONG, 3))]
+        said += [self.said("compare", *both, "--html", self.root / "page.html")[1], (self.root / "page.html").read_text(), self.said("pool", *both)[1]]
+        said += [self.told(both[0], "--from", "v0.1-stable-ids", "--to", "v0.1-stable-ids", *words)[0] for words in ((), ("--tier-name", "complete"))]
+        # And what the worker prints of a job, and sends as its reason.
+        job = {"job_version": 1, "type": "capability-index", "setup": "s", "index": STABLE, "tier": "standard", "protocol": index_job.PROTOCOL, "sampler": index.MODELS["spark-x2.6-4b"]["sampler"],
+               "limits": {"component_wall_seconds": 3600}}
+        said += [jobs.asked_for(job), index_job.job_problem({**job, "batch": 2})]
+        self.assertIn("tier Complete", said[-2])
+        self.assertGreater(sum("Standard" in text for text in said), 15)
+        self.assertEqual([line for text in said for line in self.ids_in(text)], [])
+
+    def test_the_guess_of_tokens_names_this_indexs_tiers_and_whose_runs_it_rests_on(self):
+        with mock.patch.object(index, "accelerator", lambda: "metal"):
+            told = {name: next(line for line in self.said("plan", "--index", name, "--model", "spark-x2.6-4b")[1].splitlines() if line.startswith("About ")).split("a rough guess: ")[1] for name in (CANDIDATE_16, V01, STABLE)}
+        self.assertEqual(told[CANDIDATE_16], "whole quick runs of thinking models wrote 0.3 to 2.1 times it, and a standard run of a 30B model 2.8 times.")
+        self.assertEqual(told[STABLE], "whole Standard runs of thinking models wrote 0.3 to 2.1 times it, and a Complete run of a 30B model 2.8 times, all asked under earlier candidates that ask the same.")
+        self.assertEqual(told[V01], told[STABLE].replace("Standard", "standard").replace("Complete", "complete"))
 
 
 class StateOfTheIndex(v01.Runs):

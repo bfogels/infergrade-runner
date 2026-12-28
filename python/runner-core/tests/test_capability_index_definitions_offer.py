@@ -167,7 +167,7 @@ class Pairings(worker.RealRunHere):
                 (job(DRAFT, SHA[DRAFT]), index_job.Machine(), "released", "not started: this worker was not started with --offer-draft %s" % DRAFT),
                 (job(OTHER_DRAFT, SHA[OTHER_DRAFT], tier="standard"), WITH, "released", "not started: this worker was not started with --offer-draft %s" % OTHER_DRAFT),
                 (job(DRAFT, SHA[DRAFT], tier="full"), WITH, "failed", "this Runner does not know that index or tier"),
-                (job(DRAFT, SHA[DRAFT], tier="standard", batch=2), WITH, "failed", "a batch goes with the quick tier only"),
+                (job(DRAFT, SHA[DRAFT], tier="standard", batch=2), WITH, "failed", "a batch goes with the Standard tier only"),
                 (job("capability-index-v0.2", wrong), WITH, "failed", "this Runner does not know that index or tier"),
                 (job("capability-index-v1.0-candidate.15", definition.load("capability-index-v1.0-candidate.15")["sha256"]), WITH, "failed",
                  "this Runner's index run asks %s under reference_v1, and no other index" % CURRENT)):

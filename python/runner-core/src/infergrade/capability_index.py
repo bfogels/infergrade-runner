@@ -2988,7 +2988,10 @@ def plan(args: argparse.Namespace) -> int:
         limit = ", ".join(format(step, ",") for step in ladders[component]) if component in ladders else format(limits[component], ",")
         print("%-18s %-31s %9d %16s %s%s" % (spec["name"], panel, count, limit, format(guess, ","), "  (a guess)" if component in guessed else ""))
     # Measured on 2026-12-25 over the saved runs that finished: 20 of the quick tier and one of the standard tier, re-asked replies included.
-    print("\nAbout %s tokens in all by these figures, a rough guess: whole quick runs of thinking models wrote 0.3 to 2.1 times it, and a standard run of a 30B model 2.8 times." % format(total, ","))
+    # They were runs of the candidates. An index that goes on from one calls its tiers by its own names, and says whose runs they were.
+    first, larger = (tier_shown(tier) for tier in (definition.first_tier(DEFINITION), definition.larger_tier(DEFINITION)))
+    print("\nAbout %s tokens in all by these figures, a rough guess: whole %s runs of thinking models wrote 0.3 to 2.1 times it, and a %s run of a 30B model 2.8 times%s." % (
+        format(total, ","), first, larger, ", all asked under earlier candidates that ask the same" if DEFINITION.get("succeeds") else ""))
     for component in panels:
         if COMPONENTS[component].get("diagnostic"):
             print("%s is a diagnostic: shown beside the index, never counted.%s" % (

@@ -100,6 +100,16 @@ def _definition(index: str) -> Dict[str, Any]:
         return {}
 
 
+def _batch_words(found: Mapping[str, Any]) -> str:
+    return "a batch goes with the %s tier only" % definition.tier_name(found, definition.first_tier(found))
+
+
+def tier_words(job: Mapping[str, Any]) -> str:
+    """A job's tier as a person reads it. The job holds its id."""
+    found = _definition(job["index"])
+    return definition.tier_name(found, job["tier"]) if found else job["tier"]
+
+
 def known_tiers(index: str) -> Tuple[str, ...]:
     """The tiers of an index whose definition this Runner has, by their stored ids. None for an index it does not have."""
     return tuple(_definition(index).get("tiers") or ())
@@ -145,7 +155,7 @@ def job_problem(job: Mapping[str, Any]) -> Optional[str]:
     if job["tier"] not in known_tiers(job["index"]):
         return "this Runner does not know that index or tier"
     if "batch" in job and job["tier"] != definition.first_tier(_definition(job["index"])):
-        return "a batch goes with the %s tier only" % definition.first_tier(_definition(job["index"]))
+        return _batch_words(_definition(job["index"]))
     if "index_sha256" in job and not _SHA.fullmatch(job["index_sha256"]):
         return "index_sha256 must be the 64 hexadecimal digits of the definition file's SHA-256"
     return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None)
@@ -727,7 +737,7 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
     if job["tier"] not in index.TIERS:
         raise lane.HarnessError("this Runner's %s has no tier with that name" % index.INDEX)
     if "batch" in job and job["tier"] != definition.first_tier(index.DEFINITION):
-        raise lane.HarnessError("a batch goes with the %s tier only" % definition.first_tier(index.DEFINITION))
+        raise lane.HarnessError(_batch_words(index.DEFINITION))
     if "batch" in job and job["batch"] > most_batches(index):
         raise lane.HarnessError("this Runner's %s has batches 1 to %d and no other" % (index.INDEX, most_batches(index)))
     known: List[Tuple[str, str]] = []
