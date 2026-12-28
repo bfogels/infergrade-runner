@@ -559,7 +559,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertEqual((self.by_the_macs_memory[0], self.read(name)["components"][0]["at_once_chosen"]["because"]), (False, escalate.BY_MEMORY))
 
     # What a Mac Studio's server wrote a second with so many at once: one more place than 8 makes every step much slower.
-    STUDIO = {1: 110.0, 2: 175.0, 4: 278.0, 8: 421.0, 9: 353.0, 10: 380.0, 12: 420.0, 16: 449.0}
+    STUDIO = {1: 110.0, 2: 175.0, 3: 224.0, 4: 278.0, 7: 393.0, 8: 421.0, 9: 353.0, 10: 380.0, 12: 420.0, 16: 449.0}
 
     def measuring(self, table, busy=None):
         """The setup measurement on a stand-in server with these speeds."""
@@ -581,9 +581,10 @@ class BatchRunTests(made.CandidateFiveRunTests):
             row = self.read("nine")["components"][0]
             why = row["at_once_chosen"]
             self.assertEqual((why["used"], why["because"], why["chosen_by"], why["measurement"]["ceiling"], why["measurement"]["kept"]), (8, "fastest_measured", "measured_on_this_machine", 9, False))
-            self.assertEqual([one["at_once"] for one in why["measurement"]["tried"]], [1, 2, 4, 8, 9])
+            self.assertEqual([one["at_once"] for one in why["measurement"]["tried"]], [1, 2, 3, 4, 7, 8, 9])
             self.assertIn("  LiveCodeBench v6: 8 of at most 10 that memory held", said)  # its context is smaller, so it has a measurement of its own
-            self.assertIn("GPQA Diamond, MMLU-Pro, IFBench: 8 of at most 9 that memory held (tokens a second: 1 at once 110, 2 at once 175, 4 at once 279, 8 at once 42", said)
+            self.assertIn("GPQA Diamond, MMLU-Pro, IFBench: 8 of at most 9 that memory held. 9 at once was 16.", said)
+            self.assertIn("% slower than 8 when full, so 8 (tokens a second: 1 at once 110, ", said)
             self.assertIn("no result about the model", said)
             self.assertNotIn("Fewer at once than 16", said)
             # Paid once: the next run of this model uses what was kept, until a person asks for it afresh.
@@ -591,8 +592,8 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertEqual(self.on_a_mac("next", free=15200.0)[3], [(8, 32768)] * 4)
             self.assertEqual((len(self.bursts), self.read("next")["components"][0]["at_once_chosen"]["measurement"]["kept"]), (before, True))
             self.assertEqual(self.on_a_mac("afresh", "--measure-again", free=15200.0)[0], 0)
-            contexts = {context for _, _, context in self.bursts}
-            self.assertEqual(len(self.bursts), before + before // len(contexts))  # the first benchmark's, once
+            again = [context for _, _, context in self.bursts[before:]]
+            self.assertEqual(again, [40960] * sum(context == 40960 for _, _, context in self.bursts[:before]))  # the first benchmark's, once
             # One queue goes by the same measurement. How many at once is still no part of a setup: with a number by hand the runs are pooled.
             code, said, _, _ = self.queued("queue", mac=True, free=15200.0)
             self.assertEqual((code, self.together), (0, [(QUICK, 8, [40960])]), said)

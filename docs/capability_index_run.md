@@ -403,9 +403,14 @@ read, graded or kept.
 - **What is run.** The model's server with as many places as memory holds and the context of the run. For each number tried, a burst: that many
   requests in the first places, one fixed neutral prompt, 128 tokens each with the end of the text ignored, the run's own sampler.
 - **Which numbers.** The powers of two up to the ceiling, and the ceiling. Engines change their code at a batch size, commonly a power of
-  two, and between two edges more at once is faster. So only an edge or the ceiling can win.
-- **Which wins.** The most tokens a second, by the median of at least 3 rounds in alternating order, or the smallest number that cannot be told apart
-  from it. That is decided by how far these readings lie apart from round to round: two standard errors of the difference between two numbers.
+  two, and between two edges more at once is faster. So only an edge or the ceiling can win. Where the ceiling loses to the edge below it, every
+  number between them does too: it writes less than the ceiling, full or with one place idle. For the test below each of these but the
+  smallest is also measured with one place fewer.
+- **Which wins.** From the smallest on, a larger number has to pass two tests, by the medians of at least 3 rounds in alternating order. *When full* it
+  writes more, by more than these readings differ from round to round: two standard errors of the difference between two numbers. *With one
+  place idle* it still writes as much as the smaller one does when full. A run is not full all the time, and a number that is faster only while
+  nothing is idle loses that again. Where the tests disagree the smaller number stands, and the report says which test decided:
+  "12 at once was 2.1% faster when full, but slower than 8 with one place idle, so 8".
 - **When it ends.** When two rounds after each other give the same number, after 3 to 6 rounds and at most 300 seconds.
 - **Paid once.** The result is kept in the harness cache (`at-once/`) for this machine and system version, model file, server build with its libraries,
   context, sampler and these settings. `--measure-again` measures afresh. Each other context, such as LiveCodeBench's or that of a larger reply limit, has a

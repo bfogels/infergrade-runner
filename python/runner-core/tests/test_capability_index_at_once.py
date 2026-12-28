@@ -24,29 +24,51 @@ EDGE = {1: 110.0, 2: 175.0, 3: 224.0, 4: 278.0, 5: 320.0, 6: 357.0, 7: 393.0, 8:
 MACHINE = {"accelerator": "any", "system": "any", "machine": "any", "os": "1", "chip": None, "gpus": [], "cpu_count": 8, "memory_bytes": 1 << 34, "python": "3"}
 
 
-class ChoiceTests(unittest.TestCase):
-    def pick(self, table, ceiling, spread=0.004):
-        return at_once.choice({count: [table[count] * (1 + spread * step) for step in (-1, 0, 1)] for count in at_once.counts_to_try(ceiling)})[0]
+# What an M1 Pro's server wrote, LFM3 1.7B at Q4_K_M: the same edge after 8.
+SMALL_MAC = dict(enumerate((96.1, 113.2, 162.0, 207.6, 248.3, 286.5, 325.1, 358.9, 292.0, 320.7, 342.2, 366.6, 390.0, 407.3, 426.8, 443.4), 1))
 
-    def test_the_numbers_tried_are_the_powers_of_two_and_the_ceiling(self):
+
+class ChoiceTests(unittest.TestCase):
+    def pick(self, table, ceiling, spread=0.002):
+        candidates = at_once.counts_to_try(ceiling)
+        return at_once.choice({count: [table[count] * (1 + spread * step) for step in (-1, 0, 1)] for count in at_once.needed(candidates)}, candidates)
+
+    def test_the_numbers_tried_are_the_powers_of_two_and_the_ceiling_each_with_one_fewer(self):
         self.assertEqual([at_once.counts_to_try(ceiling) for ceiling in (2, 3, 6, 8, 9, 16)], [[1, 2], [1, 2, 3], [1, 2, 4, 6], [1, 2, 4, 8], [1, 2, 4, 8, 9], [1, 2, 4, 8, 16]])
+        self.assertEqual([at_once.needed(at_once.counts_to_try(ceiling)) for ceiling in (2, 9, 12, 16)], [[1, 2], [1, 2, 3, 4, 7, 8, 9], [1, 2, 3, 4, 7, 8, 11, 12], [1, 2, 3, 4, 7, 8, 15, 16]])
+        self.assertEqual(at_once.needed([8, 12]), [8, 11, 12])  # the smallest is compared with nothing below it
         self.assertEqual(at_once.counts_to_try(5, at_once.EVERY), [1, 2, 3, 4, 5])
 
-    def test_an_edge_at_eight_is_found_and_a_machine_with_room_for_more_goes_past_it(self):
-        self.assertEqual([self.pick(EDGE, ceiling) for ceiling in (4, 7, 8, 9, 12, 16)], [4, 7, 8, 8, 8, 16])
-        for ceiling in range(2, 17):  # nothing that is not tried would have been clearly faster
-            self.assertGreater(EDGE[self.pick(EDGE, ceiling)] * 1.01, max(EDGE[count] for count in range(1, ceiling + 1)))
+    def test_a_larger_number_has_to_be_as_fast_with_one_place_idle_too(self):
+        picks = {ceiling: self.pick(SMALL_MAC, ceiling)[0] for ceiling in range(2, 17)}
+        # From 13 on the ceiling writes more than 8 do also with one place idle: 366.6 at 12 against 358.9.
+        self.assertEqual(picks, {**{ceiling: ceiling for ceiling in range(2, 9)}, 9: 8, 10: 8, 11: 8, 12: 8, 13: 13, 14: 14, 15: 15, 16: 16})
+        used, _, against = self.pick(SMALL_MAC, 12)
+        self.assertEqual([(one["at_once"], one["than"], one["because"], one["faster_when_full"] > 0, one["faster_with_one_idle"] < 0) for one in against], [(12, 8, at_once.ONE_IDLE, True, True)])
+        self.assertEqual(at_once.against_words(used, against), "12 at once was 2.1% faster when full, but slower than 8 with one place idle, so 8")
+        self.assertEqual(at_once.against_words(8, self.pick(SMALL_MAC, 9)[2]), "9 at once was 18.6% slower than 8 when full, so 8")
+        self.assertEqual(at_once.against_words(16, self.pick(SMALL_MAC, 16)[2]), "16 at once was the fastest, also with one place idle")
+        self.assertEqual([self.pick(EDGE, ceiling)[0] for ceiling in (4, 7, 8, 9, 12, 16)], [4, 7, 8, 8, 8, 16])
 
-    def test_a_small_machine_can_be_fastest_at_four_and_a_flat_table_takes_the_smallest(self):
-        self.assertEqual(self.pick({1: 20.0, 2: 34.0, 4: 48.0, 6: 40.0}, 6), 4)
-        self.assertEqual(self.pick(dict.fromkeys(range(1, 17), 100.0), 16), 1)
-        self.assertEqual(self.pick({1: 50.0, 2: 99.7, 4: 100.0, 8: 100.1}, 8), 2)
+    def test_where_the_ceiling_loses_no_number_between_it_and_the_edge_would_have_won(self):
+        for table in (SMALL_MAC, EDGE):
+            for ceiling in range(9, 17):
+                if self.pick(table, ceiling)[0] == 8:
+                    candidates = list(range(8, ceiling + 1))
+                    self.assertEqual(at_once.choice({count: [table[count]] for count in candidates}, candidates)[0], 8)
+
+    def test_a_smooth_rise_takes_the_ceiling_a_flat_table_the_smallest_and_a_small_machine_can_be_fastest_at_four(self):
+        self.assertEqual([self.pick({count: 100 * count ** 0.5 for count in range(1, 17)}, ceiling)[0] for ceiling in (3, 8, 11, 16)], [3, 8, 11, 16])
+        used, _, against = self.pick(dict.fromkeys(range(1, 17), 100.0), 16)
+        self.assertEqual((used, at_once.against_words(used, against)), (1, "2 at once was not faster than 1 by more than these readings differ, so 1"))
+        self.assertEqual(self.pick({1: 20.0, 2: 34.0, 3: 41.0, 4: 48.0, 5: 38.0, 6: 40.0}, 6)[0], 4)
 
     def test_what_counts_as_equal_comes_from_the_repeats(self):
-        steady, unsteady = {4: [99.9, 100, 100.1], 8: [104.9, 105, 105.1]}, {4: [94, 100, 106], 8: [99, 105, 111]}
-        self.assertEqual((at_once.choice(steady)[0], at_once.choice(unsteady)[0]), (8, 4))
+        steady, unsteady = {4: [99.9, 100, 100.1], 7: [102, 102, 102], 8: [104.9, 105, 105.1]}, {4: [94, 100, 106], 7: [96, 102, 108], 8: [99, 105, 111]}
+        self.assertEqual((at_once.choice(steady, [4, 8])[0], at_once.choice(unsteady, [4, 8])[0]), (8, 4))
         # One disturbed burst among steady ones makes nothing equal: neither to a lower number nor to a higher one.
-        self.assertEqual(at_once.choice({2: [50, 50.1, 50.2], 4: [100, 100.1, 100.2], 8: [150, 150.2, 60], 9: [130, 130.1, 130.2]})[0], 8)
+        disturbed = {2: [50, 50.1, 50.2], 3: [75, 75.1, 75.2], 4: [100, 100.1, 100.2], 7: [140, 140.1, 140.2], 8: [150, 150.2, 60], 9: [130, 130.1, 130.2]}
+        self.assertEqual(at_once.choice(disturbed, [2, 4, 8, 9])[0], 8)
 
 
 class Machine(unittest.TestCase):
@@ -74,10 +96,10 @@ class ServerTests(Machine):
     def test_a_whole_measurement_on_one_server_and_then_the_kept_result(self):
         request = self.request()
         found = self.measure(request)
-        self.assertEqual((found.get("used"), found.get("kept"), [one["at_once"] for one in found.get("tried", ())]), (8, False, [1, 2, 4, 8, 9]), found)
+        self.assertEqual((found.get("used"), found.get("kept"), [one["at_once"] for one in found.get("tried", ())]), (8, False, [1, 2, 3, 4, 7, 8, 9]), found)
         sent = self.sent()
         # Three rounds after a short one, each number in the first places of the server, with the run's sampler and one fixed prompt.
-        self.assertEqual(len(sent), 4 * (1 + 2 + 4 + 8 + 9))
+        self.assertEqual(len(sent), 4 * (1 + 2 + 3 + 4 + 7 + 8 + 9))
         self.assertEqual({(body["prompt"], body["ignore_eos"], body["cache_prompt"], body["temperature"], body["repeat_penalty"]) for body in sent}, {(at_once.PROMPT, True, False, 0.0, 1.0)})
         self.assertEqual({body["n_predict"] for body in sent}, {32, 128})
         self.assertFalse((self.work / "model.gguf.requests").exists(), "nothing was asked as a benchmark asks")
@@ -85,7 +107,7 @@ class ServerTests(Machine):
         # Used again, also under a lower ceiling whose numbers were all tried, and measured again when a person asks.
         self.assertEqual((self.measure(request)["kept"], self.measure(request, 8)["used"], self.measure(request, 4)["used"], len(self.sent())), (True, 8, 4, len(sent)))
         # More memory is free today: only the new ceiling is tried, beside the best so far.
-        self.assertEqual((self.measure(request, 12)["used"], {tuple(sorted({body["id_slot"] for body in self.sent()[len(sent):]}))}, len(self.sent()) - len(sent)), (8, {tuple(range(12))}, 4 * (8 + 12)))
+        self.assertEqual((self.measure(request, 12)["used"], {tuple(sorted({body["id_slot"] for body in self.sent()[len(sent):]}))}, len(self.sent()) - len(sent)), (8, {tuple(range(12))}, 4 * (8 + 11 + 12)))
         self.assertEqual([self.measure(request, ceiling)["kept"] for ceiling in (9, 12)], [True, True])
         self.assertFalse(self.measure(request, 2, afresh=True)["kept"])
         self.assertGreater(len(self.sent()), len(sent))
@@ -148,10 +170,10 @@ class BoundTests(Machine):
             asked.append((count, tokens))
             return 100.0 + 50 * (count == [2, 4][len([one for one in asked if one[0] == count]) % 2]) * len(asked)
         picks = iter([2, 4] * 10)
-        with self.bursts(changing), mock.patch.object(at_once, "choice", lambda _readings: (next(picks), 0.0)):
+        with self.bursts(changing), mock.patch.object(at_once, "choice", lambda _readings, _candidates: (next(picks), 0.0, [])):
             found = self.measure(self.request(), 4)
         self.assertIn("did not settle on one number", found["not_measured"])
-        self.assertEqual((len(asked), "used" in found, (self.work / "cache" / at_once.KEPT).exists()), (3 * (1 + 6), False, False))
+        self.assertEqual((len(asked), "used" in found, (self.work / "cache" / at_once.KEPT).exists()), (4 * (1 + 6), False, False))
 
     def test_the_whole_measurement_is_bounded_in_time(self):
         def slow(*_):

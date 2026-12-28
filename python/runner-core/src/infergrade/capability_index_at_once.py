@@ -9,11 +9,12 @@ that one more place makes every step much slower. Where that happens depends on 
 
 - **Which numbers are tried** (`counts_to_try`). The powers of two up to the ceiling, and the ceiling. Engines change their code at a batch
   size, commonly a power of two. Between two such edges a step costs the same amount more for each place, so the tokens a second rise
-  up to the edge: only the edges and the ceiling can win.
+  up to the edge: only the edges and the ceiling can win. Where the ceiling loses to the edge below it, so does every number between them: each writes
+  less than the ceiling when full, and less than the ceiling does with one place idle.
 - **How** (`readings_of`). A burst for each number, in neighbouring places; the first round is thrown away; then rounds in turn, every
   other one backwards, so that a drift of the machine falls on all numbers alike.
-- **Which wins** (`choice`). The most tokens a second by its median, or the smallest number that cannot be told apart from it. What can be told
-  apart comes from how far the repeats of this same measurement lie apart: two standard errors of a difference between two numbers.
+- **Which wins** (`choice`). From the smallest on, a larger number has to write more when full, by more than the repeats of this same measurement
+  differ (two standard errors of a difference), and with one place idle still as much as the smaller one when full: a run is not full all the time.
 - **When it ends.** When two rounds after each other give the same number, after three rounds or more. If that does not happen the machine
   was too unsteady, nothing is kept, and the memory rule stands. It stands too where the machine is busy or the server does not start.
 
@@ -39,6 +40,7 @@ from infergrade.process_locks import file_lock
 
 VERSION = "infergrade.at_once_measurement.v1"
 KEPT = "at-once"  # the folder in the harness cache
+NOT_FASTER, ONE_IDLE = "not_faster_when_full", "slower_with_one_place_idle"  # what was said against a larger number
 MEASURED, THIS_MACHINE = "fastest_measured", "measured_on_this_machine"  # a row's `because` and `chosen_by`
 
 # PROVISIONAL, all of them: no sweep on a larger Mac has settled them yet. Each is an argument of `measured`, part of the key of a kept
@@ -62,15 +64,47 @@ def counts_to_try(ceiling: int, rule: str = POWERS) -> List[int]:
     return sorted({ceiling, *(2 ** power for power in range(ceiling.bit_length()) if 2 ** power <= ceiling)})
 
 
-def choice(readings: Mapping[int, Sequence[float]]) -> Tuple[int, float]:
-    """(the number that wins, the share by which another number's median has to be lower to count as slower), from tokens a second in each round.
+def needed(candidates: Sequence[int]) -> List[int]:
+    """The numbers that need a reading to choose among these: each of them, and one fewer than each but the smallest (see `choice`)."""
+    return sorted({*candidates, *(count - 1 for count in candidates if count > min(candidates))})
 
-    The spread of the repeats is one figure for all numbers, the median of theirs, so that one disturbed burst does not decide."""
-    medians = {count: statistics.median(found) for count, found in readings.items()}
-    spread = statistics.median(statistics.stdev(found) / statistics.fmean(found) if len(found) > 1 else 0.0 for found in readings.values())
-    apart = 2 * spread * math.sqrt(2 / min(map(len, readings.values())))
-    best = max(medians.values())
-    return min(count for count, median in medians.items() if median >= best * (1 - apart)), apart
+
+def choice(readings: Mapping[int, Sequence[float]], candidates: Sequence[int]) -> Tuple[int, float, List[Dict[str, Any]]]:
+    """(the number that wins, the share that has to lie between two medians to tell them apart, what was said against each larger one).
+
+    `readings` has tokens a second in each round. From the smallest on, a larger number takes the place of the one that stands if it passes both tests:
+
+    - **when full** it writes more, by more than the repeats of this measurement differ from each other. The spread is one figure for all numbers,
+      the median of theirs, so that one disturbed burst does not decide;
+    - **with one place idle** it still writes at least as much as the one that stands writes when full. A run is not full all the time: at the end of
+      a benchmark every number is passed on the way down, and a place waits between two questions. A number that is faster only while nothing is idle
+      loses that again.
+
+    Where the two disagree the smaller number stands."""
+    medians = {count: statistics.median(readings[count]) for count in needed(candidates)}
+    used = [readings[count] for count in medians]
+    spread = statistics.median(statistics.stdev(found) / statistics.fmean(found) if len(found) > 1 else 0.0 for found in used)
+    apart, stands, against = 2 * spread * math.sqrt(2 / min(map(len, used))), min(candidates), []
+    for count in sorted(candidates)[1:]:
+        full, idle = medians[count] / medians[stands] - 1, medians[count - 1] / medians[stands] - 1
+        why = NOT_FASTER if full <= apart else ONE_IDLE if idle < 0 else None
+        if why:
+            against.append({"at_once": count, "than": stands, "faster_when_full": round(full, 4), "faster_with_one_idle": round(idle, 4), "because": why})
+        else:
+            stands = count
+    return stands, apart, [one for one in against if one["at_once"] > stands]
+
+
+def against_words(used: int, against: Sequence[Mapping[str, Any]]) -> str:
+    """Why no larger number, by the fastest of those that were tried: which of the two tests decided."""
+    if not against:
+        return "%d at once was the fastest, also with one place idle" % used
+    one = max(against, key=lambda entry: entry["faster_when_full"])
+    if one["because"] == ONE_IDLE:
+        return "%d at once was %.1f%% faster when full, but slower than %d with one place idle, so %d" % (one["at_once"], 100 * one["faster_when_full"], one["than"], used)
+    if one["faster_when_full"] < 0:
+        return "%d at once was %.1f%% slower than %d when full, so %d" % (one["at_once"], -100 * one["faster_when_full"], one["than"], used)
+    return "%d at once was not faster than %d by more than these readings differ, so %d" % (one["at_once"], one["than"], used)
 
 
 class _Over(Exception):
@@ -106,10 +140,11 @@ def burst(base: str, request: Mapping[str, Any], count: int, tokens: int, timeou
     return math.fsum(speed for speed in found if speed is not None)
 
 
-def readings_of(request: Mapping[str, Any], counts: Sequence[int], settings: Mapping[str, Any], server: Callable[[int], Any], deadline: float,
+def readings_of(request: Mapping[str, Any], candidates: Sequence[int], settings: Mapping[str, Any], server: Callable[[int], Any], deadline: float,
                 stopped: Callable[[], Any] = lambda: None) -> Tuple[Dict[int, List[float]], bool]:
     """(tokens a second for each number in each round, whether two rounds after each other gave the same number). `server(places)` is a context
     that starts one and gives its address. The first burst of each number on a server is short and thrown away: the engine builds its code for it then."""
+    counts = needed(candidates)
     readings: Dict[int, List[float]] = {count: [] for count in counts}
     picks: List[int] = []
 
@@ -134,7 +169,7 @@ def readings_of(request: Mapping[str, Any], counts: Sequence[int], settings: Map
                         taken[count] = ask(base, count, settings["tokens"])
             for count, speed in taken.items():  # whole rounds only
                 readings[count].append(speed)
-            picks.append(choice(readings)[0])
+            picks.append(choice(readings, candidates)[0])
             if len(picks) >= max(2, settings["rounds"]) and picks[-1] == picks[-2]:
                 return readings, True
     return readings, False
@@ -190,17 +225,18 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
     try:
         key = key_of(request, machine, settings)
         found = {} if afresh else _kept(folder, key)
-        earlier = {count: speeds for count, speeds in (found.get("readings") or {}).items() if count in counts}
-        # The free memory, and with it the ceiling, is another one from run to run. Then only a number without a reading is tried, beside the
-        # best of those that have one, so that a kept result grows and is not made again.
-        trying = [count for count in counts if count not in earlier]
-        trying = sorted({*trying, choice(earlier)[0]}) if trying and earlier else trying
+        earlier = found.get("readings") or {}
+        # The free memory, and with it the ceiling, is another one from run to run. Then only the numbers without their readings are tried, beside the
+        # best of those that have them, so that a kept result grows and is not made again.
+        known = [count for count in counts if count in earlier and (count == counts[0] or count - 1 in earlier)]
+        trying = [count for count in counts if count not in known]
+        trying = sorted({*trying, choice(earlier, known)[0]}) if trying and counts[0] in known else trying
         if trying:
             problem = busy()
             if problem:
                 return {"not_measured": problem}
             cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-            say("measuring how many at once this server writes fastest: %s. A setup measurement, not a result about the model" % ", ".join(map(str, trying)))
+            say("measuring how many at once this server writes fastest: %s. A setup measurement, not a result about the model" % ", ".join(map(str, needed(trying))))
             with contextlib.ExitStack() as stack:
                 if not locked:
                     stack.enter_context(file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."))
@@ -227,9 +263,9 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
             with contextlib.suppress(OSError):  # a result that cannot be kept is still a result
                 folder.mkdir(exist_ok=True, mode=0o700)
                 write_json_atomic(str(_place(folder, key)), found)
-        readings = {count: found["readings"][count] for count in counts}
-        used, apart = choice(readings)
-        return {"used": used, "ceiling": ceiling, "tried": shown(readings), "told_apart_from": round(apart, 4), "seconds": found["seconds"], "measured": found["measured"], "kept": not trying,
+        readings = {count: found["readings"][count] for count in needed(counts)}
+        used, apart, against = choice(readings, counts)
+        return {"used": used, "ceiling": ceiling, "tried": shown(readings), "told_apart_from": round(apart, 4), "against": against, "words": against_words(used, against), "seconds": found["seconds"], "measured": found["measured"], "kept": not trying,
                 "context_tokens": request["server"]["context_tokens"]}
     except lane.HarnessError as error:
         if str(error).startswith("interrupted"):

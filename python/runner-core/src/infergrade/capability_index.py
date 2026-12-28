@@ -1017,7 +1017,7 @@ def fastest_under(kind: str, ceiling: int, why: Mapping[str, Any], request: Mapp
     if "used" not in found:
         say("   not measured how many at once is fastest: %s. As many as memory holds" % found["not_measured"])
     else:
-        say("   fastest is %d at once. Tokens a second: %s (%s)" % (found["used"], at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found["kept"] else "%.0f s" % found["seconds"]))
+        say("   %s. Tokens a second: %s (%s)" % (found["words"], at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found["kept"] else "%.0f s" % found["seconds"]))
     chosen = at_once_measured.settled_by(why, found)
     return chosen["used"], chosen
 
@@ -2452,7 +2452,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
     told_of: Dict[str, List[str]] = {}
     for one in chosen:
         why = one["at_once_chosen"]
-        told_of.setdefault("%d of at most %d that memory held (tokens a second: %s)" % (why["used"], why["measurement"]["ceiling"], at_once_measured.tried_words(why["measurement"]["tried"])), []).append(one["name"])
+        told_of.setdefault("%d of at most %d that memory held. %s (tokens a second: %s)" % (why["used"], why["measurement"]["ceiling"], why["measurement"]["words"], at_once_measured.tried_words(why["measurement"]["tried"])), []).append(one["name"])
     if told_of:
         lines += ["", "How many at once was measured on this machine, on the model's server alone. That sets up the run and is no result about the model:"]
         lines += ["  %s: %s" % (", ".join(names), words) for words, names in told_of.items()]
@@ -4178,7 +4178,7 @@ def measure_at_once(args: argparse.Namespace) -> int:
         "tokens": args.tokens, "rounds": args.rounds, "most_rounds": args.most_rounds or max(args.rounds, at_once_measured.SETTINGS["most_rounds"]), "seconds": args.seconds})
     for one in seen.get("tried", []):
         say("%3d at once  %7.1f tokens a second   %s" % (one["at_once"], one["tokens_per_second"], "  ".join("%.1f" % reading for reading in one["readings"])))
-    say("fastest: %d at once. Numbers within %.1f%% of the best count as equal, by the spread of these readings (%.0f s)" % (seen["used"], 100 * seen["told_apart_from"], seen["seconds"])
+    say("chosen: %d at once. %s. Numbers within %.1f%% of each other count as equal, by the spread of these readings (%.0f s)" % (seen["used"], seen["words"], 100 * seen["told_apart_from"], seen["seconds"])
         if "used" in seen else "not measured: %s" % seen["not_measured"])
     if args.json:
         write_json_atomic(args.json, {**seen, "ceiling": ceiling, "memory": why})
