@@ -86,7 +86,32 @@ run, every other benchmark stops, nothing else starts, and the run ends as it do
 
 ## Measured
 
-MEASURED
+On an Apple M1 Pro with 16 GB that other work was using too, with LFM3 1.7B Q4_K_M, 4 at once and llama.cpp b13368. Tokens a second are
+from the server's own log. One run each.
+
+| | Server time | Tokens | All 4 slots busy | After that |
+|---|---|---|---|---|
+| MMLU-Pro and IFBench, asked once, one after another | 52.6 min | 545k | 48.7 min at 178/s | 3.6 min at 96/s |
+| The same in one queue | 56.6 min | 563k | 54.3 min at 168/s | 2.0 min at 107/s |
+| Whole quick tier, two askings, one after another (the day before) | 231 min | 2,257k | | |
+| Whole quick tier in one queue | 173 min | 1,684k | 156 min at 170/s | 15.9 min at 90/s |
+
+- **At 4 at once the queue by itself was not faster.** It cut the draining by 1.6 minutes, and the run was slower by more than that: at the same
+  amount of context in the slots it wrote 3 to 11% fewer tokens a second, already in the first minutes, when only one
+  benchmark was being asked. That points to the other work on the Mac and not to the queue, but one pair of runs cannot show it.
+- **The whole tier took 2.97 h against 3.9 h**, nearly all of it because nothing was asked twice: a quarter fewer tokens. The
+  draining at the end was that of LiveCodeBench, the benchmark with the longest replies.
+- The queue is worth more with more at once. On an M5 Max with 36 GB, Spark-X2.6 4B at 8 at once took 2.04 h against 2.81 h with two
+  askings, with all slots busy for 85% of the server's time against 64%, and an index of 63.1 against 62.8.
+
+**Scores.** Between the first two runs 7 of 80 grades differ (MMLU-Pro 60.0 and 58.0, IFBench 83.3 and 76.7), which is no clear difference. Their recorded
+settings differ in the port, `one_queue` and the digest of the lane's code. Against the run with two askings, 18 of 160 grades differ;
+LiveCodeBench was 3 questions lower (50.0 and 60.0), where a second asking gives a reply another chance to end.
+
+Close scores of such a pair are weaker evidence than of two independent runs, because both use the same seed and many replies are the same:
+of those that ended in both of the first two runs, 18 of 49 on MMLU-Pro and 8 of 29 on IFBench, byte for byte. None of these was graded
+differently, which checks directly that the queue changes nothing that is asked or graded. What it cannot show is that the other replies
+are as good. Pairs of runs under other seeds, ordinary against one queue and ordinary against ordinary, would settle that.
 
 ## Not built
 
