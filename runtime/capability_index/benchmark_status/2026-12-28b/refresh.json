@@ -9,10 +9,10 @@
  },
  "reviewed_by_a_person": false,
  "doubts": [
-  "GPQA Diamond lost a citation that it should probably keep. The card of Dory2.0-4B gives its score in a row called “GPQA”, and only its list of test sets says that this is GPQA Diamond. The reader judged that list on its own and called it “something else”.",
-  "An independent second reader gave 282 of the 331 mentions the same kind. 26 of the 49 others are the two lists of test sets on the card of Dory2.0-4B, the case above. 9 are SWE-bench Live, which the first reader counted as SWE-bench. `second_reading_comparison.json` gives the second reader’s view of each one. The records were not changed.",
-  "When the first reader looked again at 110 mentions, it differed from itself on one of SkillsBench (Ling-3.3-flash) and one of Terminal-Bench 2.1 (Dory2.0-4B). The first is a note under a picture of results. The second is about cost and gives no score.",
-  "Four cards of the Ling family give the Artificial Analysis index and do not say who measured most of their other scores. Those scores are treated as that party’s and were not copied."
+  "The agent that settled the 51 disagreements also made the first reading, so it judged its own work. Look first at the 3 notes on the card of Flint: there it kept its own verdict although the second reader still thought otherwise. Decided the other way, “Terminal-Bench (no version)” and “SWE-bench (no variant)” would each have one citation more.",
+  "GPQA Diamond counts Dory2.0-4B again. The table of that card says “GPQA”, and only its list of test sets says “GPQA Diamond”.",
+  "SWE-bench Live no longer counts as SWE-bench, because its tasks are others. “Verified”, “Lite”, “+” and “V3” still count as the benchmark they are named after. Nobody has checked that for each of them.",
+  "Four cards of the Ling family give the Artificial Analysis index and do not say who measured their other scores. Every score in such a paragraph now has the mark and none is stored. One had been copied, the DeepSWE score of Ling-3.2-flash. It is gone from the files, but not from the older commits of this branch."
  ],
  "records": [
   "RecursiveSI__flint@2a247be0c0ae.json",

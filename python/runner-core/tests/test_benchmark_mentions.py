@@ -92,6 +92,18 @@ class ARecord(unittest.TestCase):
         self.of(made, "terminal_bench_2_1").update(quote="Terminal-Bench 2.1", repeats_third_party_figures=True, score=None)
         self.assertEqual(mentions.problems_in(made, CARD, NAMES), [])
 
+    def test_every_result_beside_a_third_partys_index_needs_the_mark(self):
+        card = "# Wren\n\nWren reaches 40.0 on DeepSWE. It scores 12 on the Artificial Analysis Intelligence Index.\n"
+        made = record()
+        made["card"]["sha256"] = hashlib.sha256(card.encode()).hexdigest()
+        line = mentions.mentions_of(card, NAMES)[0]["line"]
+        one = lambda benchmark, quote, third, score: {"line": line, "benchmark": benchmark, "kind": "reported_evaluation", "quote": quote, "repeats_third_party_figures": third, "score": score}  # noqa: E731
+        index = one("aa_intelligence_index", "Artificial Analysis Intelligence Index", True, None)
+        made["mentions"] = [one("deepswe", "Wren reaches 40.0 on DeepSWE", False, 40.0), index]
+        self.assertIn("so its results need the mark", " ".join(mentions.problems_in(made, card, NAMES)))
+        made["mentions"] = [one("deepswe", "DeepSWE", True, None), index]
+        self.assertEqual(mentions.problems_in(made, card, NAMES), [])
+
     def test_every_mention_has_one_verdict_and_no_verdict_is_made_up(self):
         self.refused(lambda made: made["mentions"].pop(0), "no verdict")
         self.refused(lambda made: made["mentions"].append(copy.deepcopy(made["mentions"][0])), "answered twice")
@@ -199,7 +211,49 @@ class TheSecondReading(unittest.TestCase):
             mentions.agreement([other], sheet, "2031-04-30", "a test")
 
 
+class WhereTwoReadingsDiffer(unittest.TestCase):
+    def setUp(self):
+        place = {"repository": "acme/Lark-3-8B", "line": next(one["line"] for one in record()["mentions"] if one["benchmark"] == "mmlu_pro"), "benchmark": "mmlu_pro"}
+        self.comparison = {"differ_on_kind": [{**place, "first": "reported_evaluation", "second": "other"}], "differ_on_mark": []}
+        self.settled = {"schema_version": mentions.RESOLUTIONS, "kind": [{**place, "first": "reported_evaluation", "second": "other", "stands": "second", "verdict": "other", "why": "a reason"}], "third_party_mark": []}
+
+    def problem(self, **change):
+        made = copy.deepcopy(self.settled)
+        made["kind"][0].update(change)
+        return " ".join(mentions.unsettled(self.comparison, made, [record()]))
+
+    def test_each_is_settled_once_for_one_of_the_two_verdicts_with_a_reason(self):
+        self.assertEqual(self.problem(), "")
+        self.assertIn("not the one of the reader it names", self.problem(verdict="training_data"))
+        self.assertIn("gives no reason", self.problem(why=""))
+        self.assertIn("does not repeat what the readers said", self.problem(first="comparison"))
+        self.assertIn("was no disagreement", self.problem(line=1))
+        self.assertIn("not settled", " ".join(mentions.unsettled(self.comparison, {**self.settled, "kind": []}, [record()])))
+
+    def test_the_count_follows_the_resolution_and_the_reading_stays_as_it_was(self):
+        first = record()
+        after = mentions.as_settled([first], self.settled)
+        self.assertEqual(first, record())
+        cards, one = {"cards/lark.md": CARD}, collection()
+        cited = lambda records: citations.tally(one, cards, NAMES, None, mentions.readings(records, one, cards, NAMES))["releases"][0]["models"][0]["evaluations"]  # noqa: E731
+        self.assertIn("mmlu_pro", cited([first]))
+        self.assertNotIn("mmlu_pro", cited(after))
+        self.assertEqual(mentions.as_settled([first], None), [first])
+
+    def test_a_kind_is_not_settled_by_changing_the_record(self):
+        changed = record()
+        next(one for one in changed["mentions"] if one["benchmark"] == "mmlu_pro").update(kind="other", score=None)
+        self.assertIn("should keep the first reading", " ".join(mentions.unsettled(self.comparison, self.settled, [changed])))
+
+
 class WhatIsCommitted(unittest.TestCase):
+    def test_every_disagreement_of_the_two_readings_is_settled_and_no_person_is_claimed(self):
+        folder = ROOT / "runtime/capability_index/benchmark_status/2026-12-28b"
+        comparison, settled = (json.loads((folder / name).read_text(encoding="utf-8")) for name in ("second_reading_comparison.json", "resolutions.json"))
+        self.assertEqual(mentions.unsettled(comparison, settled, mentions.load_records()), [])
+        self.assertEqual((len(settled["kind"]), len(settled["third_party_mark"])), (49, 2))
+        self.assertFalse(settled["reviewed_by_a_person"])
+
     def test_every_record_follows_the_format_and_is_named_after_its_card(self):
         records = mentions.load_records()
         self.assertGreater(len(records), 0)

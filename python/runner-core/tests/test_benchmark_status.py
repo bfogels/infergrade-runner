@@ -114,10 +114,20 @@ class TheRefresh(unittest.TestCase):
 
     def test_the_count_follows_the_records(self):
         records = status_script.records_of(status_script.refresh_of(self.name))
+        records = status_script.mentions.as_settled(records, status_script.resolutions_of(status_script.refresh_of(self.name)))
         self.assertEqual(status_script.against_the_records(self.citations, records), [])
         changed = copy.deepcopy(records)
         next(one for record in changed for one in record["mentions"] if one["kind"] == "training_data")["benchmark"] = "gaia"
         self.assertEqual(len(status_script.against_the_records(self.citations, changed)), 1)
+
+    def test_what_the_resolutions_changed_in_the_count_is_said(self):
+        settled, text = self.status["refresh"]["settled"], status_script.pull_request(self.status)
+        self.assertEqual((settled["disagreements"], settled["first_stands"] + settled["second_stands"]), (51, 51))
+        self.assertEqual([(one["name"], one["first_reading"], one["now"]) for one in settled["changed"]], [("GPQA Diamond", 17, 18), ("SWE-bench (no variant)", 8, 7)])
+        by_id = {one["id"]: one["evidence"]["cited"]["releases"]["all"] for one in self.status["benchmarks"]}
+        self.assertEqual(by_id["gpqa_diamond"], 18)
+        self.assertIn("GPQA Diamond: 17 citations by the first reading alone, 18 now.", text)
+        self.assertIn("**No person has reviewed that.**", text)
 
     def test_a_release_with_another_name_is_the_same_release(self):
         old = {"counts": {"releases": 1}, "releases": [{"release": "acme/Lark-3-Flash", "models": [{"repositories": [{"id": "acme/Lark-3-Flash"}, {"id": "acme/Lark-3-Air"}]}]}],

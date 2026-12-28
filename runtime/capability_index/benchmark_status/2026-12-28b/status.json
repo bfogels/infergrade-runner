@@ -150,10 +150,10 @@
    "evidence": {
     "cited": {
      "state": "yes",
-     "says": "17 of 113 new model releases cite GPQA Diamond.",
+     "says": "18 of 113 new model releases cite GPQA Diamond.",
      "releases": {
-      "all": 17,
-      "small": 4,
+      "all": 18,
+      "small": 5,
       "medium": 3,
       "large": 11
      },
@@ -366,7 +366,7 @@
      {
       "id": "no_longer_cited",
       "state": "not_met",
-      "says": "17 of 113 new model releases cite GPQA Diamond.",
+      "says": "18 of 113 new model releases cite GPQA Diamond.",
       "sources": [
        {
         "kind": "citations",
@@ -4358,16 +4358,6 @@
    }
   },
   {
-   "id": "swe_bench",
-   "name": "SWE-bench (no variant)",
-   "releases": {
-    "all": 8,
-    "small": 1,
-    "medium": 2,
-    "large": 5
-   }
-  },
-  {
    "id": "swe_bench_multilingual",
    "name": "SWE-bench Multilingual",
    "releases": {
@@ -4385,6 +4375,16 @@
     "small": 1,
     "medium": 1,
     "large": 5
+   }
+  },
+  {
+   "id": "swe_bench",
+   "name": "SWE-bench (no variant)",
+   "releases": {
+    "all": 7,
+    "small": 1,
+    "medium": 2,
+    "large": 4
    }
   },
   {
@@ -4903,10 +4903,10 @@
   "previous_as_of": "2026-12-28",
   "reviewed_by_a_person": false,
   "doubts": [
-   "GPQA Diamond lost a citation that it should probably keep. The card of Dory2.0-4B gives its score in a row called “GPQA”, and only its list of test sets says that this is GPQA Diamond. The reader judged that list on its own and called it “something else”.",
-   "An independent second reader gave 282 of the 331 mentions the same kind. 26 of the 49 others are the two lists of test sets on the card of Dory2.0-4B, the case above. 9 are SWE-bench Live, which the first reader counted as SWE-bench. `second_reading_comparison.json` gives the second reader’s view of each one. The records were not changed.",
-   "When the first reader looked again at 110 mentions, it differed from itself on one of SkillsBench (Ling-3.3-flash) and one of Terminal-Bench 2.1 (Dory2.0-4B). The first is a note under a picture of results. The second is about cost and gives no score.",
-   "Four cards of the Ling family give the Artificial Analysis index and do not say who measured most of their other scores. Those scores are treated as that party’s and were not copied."
+   "The agent that settled the 51 disagreements also made the first reading, so it judged its own work. Look first at the 3 notes on the card of Flint: there it kept its own verdict although the second reader still thought otherwise. Decided the other way, “Terminal-Bench (no version)” and “SWE-bench (no variant)” would each have one citation more.",
+   "GPQA Diamond counts Dory2.0-4B again. The table of that card says “GPQA”, and only its list of test sets says “GPQA Diamond”.",
+   "SWE-bench Live no longer counts as SWE-bench, because its tasks are others. “Verified”, “Lite”, “+” and “V3” still count as the benchmark they are named after. Nobody has checked that for each of them.",
+   "Four cards of the Ling family give the Artificial Analysis index and do not say who measured their other scores. Every score in such a paragraph now has the mark and none is stored. One had been copied, the DeepSWE score of Ling-3.2-flash. It is gone from the files, but not from the older commits of this branch."
   ],
   "reading": {
    "cards": 15,
@@ -4941,17 +4941,6 @@
      ],
      "went": [
       "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B"
-     ]
-    },
-    {
-     "id": "gpqa_diamond",
-     "name": "GPQA Diamond",
-     "in_the_index": true,
-     "before": 18,
-     "now": 17,
-     "came": [],
-     "went": [
-      "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B"
      ]
     },
     {
@@ -5045,19 +5034,6 @@
      "went": []
     },
     {
-     "id": "swe_bench",
-     "name": "SWE-bench (no variant)",
-     "in_the_index": false,
-     "before": 11,
-     "now": 8,
-     "came": [],
-     "went": [
-      "RecursiveSI/flint",
-      "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B",
-      "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B"
-     ]
-    },
-    {
      "id": "aa_intelligence_index",
      "name": "Artificial Analysis Intelligence Index",
      "in_the_index": false,
@@ -5067,6 +5043,20 @@
       "inclusionAI/Ling-3.3-flash"
      ],
      "went": []
+    },
+    {
+     "id": "swe_bench",
+     "name": "SWE-bench (no variant)",
+     "in_the_index": false,
+     "before": 11,
+     "now": 7,
+     "came": [],
+     "went": [
+      "RecursiveSI/flint",
+      "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B",
+      "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B",
+      "third-intelligence/edama-petit-0.1-31b-a3b"
+     ]
     },
     {
      "id": "toolathlon",
@@ -5160,6 +5150,38 @@
    ],
    "new_candidates": [],
    "no_longer_candidates": []
+  },
+  "settled": {
+   "disagreements": 51,
+   "first_stands": 14,
+   "second_stands": 37,
+   "second_reader_called_itself_wrong": 11,
+   "against_the_second_readers_view": 3,
+   "by": "the AI agent that made the first reading, with the second reader’s reasons at hand",
+   "on": "2026-12-28",
+   "reviewed_by_a_person": false,
+   "changed": [
+    {
+     "id": "gpqa_diamond",
+     "name": "GPQA Diamond",
+     "first_reading": 17,
+     "now": 18,
+     "came": [
+      "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B"
+     ],
+     "went": []
+    },
+    {
+     "id": "swe_bench",
+     "name": "SWE-bench (no variant)",
+     "first_reading": 8,
+     "now": 7,
+     "came": [],
+     "went": [
+      "third-intelligence/edama-petit-0.1-31b-a3b"
+     ]
+    }
+   ]
   }
  }
 }

@@ -275,6 +275,31 @@
             "read_again_by": {"type": "string", "minLength": 1}
           }
         },
+        "settled": {
+          "description": "Only where two readings differed and the differences were settled: by whom, and what that changed in the count.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["disagreements", "first_stands", "second_stands", "second_reader_called_itself_wrong", "against_the_second_readers_view", "by", "on", "reviewed_by_a_person", "changed"],
+          "properties": {
+            "disagreements": {"type": "integer", "minimum": 0},
+            "first_stands": {"type": "integer", "minimum": 0},
+            "second_stands": {"type": "integer", "minimum": 0},
+            "second_reader_called_itself_wrong": {"type": "integer", "minimum": 0},
+            "against_the_second_readers_view": {"type": "integer", "minimum": 0},
+            "by": {"type": "string", "minLength": 1},
+            "on": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+            "reviewed_by_a_person": {"type": "boolean"},
+            "changed": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "name", "first_reading", "now", "came", "went"],
+                "properties": {"id": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}, "first_reading": {"type": "integer", "minimum": 0}, "now": {"type": "integer", "minimum": 0}, "came": {"type": "array", "items": {"type": "string", "minLength": 1}}, "went": {"type": "array", "items": {"type": "string", "minLength": 1}}}
+              }
+            }
+          }
+        },
         "changes": {
           "type": "object",
           "additionalProperties": false,

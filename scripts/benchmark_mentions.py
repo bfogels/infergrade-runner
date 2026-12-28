@@ -5,6 +5,7 @@
   python3 scripts/benchmark_mentions.py validate [--cards COLLECTION | --fetch]         # every record against its card
   python3 scripts/benchmark_mentions.py second-pass --cards COLLECTION --output sheet.json
   python3 scripts/benchmark_mentions.py agreement sheet.json --output agreement.json
+  python3 scripts/benchmark_mentions.py settled comparison.json resolutions.json        # every disagreement has one resolution
 
 `scripts/benchmark_citations.py collect` saves the cards, and its names file says which words are a benchmark. This file finds each line
 of a card that names one. An agent reads those lines and writes one record for each card: for every mention its kind and the words it
@@ -16,7 +17,10 @@ A card is untrusted text. So a record is refused when
   - a quote is not found word for word in the line it is said to come from, or does not name the benchmark,
   - a mention that the script finds has no verdict, or a verdict belongs to no mention,
   - a score is not in the quote, or is given for a mention that is no reported evaluation,
-  - a mention that repeats a third party's figures carries any figure. Those are marked and never copied.
+  - a mention that repeats a third party's figures carries any figure. Those are marked and never copied,
+  - a line gives a third party's index, and a result beside it has no such mark.
+
+Where two readings differ, a resolution says which verdict stands. It is a file of its own: both readings stay as they were.
 
 Only `validate --fetch` uses the network, and it asks huggingface.co alone, slowly and without a login.
 docs/benchmark_status_refresh.md is the guide.
@@ -50,6 +54,8 @@ KINDS = {
     "comparison": "The card names the benchmark for a result of another model, or beside another benchmark, and gives no result of this model there.",
     "other": "Anything else: how a test was run, a footnote, a link, a list of contents, a word that is not the benchmark at all.",
 }
+THIRD_PARTY_INDEXES = ("aa_intelligence_index",)  # benchmarks of the names file that are a third party's own index
+RESOLUTIONS = "infergrade.benchmark_mentions.resolutions.experimental_v1"
 Problem = citations.Problem
 
 
@@ -122,6 +128,10 @@ def problems_in(record: Any, card: Optional[str], names: citations.Names) -> Lis
                 found.append("%s: a score belongs to a reported evaluation only" % where)
             if float(one["score"]) not in {float(figure) for figure in figures if re.fullmatch(r"-?\d+(?:\.\d+)?", figure)}:
                 found.append("%s: the score %s is not in the quote" % (where, one["score"]))
+    with_an_index = {line for line, benchmark in there if benchmark in THIRD_PARTY_INDEXES}
+    for one in record["mentions"]:
+        if one["line"] in with_an_index and one["kind"] == "reported_evaluation" and not one["repeats_third_party_figures"]:
+            found.append("line %d, %s: the paragraph gives a third party's index, so its results need the mark" % (one["line"], one["benchmark"]))
     text = plain(card)
     for note in record["notes"]:
         if note["quote"] is not None and plain(note["quote"]) not in text:
@@ -240,6 +250,54 @@ def agreement(records: Sequence[Mapping[str, Any]], sheet: Mapping[str, Any], on
             "same_third_party_mark": marks, "differ": differ, "drawn_from": sheet["drawn_from"]}
 
 
+def _place(one: Mapping[str, Any]) -> Tuple[str, int, str]:
+    return one["repository"], one["line"], one["benchmark"]
+
+
+def unsettled(comparison: Mapping[str, Any], resolutions: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> List[str]:
+    """What is wrong with a file of resolutions: a disagreement without one, one without a disagreement, or a verdict that neither reader gave."""
+    if resolutions.get("schema_version") != RESOLUTIONS:
+        return ["it is not in the format %s" % RESOLUTIONS]
+    found = []
+    written = {_place({"repository": record["card"]["repository"], **one}): one for record in records for one in record["mentions"]}
+    for part, differ in (("kind", comparison["differ_on_kind"]), ("third_party_mark", comparison["differ_on_mark"])):
+        settled = {_place(one): one for one in resolutions[part]}
+        if len(settled) != len(resolutions[part]):
+            found.append("%s: one mention is settled twice" % part)
+        for place in sorted({_place(one) for one in differ} ^ set(settled)):
+            found.append("%s: %s, line %d, %s is %s" % ((part,) + place + ("settled and was no disagreement" if place in settled else "not settled",)))
+        for one in differ:
+            answer = settled.get(_place(one))
+            if not answer:
+                continue
+            name = "%s: %s, line %d, %s" % ((part,) + _place(one))
+            if (answer["first"], answer["second"]) != (one["first"], one["second"]):
+                found.append(name + " does not repeat what the readers said")
+            if answer["stands"] not in ("first", "second") or answer["verdict"] != one[answer["stands"]]:
+                found.append(name + " has a verdict that is not the one of the reader it names")
+            if not answer["why"]:
+                found.append(name + " gives no reason")
+            # A kind is settled here and the record keeps the first reading. A mark must be right in the record itself: it keeps figures out.
+            if part == "kind" and written[_place(one)]["kind"] != one["first"]:
+                found.append(name + " was changed in the record, which should keep the first reading")
+            if part == "third_party_mark" and written[_place(one)]["repeats_third_party_figures"] != answer["verdict"]:
+                found.append(name + " is settled otherwise than the record has it")
+    return found
+
+
+def as_settled(records: Sequence[Mapping[str, Any]], resolutions: Optional[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """The records with the kinds that the resolutions let stand. The records given are not changed."""
+    stands = {_place(one): one["verdict"] for one in (resolutions or {}).get("kind", [])}
+    made = []
+    for record in records:
+        settled = []
+        for one in record["mentions"]:
+            kind = stands.get((record["card"]["repository"], one["line"], one["benchmark"]), one["kind"])
+            settled.append({**one, "kind": kind, "score": one["score"] if kind == "reported_evaluation" else None})  # a score goes with its evaluation
+        made.append({**record, "mentions": settled})
+    return made
+
+
 def fetched(records: Sequence[Mapping[str, Any]], hub: Any) -> Dict[Tuple[str, str], str]:
     """The cards of the records, each at its revision. One that the Hub no longer gives is left out, and its record then fails."""
     cards = {}
@@ -282,6 +340,9 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     one.add_argument("--on", required=True, help="the day of the second reading, YYYY-MM-DD")
     one.add_argument("--by", required=True, help="who read again, in a few words")
     one.add_argument("--output", required=True)
+    one = commands.add_parser("settled", help="hold a file of resolutions against the comparison of two readings")
+    one.add_argument("comparison")
+    one.add_argument("resolutions")
     options = parser.parse_args(arguments)
     try:
         names, records = citations.Names(Path(options.names)), load_records(Path(options.records))
@@ -300,6 +361,13 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                     wrong += 1
                     print("%s: %s" % (file_name(*key), problem), file=sys.stderr)
             print("%d records with %d mentions, %d problem%s" % (len(records), sum(len(record.get("mentions") or []) for record in records), wrong, "" if wrong == 1 else "s"))
+            return 1 if wrong else 0
+        elif options.command == "settled":
+            resolutions = citations_read(Path(options.resolutions))
+            wrong = unsettled(citations_read(Path(options.comparison)), resolutions, records)
+            for problem in wrong:
+                print(problem, file=sys.stderr)
+            print("%d disagreements settled, %d problem%s" % (len(resolutions.get("kind", [])) + len(resolutions.get("third_party_mark", [])), len(wrong), "" if len(wrong) == 1 else "s"))
             return 1 if wrong else 0
         elif options.command == "second-pass":
             made = second_pass(records, cards_of(Path(options.cards)), names)

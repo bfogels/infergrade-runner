@@ -26,7 +26,8 @@ Nothing here runs by itself.
 | 5 | Draw a random third of the mentions, without the first verdicts | script | step 3 | `sheet.json` |
 | 6 | Read those again | **agent**, best a fresh one | `sheet.json` | the filled `sheet.json` |
 | 7 | Work out how often the two readings agree | script | steps 3 and 6 | `agreement.json` |
-| 8 | Count by the verdicts | script | steps 1 and 3 | `citations.json` and `citations.txt` for the window |
+| 7b | Settle where they differ: which verdict stands, and why | **agent**, later a person | both readings | `resolutions.json` |
+| 8 | Count by the first reading with the resolutions | script | steps 1, 3 and 7b | `citations.json` and `citations.txt` for the window |
 | 9 | Write the dated snapshot and what changed | script | step 8, the definition, our runs, the snapshot before | `status.json`, and the text of the pull request |
 | 10 | Accept, correct or refuse | **person** | the pull request | a merge, or a comment |
 | 11 | Show it | person, in the Hub | `status.json` | a pinned copy with its digest |
@@ -44,7 +45,7 @@ python3 scripts/benchmark_mentions.py validate --cards $W/now
 python3 scripts/benchmark_mentions.py second-pass --cards $W/now --output $W/sheet.json
 # the agent fills the sheet
 python3 scripts/benchmark_mentions.py agreement $W/sheet.json --on 2026-12-28 --by "a fresh agent" --output runtime/capability_index/benchmark_status/2026-12-28b/agreement.json
-python3 scripts/benchmark_citations.py tally $W/now --records runtime/capability_index/card_records --output runtime/capability_index/citations/2026-10-14_2026-12-28
+python3 scripts/benchmark_citations.py tally $W/now --records runtime/capability_index/card_records --resolutions runtime/capability_index/benchmark_status/2026-12-28b/resolutions.json --output runtime/capability_index/citations/2026-10-14_2026-12-28
 python3 scripts/benchmark_status.py write --as-of 2026-12-28b
 python3 scripts/benchmark_status.py pull-request --as-of 2026-12-28b
 ```
@@ -148,13 +149,13 @@ one version, as the retirement rule says. The two waiting times above are my sug
 
 - **Read:** 15 cards. 1 new, 4 edited, and 10 from the backlog: nine where the script was least sure, and one
   whose count a person had already corrected by hand.
-- **Verdicts:** 331 mentions. 172 reported evaluations, 82 training data, 7 comparisons, 70 other. 25 repeat a
-  third party's figures.
+- **Verdicts of the first reading:** 331 mentions. 172 reported evaluations, 82 training data, 7 comparisons, 70
+  other. 25 repeat a third party's figures.
 - **Second reading:** 108 of 110 the same. **This rate flatters.** The same agent read both times in one
   session. A fresh reader would be a real test.
 - **What the reader changed:** MRCR went from 1 citation to 0, which is the correction that the definition
   already makes by hand. Mentions such as "tasks like Terminal-Bench" no longer count as citations.
-- **A likely mistake, left in to be seen:** Dory2.0-4B no longer counts for GPQA Diamond. Its table says
+- **A mistake of the first reading, settled since:** Dory2.0-4B did not count for GPQA Diamond. Its table says
   "GPQA", and only its list of test sets says "GPQA Diamond". The reader judged that list by itself. The
   prompt for the weekly task now says to count such a list when the results stand elsewhere in the card.
 - **Text that speaks to a reader or an AI:** none found in the 15 cards.
@@ -207,9 +208,36 @@ right once: DeepSWE on Ling-3.2-flash should have it, and the GDPval note on Dor
 5. **Training rows that only sound like a benchmark.** "Search Graph Walks" is no GraphWalks. Look for the seed
    data in the other tables of the card.
 
-The first reader's records and the count were not changed. The files are in
+The files are in
 `runtime/capability_index/benchmark_status/2026-12-28b/`: `second_reading.json` holds the verdicts with a
 reason for each, and `second_reading_comparison.json` every disagreement.
+
+## How the disagreements were settled, 28 Dec 2026
+
+Both readings stay as they were. `resolutions.json` says for each of the 51 disagreements which verdict stands,
+and why. The count is the first reading with these resolutions. **An agent settled them, and it is the one that
+made the first reading. No person has looked at it yet.**
+
+| Disagreement | Mentions | Stands |
+|---|---:|---|
+| Lists of test sets, Dory2.0-4B | 26 | Second |
+| Notes on judging and repeats, Dory1.0-4B | 10 | First. The second reader said itself that it was wrong |
+| SWE-bench Live, edama-petit | 9 | Second |
+| Notes under a picture, Flint | 3 | First, against the second reader's view |
+| "Search Graph Walks", Dory2.0-4B | 1 | Second |
+| Third-party mark: DeepSWE, Ling-3.2-flash | 1 | Second |
+| Third-party mark: the GDPval note, Dory1.0-4B | 1 | First. The second reader said itself that it was wrong |
+
+Two counts changed. GPQA Diamond is back at 18 citations, from 17. "SWE-bench (no variant)" went from 8 to 7.
+
+The five cases above are now spelled out in the prompt, each with an example.
+
+**One figure had to go.** The first reading copied the DeepSWE score of Ling-3.2-flash. That paragraph gives the
+Artificial Analysis index and does not say who measured the score, so it may not be stored. The record is
+corrected. No other record had the same fault, and the check now refuses one that has it. The figure was in that
+record only, in two older commits of this branch (`5e620201` and `7961fe7c`). It was never in a snapshot, in the
+count or on the Hub's branch. Those commits still hold it. If this branch is ever merged, squash it, or leave
+those commits out.
 
 ## Before it can run weekly
 

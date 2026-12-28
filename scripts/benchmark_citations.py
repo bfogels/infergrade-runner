@@ -1150,7 +1150,10 @@ def _tally(args: argparse.Namespace) -> int:
         import benchmark_mentions  # imports this module, so not at the top
 
         names = Names(Path(args.names))
-        readings = benchmark_mentions.readings(benchmark_mentions.load_records(Path(args.records)), collection, cards, names)
+        records = benchmark_mentions.load_records(Path(args.records))
+        if args.resolutions:
+            records = benchmark_mentions.as_settled(records, json.loads(Path(args.resolutions).read_text(encoding="utf-8")))
+        readings = benchmark_mentions.readings(records, collection, cards, names)
     result = tally(collection, cards, Names(Path(args.names)), definition, readings)
     output = Path(args.output or folder)
     output.mkdir(parents=True, exist_ok=True)
@@ -1179,6 +1182,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     one.add_argument("--definition", help="an index name in runtime/capability_index, 'none' for no comparison; the current one when left out")
     one.add_argument("--names", default=str(NAMES))
     one.add_argument("--records", help="folder of a reader's records (scripts/benchmark_mentions.py): where a card has one, its verdicts decide")
+    one.add_argument("--resolutions", help="with --records: a file that says which verdict stands where two readings differed")
     one.add_argument("--output", help="folder for citations.json and citations.txt; the collected folder when left out")
     one.set_defaults(run=_tally)
     args = parser.parse_args(argv)

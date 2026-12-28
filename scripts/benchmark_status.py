@@ -37,6 +37,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python/runner-core/src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import benchmark_mentions as mentions  # noqa: E402
 from infergrade import capability_index_definition as index_definition  # noqa: E402
 from infergrade.json_schema_subset import validate_json_schema  # noqa: E402
 
@@ -381,6 +383,17 @@ def pull_request(status: Mapping[str, Any]) -> str:
     lines += ["", "| Benchmark | In the index | Before | Now | Newly cited by | No longer counted |", "|---|---|---:|---:|---|---|"]
     lines += ["| %s | %s | %d | %d | %s | %s |" % (one["name"], "yes" if one["in_the_index"] else "no", one["before"], one["now"], ", ".join(one["came"]) or "–", ", ".join(one["went"]) or "–")
               for one in found["cited"]]
+    settled = refresh.get("settled")
+    if settled:
+        lines += ["", "## Where the two readings differed", "",
+                  "- %d disagreements were settled on %s by %s. %s" % (settled["disagreements"], settled["on"], settled["by"], "A person has reviewed that." if settled["reviewed_by_a_person"] else "**No person has reviewed that.**"),
+                  "- The first reading stands %d times, the second %d times. The second reader itself called %d of its verdicts wrong." % (
+                      settled["first_stands"], settled["second_stands"], settled["second_reader_called_itself_wrong"]),
+                  "- %d times the resolution goes against what the second reader thought right after the comparison." % settled["against_the_second_readers_view"]]
+        lines += ["- %s: %d citations by the first reading alone, %d now.%s%s" % (
+            one["name"], one["first_reading"], one["now"], " Counted again: %s." % ", ".join(one["came"]) if one["came"] else "", " No longer counted: %s." % ", ".join(one["went"]) if one["went"] else "")
+            for one in settled["changed"]] or ["- No count changed."]
+        lines += ["- Each one is in `runtime/capability_index/benchmark_status/%s/resolutions.json`, with a reason." % refresh["snapshot"]]
     lines += ["", "## What was read", "", "- %d cards (%d new, %d edited, %d that no reader had read before), %d mentions: %s." % (
         read_["cards"], read_["new_cards"], read_["edited_cards"], read_["cards"] - read_["new_cards"] - read_["edited_cards"], read_["mentions"],
         ", ".join("%d %s" % (read_["kinds"][kind], words) for kind, words in KINDS_IN_WORDS.items())),
@@ -526,7 +539,41 @@ def load(as_of: str) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     evidence = read(FOLDER / (refresh["evidence"] if refresh else as_of) / "evidence.json")
     if evidence["schema_version"] != EVIDENCE:
         raise StatusError("evidence.json is %s, not %s" % (evidence["schema_version"], EVIDENCE))
-    return definition, citations, with_card_scores(evidence, records_of(refresh), citations) if refresh else evidence
+    return definition, citations, with_card_scores(evidence, mentions.as_settled(records_of(refresh), resolutions_of(refresh)), citations) if refresh else evidence
+
+
+def resolutions_of(refresh: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Which verdict stands where two readings of this snapshot's records differed, or nothing where nobody settled that."""
+    folder = FOLDER / refresh["snapshot"]
+    if not (folder / "resolutions.json").is_file():
+        return None
+    resolutions = read(folder / "resolutions.json")
+    wrong = mentions.unsettled(read(folder / "second_reading_comparison.json"), resolutions, records_of(refresh))
+    if wrong:
+        raise StatusError("resolutions.json: " + "; ".join(wrong[:3]))
+    return resolutions
+
+
+def settled_part(citations: Mapping[str, Any], records: List[Mapping[str, Any]], resolutions: Mapping[str, Any]) -> Dict[str, Any]:
+    """Who settled the disagreements, and what that changed in the count: the count as it is, against the one that the first reading alone would give."""
+    first = {(record["card"]["repository"], record["card"]["revision"]): {one["benchmark"] for one in record["mentions"] if one["kind"] == "reported_evaluation"} for record in records}
+    before: Dict[str, set] = {}
+    now: Dict[str, set] = {}
+    for release in citations["releases"]:
+        for model in release["models"]:
+            cited = set(model["evaluations"])
+            key = (model["card"]["repository"], model["card"]["revision"]) if model["card"] else None
+            for found, benchmarks in ((now, cited), (before, first.get(key, cited))):
+                for benchmark in benchmarks:
+                    found.setdefault(benchmark, set()).add(release["release"])
+    names = {**{one["id"]: one["name"] for one in citations["benchmarks"]}, **{one["id"]: one["name"] for one in read(index_definition.FOLDER / "benchmark_names.json")["benchmarks"]}}
+    changed = [{"id": key, "name": names[key], "first_reading": len(before.get(key, ())), "now": len(now.get(key, ())), "came": sorted(now.get(key, set()) - before.get(key, set())),
+                "went": sorted(before.get(key, set()) - now.get(key, set()))} for key in set(before) | set(now) if before.get(key, set()) != now.get(key, set())]
+    everything = resolutions["kind"] + resolutions["third_party_mark"]
+    return {"disagreements": len(everything), "first_stands": sum(1 for one in everything if one["stands"] == "first"), "second_stands": sum(1 for one in everything if one["stands"] == "second"),
+            "second_reader_called_itself_wrong": sum(1 for one in everything if one["second_reader_called_itself_wrong"]), "against_the_second_readers_view": sum(1 for one in everything if one["against_the_second_readers_view"]),
+            "by": resolutions["resolved_by"], "on": resolutions["resolved_on"], "reviewed_by_a_person": resolutions["reviewed_by_a_person"],
+            "changed": sorted(changed, key=lambda one: one["name"].lower())}
 
 
 def against_the_records(citations: Mapping[str, Any], records: Iterable[Mapping[str, Any]]) -> List[str]:
@@ -553,7 +600,10 @@ def made(as_of: str) -> str:
         status["refresh"] = {
             "snapshot": as_of, "previous": refresh["previous"], "previous_as_of": before["as_of"], "reviewed_by_a_person": refresh["reviewed_by_a_person"], "doubts": refresh["doubts"],
             "reading": reading_of(records_of(refresh), read(FOLDER / as_of / "agreement.json"), old), "changes": changes(before, status, old, citations)}
-    wrong = problems(status, definition, citations, evidence) + (against_the_records(citations, records_of(refresh)) if refresh else [])
+        resolutions = resolutions_of(refresh)
+        if resolutions:
+            status["refresh"]["settled"] = settled_part(citations, records_of(refresh), resolutions)
+    wrong = problems(status, definition, citations, evidence) + (against_the_records(citations, mentions.as_settled(records_of(refresh), resolutions_of(refresh))) if refresh else [])
     if wrong:
         raise StatusError("\n".join(wrong))
     return json.dumps(status, indent=1, ensure_ascii=False) + "\n"

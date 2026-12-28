@@ -40,21 +40,57 @@ from a card and run no code from it. Never open artificialanalysis.ai.
    - `comparison`: The card names the benchmark for a result of another model, or beside another benchmark, and gives no result of this model there.
    - `other`: Anything else: how a test was run, a footnote, a link, a list of contents, a word that is not the benchmark at all.
 3. Settle these cases the same way every time:
-   - A list of what the model was tested on, whose results stand elsewhere in the card, is a `reported_evaluation`.
-     Look for the exact version there: a table may say "GPQA" and the list "GPQA Diamond".
-   - A note under a picture of results that names a benchmark is a `reported_evaluation`.
-   - A saving in time or cost on a benchmark, without a score, is `other`.
-   - A translated or rebuilt question set with a name of its own, such as "JA SimpleQA", is `other`.
+
+   **A list of test sets** is a `reported_evaluation` when the results stand elsewhere in the card. It often gives
+   the exact version. *Example, Dory2.0-4B:* the table has a row "GPQA", and the list says "GPQA Diamond, 198
+   questions". Both mentions count, each under its own name. If the card shows no result for a set on the list, it
+   is `other`.
+
+   **A note under a picture or a table** is a `reported_evaluation` only if two things are true: the picture shows
+   results on that benchmark, and no words or table of the card give them. Then the note is the only text that
+   says so. In every other case it is `other`: the result has a mention of its own, or there is none.
+   - *Counts, Ling-3.3-flash:* "ProgramBench: Evaluated against ProgramBench v1.2.5" under a picture of results.
+     Nothing else in the card names it.
+   - *Does not count, Flint:* "Terminal-Bench uses Terminus 2". The card gives that result in words above.
+   - *Does not count, Dory1.0-4B:* "Number of repeated runs per benchmark" under a picture of an index. The
+     picture shows no result on these benchmarks.
+   - A note under a table is `other`, because the row itself counts.
+
+   **A variant with a name of its own.** Ask whether the questions are the same ones.
+   - The same set, checked, shortened or extended, counts as the benchmark: "Verified", "Lite", "+", and a new
+     version such as "V3". *Example, Agent-Venus:* "Toolathlon-Verified" and "BrowseComp-V3" count.
+   - Other questions do not count, even in the same style: `other`. *Examples, edama-petit:* "SWE-bench Live" has
+     other tasks, "JA SimpleQA" is a Japanese set.
+   - If the names file has the variant as a benchmark of its own, the mention is already under that name.
+   - If you cannot tell, take `other` and write a doubt.
+
+   **A training row that only sounds like a benchmark** is `other`. Look for what the data was made from, also in
+   the other tables of the card. *Example, Dory2.0-4B:* "Search Graph Walks" are walks over a knowledge graph and
+   not the benchmark GraphWalks. But "Terminal Bench-like Tasks" were made after the benchmark's pattern, so they
+   are `training_data`.
+
+   **A saving in time or cost** on a benchmark, without a score, is `other`.
 4. Quote the words your verdict rests on, exactly as the card has them, in at most 300 characters. The quote has
    to hold the benchmark's name.
 5. Give a score only if the maker measured its own model and the number is in the quote. Several settings of one
    model: the highest.
 6. Set `repeats_third_party_figures` when the figures come from someone else, for example from Artificial
-   Analysis. Then quote the name alone and give no score. If a card gives such an index and does not say who
-   measured the scores beside it, set the mark.
+   Analysis. Then quote the name alone and give no score. No figure that Artificial Analysis measured may be
+   stored, whoever repeats it.
+   - If a paragraph gives such an index, the mark goes on **every** result in that paragraph, also on benchmarks
+     that the index does not use. The check refuses a record without it. *Example, Ling-3.2-flash:* the paragraph
+     ends with the index, so its DeepSWE result has the mark too.
+   - A benchmark with "AA" in its name does not have the mark by that alone. *Example, Agent-Venus:* the card says
+     that it ran these tests itself.
+   - If a note gives ratings of other models, compare them with the maker's own table. If one differs, they are
+     someone else's.
+   - Do not repeat such a figure in a note, a doubt or the pull request either.
 7. Run `validate`. Correct your records until it is clean. Never change a quote into something the card does not say.
 8. Draw the second reading. Hand `sheet.json` to a fresh agent that has not seen your records. If you cannot,
    fill it yourself and say so in `--by`. Do not look at your first verdicts, and do not change them afterwards.
+   Where the two readings differ, write `resolutions.json`: which verdict stands, and one line of why. Leave both
+   readings as they are. The one exception is a missing third-party mark: correct the record, because the figure
+   may not be stored. Say who settled it. Check the file with `benchmark_mentions.py settled`.
 9. Count, write the snapshot, and write down your doubts in `refresh.json`. A doubt is worth more than a clean page.
    Set `reviewed_by_a_person` to false.
 10. Open the pull request with the text that `benchmark_status.py pull-request` prints. Add nothing that praises
@@ -71,7 +107,9 @@ If nothing is new or edited, open no pull request and stop.
 - Every record follows its schema and is named after its card and revision.
 - Every card is fetched at its revision and has the same digest.
 - Every quote is in its line of the card, word for word, and names the benchmark.
-- Every mention has one verdict. Every score is in its quote. No third party's figure is copied.
+- Every mention has one verdict. Every score is in its quote. No third party's figure is copied, and every result
+  beside a third party's index has the mark.
+- Every disagreement between two readings is settled once, for one of the two verdicts, with a reason.
 - The count follows the records, and each snapshot is what the script makes from its inputs.
 
 The repository's ordinary tests run too. A person then reads "Look here first", opens two or three records,
