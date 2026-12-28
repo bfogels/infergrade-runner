@@ -2297,6 +2297,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}),
                 (index, "wait_until_free", lambda say, shared=False: self.busy), (index, "memory_gb", lambda: self.memory),
+                (index, "MEASURED_ON", ()),  # and none to see how fast it is with so many at once
                 (index.escalate, "memory_of", lambda request, cache, say: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
@@ -4327,6 +4328,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
                 (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "llama"}),
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64 if "path" in model else "3" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
+                (index, "MEASURED_ON", ()),  # and none to see how fast it is with so many at once
                 (index.escalate, "memory_of", lambda request, cache, say: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)

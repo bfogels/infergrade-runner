@@ -258,19 +258,13 @@ def first_slots(most: int, usual: int, context_tokens: int, seen: Optional[Mappi
     return used, {**why, "because": BY_MEMORY if used < most else THE_MOST}
 
 
-def worth_asking_on_this_mac(fits: int) -> int:
-    """How many at once to ask of the `fits` that this Mac's memory holds. All of them: how a Mac's speed grows with the number has not been
-    measured. Where a measurement on a machine shows that fewer are as fast there, this is the place to lower the number."""
-    return fits
-
-
 def mac_slots(most: int, context_tokens: int, seen: Optional[Mapping[str, float]]) -> Tuple[int, Dict[str, Any]]:
     """(how many items at once this Mac's memory holds, why): at most `most`, and one where nothing is known. A server on a Mac that takes too much
-    does not end while it loads, as on a card. It pushes the machine into swap, so a number that was not worked out is never tried."""
+    does not end while it loads, as on a card. It pushes the machine into swap, so a number that was not worked out is never tried.
+    It is a ceiling: how fast a server is with so many is another matter (capability_index_at_once.py)."""
     used, why = first_slots(most, 1, context_tokens, seen, free_mac_mib(seen))
     if "memory" in why and seen:
         why["memory"] = {**why["memory"], "working_set_mib": round(seen["working_set_mib"])}
-    used = worth_asking_on_this_mac(used)
     return used, {**why, "used": used, "chosen_by": BY_THIS_MAC}
 
 
@@ -532,9 +526,10 @@ def _without_budgets(identity: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool, say: Callable[[str], None], poll_seconds: float,
-               beside_others: bool = False, by_this_macs_memory: bool = False) -> Dict[str, Any]:
+               beside_others: bool = False, by_this_macs_memory: bool = False, settle: Optional[Callable[..., Tuple[int, Dict[str, Any]]]] = None) -> Dict[str, Any]:
     """Run or continue a request that names escalating reply limits. Called with the lane's locks held.
-    `by_this_macs_memory`: how many at once a later limit asks is worked out from this Mac's memory. Otherwise a Mac asks as many as at first."""
+    `by_this_macs_memory`: how many at once a later limit asks is worked out from this Mac's memory. Otherwise a Mac asks as many as at first.
+    `settle(ceiling, why, request)` chooses below what memory holds at a later limit, and says why: the caller's own measurement."""
     whole = lane.load_panel(request["panel"])
     if not escalates(whole):  # one fixed limit, as without the field. The run's identity and report say that it was asked for, and why not
         return lane._run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
@@ -581,6 +576,8 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                         else:
                             context, seen = rung_request(request, limit, place)["server"]["context_tokens"], memory_seen(_first_log(output, limits))
                             at_once, chosen = mac_slots(several, context, seen) if by_this_macs_memory else slots_that_fit(several, context, seen, free_gpu_mib())
+                            if settle:
+                                at_once, chosen = settle(at_once, chosen, rung_request(request, limit, place))
                     while True:
                         folder.mkdir(parents=True, exist_ok=True)
                         say("reply limit %d: %d of %d items%s" % (limit, len(asks), len(whole["item_ids"]), ", %d at once" % at_once if place and several > 1 else ""))

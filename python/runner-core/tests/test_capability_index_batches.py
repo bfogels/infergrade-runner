@@ -7,6 +7,7 @@ batches are read off its quick and full tiers, as the prototype did.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 import sys
@@ -480,6 +481,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
 
         def loads(request, folder, *given, **named):
             self.by_the_macs_memory.append(named.pop("by_this_macs_memory", False))
+            named.pop("settle", None)
             if request.get("concurrency", 1) > room:
                 self.asked.append(("no room", request["concurrency"]))
                 folder.mkdir(parents=True, exist_ok=True)
@@ -555,6 +557,57 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertEqual((code, asked[0], self.requests[0]["escalation"]["limits"]), (0, (1, 8192), [8192, 32768]), said)
             self.assertNotIn("concurrency", self.requests[0])
             self.assertEqual((self.by_the_macs_memory[0], self.read(name)["components"][0]["at_once_chosen"]["because"]), (False, escalate.BY_MEMORY))
+
+    # What a Mac Studio's server wrote a second with so many at once: one more place than 8 makes every step much slower.
+    STUDIO = {1: 110.0, 2: 175.0, 4: 278.0, 8: 421.0, 9: 353.0, 10: 380.0, 12: 420.0, 16: 449.0}
+
+    def measuring(self, table, busy=None):
+        """The setup measurement on a stand-in server with these speeds."""
+        self.bursts, measured = [], index.at_once_measured
+
+        def burst(_base, request, count, tokens, _timeout):
+            self.bursts.append((count, tokens, request["server"]["context_tokens"]))
+            return table[count] * (1 + 0.002 * (len(self.bursts) % 3))
+        patches = contextlib.ExitStack()
+        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda: busy), (measured.lane, "_wait_ready", lambda *_: None),
+                                    (measured.lane, "leashed", lambda *_: contextlib.nullcontext()), (measured.lane, "default_cache", lambda: self.root / "cache")):
+            patches.enter_context(mock.patch.object(target, name, value))
+        return patches
+
+    def test_a_measurement_chooses_below_what_memory_holds_and_the_report_says_from_which_readings(self):
+        with self.measuring(self.STUDIO):
+            code, said, _, asked = self.on_a_mac("nine", free=15200.0)  # room for 9 of them
+            self.assertEqual((code, asked), (0, [(8, 32768)] * 4), said)
+            row = self.read("nine")["components"][0]
+            why = row["at_once_chosen"]
+            self.assertEqual((why["used"], why["because"], why["chosen_by"], why["measurement"]["ceiling"], why["measurement"]["kept"]), (8, "fastest_measured", "measured_on_this_machine", 9, False))
+            self.assertEqual([one["at_once"] for one in why["measurement"]["tried"]], [1, 2, 4, 8, 9])
+            self.assertIn("  LiveCodeBench v6: 8 of at most 10 that memory held", said)  # its context is smaller, so it has a measurement of its own
+            self.assertIn("GPQA Diamond, MMLU-Pro, IFBench: 8 of at most 9 that memory held (tokens a second: 1 at once 110, 2 at once 175, 4 at once 279, 8 at once 42", said)
+            self.assertIn("no result about the model", said)
+            self.assertNotIn("Fewer at once than 16", said)
+            # Paid once: the next run of this model uses what was kept, until a person asks for it afresh.
+            before = len(self.bursts)
+            self.assertEqual(self.on_a_mac("next", free=15200.0)[3], [(8, 32768)] * 4)
+            self.assertEqual((len(self.bursts), self.read("next")["components"][0]["at_once_chosen"]["measurement"]["kept"]), (before, True))
+            self.assertEqual(self.on_a_mac("afresh", "--measure-again", free=15200.0)[0], 0)
+            contexts = {context for _, _, context in self.bursts}
+            self.assertEqual(len(self.bursts), before + before // len(contexts))  # the first benchmark's, once
+            # One queue goes by the same measurement. How many at once is still no part of a setup: with a number by hand the runs are pooled.
+            code, said, _, _ = self.queued("queue", mac=True, free=15200.0)
+            self.assertEqual((code, self.together), (0, [(QUICK, 8, [40960])]), said)
+            self.assertEqual(self.on_a_mac("hand", "--slots", "16", "--reply-limit", "gpqa_diamond=32768")[0], 0)
+        self.said("pool", self.root / "runs/nine", self.root / "runs/hand", "--json", self.root / "pool.json")
+        self.assertNotIn("gpqa_diamond", {one["component"] for one in json.loads((self.root / "pool.json").read_text())["separated"]})
+
+    def test_a_machine_that_cannot_be_measured_now_goes_by_memory_and_says_so(self):
+        with self.measuring(self.STUDIO, busy="another local model server or benchmark is running"):
+            for name, run in (("busy", self.on_a_mac), ("queue", lambda *given, **named: self.queued(*given, mac=True, **named))):
+                code, said, _, _ = run(name, free=15200.0)
+                self.assertEqual((code, self.bursts, self.requests[0]["concurrency"]), (0, [], 9), said)
+                why = self.read(name)["components"][0]["at_once_chosen"]
+                self.assertEqual((why["used"], why["because"], why["measurement"]), (9, escalate.BY_MEMORY, {"not_measured": "another local model server or benchmark is running"}))
+                self.assertIn("was not measured (another local model server or benchmark is running), so as many were asked as memory held", said)
 
     def queued(self, output, *extra, mac=False, ends=None, room=99, **named):
         """A run with --one-queue. The queue's own server and harnesses are replaced: each benchmark leaves what the lane would leave."""

@@ -273,9 +273,6 @@ class RequestTests(unittest.TestCase):
                 used, why = escalate.mac_slots(most, context, seen)
                 self.assertEqual((used, why["asked"], why["used"], why["because"], why["chosen_by"]), (fits, most, fits, because, "this_macs_free_memory"))
             self.assertEqual(why["memory"], {"free_mib": 19098, "model_and_buffers_mib": 2568, "each_mib": 45703, "working_set_mib": 27648})
-            with mock.patch.object(escalate, "worth_asking_on_this_mac", lambda fits: min(fits, 6)):  # the place for a later measurement
-                self.assertEqual(escalate.mac_slots(16, 40960, seen)[1]["used"], 6)
-        self.assertEqual([escalate.worth_asking_on_this_mac(fits) for fits in (1, 8, 16)], [1, 8, 16])  # today memory alone decides
         self.assertEqual(escalate.mac_slots(16, 40960, None), (1, {"asked": 16, "used": 1, "because": escalate.NO_FIGURES, "chosen_by": "this_macs_free_memory"}))
 
     def test_each_rung_gets_the_context_its_limit_needs_and_a_later_one_as_many_at_once_as_it_is_given(self):
@@ -483,6 +480,17 @@ class EscalationTests(Lane):
         self.assertEqual(sorted(path.name for path in (self.out / "rungs").iterdir()), ["256"])
         self.assertNotIn("caveats", report)
         self.assertEqual(sorted(steps["rungs"][1]), ["at_once", "context_tokens", "limit", "state"])
+
+    def test_a_later_limits_number_is_chosen_below_what_memory_holds_by_the_callers_own_measurement(self):
+        chosen = []
+
+        def settle(ceiling, why, request):
+            chosen.append((ceiling, request["server"]["context_tokens"], request["limits"]["output_tokens_per_item"]))
+            return 2, {**why, "used": 2, "because": "fastest_measured"}
+        self.assertEqual(self.run_lane({**self.request(), "concurrency": 4}, settle=settle)["state"], "complete")
+        self.assertEqual(chosen, [(4, 4096 + 256, 512), (4, 4096 + 768, 1024)])
+        identity = self.rung(512, "run.json")["identity"]
+        self.assertEqual((identity["concurrency"], identity["rung"]["at_once"]["because"]), (2, "fastest_measured"))
 
     def test_several_at_once_on_the_first_rung_makes_every_re_ask_another_draw(self):
         request = {**self.request(), "concurrency": 2}

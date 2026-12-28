@@ -10,7 +10,9 @@ incremental changes only — see the git history.
 - **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
   16, where it asked one at a time. It counts only memory that no program needs, keeps an eighth of the Mac's memory
   (at least 2 GiB) for everything else, and says in the report what decided the number. `--slots` still sets it by hand.
-  How a Mac's speed grows with the number has not been measured yet. To continue a Mac run that an earlier version began
+  Below that the Runner chooses by a short measurement of its own on this machine, model file and server build, because one more
+  question at once can make a server slower. It takes a minute or two, is kept, and is made again when one of those changes or with
+  `--measure-again`. `capability-index measure-at-once` makes it by hand. To continue a Mac run that an earlier version began
   without `--slots`, add `--slots 1`.
 - **`capability-index run --one-queue`, experimental and off by default.** The benchmarks that take several questions at once
   share one model server and are asked in one queue, each question once with the tier's last reply limit. The server then

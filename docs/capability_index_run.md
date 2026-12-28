@@ -390,9 +390,37 @@ question's context: at most the tier's 16, at least 1. A Mac with little free me
 closing other programs before a run can raise the number, and closing them later does not. Larger reply limits are worked out again in the same way.
 If Metal or macOS does not give a figure, the run asks one at a time and says that the free memory could not be learned.
 
-The setup says `at_once.chosen_by: this_macs_free_memory`, and each row's `at_once_chosen` has the figures. **Memory alone
-decides.** How a Mac's speed grows with the number at once has not been measured yet, so the most that fits may not be
-the fastest. `--slots N` asks exactly N at every limit, with no look at the memory. A Mac run that an earlier version began
+That number is a ceiling. The setup says `at_once.chosen_by: this_macs_free_memory` with the tier's most, and each row's
+`at_once_chosen` has the figures.
+
+#### The fastest number below the ceiling
+
+One more question at once can make a server slower. With llama.cpp b13368 a step takes much longer from 9 together than for 8, on
+an M1 Pro and on an M5 Max. Where such an edge lies depends on the engine, the quantization and the machine, so the run measures it, before
+its first question. **This is a setup measurement of the server, not a result about the model.** No benchmark question is used and no reply is
+read, graded or kept.
+
+- **What is run.** The model's server with as many places as memory holds and the context of the run. For each number tried, a burst: that many
+  requests in the first places, one fixed neutral prompt, 128 tokens each with the end of the text ignored, the run's own sampler.
+- **Which numbers.** The powers of two up to the ceiling, and the ceiling. Engines change their code at a batch size, commonly a power of
+  two, and between two edges more at once is faster. So only an edge or the ceiling can win.
+- **Which wins.** The most tokens a second, by the median of at least 3 rounds in alternating order, or the smallest number that cannot be told apart
+  from it. That is decided by how far these readings lie apart from round to round: two standard errors of the difference between two numbers.
+- **When it ends.** When two rounds after each other give the same number, after 3 to 6 rounds and at most 300 seconds.
+- **Paid once.** The result is kept in the harness cache (`at-once/`) for this machine and system version, model file, server build with its libraries,
+  context, sampler and these settings. `--measure-again` measures afresh. Each other context, such as LiveCodeBench's or that of a larger reply limit, has a
+  measurement of its own.
+- **When it cannot be made** (the machine is busy, memory holds only one, the server does not start, the readings do not settle), the run goes on with what memory
+  holds and says so.
+
+The row then has `because: fastest_measured`, `chosen_by: measured_on_this_machine` and `measurement`: the ceiling, the numbers tried with
+tokens a second for each and every reading. It is made on Macs only so far (`MEASURED_ON`).
+
+`infergrade capability-index measure-at-once --model M --files DIR` makes the same measurement by hand. `--every-number` tries each number,
+`--one-server-each` starts a server for each, and `--tokens`, `--rounds` and `--ceiling` set the rest. The defaults above are provisional
+until sweeps on more machines say how short a burst can be.
+
+`--slots N` asks exactly N at every limit, with no look at the memory. A Mac run that an earlier version began
 one at a time continues with `--slots 1`.
 
 ### One queue

@@ -54,6 +54,7 @@ def clock():
 
 
 ASKED_BEFORE = set()
+BURST = []  # the places that are writing for the setup measurement now
 
 
 def names(text, prompt):
@@ -306,6 +307,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"prompt": opening(body)})
         if self.path == "/tokenize":
             return self.answer({"tokens": [0] * (len(body["content"]) // BEHAVIOR.get("characters_per_token", 4))})
+        if self.path == "/completion":  # a burst of the setup measurement: "speeds" has the tokens a second for so many at once
+            with open(MODEL + ".bursts", "a", encoding="utf-8") as log:
+                log.write(json.dumps(body, sort_keys=True) + "\n")
+            BURST.append(body["id_slot"])
+            time.sleep(0.15)  # until all of them are here
+            count = len(BURST)
+            time.sleep(0.05)
+            BURST.remove(body["id_slot"])
+            return self.answer({"content": "x", "timings": {"predicted_n": body["n_predict"], "predicted_ms": 1000 * body["n_predict"] * count / BEHAVIOR["speeds"][str(count)]}})
         BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
         if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
             return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
