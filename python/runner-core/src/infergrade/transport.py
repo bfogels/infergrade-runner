@@ -13,7 +13,7 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from infergrade.pairing import load_runner_profile, token_identity
+from infergrade.pairing import TokenIdentity, load_runner_profile
 from infergrade.run_configs import build_run_config_document
 from infergrade.tls import verified_https_context
 from infergrade.utils import env_value, read_json
@@ -30,10 +30,10 @@ class TokenOriginError(InsecureApiUrlError):
 class RunnerTokenInvalidError(RuntimeError):
     """Raised when Hub explicitly revokes or expires a paired runner token.
 
-    `rejected` is the `token_identity` of the token that the refused request carried, never the token.
+    `rejected` says which token the refused request carried, without showing it. None where that is not known.
     """
 
-    def __init__(self, message: str, rejected: str = ""):
+    def __init__(self, message: str, rejected: Optional[TokenIdentity] = None):
         super().__init__(message)
         self.rejected = rejected
 
@@ -244,7 +244,7 @@ def _json_request(
         parsed = {"error": text[:200] if text else ""}
     if (status == 401 and isinstance(parsed, dict)
             and _api_error_code(parsed) in {"runner_token_revoked", "runner_token_expired"}):
-        raise RunnerTokenInvalidError(RUNNER_TOKEN_INVALID_MESSAGE, token_identity((authorization or "").partition(" ")[2]))
+        raise RunnerTokenInvalidError(RUNNER_TOKEN_INVALID_MESSAGE, TokenIdentity((authorization or "").partition(" ")[2]))
     return status, parsed
 
 

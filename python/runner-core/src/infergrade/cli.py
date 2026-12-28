@@ -31,6 +31,7 @@ from infergrade.observed_runtime import (
 )
 from infergrade.observed_quick_suite import run_observed_quick_suite
 from infergrade.pairing import (
+    TokenIdentity,
     clear_rejected_pairing,
     clear_runner_profile,
     preferred_local_execution_mode,
@@ -41,7 +42,6 @@ from infergrade.pairing import (
     runner_api_credential_source,
     runner_profile_path,
     save_runner_profile,
-    token_identity,
 )
 from infergrade.profiles import DEPLOYMENT_PROFILES
 from infergrade.request import request_from_cli, request_from_file
@@ -727,7 +727,7 @@ def _exit_for_invalid_runner_token(exc: RunnerTokenInvalidError, api_token: Opti
     The error says which token its request carried. Where it does not, it is the one that the command handed over.
     Nothing is resolved again here: the profile or the environment can hold another token by now.
     """
-    removed = clear_rejected_pairing(exc.rejected or token_identity(api_token))
+    removed = clear_rejected_pairing(exc.rejected or TokenIdentity(api_token))
     suffix = " Cleared saved runner profile at %s." % runner_profile_path() if removed else ""
     raise SystemExit("%s%s" % (str(exc), suffix))
 

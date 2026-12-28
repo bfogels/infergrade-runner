@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, "python/runner-core/src")
 
 from infergrade.pairing import (
+    TokenIdentity,
     clear_rejected_pairing,
     clear_runner_profile,
     load_runner_profile,
@@ -19,7 +20,6 @@ from infergrade.pairing import (
     runner_api_credential_source,
     runner_profile_path,
     save_runner_profile,
-    token_identity,
 )
 
 
@@ -78,18 +78,18 @@ class PairingTests(unittest.TestCase):
         self.assertFalse(clear_runner_profile())
 
     def test_a_rejected_pairing_is_cleared_by_the_identity_of_its_token(self):
-        self.assertFalse(clear_rejected_pairing(token_identity("paired-token")))
+        self.assertFalse(clear_rejected_pairing(TokenIdentity("paired-token")))
         path = save_runner_profile({"api_url": "http://localhost:8000", "access_token": " paired-token "})
-        for other in ("", token_identity("another-token"), "paired-token", token_identity(None)):
+        for other in (TokenIdentity("another-token"), TokenIdentity("paired-token-and-more"), TokenIdentity(None)):
             self.assertFalse(clear_rejected_pairing(other))
-        self.assertTrue(clear_rejected_pairing(token_identity("paired-token")))
+        self.assertTrue(clear_rejected_pairing(TokenIdentity("paired-token")))
         self.assertFalse(os.path.exists(path))
         for unreadable in ('{"access_token": "paired', "[]"):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(unreadable)
-            self.assertFalse(clear_rejected_pairing(token_identity("paired-token")))
+            self.assertFalse(clear_rejected_pairing(TokenIdentity("paired-token")))
             self.assertTrue(os.path.exists(path))
-        self.assertNotIn("paired-token", token_identity("paired-token"))
+        self.assertNotIn("paired-token", "%r %s" % (TokenIdentity("paired-token"), TokenIdentity("paired-token")))
 
     def test_a_token_from_the_environment_goes_before_that_of_the_profile(self):
         save_runner_profile({"api_url": "http://localhost:8000", "access_token": "paired-token"})

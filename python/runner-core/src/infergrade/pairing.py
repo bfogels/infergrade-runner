@@ -1,7 +1,7 @@
 """Persist and resolve paired local runner configuration."""
 
 import contextlib
-import hashlib
+import hmac
 import json
 import os
 from typing import Any, Dict, Iterator, Optional
@@ -35,10 +35,24 @@ def load_runner_profile() -> Optional[Dict[str, Any]]:
         return json.load(handle)
 
 
-def token_identity(token: Optional[str]) -> str:
-    """What tells one token from another without saying it, for an error to carry. Empty where there is no token."""
-    text = str(token or "").strip()
-    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else ""
+class TokenIdentity:
+    """Which token a request was sent with, for an error to carry. It tells one token from another and never shows it."""
+
+    __slots__ = ("_token",)
+
+    def __init__(self, token: Optional[str]):
+        self._token = str(token or "").strip().encode("utf-8")
+
+    def __repr__(self) -> str:
+        return "TokenIdentity(hidden)" if self._token else "TokenIdentity(none)"
+
+    def __bool__(self) -> bool:
+        return bool(self._token)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, TokenIdentity) and hmac.compare_digest(self._token, other._token)
+
+    __hash__ = None
 
 
 @contextlib.contextmanager
@@ -76,7 +90,7 @@ def clear_runner_profile() -> bool:
     return True
 
 
-def clear_rejected_pairing(rejected: str) -> bool:
+def clear_rejected_pairing(rejected: TokenIdentity) -> bool:
     """Delete the saved pairing if its token is, at this moment, the one with this identity.
 
     A profile with another token, without one, or that cannot be read is not the pairing that was rejected, and stays.
@@ -88,7 +102,7 @@ def clear_rejected_pairing(rejected: str) -> bool:
             saved = load_runner_profile()
         except (OSError, ValueError):
             return False
-        if not isinstance(saved, dict) or token_identity(saved.get("access_token")) != rejected:
+        if not isinstance(saved, dict) or TokenIdentity(saved.get("access_token")) != rejected:
             return False
         return clear_runner_profile()
 

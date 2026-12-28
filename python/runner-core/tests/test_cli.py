@@ -14,7 +14,7 @@ sys.path.insert(0, "python/runner-core/src")
 from infergrade import transport
 from infergrade.cli import main
 from infergrade.models import RunRequest
-from infergrade.pairing import load_runner_profile, runner_profile_path, save_runner_profile, token_identity
+from infergrade.pairing import TokenIdentity, load_runner_profile, runner_profile_path, save_runner_profile
 from infergrade.transport import RunnerConnectionError
 from own_harness_cache import use_own_harness_cache
 
@@ -839,7 +839,7 @@ class CliTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 main(["start", "--once"])
 
-        clear_mock.assert_called_once_with(token_identity("qbhr_revoked"))
+        clear_mock.assert_called_once_with(TokenIdentity("qbhr_revoked"))
         self.assertIn("re-pair", str(caught.exception))
         self.assertIn("Cleared saved runner profile", str(caught.exception))
 
