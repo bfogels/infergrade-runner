@@ -15,7 +15,6 @@ Both ways are built and tested, ask the same questions, and show you Standard an
 | Cost in the Runner | two places still to change in the worker's job code, which takes batches for `quick` alone | built: names are read and typed, ids stored. The job code only passes the name on |
 | Cost on the Hub | match tiers between machines by their work; repair the comparison page | show the name from the definition |
 | Mixed history | "standard" is 50 questions in v0.1 and 100 in `candidate.16`. The comparison page groups those two, wrongly, and separates runs that asked the same | an id keeps its meaning. A raw file or URL says `standard` where the page says Complete |
-
 | A script of today that says `--tier standard`, once v0.1 is the default | on `feat/index-v0.1` as pushed it runs 160 questions in place of 416 and says nothing | refused before anything runs, with what to say instead. The guard is on this branch and covers A here too |
 
 **Recommendation: B.** I proposed A; B costs less and cannot mix up two sets of stored results. Its one trap is that `standard` is a name
