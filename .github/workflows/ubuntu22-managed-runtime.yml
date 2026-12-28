@@ -49,12 +49,20 @@ jobs:
   headless:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      # Files that are pinned by SHA-256 are kept here between runs, and checked by that digest before they are used. See infergrade/pinned_download.py.
+      INFERGRADE_PINNED_DOWNLOADS_DIR: ~/.cache/infergrade/pinned-downloads
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
       - run: cargo build --locked --release -p infergrade-runner-cli
+      - name: Keep the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/infergrade/pinned-downloads
+          key: pinned-packaging-${{ runner.os }}-${{ hashFiles('runtime/desktop_python_runtime.json', 'runtime/native_ifeval_bundle.json', 'runtime/public_evaluators.json') }}
       - run: python3 scripts/package_headless_runner.py --cli target/release/infergrade-runner --output output/headless
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

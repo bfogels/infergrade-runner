@@ -104,6 +104,8 @@ jobs:
     timeout-minutes: 120
     environment: release
     env:
+      # Files that are pinned by SHA-256 are kept here between runs, and checked by that digest before they are used. See infergrade/pinned_download.py.
+      INFERGRADE_PINNED_DOWNLOADS_DIR: ~/.cache/infergrade/pinned-downloads
       DESKTOP_VERSION: ${{ needs.release-metadata.outputs.desktop-version }}
       RELEASE_TAG: ${{ needs.release-metadata.outputs.release-tag }}
       RELEASE_NOTES: ${{ needs.release-metadata.outputs.release-notes }}
@@ -264,6 +266,12 @@ jobs:
           echo "INFERGRADE_MACOS_CODESIGN_IDENTITY=$codesign_identity" >> "$GITHUB_ENV"
           echo "INFERGRADE_MACOS_SIGNING_IDENTITY=$signing_identity" >> "$GITHUB_ENV"
 
+      - name: Keep the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/infergrade/pinned-downloads
+          key: pinned-packaging-${{ runner.os }}-${{ hashFiles('runtime/desktop_python_runtime.json', 'runtime/native_ifeval_bundle.json', 'runtime/public_evaluators.json') }}
+
       - name: Build signed updater artifacts
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -343,6 +351,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     env:
+      # Files that are pinned by SHA-256 are kept here between runs, and checked by that digest before they are used. See infergrade/pinned_download.py.
+      INFERGRADE_PINNED_DOWNLOADS_DIR: ~/.cache/infergrade/pinned-downloads
       DESKTOP_VERSION: ${{ needs.release-metadata.outputs.desktop-version }}
       AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
       AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
@@ -418,6 +428,12 @@ jobs:
           } catch {
             if ($_.Exception.Message -notlike 'Authenticode publisher mismatch:*') { throw }
           }
+
+      - name: Keep the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/infergrade/pinned-downloads
+          key: pinned-packaging-${{ runner.os }}-${{ hashFiles('runtime/desktop_python_runtime.json', 'runtime/native_ifeval_bundle.json', 'runtime/public_evaluators.json') }}
 
       - name: Build and sign Windows packages
         env:
@@ -504,6 +520,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
+      # Files that are pinned by SHA-256 are kept here between runs, and checked by that digest before they are used. See infergrade/pinned_download.py.
+      INFERGRADE_PINNED_DOWNLOADS_DIR: ~/.cache/infergrade/pinned-downloads
       DESKTOP_VERSION: ${{ needs.release-metadata.outputs.desktop-version }}
     steps:
       - name: Check out repository
@@ -604,6 +622,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Keep the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/infergrade/pinned-downloads
+          key: pinned-packaging-${{ runner.os }}-${{ hashFiles('runtime/desktop_python_runtime.json', 'runtime/native_ifeval_bundle.json', 'runtime/public_evaluators.json') }}
+
       - name: Build Linux packages
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -653,11 +677,20 @@ jobs:
     needs: release-metadata
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      # Files that are pinned by SHA-256 are kept here between runs, and checked by that digest before they are used. See infergrade/pinned_download.py.
+      INFERGRADE_PINNED_DOWNLOADS_DIR: ~/.cache/infergrade/pinned-downloads
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - name: Keep the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/infergrade/pinned-downloads
+          key: pinned-packaging-${{ runner.os }}-${{ hashFiles('runtime/desktop_python_runtime.json', 'runtime/native_ifeval_bundle.json', 'runtime/public_evaluators.json') }}
+
       - name: Build native CLI and packaged Python bridge
         run: |
           cargo build --locked --release -p infergrade-runner-cli

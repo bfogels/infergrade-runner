@@ -37,6 +37,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
+      # Files that are pinned by SHA-256 are kept here between runs, and checked by that digest before they are used. See infergrade/pinned_download.py.
+      INFERGRADE_PINNED_DOWNLOADS_DIR: ~/.cache/infergrade/pinned-downloads
       PYTHONPATH: python/runner-core/src:python/runner-core/tests
       INFERGRADE_TEST_PUBLIC_HARNESS: "1"
     steps:
@@ -46,6 +48,11 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
+      - name: Keep the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/infergrade/pinned-downloads
+          key: pinned-harnesses-${{ hashFiles('runtime/public_harness/harnesses.json', 'runtime/public_harness/panels/*.json') }}
       - run: python3 -m infergrade.cli public-benchmark prepare --data openai_mrcr --data longbench_v2 --data cuad --panel gpqa-diamond-198-v1
       - run: python3 -B -m unittest -v test_public_harness_real test_public_harness_escalate test_public_harness_documents_real test_endpoint_performance test_engine_qualification test_long_documents test_card_readings
         env:
@@ -57,6 +64,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      # Files that are pinned by SHA-256 are kept here between runs, and checked by that digest before they are used. See infergrade/pinned_download.py.
+      INFERGRADE_PINNED_DOWNLOADS_DIR: ~/.cache/infergrade/pinned-downloads
       PYTHONPATH: python/runner-core/src:python/runner-core/tests
       INFERGRADE_TEST_PUBLIC_HARNESS: "1"
     steps:
@@ -66,5 +75,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
+      - name: Keep the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/infergrade/pinned-downloads
+          key: pinned-harness-inspect-${{ hashFiles('runtime/public_harness/harnesses.json') }}
       - run: python3 -m infergrade.cli public-benchmark prepare --harness inspect
       - run: python3 -B -m unittest -v test_public_harness_bfcl

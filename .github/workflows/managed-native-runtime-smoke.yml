@@ -65,6 +65,9 @@ jobs:
         os: [windows-latest, ubuntu-22.04, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # Files that are pinned by SHA-256 are kept here between runs, and checked by that digest before they are used. See infergrade/pinned_download.py.
+      INFERGRADE_PINNED_DOWNLOADS_DIR: ~/.cache/infergrade/pinned-downloads
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,6 +78,12 @@ jobs:
           python-version: "3.12"
       - name: Build shared Rust installer and native adapter
         run: cargo build --locked -p infergrade-runner-cli
+      - name: Keep the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/infergrade/pinned-downloads
+          key: pinned-managed-native-${{ runner.os }}-${{ hashFiles('scripts/verify_llama_cpp_model_canary.py', 'runtime/desktop_python_runtime.json', 'runtime/native_ifeval_bundle.json', 'runtime/public_evaluators.json') }}
+
       - name: Run real managed installation and native CPU execution without Docker
         shell: bash
         run: |
