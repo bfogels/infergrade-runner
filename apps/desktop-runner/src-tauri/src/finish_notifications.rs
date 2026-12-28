@@ -1,7 +1,5 @@
 //! Generic completion notices, only after Hub verifies this exact paired assignment.
-use infergrade_runner_engine::{
-    normalize_api_url, profile_string, runner_id_from_profile, validate_hub_path_id,
-};
+use infergrade_runner_engine::{validate_hub_path_id, PairedToken};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -130,20 +128,13 @@ pub(crate) async fn set_desktop_notifications(enabled: bool) -> Result<Value, St
     write_preference(&path, enabled)?;
     Ok(state(read_preference(&path)?))
 }
-async fn connection() -> Result<(String, String, String), String> {
+async fn connection() -> Result<PairedToken, String> {
     let _guard = super::PAIRING_STATE_LOCK.read().await;
     connection_unlocked()
 }
-fn connection_unlocked() -> Result<(String, String, String), String> {
-    let profile =
-        super::load_runner_profile()?.ok_or("Connect Runner before using finish notifications")?;
-    let api = normalize_api_url(
-        &profile_string(Some(&profile), "api_url").ok_or("Pairing is missing the Hub URL")?,
-    )?;
-    let runner = runner_id_from_profile(Some(&profile));
-    let token = super::load_runner_token_value()?
-        .ok_or("Connect Runner before using finish notifications")?;
-    Ok((api, runner, token))
+fn connection_unlocked() -> Result<PairedToken, String> {
+    super::load_runner_token_value()?
+        .ok_or_else(|| "Connect Runner before using finish notifications".into())
 }
 fn accepted_result(value: &Value, run: &str, api: &str) -> bool {
     value["run_id"].as_str() == Some(run)
@@ -208,7 +199,7 @@ pub(crate) async fn notify_desktop_run_completed(run_id: String) -> Result<Value
         return Ok(json!({"submitted":false}));
     }
     let snapshot = connection().await?;
-    let key = format!("{}\n{}\n{run_id}", snapshot.0, snapshot.1);
+    let key = format!("{}\n{}\n{run_id}", snapshot.hub(), snapshot.runner_id());
     if SENT
         .lock()
         .map_err(|_| "Notification history is unavailable")?
@@ -219,7 +210,7 @@ pub(crate) async fn notify_desktop_run_completed(run_id: String) -> Result<Value
     let accepted =
         super::run_results::desktop_run_results_expected(run_id.clone(), Some(snapshot.clone()))
             .await?;
-    if !accepted_result(&accepted, &run_id, &snapshot.0) {
+    if !accepted_result(&accepted, &run_id, snapshot.hub()) {
         return Err("No accepted uploaded result is available for this benchmark".into());
     }
     let _pairing = super::PAIRING_STATE_LOCK.read().await;

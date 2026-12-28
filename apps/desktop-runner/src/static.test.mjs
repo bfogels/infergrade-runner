@@ -391,7 +391,7 @@ test("desktop legacy handoff path stays token-free and hidden from normal UI", (
   assert.ok(helpers.includes("authorization"));
   assert.ok(helpers.includes("bearer"));
   assert.ok(rust.includes("fn upload_desktop_native_first_run"));
-  assert.ok(rust.includes(".load_runner_token()"));
+  assert.ok(rust.includes("load_runner_token_value()?"));
   assert.ok(rust.includes("build_run_claim_request"));
   assert.ok(rust.includes("build_run_bundle_upload_request"));
   assert.ok(rust.includes("build_run_completion_request"));

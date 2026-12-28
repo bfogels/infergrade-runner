@@ -1,7 +1,6 @@
 //! Server-authoritative machine names scoped to the saved paired machine.
 use infergrade_runner_engine::{
-    build_hub_json_request, execute_hub_json_request, normalize_api_url, profile_string,
-    runner_id_from_profile, validate_hub_path_id, HubMethod,
+    build_hub_json_request, execute_hub_json_request, validate_hub_path_id, HubMethod,
 };
 use serde_json::{json, Value};
 fn valid_label(label: &str) -> bool {
@@ -26,18 +25,12 @@ async fn request_name(label: Option<String>) -> Result<Value, String> {
     }
     let (api, runner_id, token) = {
         let _guard = super::PAIRING_STATE_LOCK.read().await;
-        let profile =
-            super::load_runner_profile()?.ok_or("Connect this Runner before changing its name")?;
-        let api = normalize_api_url(
-            &profile_string(Some(&profile), "api_url")
-                .ok_or("Pairing is missing the Hub API URL")?,
-        )?;
-        let runner_id = runner_id_from_profile(Some(&profile));
-        validate_hub_path_id(&runner_id, "runner_id")
-            .map_err(|_| "Pairing has an invalid machine identity")?;
         let token = super::load_runner_token_value()?
             .ok_or("Connect this Runner before changing its name")?;
-        (api, runner_id, token)
+        let runner_id = token.runner_id().to_string();
+        validate_hub_path_id(&runner_id, "runner_id")
+            .map_err(|_| "Pairing has an invalid machine identity")?;
+        (token.hub().to_string(), runner_id, token)
     };
     let request = build_hub_json_request(
         if label.is_some() {
@@ -48,20 +41,13 @@ async fn request_name(label: Option<String>) -> Result<Value, String> {
         &api,
         &format!("/v1/runners/{runner_id}/name"),
         label.map(|value| json!({"label": value.trim()})),
-        Some(&token),
+        None,
     )
+    .and_then(|request| request.with_paired_token(&token))
     .map_err(|_| "Could not prepare the machine name request")?;
     let response = execute_hub_json_request(&request).await.map_err(|_| "Could not read or save the machine name. Check the Hub connection and update Hub if needed.")?;
     let _guard = super::PAIRING_STATE_LOCK.read().await;
-    let current = super::load_runner_profile()?
-        .ok_or("Runner connection changed. Refresh the machine name")?;
-    if runner_id_from_profile(Some(&current)) != runner_id
-        || profile_string(Some(&current), "api_url")
-            .and_then(|value| normalize_api_url(&value).ok())
-            .as_deref()
-            != Some(api.as_str())
-        || super::load_runner_token_value()?.as_deref() != Some(token.as_str())
-    {
+    if super::load_runner_token_value()?.as_ref() != Some(&token) {
         return Err("Runner connection changed. Refresh the machine name".into());
     }
     project(&response.body, &runner_id)

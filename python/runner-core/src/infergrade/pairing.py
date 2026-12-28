@@ -1,9 +1,12 @@
 """Persist and resolve paired local runner configuration."""
 
+import contextlib
+import hmac
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
+from infergrade.process_locks import file_lock
 from infergrade.utils import ensure_dir, env_value
 
 
@@ -32,6 +35,33 @@ def load_runner_profile() -> Optional[Dict[str, Any]]:
         return json.load(handle)
 
 
+class TokenIdentity:
+    """Which token a request was sent with, for an error to carry. It tells one token from another and never shows it."""
+
+    __slots__ = ("_token",)
+
+    def __init__(self, token: Optional[str]):
+        self._token = str(token or "").strip().encode("utf-8")
+
+    def __repr__(self) -> str:
+        return "TokenIdentity(hidden)" if self._token else "TokenIdentity(none)"
+
+    def __bool__(self) -> bool:
+        return bool(self._token)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, TokenIdentity) and hmac.compare_digest(self._token, other._token)
+
+    __hash__ = None
+
+
+@contextlib.contextmanager
+def _changing_profile() -> Iterator[None]:
+    """One program at a time saves a pairing or removes a rejected one."""
+    with file_lock(runner_profile_path() + ".lock"):
+        yield
+
+
 def save_runner_profile(profile: Dict[str, Any]) -> str:
     """Persist the paired runner profile to disk with user-only permissions."""
     path = runner_profile_path()
@@ -40,13 +70,14 @@ def save_runner_profile(profile: Dict[str, Any]) -> str:
         os.makedirs(config_dir, mode=0o700, exist_ok=True)
     else:
         ensure_dir(config_dir)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(profile, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    with _changing_profile():
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(profile, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     return path
 
 
@@ -59,6 +90,23 @@ def clear_runner_profile() -> bool:
     return True
 
 
+def clear_rejected_pairing(rejected: TokenIdentity) -> bool:
+    """Delete the saved pairing if its token is, at this moment, the one with this identity.
+
+    A profile with another token, without one, or that cannot be read is not the pairing that was rejected, and stays.
+    """
+    if not rejected or not os.path.exists(runner_profile_path()):
+        return False
+    with _changing_profile():
+        try:
+            saved = load_runner_profile()
+        except (OSError, ValueError):
+            return False
+        if not isinstance(saved, dict) or TokenIdentity(saved.get("access_token")) != rejected:
+            return False
+        return clear_runner_profile()
+
+
 def resolve_runner_api_url(api_url: Optional[str] = None) -> Optional[str]:
     """Resolve the API URL from the explicit value or the paired runner profile."""
     if api_url:
@@ -68,9 +116,13 @@ def resolve_runner_api_url(api_url: Optional[str] = None) -> Optional[str]:
 
 
 def resolve_runner_api_token(api_token: Optional[str] = None) -> Optional[str]:
-    """Resolve the Hub token from the explicit value or the paired runner profile."""
-    if api_token:
-        return str(api_token).strip()
+    """Resolve the Hub token from the explicit value, the environment or the paired runner profile, as every request does.
+
+    The desktop app hands its own token over in the environment, beside a profile that can hold the command line's.
+    """
+    given = str(api_token or env_value("INFERGRADE_HUB_TOKEN") or env_value("INFERGRADE_API_TOKEN") or "").strip()
+    if given:
+        return given
     profile = load_runner_profile() or {}
     return str(profile.get("access_token") or "").strip() or None
 

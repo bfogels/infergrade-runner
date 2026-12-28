@@ -31,6 +31,8 @@ from infergrade.observed_runtime import (
 )
 from infergrade.observed_quick_suite import run_observed_quick_suite
 from infergrade.pairing import (
+    TokenIdentity,
+    clear_rejected_pairing,
     clear_runner_profile,
     preferred_local_execution_mode,
     resolve_runner_api_token,
@@ -53,6 +55,7 @@ from infergrade.transport import (
     InsecureApiUrlError,
     RunnerConnectionError,
     RunnerTokenInvalidError,
+    TokenOriginError,
     fetch_run_config,
     list_run_configs,
     publish_run_config,
@@ -60,6 +63,7 @@ from infergrade.transport import (
     authorize_runner_device,
     DeviceAuthorizationUnavailable,
     require_secure_api_url,
+    require_token_for,
     upload_bundle,
 )
 from infergrade.utils import write_text
@@ -634,11 +638,19 @@ def _request_for_doctor(args: argparse.Namespace):
     return None
 
 
-def _require_runner_api_url(api_url: Optional[str]) -> str:
-    """Resolve the API URL for paired-runner commands or stop with a helpful error."""
+def _require_runner_api_url(api_url: Optional[str], api_token: Optional[str] = None, run_token: Optional[str] = None) -> str:
+    """Resolve the API URL for paired-runner commands or stop with a helpful error.
+
+    The saved pairing's token goes to its own Hub alone, so another URL stops here unless a token for it was given.
+    """
     resolved = resolve_runner_api_url(api_url)
     if resolved:
-        return _require_secure_hub_api_url(resolved)
+        resolved = _require_secure_hub_api_url(resolved)
+        try:
+            require_token_for(resolved, api_token=api_token, run_token=run_token)
+        except TokenOriginError as exc:
+            raise SystemExit(str(exc))
+        return resolved
     raise SystemExit(
         "No pairing profile found. Open https://infergrade.com/?tab=setup, create a pairing code, "
         "then run `infergrade pair --api-url https://api.infergrade.com --pair-code-stdin`."
@@ -709,11 +721,14 @@ def _resolve_pair_code(args) -> str:
     return ""
 
 
-def _exit_for_invalid_runner_token(exc: RunnerTokenInvalidError) -> None:
-    """Clear stale pairing state after Hub rejects the saved runner token."""
-    profile_path = runner_profile_path()
-    removed = clear_runner_profile()
-    suffix = " Cleared saved runner profile at %s." % profile_path if removed else ""
+def _exit_for_invalid_runner_token(exc: RunnerTokenInvalidError, api_token: Optional[str]) -> None:
+    """Stop after Hub rejected a token, and remove the saved pairing if that is the one whose token it was.
+
+    The error says which token its request carried. Where it does not, it is the one that the command handed over.
+    Nothing is resolved again here: the profile or the environment can hold another token by now.
+    """
+    removed = clear_rejected_pairing(exc.rejected or TokenIdentity(api_token))
+    suffix = " Cleared saved runner profile at %s." % runner_profile_path() if removed else ""
     raise SystemExit("%s%s" % (str(exc), suffix))
 
 
@@ -864,7 +879,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "experimental-setup":
         return experimental_setup.command(args)
     if args.command == "experimental-worker":
-        return experimental_jobs.command(args, _require_runner_api_url(args.api_url))
+        return experimental_jobs.command(args, "" if args.clear_hold else _require_runner_api_url(args.api_url))
     if args.command == "endpoint-performance":
         return endpoint_performance.command(args)
     if args.command == "engine-qualification":
@@ -1271,7 +1286,8 @@ def main(argv: Optional[list] = None) -> int:
             label = public_profile.get("label") or public_profile.get("runner_label") or "this machine"
             print("✓ Paired %s%s" % (label, "" if args.start else "\nRun `infergrade start` to listen for benchmarks."))
         if args.start:
-            return main(["start", "--api-url", api_url, "--execution-mode", execution_mode])
+            # The Hub's own address for this pairing, which can be another than the one it was reached at. The token goes there alone.
+            return main(["start", "--api-url", str(profile.get("api_url") or api_url), "--execution-mode", execution_mode])
         return 0
 
     if args.command == "unpair":
@@ -1412,9 +1428,10 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "run-job":
         execution_mode = _resolve_local_execution_mode(args.execution_mode, allow_cloud=True)
+        api_token = resolve_runner_api_token(args.api_token)
         try:
             result = run_worker_once(
-                api_url=_require_runner_api_url(args.api_url),
+                api_url=_require_runner_api_url(args.api_url, args.api_token, args.run_token),
                 execution_mode=execution_mode,
                 worker_id=_resolve_runner_worker_id(args.worker_id, execution_mode),
                 run_id=args.run_id,
@@ -1422,18 +1439,18 @@ def main(argv: Optional[list] = None) -> int:
                 provider_id=args.provider_id,
                 instance_type_id=args.instance_type_id,
                 hostname=args.hostname,
-                api_token=resolve_runner_api_token(args.api_token),
+                api_token=api_token,
                 run_token=args.run_token,
                 simulate=bool(args.simulate),
                 emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
             )
         except RunnerTokenInvalidError as exc:
-            _exit_for_invalid_runner_token(exc)
+            _exit_for_invalid_runner_token(exc, api_token)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
 
     if args.command == "start":
-        api_url = _require_runner_api_url(args.api_url)
+        api_url = _require_runner_api_url(args.api_url, args.api_token)
         execution_mode = _resolve_local_execution_mode(args.execution_mode)
         worker_id = _resolve_runner_worker_id(args.worker_id, execution_mode)
         # Starting a real native listener includes first-start runtime setup.
@@ -1462,7 +1479,7 @@ def main(argv: Optional[list] = None) -> int:
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
         elif args.once:
             try:
                 result = run_worker_once(
@@ -1476,7 +1493,7 @@ def main(argv: Optional[list] = None) -> int:
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
         else:
             try:
                 result = run_worker_loop(
@@ -1492,7 +1509,7 @@ def main(argv: Optional[list] = None) -> int:
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
             except RunnerConnectionError as exc:
                 raise SystemExit(str(exc))
         if args.json:
@@ -1523,10 +1540,11 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "worker":
         execution_mode = _resolve_local_execution_mode(args.execution_mode, allow_cloud=True)
         worker_id = _resolve_runner_worker_id(args.worker_id, execution_mode)
+        api_token = resolve_runner_api_token(args.api_token)
         if args.once:
             try:
                 result = run_worker_once(
-                    api_url=_require_runner_api_url(args.api_url),
+                    api_url=_require_runner_api_url(args.api_url, args.api_token),
                     execution_mode=execution_mode,
                     worker_id=worker_id,
                     run_id=args.run_id,
@@ -1534,17 +1552,17 @@ def main(argv: Optional[list] = None) -> int:
                     provider_id=args.provider_id,
                     instance_type_id=args.instance_type_id,
                     hostname=args.hostname,
-                    api_token=resolve_runner_api_token(args.api_token),
+                    api_token=api_token,
                     run_token=None,
                     simulate=bool(args.simulate),
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
         else:
             try:
                 result = run_worker_loop(
-                    api_url=_require_runner_api_url(args.api_url),
+                    api_url=_require_runner_api_url(args.api_url, args.api_token),
                     execution_mode=execution_mode,
                     worker_id=worker_id,
                     run_id=args.run_id,
@@ -1552,7 +1570,7 @@ def main(argv: Optional[list] = None) -> int:
                     provider_id=args.provider_id,
                     instance_type_id=args.instance_type_id,
                     hostname=args.hostname,
-                    api_token=resolve_runner_api_token(args.api_token),
+                    api_token=api_token,
                     run_token=None,
                     simulate=bool(args.simulate),
                     poll_interval_seconds=args.poll_interval_seconds,
@@ -1560,7 +1578,7 @@ def main(argv: Optional[list] = None) -> int:
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
                 )
             except RunnerTokenInvalidError as exc:
-                _exit_for_invalid_runner_token(exc)
+                _exit_for_invalid_runner_token(exc, api_token)
             except RunnerConnectionError as exc:
                 raise SystemExit(str(exc))
         print(json.dumps(result, indent=2, sort_keys=True))

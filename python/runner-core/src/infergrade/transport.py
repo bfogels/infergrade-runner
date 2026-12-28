@@ -13,7 +13,7 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from infergrade.pairing import load_runner_profile
+from infergrade.pairing import TokenIdentity, load_runner_profile
 from infergrade.run_configs import build_run_config_document
 from infergrade.tls import verified_https_context
 from infergrade.utils import env_value, read_json
@@ -23,8 +23,19 @@ class InsecureApiUrlError(ValueError):
     """Raised when a Hub API URL would send credentials over cleartext."""
 
 
+class TokenOriginError(InsecureApiUrlError):
+    """Raised when the token of the saved pairing would go to another place than the Hub it was issued by."""
+
+
 class RunnerTokenInvalidError(RuntimeError):
-    """Raised when Hub explicitly revokes or expires a paired runner token."""
+    """Raised when Hub explicitly revokes or expires a paired runner token.
+
+    `rejected` says which token the refused request carried, without showing it. None where that is not known.
+    """
+
+    def __init__(self, message: str, rejected: Optional[TokenIdentity] = None):
+        super().__init__(message)
+        self.rejected = rejected
 
 
 class RunBundleUploadError(RuntimeError):
@@ -77,9 +88,67 @@ def require_secure_api_url(api_url: str) -> str:
     )
 
 
-def _resolve_api_token(api_token: str = None) -> str:
-    """Return the explicit API token or fall back to the environment."""
-    profile = load_runner_profile() or {}
+def api_origin(api_url: Any) -> Optional[Tuple[str, str, int]]:
+    """Scheme, host and effective port of a Hub URL, in the one form that equal origins share. None where there is none.
+
+    Case, a port that is the scheme's own, one dot at the end of a host name, the spelling of an IP address and the
+    two spellings of an international name make no difference. Nothing is looked up: `localhost`, `127.0.0.1` and
+    `[::1]` are three hosts, and two ports of one host are two origins. A URL with a user name or a backslash before
+    its path has no origin here, because programs do not agree on which host such a URL names.
+    """
+    try:
+        parsed = urllib_parse.urlsplit(str(api_url or "").strip())
+        scheme, host, port = parsed.scheme.lower(), parsed.hostname or "", parsed.port
+    except ValueError:
+        return None
+    if scheme not in ("http", "https") or "@" in parsed.netloc or "\\" in parsed.netloc:
+        return None
+    try:
+        host = str(ipaddress.ip_address(host))
+    except ValueError:
+        try:
+            host = host.encode("idna").decode("ascii").lower()  # as Python itself writes it when it connects
+        except UnicodeError:
+            return None
+        host = host[:-1] if host.endswith(".") else host
+    if not host:
+        return None
+    return scheme, host, port if port is not None else {"http": 80, "https": 443}[scheme]
+
+
+def _shown_origin(origin: Tuple[str, str, int]) -> str:
+    scheme, host, port = origin
+    return "%s://%s%s" % (scheme, "[%s]" % host if ":" in host else host, "" if port == {"http": 80, "https": 443}[scheme] else ":%d" % port)
+
+
+def _keep_with_its_hub(token: str, api_url: Optional[str], profile: Dict[str, Any]) -> None:
+    """Refuse to send the token of the saved pairing anywhere but to the origin it was paired with.
+
+    The token is known by its value, whichever way it came here: read from the profile now, handed over by a caller
+    that read it there, or copied into the environment. Any other token is one that somebody gave for the destination
+    they named, and goes there.
+    """
+    if not token or token != str(profile.get("access_token") or "").strip():
+        return
+    paired, asked = api_origin(profile.get("api_url")), api_origin(api_url)
+    if paired is None:
+        raise TokenOriginError("The saved pairing does not name its Hub, so its token is not sent. Run `infergrade pair` again.")
+    if paired != asked:
+        raise TokenOriginError("This machine is paired with %s, and that pairing's token is sent nowhere else%s. Leave out --api-url, or pair with the other Hub first." % (
+            _shown_origin(paired), ", also not to %s" % _shown_origin(asked) if asked else ""))
+
+
+def require_token_for(api_url: str, api_token: str = None, run_token: str = None) -> bool:
+    """Whether there is a token for this URL. TokenOriginError where it is the saved pairing's and this is another Hub.
+
+    Every request checks this itself. A command asks it first, so that it refuses before it prepares anything.
+    """
+    return "Authorization" in _request_headers(api_token=api_token, run_token=run_token, api_url=api_url)
+
+
+def _resolve_api_token(api_token: str = None, profile: Optional[Dict[str, Any]] = None) -> str:
+    """Return the explicit API token or fall back to the environment, then to the saved pairing."""
+    profile = (load_runner_profile() or {}) if profile is None else profile
     return (
         api_token
         or env_value("INFERGRADE_HUB_TOKEN")
@@ -94,10 +163,12 @@ def _resolve_run_token(run_token: str = None) -> str:
     return (run_token or env_value("INFERGRADE_RUN_TOKEN") or "").strip()
 
 
-def _request_headers(api_token: str = None, run_token: str = None, content_type: str = None) -> Dict[str, str]:
-    """Build request headers shared by runner-to-API calls."""
+def _request_headers(api_token: str = None, run_token: str = None, content_type: str = None, *, api_url: str = None) -> Dict[str, str]:
+    """Build request headers shared by runner-to-API calls. `api_url` is where they go: without it the saved pairing's token is refused."""
     headers: Dict[str, str] = {}
-    resolved_token = _resolve_run_token(run_token) or _resolve_api_token(api_token)
+    profile = load_runner_profile() or {}
+    resolved_token = _resolve_run_token(run_token) or _resolve_api_token(api_token, profile)
+    _keep_with_its_hub(resolved_token, api_url, profile)
     if content_type:
         headers["Content-Type"] = content_type
     if resolved_token:
@@ -124,20 +195,27 @@ def _json_request(
     auth_headers: Optional[Dict[str, str]] = None,
     follow_redirects: bool = True,
 ) -> Tuple[int, Dict[str, Any]]:
-    """Send a JSON request to the InferGrade API and return status plus body."""
+    """Send a JSON request to the InferGrade API and return status plus body.
+
+    A token never follows a redirect: urllib would copy it to whatever host the answer names, so it goes with the first
+    request only. Where `follow_redirects` is off, a redirect is returned as the answer it is.
+    """
     url = require_secure_api_url(api_url).rstrip("/") + path
     if params:
         query = urllib_parse.urlencode({key: value for key, value in params.items() if value is not None})
         if query:
             url += ("&" if "?" in url else "?") + query
     body = None
-    headers = dict(auth_headers) if auth_headers is not None else _request_headers(api_token=api_token, run_token=run_token)
+    headers = dict(auth_headers) if auth_headers is not None else _request_headers(api_token=api_token, run_token=run_token, api_url=api_url)
+    authorization = headers.pop("Authorization", None)
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
     if payload is not None:
         headers["Content-Type"] = "application/json"
         body = json.dumps(payload).encode("utf-8")
     req = urllib_request.Request(url, data=body, headers=headers, method=method.upper())
+    if authorization:
+        req.add_unredirected_header("Authorization", authorization)
     try:
         context = verified_https_context(url)
         request_options = {} if timeout is None else {"timeout": timeout}
@@ -166,7 +244,7 @@ def _json_request(
         parsed = {"error": text[:200] if text else ""}
     if (status == 401 and isinstance(parsed, dict)
             and _api_error_code(parsed) in {"runner_token_revoked", "runner_token_expired"}):
-        raise RunnerTokenInvalidError(RUNNER_TOKEN_INVALID_MESSAGE)
+        raise RunnerTokenInvalidError(RUNNER_TOKEN_INVALID_MESSAGE, TokenIdentity((authorization or "").partition(" ")[2]))
     return status, parsed
 
 
@@ -579,7 +657,7 @@ def authorize_runner_device(api_url: str, details: Dict[str, Any], on_issued=Non
     Only a missing endpoint permits fallback. Denial, expiry, and network errors
     never silently switch authorization flows. Polling follows the Hub interval.
     """
-    status, issued = _json_request(api_url, "/api/runner/device-codes", method="POST", timeout=30, payload={
+    status, issued = _json_request(api_url, "/api/runner/device-codes", method="POST", timeout=30, auth_headers={}, payload={
         "label": details.get("label"), "hostname": details.get("hostname"),
         "preferred_execution_mode": details.get("execution_mode"),
         "environment": details.get("environment") or {},
@@ -613,7 +691,7 @@ def authorize_runner_device(api_url: str, details: Dict[str, Any], on_issued=Non
         if remaining <= interval:
             raise RuntimeError("Device code expired. Run `infergrade pair` again.")
         time.sleep(interval)
-        status, response = _json_request(api_url, "/api/runner/device-codes/token", method="POST",
+        status, response = _json_request(api_url, "/api/runner/device-codes/token", method="POST", auth_headers={},
                                          payload={"device_code": device_code}, timeout=min(30, max(1, deadline - time.monotonic())))
         if status < 400:
             profile = response.get("runner_profile") if isinstance(response, dict) else None
@@ -652,6 +730,7 @@ def redeem_runner_pairing(
         api_url,
         "/v1/runner-pairings/redeem",
         method="POST",
+        auth_headers={},  # the code is the credential. An earlier pairing's token has no business at a new Hub
         payload={
             "pair_code": pair_code,
             "label": label,
@@ -805,7 +884,7 @@ def complete_run_job(
     # Both requests must target this Hub and use exactly the same authority,
     # even if the local profile changes while completion is in flight.
     path = "/v1/runs/" + urllib_parse.quote(run_id, safe="")
-    auth = _request_headers(api_token=api_token, run_token=run_token)
+    auth = _request_headers(api_token=api_token, run_token=run_token, api_url=api_url)
 
     def request(suffix, **options):
         try:
