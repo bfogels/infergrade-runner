@@ -1,0 +1,138 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "inclusionAI/Ling-3.3-flash",
+  "revision": "dc830a57e4d00d675978946b7a48f33115a6af6c",
+  "sha256": "758e42738d79b04a0bb34579a9cadede267d546e24459888ff0964d1dd688975"
+ },
+ "link": "https://huggingface.co/inclusionAI/Ling-3.3-flash/blob/dc830a57e4d00d675978946b7a48f33115a6af6c/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 7,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "quote": "Artificial Analysis Intelligence Index",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 9,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "quote": "Intelligence Index",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 11,
+   "benchmark": "terminal_bench_science",
+   "kind": "reported_evaluation",
+   "quote": "Terminal-Bench-Science",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 11,
+   "benchmark": "hle_diamond",
+   "kind": "reported_evaluation",
+   "quote": "HLE Diamond",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 11,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "quote": "AutomationBench-AA",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 13,
+   "benchmark": "gdp_pdf",
+   "kind": "reported_evaluation",
+   "quote": "GDP.pdf",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 13,
+   "benchmark": "aa_omniscience",
+   "kind": "reported_evaluation",
+   "quote": "AA-Omniscience",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 19,
+   "benchmark": "frontiercode",
+   "kind": "reported_evaluation",
+   "quote": "FrontierCode-AA",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 21,
+   "benchmark": "programbench",
+   "kind": "reported_evaluation",
+   "quote": "> ProgramBench：Evaluated against ProgramBench v1.2.5 on all 200 tasks (scoring",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 25,
+   "benchmark": "frontierswe",
+   "kind": "reported_evaluation",
+   "quote": "> FrontierSWE v2：Evaluated against FrontierSWE v2 following the official evaluation",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 27,
+   "benchmark": "skillsbench",
+   "kind": "reported_evaluation",
+   "quote": "> SkillsBench：We improved 32 of the 87 SkillsBench tasks by refining the scoring",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 29,
+   "benchmark": "toolathlon",
+   "kind": "reported_evaluation",
+   "quote": "> Toolathlon：We added safeguards against benchmark hacking and improved 28",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 31,
+   "benchmark": "browsecomp",
+   "kind": "reported_evaluation",
+   "quote": "> BrowseComp：BrowseComp is evaluated with a single agent using context management",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 33,
+   "benchmark": "officeqa_pro",
+   "kind": "reported_evaluation",
+   "quote": "> OfficeQAPro v2：All models are evaluated using Claude Code v2.1.152. Each",
+   "repeats_third_party_figures": false,
+   "score": null
+  }
+ ],
+ "notes": [
+  {
+   "about": "whose_figures",
+   "says": "The card gives the Artificial Analysis Intelligence Index and does not say who measured the other scores in the same paragraphs. They are treated as that party’s.",
+   "quote": null
+  },
+  {
+   "about": "scores_in_a_picture",
+   "says": "The results are a picture. The notes under it name the benchmarks, and their scores were not read.",
+   "quote": "Ling-3.3-flash benchmark results"
+  }
+ ]
+}

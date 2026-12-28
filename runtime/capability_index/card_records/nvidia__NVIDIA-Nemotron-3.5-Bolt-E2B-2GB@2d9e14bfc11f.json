@@ -1,0 +1,477 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+  "revision": "2d9e14bfc11f514814d65fd3c1f7126ded6cc524",
+  "sha256": "85cf45c439b0eb25c5d479008702cef6d21f990deeaf93b14f2c73a4b2aff50a"
+ },
+ "link": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/blob/2d9e14bfc11f514814d65fd3c1f7126ded6cc524/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 82,
+   "benchmark": "multichallenge",
+   "kind": "reported_evaluation",
+   "quote": "MultiChallenge 36.13",
+   "repeats_third_party_figures": false,
+   "score": 36.13
+  },
+  {
+   "line": 87,
+   "benchmark": "bfcl_v3",
+   "kind": "reported_evaluation",
+   "quote": "BFCL-v3 62.69",
+   "repeats_third_party_figures": false,
+   "score": 62.69
+  },
+  {
+   "line": 89,
+   "benchmark": "toolsandbox",
+   "kind": "reported_evaluation",
+   "quote": "ToolSandbox 49.60",
+   "repeats_third_party_figures": false,
+   "score": 49.6
+  },
+  {
+   "line": 90,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "quote": "Tau2-Bench 31.27",
+   "repeats_third_party_figures": false,
+   "score": 31.27
+  },
+  {
+   "line": 94,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "quote": "IFBench 49.08",
+   "repeats_third_party_figures": false,
+   "score": 49.08
+  },
+  {
+   "line": 95,
+   "benchmark": "inverse_ifeval",
+   "kind": "reported_evaluation",
+   "quote": "InverseIFEval 38.49",
+   "repeats_third_party_figures": false,
+   "score": 38.49
+  },
+  {
+   "line": 96,
+   "benchmark": "ruler",
+   "kind": "reported_evaluation",
+   "quote": "RULER (64K) 80.57",
+   "repeats_third_party_figures": false,
+   "score": 80.57
+  },
+  {
+   "line": 98,
+   "benchmark": "longbench_v2",
+   "kind": "reported_evaluation",
+   "quote": "LongBench v2 (48K) 41.56",
+   "repeats_third_party_figures": false,
+   "score": 41.56
+  },
+  {
+   "line": 106,
+   "benchmark": "ruler",
+   "kind": "other",
+   "quote": "- Evaluations are conducted in reasoning mode except for RoleBench Custom, EQ-Bench v3, and RULER (64K).",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 340,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "quote": "GSM8K 4/23/2025",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 381,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "quote": "MMLU Auxiliary Train Legacy Download",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 388,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "quote": "SWE-Gym 10/2/2025",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 412,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "quote": "Scale HLE Unknown",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 433,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "Synthetic Competitive MATH Proofs from DeepSeek-V4-Pro Text Undisclosed [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 436,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "Synthetic Competitive Science Reasoning from DeepSeek-V4-Pro Text Undisclosed [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 437,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "Synthetic Competitive MATH CoT and TIR from Nemotron 5.5 Text Undisclosed [Pile-FreeLaw]; [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 438,
+   "benchmark": "terminal_bench",
+   "kind": "training_data",
+   "quote": "Vendor Terminal Bench-like Tasks from Mercor Text Undisclosed [Terminal bench like tasks curated by the vendor",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 446,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "[Vedantu]; [auxiliary_train]; [cdquestions.com]; [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 454,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "Synthetic Natural Language Math Proofs from Nemotron 5.5 Text Undisclosed [AMC8, AMC10, and AIME problem sets hosted on Art of Problem Solving",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 459,
+   "benchmark": "arc_agi",
+   "kind": "training_data",
+   "quote": "ARC-AGI Gym Environment Text Undisclosed [ARC-AGI-2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 459,
+   "benchmark": "arc_agi_2",
+   "kind": "training_data",
+   "quote": "ARC-AGI Gym Environment Text Undisclosed [ARC-AGI-2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 465,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "quote": "Synthetic Single-Step SWE Patch Selection Text Undisclosed [SWE-Gym Dataset",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 465,
+   "benchmark": "swe_bench_verified",
+   "kind": "training_data",
+   "quote": "Synthetic Single-Step SWE Patch Selection Text Undisclosed [SWE-Gym Dataset]; [SWE Bench Verified Benchmark",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 466,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "Synthetic Natural Language Math Final Answers from Nemotron 5.5 Text Undisclosed [AMC8, AMC10, and AIME problem sets hosted on Art of Problem Solving",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 469,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "quote": "Synthetic Agentless SWE Text 242,536 [SWE-Rebench-V2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 469,
+   "benchmark": "swe_bench",
+   "kind": "training_data",
+   "quote": "Synthetic Agentless SWE Text 242,536 [SWE-Rebench-V2]; [SWEbench Training Set",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 469,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "quote": "Synthetic Agentless SWE Text 242,536 [SWE-Rebench-V2]; [SWEbench Training Set]; [R2E-Gym/R2E-Gym-Subset]; [SWE-Gym/SWE-Gym",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 470,
+   "benchmark": "swe_bench",
+   "kind": "training_data",
+   "quote": "Synthetic Agentless SWE from DeepSeek-R1-0528 Text 209,976 [SWE-Bench-Train",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 470,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "quote": "Synthetic Agentless SWE from DeepSeek-R1-0528 Text 209,976 [SWE-Bench-Train]; [SWE-Fixer-Train]; [SWE-reBench",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 479,
+   "benchmark": "arc_agi",
+   "kind": "training_data",
+   "quote": "Synthetic ARC-AGI Ultra Data Text 192,016 [ARC-AGI-2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 479,
+   "benchmark": "arc_agi_2",
+   "kind": "training_data",
+   "quote": "Synthetic ARC-AGI Ultra Data Text 192,016 [ARC-AGI-2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 480,
+   "benchmark": "livecodebench",
+   "kind": "training_data",
+   "quote": "Synthetic LiveCodeBench TIR from DeepSeek-R1-0528 Text 1,283,398 [Nemotron-X training datasets",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 487,
+   "benchmark": "tau2_bench",
+   "kind": "training_data",
+   "quote": "Synthetic Telecom Tool-Use Trajectories from gpt-oss-120b Text 12,455 [Existing Tau2 telecom trajectories originally generated with DeepSeek V3.2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 488,
+   "benchmark": "terminal_bench",
+   "kind": "training_data",
+   "quote": "Synthetic Terminal Bench Data from OpenReasoningv2 Text Undisclosed [OpenCodeReasoningv2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 488,
+   "benchmark": "swe_bench",
+   "kind": "training_data",
+   "quote": "Synthetic Terminal Bench Data from OpenReasoningv2 Text Undisclosed [OpenCodeReasoningv2]; [OpenMathReasoning]; [nemo-swe-bench-repos",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 488,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "quote": "Synthetic Terminal Bench Data from OpenReasoningv2 Text Undisclosed [OpenCodeReasoningv2]; [OpenMathReasoning]; [nemo-swe-bench-repos]; [SWE-Rebench",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 490,
+   "benchmark": "ifeval",
+   "kind": "training_data",
+   "quote": "Synthetic Instruction Following from gpt-oss-120b Text 151,988 [IFEval",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 491,
+   "benchmark": "ifeval",
+   "kind": "training_data",
+   "quote": "Synthetic Instruction Following for RL Text Undisclosed [WildChat-1M]; [LMSYS-340B-Eval Dataset]; [LMSYS-Chat-1M Prompts]; [IFEval",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 493,
+   "benchmark": "arc_agi_2",
+   "kind": "training_data",
+   "quote": "Synthetic Terminus Ultra Agentic Reasoning Blend Text 96,881 [ARC-AGI-2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 493,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "quote": "Synthetic Terminus Ultra Agentic Reasoning Blend Text 96,881 [ARC-AGI-2]; [OpenCodeReasoningv2]; [OpenMathReasoning]; [SWE-Fixer-110K]; [SWE-Rebench",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 494,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "quote": "Synthetic STEM from Qwen3-235B-A22B-Thinking-2507 Text 1,174,694 [IChO-IPhO-RL-v2]; [Physics-Big Dataset]; Scale HLE",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 503,
+   "benchmark": "mrcr",
+   "kind": "training_data",
+   "quote": "Synthetic Long Context from Qwen3-235B-A22B-Instruct-2507 Text Undisclosed [Long-context SFT seed blend (pre-training blend + nano-v1 post-training data)]; [Long-context SFT data: lc_nothink 256k, MRCR 200k, RULER 256k",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 503,
+   "benchmark": "ruler",
+   "kind": "training_data",
+   "quote": "Synthetic Long Context from Qwen3-235B-A22B-Instruct-2507 Text Undisclosed [Long-context SFT seed blend (pre-training blend + nano-v1 post-training data)]; [Long-context SFT data: lc_nothink 256k, MRCR 200k, RULER 256k",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 503,
+   "benchmark": "aa_lcr",
+   "kind": "training_data",
+   "quote": "seed blend (pre-training blend + nano-v1 post-training data)]; [Long-context SFT data: lc_nothink 256k, MRCR 200k, RULER 256k]; [AALCR seed blend: SEC Filings, CC, Wikipedia, FinePDFs, ArXiv, Pile-NIH",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 508,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "[Vedantu]; [auxiliary_train]; [cdquestions.com]; [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 509,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "quote": "Synthetic Science HLE with Python from GPT-OSS and Kimi-K2 Text 85,184 [doubtnut",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 509,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "[Vedantu]; [auxiliary_train]; [cdquestions.com]; [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 510,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "[Vedantu]; [auxiliary_train]; [cdquestions.com]; [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 511,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "[Vedantu]; [auxiliary_train]; [cdquestions.com]; [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 513,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "[Vedantu]; [auxiliary_train]; [cdquestions.com]; [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 514,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "[Vedantu]; [auxiliary_train]; [cdquestions.com]; [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 515,
+   "benchmark": "aime",
+   "kind": "training_data",
+   "quote": "[Vedantu]; [auxiliary_train]; [cdquestions.com]; [AMC 8 Problems and Solutions, AMC 10 Problems and Solution, and AIME Problems and Solutions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 521,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "quote": "Synthetic Chat from gpt-oss-120b, Mixtral-8x22B-Instruct-v0.1, Qwen3-235B-A22B-Instruct-2507, and Qwen3-235B-A22B-Thinking-2507 Text Undisclosed [C4]; [LMSYS-Chat-1M]; [ShareGPT]; [GSM8K",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 524,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "quote": "Synthetic SWE-Gym from Qwen3-Coder-480B-A35B-Instruct Text Undisclosed [SWE-Gym",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 525,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "quote": "Synthetic SWE-Gym and R2E-Gym-Subset from Qwen3-Coder-480B-A35B-Instruct Text Undisclosed [SWE-Gym",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 526,
+   "benchmark": "swe_gym",
+   "kind": "training_data",
+   "quote": "Synthetic SWE-Gym and R2E-Gym-Subset from DeepSeek-R1-0528 Text Undisclosed [SWE-Gym",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 529,
+   "benchmark": "terminal_bench",
+   "kind": "training_data",
+   "quote": "Vendor Terminal Bench-like Tasks (Droid) Text Undisclosed [Droid Harness Pivot vendor data",
+   "repeats_third_party_figures": false,
+   "score": null
+  }
+ ],
+ "notes": [
+  {
+   "about": "something_else",
+   "says": "SWE-bench Verified itself is named as the seed of a training set, not a separate training split.",
+   "quote": "SWE Bench Verified Benchmark"
+  }
+ ]
+}

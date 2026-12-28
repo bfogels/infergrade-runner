@@ -690,7 +690,7 @@ class WhatIsCommitted(unittest.TestCase):
             for release in result["releases"]:
                 for entry in release["models"]:
                     self.assertLessEqual(set(entry), {"model", "parameters", "parameters_from", "active_parameters", "size_class", "size_note", "repositories",
-                                                      "card", "not_read", "evaluations", "training_data", "result_pictures"})
+                                                      "card", "not_read", "evaluations", "training_data", "result_pictures", "read_by"})
                     if entry["card"]:
                         self.assertRegex(entry["card"]["revision"], r"^[0-9a-f]{40}$")
                     else:

@@ -235,9 +235,98 @@
         "runs": {"type": "string", "minLength": 1},
         "checked": {"type": "string", "minLength": 1}
       }
+    },
+    "refresh": {
+      "description": "Only in a snapshot that a refresh made: what was read, how often a second reading agreed, and what changed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshot", "previous", "previous_as_of", "reviewed_by_a_person", "doubts", "reading", "changes"],
+      "properties": {
+        "snapshot": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[b-z]?$"},
+        "previous": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[b-z]?$"},
+        "previous_as_of": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "reviewed_by_a_person": {"type": "boolean"},
+        "doubts": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "reading": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cards", "new_cards", "edited_cards", "mentions", "kinds", "repeat_third_party_figures", "text_addressed_to_a_reader", "read_again", "same_kind", "read_again_on", "read_again_by"],
+          "properties": {
+            "cards": {"type": "integer", "minimum": 0},
+            "new_cards": {"type": "integer", "minimum": 0},
+            "edited_cards": {"type": "integer", "minimum": 0},
+            "mentions": {"type": "integer", "minimum": 0},
+            "kinds": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reported_evaluation", "training_data", "comparison", "other"],
+              "properties": {
+                "reported_evaluation": {"type": "integer", "minimum": 0},
+                "training_data": {"type": "integer", "minimum": 0},
+                "comparison": {"type": "integer", "minimum": 0},
+                "other": {"type": "integer", "minimum": 0}
+              }
+            },
+            "repeat_third_party_figures": {"type": "integer", "minimum": 0},
+            "text_addressed_to_a_reader": {"type": "integer", "minimum": 0},
+            "read_again": {"type": "integer", "minimum": 0},
+            "same_kind": {"type": "integer", "minimum": 0},
+            "read_again_on": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+            "read_again_by": {"type": "string", "minLength": 1}
+          }
+        },
+        "changes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["releases_before", "releases_now", "cited", "flags", "evidence", "new_candidates", "no_longer_candidates"],
+          "properties": {
+            "releases_before": {"type": "integer", "minimum": 0},
+            "releases_now": {"type": "integer", "minimum": 0},
+            "cited": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "name", "in_the_index", "before", "now", "came", "went"],
+                "properties": {
+                  "id": {"type": "string", "minLength": 1},
+                  "name": {"type": "string", "minLength": 1},
+                  "in_the_index": {"type": "boolean"},
+                  "before": {"type": "integer", "minimum": 0},
+                  "now": {"type": "integer", "minimum": 0},
+                  "came": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                  "went": {"type": "array", "items": {"type": "string", "minLength": 1}}
+                }
+              }
+            },
+            "flags": {"type": "array", "items": {"$ref": "#/$defs/change"}},
+            "evidence": {"type": "array", "items": {"$ref": "#/$defs/change"}},
+            "new_candidates": {"type": "array", "items": {"$ref": "#/$defs/named"}},
+            "no_longer_candidates": {"type": "array", "items": {"$ref": "#/$defs/named"}}
+          }
+        }
+      }
     }
   },
   "$defs": {
+    "named": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {"id": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}}
+    },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "before", "now"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "about": {"enum": ["cited", "room", "small_models"]},
+        "before": {"type": "string", "minLength": 1},
+        "now": {"type": "string", "minLength": 1}
+      }
+    },
     "admission_rule": {"enum": ["cited", "room", "offline", "graded_by_code", "affordable", "nothing_of_our_own"]},
     "source": {
       "type": "object",

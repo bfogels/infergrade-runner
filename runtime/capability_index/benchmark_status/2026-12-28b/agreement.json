@@ -1,0 +1,26 @@
+{
+ "schema_version": "infergrade.benchmark_mentions.agreement.experimental_v1",
+ "on": "2026-12-28",
+ "by": "the same AI agent, in the same session",
+ "mentions": 331,
+ "read_again": 110,
+ "same_kind": 108,
+ "same_third_party_mark": 110,
+ "differ": [
+  {
+   "repository": "inclusionAI/Ling-3.3-flash",
+   "line": 27,
+   "benchmark": "skillsbench",
+   "first": "reported_evaluation",
+   "second": "other"
+  },
+  {
+   "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+   "line": 105,
+   "benchmark": "terminal_bench_2_1",
+   "first": "other",
+   "second": "reported_evaluation"
+  }
+ ],
+ "drawn_from": "a1073f08a660957343373c527652f8e30ddaa5319b1ba5be881fee193adf7938"
+}

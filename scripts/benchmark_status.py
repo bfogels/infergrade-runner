@@ -3,6 +3,7 @@
 
   python3 scripts/benchmark_status.py write --as-of 2026-12-28     # writes runtime/capability_index/benchmark_status/2026-12-28/status.json
   python3 scripts/benchmark_status.py check --as-of 2026-12-28     # exit 1 if that file is not what this script writes today
+  python3 scripts/benchmark_status.py pull-request --as-of 2026-12-28b     # what changed since the snapshot before, as a pull request says it
 
 The snapshot says, for each benchmark of the current index, whether model cards still cite it, whether it has room at the
 top, whether it tells small models apart, and whether it meets the index's own rule for retiring a benchmark. For
@@ -14,6 +15,10 @@ It reads three things and nothing else, and asks no network and no model:
   - the count of model cards that the definition names (runtime/capability_index/citations/)
   - evidence.json beside the snapshot: scores and times of our own runs, a few scores that makers print on their cards,
     and what our notes say about candidates, each with its source. No person has reviewed the first one yet: its `checked` says how it was made.
+
+A snapshot made by a refresh has a folder with a refresh.json in place of the evidence: it names the snapshot before, the count to use and
+the evidence to take over. Its count follows a reader's records (runtime/capability_index/card_records), the scores that makers print on those
+cards are added, and the file says what changed. docs/benchmark_status_refresh.md is the guide.
 
 Each figure carries its source. `problems` refuses a sentence with a number that none of its sources holds.
 What is not known is written as "not_measured" or "not_checked", never left out and never guessed.
@@ -38,6 +43,10 @@ from infergrade.json_schema_subset import validate_json_schema  # noqa: E402
 FOLDER = ROOT / "runtime/capability_index/benchmark_status"
 PANELS = ROOT / "runtime/public_harness/panels"
 JSON_SCHEMA = ROOT / "schemas/json/benchmark_status.schema.json"
+RECORDS = ROOT / "runtime/capability_index/card_records"
+REFRESH = "infergrade.benchmark_status_refresh.experimental_v1"
+# A card's score of a whole benchmark is not the score of the part that the index runs. Only a row that names the part counts, and BFCL's parts have none.
+PART = {"tau2_retail": "retail", "bfcl": None, "bfcl_single": None}
 SCHEMA, EVIDENCE = "infergrade.benchmark_status.experimental_v1", "infergrade.benchmark_status_evidence.experimental_v1"
 
 # How this script reads the parts of the definition's rules that name no number, or that a program cannot apply.
@@ -214,15 +223,37 @@ def times(name: str, definition: Mapping[str, Any], runs: List[Mapping[str, Any]
     return found
 
 
-def build(as_of: str, definition: Mapping[str, Any], citations: Mapping[str, Any], evidence: Mapping[str, Any]) -> Dict[str, Any]:
-    count = definition["citation_count"]
+def with_card_scores(evidence: Mapping[str, Any], records: Iterable[Mapping[str, Any]], citations: Mapping[str, Any]) -> Dict[str, Any]:
+    """The evidence with the makers' own scores from the reader's records. A figure that a card only repeats from a third party has no score there."""
+    components: Dict[str, List[str]] = {}
+    for one in citations["definition"]["components"]:
+        if one["benchmark"]:
+            components.setdefault(one["benchmark"], []).append(one["component"])
+    found = []
+    for record in records:
+        for one in record["mentions"]:
+            if one["kind"] != "reported_evaluation" or one["score"] is None or one["repeats_third_party_figures"] or not 0 <= one["score"] <= 100:
+                continue
+            for component in components.get(one["benchmark"], []):
+                if component not in PART or (PART[component] and PART[component] in one["quote"].lower()):
+                    found.append({"component": component, "model": record["card"]["repository"].split("/")[1], "score": one["score"],
+                                  "source": {"kind": "model_card", "card": record["card"]["repository"], "revision": record["card"]["revision"], "row": one["quote"], "score": one["score"]}})
+    return {**evidence, "maker_scores": list(evidence["maker_scores"]) + found}
+
+
+def build(as_of: str, definition: Mapping[str, Any], citations: Mapping[str, Any], evidence: Mapping[str, Any], refresh: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    count = citations["definition"]["citation_count"] if refresh else definition["citation_count"]
+    named = {one["component"]: one["benchmark"] for one in citations["definition"]["components"]}
     counted = {one["id"]: one for one in citations["benchmarks"]}
     categories = {one["id"]: one["name"] for one in definition["categories"]}
     benchmarks = []
     for name in definition["run_order"]:
         one = definition["components"][name]
         runs = [run for run in evidence["runs"] if run["component"] == name]
-        if name in count["cited_by"]:
+        if refresh:  # a count newer than the definition's own: its snapshot holds every line, and a benchmark nobody names has none
+            source = {"kind": "citations", "id": named[name], "name": count["counted_as"][name]}
+            cited = cited_fact(count, count["cited_by"][name], count["counted_as"][name], source)
+        elif name in count["cited_by"]:
             source = {"kind": "definition", "at": "citation_count.cited_by.%s" % name, "quote": str(count["cited_by"][name]["all"])}
             cited = cited_fact(count, count["cited_by"][name], count["counted_as"][name], source)
         else:  # a component that the count was not made for: the snapshot of the count has its line
@@ -230,7 +261,7 @@ def build(as_of: str, definition: Mapping[str, Any], citations: Mapping[str, Any
             source = {"kind": "citations", "id": row["id"], "name": row["name"]}
             cited = cited_fact(count, row["evaluation"], row["name"], source)
         in_training = count["named_as_training_data"].get(name, 0) if name in count["cited_by"] else row["training_data"]["all"]
-        training = {"kind": "training_data", "component": name, "releases": in_training} if name in count["cited_by"] else source
+        training = {"kind": "training_data", "component": name, "releases": in_training} if name in count["cited_by"] and not refresh else source
         facts = {"cited": cited, "room": room_fact(runs, [score for score in evidence["maker_scores"] if score["component"] == name], scored(one)),
                  "small_models": bottom_fact(runs, one["floor"], one.get("without_the_skill", index_definition.GUESSING), scored(one))}
         tiers = [{"tier": tier, "questions": panel_size(spec["panels"][name]), "panel": spec["panels"][name],
@@ -253,7 +284,7 @@ def build(as_of: str, definition: Mapping[str, Any], citations: Mapping[str, Any
     left_out = {one["id"]: one for one in evidence["left_out"]}
     candidates = []
     for one in evidence["candidates"]:
-        row = counted[one["id"]]
+        row = counted.get(one["id"]) or {"id": one["id"], "name": one["name"], "evaluation": {"all": 0, "small": 0, "medium": 0, "large": 0}}
         cited = cited_fact(count, row["evaluation"], row["name"], {"kind": "citations", "id": row["id"], "name": row["name"]})
         checklist = [{"rule": "cited", "state": {"yes": "yes", "no": "no"}.get(cited["state"], "no"), "says": cited["says"], "sources": cited["sources"]}]
         for rule in ADMISSION[1:]:
@@ -265,7 +296,7 @@ def build(as_of: str, definition: Mapping[str, Any], citations: Mapping[str, Any
     others = [{"id": key, "name": row["name"], "releases": {size: row["evaluation"][size] for size in ("all", "small", "medium", "large")}}
               for key, row in held.items() if row["meets_the_citation_test"] and key not in assessed | set(left_out) | in_index]
     return {
-        "schema_version": SCHEMA, "as_of": as_of, "state": "prototype",
+        "schema_version": SCHEMA, "as_of": as_of[:10], "state": "prototype",
         "index": {"name": definition["index"], "state": definition["state"], "sha256": digest(index_definition.FOLDER / (definition["index"] + ".json")), "what_it_answers": definition["what_it_answers"]},
         "rules": {"admission": [{"id": key, "says": rule} for key, rule in zip(ADMISSION, definition["admission"])], "retirement": definition["retirement"], "read_as": READ_AS},
         "citation_count": {"counted_on": count["counted_on"], "since": count["window"]["since"], "until": count["window"]["until"], "releases": count["releases"],
@@ -278,6 +309,87 @@ def build(as_of: str, definition: Mapping[str, Any], citations: Mapping[str, Any
         "left_out": [{"name": counted[key]["name"], "why": one["why"], "sources": one["sources"]} for key, one in left_out.items()],
         "sources": {"where": evidence["where"], "not_public": evidence["not_public"], "maker_scores": evidence["maker_scores_rule"], "runs": evidence["runs_rule"], "checked": evidence["checked"]},
     }
+
+
+# What changed since the snapshot before
+
+def _citing(citations: Mapping[str, Any]) -> Dict[str, Dict[str, set]]:
+    """For each benchmark the releases that cite it, each with its repositories. A release is called after its most downloaded model, so its name
+    can change from one count to the next while it is the same release: the repositories say which it is."""
+    repositories = {release["release"]: {one["id"] for model in release["models"] for one in model["repositories"]} for release in citations["releases"]}
+    return {one["id"]: {name: repositories[name] for name in one["evaluation_releases"]} for one in citations["benchmarks"]}
+
+
+def changes(before: Mapping[str, Any], after: Mapping[str, Any], old: Mapping[str, Any], new: Mapping[str, Any]) -> Dict[str, Any]:
+    """What a person has to look at: citations that came or went, flags and evidence that changed, candidates that are new or gone."""
+    was, now = _citing(old), _citing(new)
+    names = {one["id"]: one["name"] for one in old["benchmarks"] + new["benchmarks"]}
+    held = {one["benchmark"]: one["component"] for one in new["definition"]["components"]}
+    shown = {one["id"]: one["evidence"]["cited"]["releases"]["all"] for one in before["benchmarks"]}
+    cited = []
+    for key in names:
+        first, second = was.get(key, {}), now.get(key, {})
+        came = sorted(name for name, its in second.items() if not any(its & other for other in first.values()))
+        went = sorted(name for name, its in first.items() if not any(its & other for other in second.values()))
+        if key in held and shown.get(held[key]) == len(second) and not came:
+            continue  # the snapshot before already showed this number: a person had corrected the count by hand
+        if came or went:
+            cited.append({"id": key, "name": names[key], "in_the_index": key in held, "before": len(first), "now": len(second), "came": came, "went": went})
+    cited.sort(key=lambda one: (not one["in_the_index"], -one["now"], one["name"].lower()))
+    first, second = ({one["id"]: one for one in status["benchmarks"]} for status in (before, after))
+    flags = [{"id": key, "name": second[key]["name"], "before": first[key]["retirement"]["state"], "now": second[key]["retirement"]["state"]}
+             for key in second if key in first and first[key]["retirement"]["state"] != second[key]["retirement"]["state"]]
+    facts = [{"id": key, "name": second[key]["name"], "about": fact, "before": first[key]["evidence"][fact]["state"], "now": second[key]["evidence"][fact]["state"]}
+             for key in second if key in first for fact in ("cited", "room", "small_models") if first[key]["evidence"][fact]["state"] != second[key]["evidence"][fact]["state"]]
+    waiting, listed = ({one["id"]: one for part in ("candidates", "cited_and_not_assessed") for one in status[part]} for status in (before, after))
+    return {"releases_before": old["counts"]["releases"], "releases_now": new["counts"]["releases"], "cited": cited, "flags": flags, "evidence": facts,
+            "new_candidates": [{"id": key, "name": listed[key]["name"]} for key in listed if key not in waiting],
+            "no_longer_candidates": [{"id": key, "name": waiting[key]["name"]} for key in waiting if key not in listed]}
+
+
+def reading_of(records: List[Mapping[str, Any]], agreement: Mapping[str, Any], old: Mapping[str, Any]) -> Dict[str, Any]:
+    known = {(model["card"]["repository"], model["card"]["revision"]) for release in old["releases"] for model in release["models"] if model["card"]}
+    repositories = {repository for repository, _ in known}
+    mentions = [one for record in records for one in record["mentions"]]
+    cards = [(record["card"]["repository"], record["card"]["revision"]) for record in records]
+    return {"cards": len(records), "new_cards": sum(1 for card in cards if card[0] not in repositories), "edited_cards": sum(1 for card in cards if card[0] in repositories and card not in known),
+            "mentions": len(mentions), "kinds": {kind: sum(1 for one in mentions if one["kind"] == kind) for kind in KINDS_IN_WORDS},
+            "repeat_third_party_figures": sum(1 for one in mentions if one["repeats_third_party_figures"]),
+            "text_addressed_to_a_reader": sum(1 for record in records for note in record["notes"] if note["about"] == "text_addressed_to_a_reader_or_an_ai"),
+            "read_again": agreement["read_again"], "same_kind": agreement["same_kind"], "read_again_on": agreement["on"], "read_again_by": agreement["by"]}
+
+
+EVIDENCE_IN_WORDS = {"cited": "still cited", "room": "room at the top", "small_models": "separates small models"}
+KINDS_IN_WORDS = {"reported_evaluation": "a reported evaluation", "training_data": "training data", "comparison": "a comparison", "other": "something else"}
+
+
+def pull_request(status: Mapping[str, Any]) -> str:
+    """The text of the pull request: what a person is asked to accept, and where to look first."""
+    refresh = status["refresh"]
+    read_, found = refresh["reading"], refresh["changes"]
+    said = lambda state: state.replace("_", " ")  # noqa: E731
+    lines = ["# Benchmark status, snapshot %s" % refresh["snapshot"], "",
+             "%sBefore it: snapshot %s. Nothing in the index changes by merging this." % ("" if refresh["reviewed_by_a_person"] else "**No person has reviewed this yet.** ", refresh["previous"]), "",
+             "## Look here first", ""]
+    lines += ["- " + doubt for doubt in refresh["doubts"]] or ["- The reader noted no doubt."]
+    lines += ["", "## What changed", "", "- Model releases counted: %d, before %d." % (found["releases_now"], found["releases_before"])]
+    lines += ["- **%s**: the retirement flag went from “%s” to “%s”." % (one["name"], said(one["before"]), said(one["now"])) for one in found["flags"]] or ["- No retirement flag changed."]
+    lines += ["- %s: “%s” went from “%s” to “%s”." % (one["name"], EVIDENCE_IN_WORDS[one["about"]], said(one["before"]), said(one["now"])) for one in found["evidence"]]
+    lines += ["- New on the list of candidates: %s." % ", ".join(one["name"] for one in found["new_candidates"])] if found["new_candidates"] else ["- No new candidate."]
+    if found["no_longer_candidates"]:
+        lines += ["- No longer cited often enough to be on it: %s." % ", ".join(one["name"] for one in found["no_longer_candidates"])]
+    lines += ["", "| Benchmark | In the index | Before | Now | Newly cited by | No longer counted |", "|---|---|---:|---:|---|---|"]
+    lines += ["| %s | %s | %d | %d | %s | %s |" % (one["name"], "yes" if one["in_the_index"] else "no", one["before"], one["now"], ", ".join(one["came"]) or "–", ", ".join(one["went"]) or "–")
+              for one in found["cited"]]
+    lines += ["", "## What was read", "", "- %d cards (%d new, %d edited, %d that no reader had read before), %d mentions: %s." % (
+        read_["cards"], read_["new_cards"], read_["edited_cards"], read_["cards"] - read_["new_cards"] - read_["edited_cards"], read_["mentions"],
+        ", ".join("%d %s" % (read_["kinds"][kind], words) for kind, words in KINDS_IN_WORDS.items())),
+        "- %d mentions repeat a third party’s figures. They are marked, and no figure was copied." % read_["repeat_third_party_figures"],
+        "- Text in a card that speaks to a reader or an AI: %s." % (read_["text_addressed_to_a_reader"] or "none found"),
+        "- Second reading of a random third: %d of %d verdicts were the same (%s, by %s)." % (read_["same_kind"], read_["read_again"], read_["read_again_on"], read_["read_again_by"]), "",
+        "## Before you merge", "", "- The check on this pull request fetches every card at its revision and looks for every quote in it. It has to be green.",
+        "- Open two or three of the records in `runtime/capability_index/card_records/` and follow their links.", "- Merging accepts the counts. A change to the index is a new definition, written by a person.", ""]
+    return "\n".join(lines)
 
 
 def why_not_counted(name: str, one: Mapping[str, Any], definition: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -323,9 +435,12 @@ def held_by(source: Mapping[str, Any], definition: Mapping[str, Any], citations:
         return str(source["releases"])
     if kind == "citations":
         row = next((one for one in citations["benchmarks"] if one["id"] == source["id"]), None)
-        if not row:
-            raise StatusError("the count has no %s" % source["id"])
-        return "%s %d %d" % (row["name"], row["evaluation"]["all"], definition["citation_count"]["releases"])
+        releases = citations["counts"]["releases"]
+        if not row:  # a benchmark that no card names has no line in the count
+            if source["id"] not in {one["benchmark"] for one in citations["definition"]["components"]}:
+                raise StatusError("the count has no %s" % source["id"])
+            return "0 %d" % releases
+        return "%s %d %d %d" % (row["name"], row["evaluation"]["all"], row["training_data"]["all"], releases)
     if kind == "run":
         rows = [run for run in evidence["runs"] if run["folder"] == source["folder"] and run["component"] == source.get("component", run["component"])]
         if not rows:
@@ -385,20 +500,59 @@ def problems(status: Mapping[str, Any], definition: Mapping[str, Any], citations
     return found
 
 
+def count_of(window: Mapping[str, str]) -> Dict[str, Any]:
+    return read(index_definition.FOLDER / "citations" / ("%s_%s" % (window["since"], window["until"])) / "citations.json")
+
+
+def refresh_of(as_of: str) -> Optional[Dict[str, Any]]:
+    path = FOLDER / as_of / "refresh.json"
+    if not path.is_file():
+        return None
+    refresh = read(path)
+    if refresh.get("schema_version") != REFRESH or refresh.get("snapshot") != as_of:
+        raise StatusError("%s is no refresh of the snapshot %s in the format %s" % (path, as_of, REFRESH))
+    return refresh
+
+
+def records_of(refresh: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The records that this snapshot was made from, by name. A later pass adds others to the folder, and this snapshot stays what it was."""
+    return [read(RECORDS / name) for name in refresh["records"]]
+
+
 def load(as_of: str) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
-    definition = index_definition.load()
-    window = definition["citation_count"]["window"]
-    citations = read(index_definition.FOLDER / "citations" / ("%s_%s" % (window["since"], window["until"])) / "citations.json")
-    evidence = read(FOLDER / as_of / "evidence.json")
+    definition, refresh = index_definition.load(), refresh_of(as_of)
+    citations = count_of(refresh["count"] if refresh else definition["citation_count"]["window"])
+    evidence = read(FOLDER / (refresh["evidence"] if refresh else as_of) / "evidence.json")
     if evidence["schema_version"] != EVIDENCE:
         raise StatusError("evidence.json is %s, not %s" % (evidence["schema_version"], EVIDENCE))
-    return definition, citations, evidence
+    return definition, citations, with_card_scores(evidence, records_of(refresh), citations) if refresh else evidence
+
+
+def against_the_records(citations: Mapping[str, Any], records: Iterable[Mapping[str, Any]]) -> List[str]:
+    """Cards of the count that do not say what their record says. The count is made with the cards at hand, and this holds it against the records without them."""
+    models = {(model["card"]["repository"], model["card"]["revision"]): model for release in citations["releases"] for model in release["models"] if model["card"]}
+    found = []
+    for record in records:
+        name, model = record["card"]["repository"], models.get((record["card"]["repository"], record["card"]["revision"]))
+        said = {kind: sorted({one["benchmark"] for one in record["mentions"] if one["kind"] == kind}) for kind in ("reported_evaluation", "training_data")}
+        if not model:
+            found.append("the count does not hold the card of %s at the revision of its record" % name)
+        elif not model.get("read_by") or sorted(model["evaluations"]) != said["reported_evaluation"] or sorted(model["training_data"]) != said["training_data"]:
+            found.append("the count of %s does not follow its record" % name)
+    return found
 
 
 def made(as_of: str) -> str:
     definition, citations, evidence = load(as_of)
-    status = build(as_of, definition, citations, evidence)
-    wrong = problems(status, definition, citations, evidence)
+    refresh = refresh_of(as_of)
+    status = build(as_of, definition, citations, evidence, refresh)
+    if refresh:
+        before, earlier = read(FOLDER / refresh["previous"] / "status.json"), refresh_of(refresh["previous"])
+        old = count_of(earlier["count"] if earlier else definition["citation_count"]["window"])
+        status["refresh"] = {
+            "snapshot": as_of, "previous": refresh["previous"], "previous_as_of": before["as_of"], "reviewed_by_a_person": refresh["reviewed_by_a_person"], "doubts": refresh["doubts"],
+            "reading": reading_of(records_of(refresh), read(FOLDER / as_of / "agreement.json"), old), "changes": changes(before, status, old, citations)}
+    wrong = problems(status, definition, citations, evidence) + (against_the_records(citations, records_of(refresh)) if refresh else [])
     if wrong:
         raise StatusError("\n".join(wrong))
     return json.dumps(status, indent=1, ensure_ascii=False) + "\n"
@@ -406,17 +560,24 @@ def made(as_of: str) -> str:
 
 def main(arguments: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("what", choices=("write", "check"))
+    parser.add_argument("what", choices=("write", "check", "pull-request"))
     parser.add_argument("--as-of", required=True, help="the date of the snapshot, as 2026-12-28: the folder that holds its evidence.json")
     options = parser.parse_args(arguments)
-    if not re.fullmatch(r"\d{4}-\d\d-\d\d", options.as_of):
-        parser.error("--as-of takes a date such as 2026-12-28")
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d[b-z]?", options.as_of):
+        parser.error("--as-of takes a date such as 2026-12-28, with a letter for a second snapshot of one day: 2026-12-28b")
     path = FOLDER / options.as_of / "status.json"
     try:
         text = made(options.as_of)
     except (StatusError, OSError, index_definition.DefinitionError) as problem:
         print(problem, file=sys.stderr)
         return 1
+    if options.what == "pull-request":
+        status = json.loads(text)
+        if "refresh" not in status:
+            print("%s was not made by a refresh, so it has no snapshot before it" % options.as_of, file=sys.stderr)
+            return 1
+        print(pull_request(status), end="")
+        return 0
     if options.what == "check":
         same = path.is_file() and path.read_text(encoding="utf-8") == text
         print("%s %s" % (path.relative_to(ROOT), "is what this script writes" if same else "differs from what this script writes"))

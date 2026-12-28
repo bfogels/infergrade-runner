@@ -1,0 +1,207 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF",
+  "revision": "df53755cb8741843af8e019e088819fbef17e29b",
+  "sha256": "8bc54e215fc6e0717e77ada8bfcda6fdacbf3e50bccfc2cb29d3f15062c028b9"
+ },
+ "link": "https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF/blob/df53755cb8741843af8e019e088819fbef17e29b/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 64,
+   "benchmark": "scicode",
+   "kind": "reported_evaluation",
+   "quote": "SciCode 27.3 34.94 35.11",
+   "repeats_third_party_figures": false,
+   "score": 35.11
+  },
+  {
+   "line": 65,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "quote": "SWE-bench Verified 50.3 59.5 61.8",
+   "repeats_third_party_figures": false,
+   "score": 61.8
+  },
+  {
+   "line": 66,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "quote": "Terminal-Bench 2.1 12.5 18.1 22.2",
+   "repeats_third_party_figures": false,
+   "score": 22.2
+  },
+  {
+   "line": 67,
+   "benchmark": "tau3_bench",
+   "kind": "reported_evaluation",
+   "quote": "tau3-bench (Banking) 11.6 12.89 14.69",
+   "repeats_third_party_figures": false,
+   "score": 14.69
+  },
+  {
+   "line": 68,
+   "benchmark": "gdpval",
+   "kind": "reported_evaluation",
+   "quote": "GDPval-AA-V2 (Elo) 815 946 967",
+   "repeats_third_party_figures": false,
+   "score": 967.0
+  },
+  {
+   "line": 70,
+   "benchmark": "gpqa_diamond",
+   "kind": "reported_evaluation",
+   "quote": "GPQA Diamond (no tools) 69.19 72.41 72.16",
+   "repeats_third_party_figures": false,
+   "score": 72.41
+  },
+  {
+   "line": 71,
+   "benchmark": "hle",
+   "kind": "reported_evaluation",
+   "quote": "HLE (text-only, no tools) 8.25 10.89 10.43",
+   "repeats_third_party_figures": false,
+   "score": 10.89
+  },
+  {
+   "line": 73,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "quote": "IFBench 74.29 77.94 79",
+   "repeats_third_party_figures": false,
+   "score": 79.0
+  },
+  {
+   "line": 75,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "quote": "AA-LCR 63 71 73",
+   "repeats_third_party_figures": false,
+   "score": 73.0
+  },
+  {
+   "line": 77,
+   "benchmark": "aa_omniscience",
+   "kind": "reported_evaluation",
+   "quote": "AA-Omniscience (accuracy) 10.03 10.08 10.03",
+   "repeats_third_party_figures": false,
+   "score": 10.08
+  },
+  {
+   "line": 82,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "quote": "Accuracy numbers measured by NVIDIA under a consistent harness (NeMo Gym / Nemo Evaluator SDK). Terminal-Bench 2.1 uses the Terminus-2 harness for all models. † Reported scores.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 92,
+   "benchmark": "aa_lcr",
+   "kind": "other",
+   "quote": "(1) AA-LCR: We use the corrected answer keys (from AA-LCR v1.1) but keep",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 93,
+   "benchmark": "gdpval",
+   "kind": "comparison",
+   "quote": "GDPval-AA",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 94,
+   "benchmark": "aa_briefcase",
+   "kind": "other",
+   "quote": "(3) Repeats: Number of repeated runs per benchmark: AA-Briefcase-Lite (1), GDPval-AA v2 (1), AutomationBench-AA (1), Terminal-Bench",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 94,
+   "benchmark": "gdpval",
+   "kind": "other",
+   "quote": "(3) Repeats: Number of repeated runs per benchmark: AA-Briefcase-Lite (1), GDPval-AA v2 (1), AutomationBench-AA (1), Terminal-Bench 4.0 (1), SciCode",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 94,
+   "benchmark": "automationbench",
+   "kind": "other",
+   "quote": "(3) Repeats: Number of repeated runs per benchmark: AA-Briefcase-Lite (1), GDPval-AA v2 (1), AutomationBench-AA (1), Terminal-Bench 4.0 (1), SciCode (8), Humanity's Last Exam",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 94,
+   "benchmark": "terminal_bench_4_0",
+   "kind": "other",
+   "quote": "(3) Repeats: Number of repeated runs per benchmark: AA-Briefcase-Lite (1), GDPval-AA v2 (1), AutomationBench-AA (1), Terminal-Bench 4.0 (1), SciCode (8), Humanity's Last Exam (1), GDP.pdf text-only",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 94,
+   "benchmark": "scicode",
+   "kind": "other",
+   "quote": "(3) Repeats: Number of repeated runs per benchmark: AA-Briefcase-Lite (1), GDPval-AA v2 (1), AutomationBench-AA (1), Terminal-Bench 4.0 (1), SciCode (8), Humanity's Last Exam (1), GDP.pdf text-only (5), AA-Omniscience (10), AA-LCR (16).",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 94,
+   "benchmark": "hle",
+   "kind": "other",
+   "quote": "(3) Repeats: Number of repeated runs per benchmark: AA-Briefcase-Lite (1), GDPval-AA v2 (1), AutomationBench-AA (1), Terminal-Bench 4.0 (1), SciCode (8), Humanity's Last Exam (1), GDP.pdf text-only (5), AA-Omniscience (10), AA-LCR (16).",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 94,
+   "benchmark": "gdp_pdf",
+   "kind": "other",
+   "quote": "(3) Repeats: Number of repeated runs per benchmark: AA-Briefcase-Lite (1), GDPval-AA v2 (1), AutomationBench-AA (1), Terminal-Bench 4.0 (1), SciCode (8), Humanity's Last Exam (1), GDP.pdf text-only (5), AA-Omniscience (10), AA-LCR (16).",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 94,
+   "benchmark": "aa_omniscience",
+   "kind": "other",
+   "quote": "(3) Repeats: Number of repeated runs per benchmark: AA-Briefcase-Lite (1), GDPval-AA v2 (1), AutomationBench-AA (1), Terminal-Bench 4.0 (1), SciCode (8), Humanity's Last Exam (1), GDP.pdf text-only (5), AA-Omniscience (10), AA-LCR (16).",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 94,
+   "benchmark": "aa_lcr",
+   "kind": "other",
+   "quote": "(3) Repeats: Number of repeated runs per benchmark: AA-Briefcase-Lite (1), GDPval-AA v2 (1), AutomationBench-AA (1), Terminal-Bench 4.0 (1), SciCode (8), Humanity's Last Exam (1), GDP.pdf text-only (5), AA-Omniscience (10), AA-LCR (16).",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 157,
+   "benchmark": "terminal_bench",
+   "kind": "other",
+   "quote": "agentic tasks such as Terminal-Bench and SWE-bench",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 157,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "quote": "agentic tasks such as Terminal-Bench and SWE-bench",
+   "repeats_third_party_figures": false,
+   "score": null
+  }
+ ],
+ "notes": []
+}

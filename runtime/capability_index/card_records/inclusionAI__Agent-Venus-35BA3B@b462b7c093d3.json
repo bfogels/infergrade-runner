@@ -1,0 +1,189 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "inclusionAI/Agent-Venus-35BA3B",
+  "revision": "b462b7c093d38d35e2fb877cf90a160667fc4a34",
+  "sha256": "694bc1cb5996c518ff930ae7d0a4ecbfdd1aed7c9de0e0a551b252a64b27c839"
+ },
+ "link": "https://huggingface.co/inclusionAI/Agent-Venus-35BA3B/blob/b462b7c093d38d35e2fb877cf90a160667fc4a34/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 61,
+   "benchmark": "workspace_bench",
+   "kind": "other",
+   "quote": "The opening figure shows eight of the 20 benchmarks below. All scores are percentages (↑). Each benchmark has equal weight in the mean. Workspace-Bench-Lite uses the English split only.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 63,
+   "benchmark": "webarena",
+   "kind": "reported_evaluation",
+   "quote": "The 35B model outperforms Qwen4-35B-A3B on 19 benchmarks and ties it on WebArena-Verified.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 63,
+   "benchmark": "terminal_bench_4_1",
+   "kind": "comparison",
+   "quote": "DeepSeek-V4.1-Flash-1017 leads on Terminal-Bench 4.1 and ALE-CLI.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 63,
+   "benchmark": "agents_last_exam",
+   "kind": "comparison",
+   "quote": "DeepSeek-V4.1-Flash-1017 leads on Terminal-Bench 4.1 and ALE-CLI.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 68,
+   "benchmark": "mcp_atlas",
+   "kind": "reported_evaluation",
+   "quote": "MCP-Atlas 83.9 81.0 78.0 78.5 83.0 85.7",
+   "repeats_third_party_figures": false,
+   "score": 85.7
+  },
+  {
+   "line": 69,
+   "benchmark": "toolathlon",
+   "kind": "reported_evaluation",
+   "quote": "Toolathlon-Verified 75.3 75.3 73.5 73.5 73.1 75.3",
+   "repeats_third_party_figures": false,
+   "score": 75.3
+  },
+  {
+   "line": 70,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "quote": "AutomationBench 55.7 46.5 52.5 48.3 53.0 59.8",
+   "repeats_third_party_figures": false,
+   "score": 59.8
+  },
+  {
+   "line": 71,
+   "benchmark": "gaia2",
+   "kind": "reported_evaluation",
+   "quote": "GAIA2 58.5 61.0 60.9 61.0 60.3 62.1",
+   "repeats_third_party_figures": false,
+   "score": 62.1
+  },
+  {
+   "line": 72,
+   "benchmark": "skillsbench",
+   "kind": "reported_evaluation",
+   "quote": "SkillsBench 64.9 54.0 66.9 63.4 58.9 69.9",
+   "repeats_third_party_figures": false,
+   "score": 69.9
+  },
+  {
+   "line": 75,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "quote": "Terminal-Bench 2.1 87.6 84.3 83.1 86.5 85.4 86.7",
+   "repeats_third_party_figures": false,
+   "score": 86.7
+  },
+  {
+   "line": 76,
+   "benchmark": "terminal_bench_4_1",
+   "kind": "reported_evaluation",
+   "quote": "Terminal-Bench 4.1 39.4 25.3 11.6 24.2 5.6 12.1",
+   "repeats_third_party_figures": false,
+   "score": 12.1
+  },
+  {
+   "line": 78,
+   "benchmark": "agents_last_exam",
+   "kind": "reported_evaluation",
+   "quote": "ALE-CLI 36.0 29.1 31.4 26.7 27.9 33.7",
+   "repeats_third_party_figures": false,
+   "score": 33.7
+  },
+  {
+   "line": 79,
+   "benchmark": "spreadsheetbench",
+   "kind": "reported_evaluation",
+   "quote": "SpreadsheetBench 2 27.4 30.8 29.9 27.4 24.9 26.8",
+   "repeats_third_party_figures": false,
+   "score": 26.8
+  },
+  {
+   "line": 80,
+   "benchmark": "workspace_bench",
+   "kind": "reported_evaluation",
+   "quote": "Workspace-Bench-Lite 63.8 68.3 66.3 68.7 65.8 69.2",
+   "repeats_third_party_figures": false,
+   "score": 69.2
+  },
+  {
+   "line": 83,
+   "benchmark": "webarena",
+   "kind": "reported_evaluation",
+   "quote": "WebArena-Verified 67.1 62.1 66.1 64.9 65.5 65.5",
+   "repeats_third_party_figures": false,
+   "score": 65.5
+  },
+  {
+   "line": 85,
+   "benchmark": "browsecomp",
+   "kind": "reported_evaluation",
+   "quote": "BrowseComp-V3 56.0 55.7 58.7 58.3 52.3 57.0",
+   "repeats_third_party_figures": false,
+   "score": 57.0
+  },
+  {
+   "line": 88,
+   "benchmark": "osworld",
+   "kind": "reported_evaluation",
+   "quote": "OSWorld-Verified 75.2 78.6 72.2 74.2 61.2 83.1",
+   "repeats_third_party_figures": false,
+   "score": 83.1
+  },
+  {
+   "line": 89,
+   "benchmark": "osworld",
+   "kind": "reported_evaluation",
+   "quote": "OSWorld 2.1 69.6 64.0 68.1 58.8 60.1 68.5",
+   "repeats_third_party_figures": false,
+   "score": 68.5
+  },
+  {
+   "line": 131,
+   "benchmark": "cyberseceval",
+   "kind": "reported_evaluation",
+   "quote": "CyberSecEval-AA Score ↑ 40.8 63.9 51.5 37.1 31.1 76.6",
+   "repeats_third_party_figures": false,
+   "score": 76.6
+  },
+  {
+   "line": 132,
+   "benchmark": "fortress",
+   "kind": "reported_evaluation",
+   "quote": "FORTRESS-AA Score ↑ 66.6 65.1 73.6 74.3 64.8 83.6",
+   "repeats_third_party_figures": false,
+   "score": 83.6
+  },
+  {
+   "line": 143,
+   "benchmark": "webarena",
+   "kind": "reported_evaluation",
+   "quote": "The 35BA3B model improved 15 scores, tied on WebArena-Verified",
+   "repeats_third_party_figures": false,
+   "score": null
+  }
+ ],
+ "notes": [
+  {
+   "about": "whose_figures",
+   "says": "CyberSecEval-AA and FORTRESS-AA carry another party’s name. The card says that it ran them itself.",
+   "quote": "the locally reproduced AA Safety Index v1"
+  }
+ ]
+}

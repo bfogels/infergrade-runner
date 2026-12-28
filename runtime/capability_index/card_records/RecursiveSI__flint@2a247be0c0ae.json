@@ -1,0 +1,63 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "RecursiveSI/flint",
+  "revision": "2a247be0c0aec895ccb0ac7ca92229ec6df37288",
+  "sha256": "43244381065d603bbfc650e399bb67aef8166a01675b2446ad552d680b1058dc"
+ },
+ "link": "https://huggingface.co/RecursiveSI/flint/blob/2a247be0c0aec895ccb0ac7ca92229ec6df37288/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 17,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "quote": "it scores 54.9% on Terminal-Bench 2.1, 89.7% on SWE-bench Pro v2, and 74.2% on SWE-bench Verified",
+   "repeats_third_party_figures": false,
+   "score": 54.9
+  },
+  {
+   "line": 17,
+   "benchmark": "swe_bench_pro",
+   "kind": "reported_evaluation",
+   "quote": "it scores 54.9% on Terminal-Bench 2.1, 89.7% on SWE-bench Pro v2, and 74.2% on SWE-bench Verified",
+   "repeats_third_party_figures": false,
+   "score": 89.7
+  },
+  {
+   "line": 17,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "quote": "it scores 54.9% on Terminal-Bench 2.1, 89.7% on SWE-bench Pro v2, and 74.2% on SWE-bench Verified",
+   "repeats_third_party_figures": false,
+   "score": 74.2
+  },
+  {
+   "line": 25,
+   "benchmark": "terminal_bench",
+   "kind": "other",
+   "quote": "Terminal-Bench uses Terminus 2; SWE-bench uses mini-swe-agent.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 25,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "quote": "Terminal-Bench uses Terminus 2; SWE-bench uses mini-swe-agent.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 27,
+   "benchmark": "terminal_bench",
+   "kind": "other",
+   "quote": "Flint's Terminal-Bench score counts solutions obtained through web retrieval as unsuccessful",
+   "repeats_third_party_figures": false,
+   "score": null
+  }
+ ],
+ "notes": []
+}

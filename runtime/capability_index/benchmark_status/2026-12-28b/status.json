@@ -1,0 +1,5164 @@
+{
+ "schema_version": "infergrade.benchmark_status.experimental_v1",
+ "as_of": "2026-12-28",
+ "state": "prototype",
+ "index": {
+  "name": "capability-index-v1.0-candidate.16",
+  "state": "candidate",
+  "sha256": "fd498df6e31e565ad6250a588e3582af77cb88ebe3ca98d32b9d87fe4c4cba22",
+  "what_it_answers": "How capable is this model file, run the way its makers intend, on the kinds of work people use local models for?"
+ },
+ "rules": {
+  "admission": [
+   {
+    "id": "cited",
+    "says": "Cited in current model release cards, by a count that the definition records with its date, or on an actively updated public list."
+   },
+   {
+    "id": "room",
+    "says": "Room at both ends: the best models clearly below the top, small models clearly above the floor."
+   },
+   {
+    "id": "offline",
+    "says": "Runs on one machine without the network: no service, no key."
+   },
+   {
+    "id": "graded_by_code",
+    "says": "Graded by code, by an unmodified public harness."
+   },
+   {
+    "id": "affordable",
+    "says": "Affordable: a usable sample in well under an hour on one 24 GB card."
+   },
+   {
+    "id": "nothing_of_our_own",
+    "says": "No prompt, parser or scorer of our own."
+   }
+  ],
+  "retirement": "A component stops being counted when it no longer tells models apart (the strongest models above 90%, or small and large models within a few points), when it is no longer cited (citation_count holds the last count and its date), or when its questions are known to be in training data. It then stays as a diagnostic for one version, so old and new numbers can be set side by side, and the index gets a new version name.",
+  "read_as": [
+   "Cited: at least 3 releases in the count name the benchmark as an evaluation, over all sizes or within one size class.",
+   "Room at the top: no score above 90%, in our own runs or among the makers' own scores that we looked up.",
+   "Small and large models within a few points: compared where one small model (up to 8B) and one large model (over 20B) answered the same questions with the same reply limits. A few points is read as 5. If the 95% interval of the difference does not settle it, the snapshot says so.",
+   "Known to be in training data: a card that names a benchmark under its training data is a reason to look, not proof."
+  ]
+ },
+ "citation_count": {
+  "counted_on": "28 Dec 2026",
+  "since": "2026-10-14",
+  "until": "2026-12-28",
+  "releases": 113,
+  "cite_a_benchmark": 59,
+  "makers": 40,
+  "size_classes": "small up to 8B, medium over 8B to 20B, large over 20B, by total parameters; a release with models in two classes is in both",
+  "cannot_see": [
+   "Tables published as images are not read. A card with a picture that looks like results is counted as such, and its benchmarks are under-counted.",
+   "Gated repositories are not read. They are listed.",
+   "Only the README is read: not a paper, a blog post, or the card's metadata block."
+  ]
+ },
+ "benchmarks": [
+  {
+   "id": "gpqa_diamond",
+   "name": "GPQA Diamond",
+   "category": "Reasoning and knowledge",
+   "role": "counted",
+   "measures": "Graduate-level questions in biology, chemistry and physics, each with four answers to choose from.",
+   "unit": "question",
+   "tiers": [
+    {
+     "tier": "quick",
+     "questions": 50,
+     "panel": "gpqa-diamond-50-v1",
+     "counted": true
+    },
+    {
+     "tier": "standard",
+     "questions": 100,
+     "panel": "gpqa-diamond-100-v1",
+     "counted": true
+    },
+    {
+     "tier": "full",
+     "questions": 198,
+     "panel": "gpqa-diamond-198-v1",
+     "counted": true
+    }
+   ],
+   "on_request": [],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": 65536,
+   "why_not_counted": null,
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "25 minutes for 50 questions (a 4B model at Q4_K_M on one RTX 4090).",
+     "minutes": 25,
+     "panel": "gpqa-diamond-50-v1",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "reply_limits.minutes.quick.gpqa_diamond",
+       "quote": "25"
+      },
+      {
+       "kind": "panel",
+       "panel": "gpqa-diamond-50-v1"
+      },
+      {
+       "kind": "definition",
+       "at": "reply_limits.minutes.for",
+       "quote": "a 4B model at Q4_K_M on one RTX 4090"
+      }
+     ]
+    },
+    {
+     "says": "133 minutes for 100 questions (Spark X2.6 4B on one RTX 4090).",
+     "minutes": 133,
+     "panel": "gpqa-diamond-100-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine13-4090/control13/spark-standard",
+       "component": "gpqa_diamond",
+       "report_sha256": "120a8cf88dd6365fdc0ea192c15e4b7049eec14afffe2bbcf2dcfe902290821e"
+      },
+      {
+       "kind": "panel",
+       "panel": "gpqa-diamond-100-v1"
+      }
+     ]
+    },
+    {
+     "says": "70 minutes for 100 questions (Nemotron Cascade 3 30B on one RTX 5090).",
+     "minutes": 70,
+     "panel": "gpqa-diamond-100-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine12/cascade3-standard",
+       "component": "gpqa_diamond",
+       "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+      },
+      {
+       "kind": "panel",
+       "panel": "gpqa-diamond-100-v1"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "17 of 113 new model releases cite GPQA Diamond.",
+     "releases": {
+      "all": 17,
+      "small": 4,
+      "medium": 3,
+      "large": 11
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "GPQA Diamond",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "gpqa_diamond",
+       "name": "GPQA Diamond"
+      }
+     ]
+    },
+    "room": {
+     "state": "no",
+     "says": "Our best run: 87%, Nemotron Cascade 3 30B on 100 questions. A maker reports 94.2% for Kimi K3.1 Pro.",
+     "our_best": {
+      "model": "Nemotron Cascade 3 30B",
+      "parameters_billion": 30,
+      "score": 0.87,
+      "interval": [
+       0.7902,
+       0.9224
+      ],
+      "questions": 100,
+      "written": "2026-12-26",
+      "source": {
+       "kind": "run",
+       "folder": "machine12/cascade3-standard",
+       "component": "gpqa_diamond",
+       "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+      }
+     },
+     "maker": {
+      "model": "Kimi K3.1 Pro",
+      "score": 94.2,
+      "source": {
+       "kind": "model_card",
+       "card": "moonshotai/Kimi-K3.1-Pro",
+       "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
+       "row": "GPQA-Diamond",
+       "score": 94.2
+      }
+     },
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine12/cascade3-standard",
+       "component": "gpqa_diamond",
+       "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+      },
+      {
+       "kind": "model_card",
+       "card": "moonshotai/Kimi-K3.1-Pro",
+       "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
+       "row": "GPQA-Diamond",
+       "score": 94.2
+      }
+     ]
+    },
+    "small_models": {
+     "state": "yes",
+     "says": "4 small models scored 36% to 68% on the same 50 questions. The lowest is not clearly above the 25% that guessing scores.",
+     "floor": 0.25,
+     "runs": [
+      {
+       "model": "Nemotron 3.5 Bolt E2B",
+       "parameters_billion": 5.1,
+       "score": 0.36,
+       "interval": [
+        0.2414,
+        0.4986
+       ],
+       "questions": 50,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+        "component": "gpqa_diamond",
+        "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6"
+       }
+      },
+      {
+       "model": "LFM3 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.56,
+       "interval": [
+        0.4231,
+        0.6884
+       ],
+       "questions": 50,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine11-4090/card2/lfm3-quick",
+        "component": "gpqa_diamond",
+        "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+       }
+      },
+      {
+       "model": "Minico M2 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.56,
+       "interval": [
+        0.4231,
+        0.6884
+       ],
+       "questions": 50,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine14-4090/minico-m2-1.7b-quick",
+        "component": "gpqa_diamond",
+        "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795"
+       }
+      },
+      {
+       "model": "Spark X2.6 4B",
+       "parameters_billion": 4,
+       "score": 0.68,
+       "interval": [
+        0.5419,
+        0.7924
+       ],
+       "questions": 50,
+       "written": "2026-12-26",
+       "source": {
+        "kind": "run",
+        "folder": "machine15-4090/spark-quick-card-a",
+        "component": "gpqa_diamond",
+        "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab"
+       }
+      }
+     ],
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+       "component": "gpqa_diamond",
+       "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6"
+      },
+      {
+       "kind": "run",
+       "folder": "machine11-4090/card2/lfm3-quick",
+       "component": "gpqa_diamond",
+       "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+      },
+      {
+       "kind": "run",
+       "folder": "machine14-4090/minico-m2-1.7b-quick",
+       "component": "gpqa_diamond",
+       "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795"
+      },
+      {
+       "kind": "run",
+       "folder": "machine15-4090/spark-quick-card-a",
+       "component": "gpqa_diamond",
+       "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab"
+      },
+      {
+       "kind": "floor",
+       "value": 0.25
+      }
+     ]
+    }
+   },
+   "retirement": {
+    "state": "meets_the_rule",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "met",
+      "says": "Our best run: 87%, Nemotron Cascade 3 30B on 100 questions. A maker reports 94.2% for Kimi K3.1 Pro.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine12/cascade3-standard",
+        "component": "gpqa_diamond",
+        "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+       },
+       {
+        "kind": "model_card",
+        "card": "moonshotai/Kimi-K3.1-Pro",
+        "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
+        "row": "GPQA-Diamond",
+        "score": 94.2
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_met",
+      "says": "Spark X2.6 4B scored 76% and Nemotron Cascade 3 30B 87% on the same 100 questions.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine13-4090/control13/spark-standard",
+        "component": "gpqa_diamond",
+        "report_sha256": "120a8cf88dd6365fdc0ea192c15e4b7049eec14afffe2bbcf2dcfe902290821e"
+       },
+       {
+        "kind": "run",
+        "folder": "machine12/cascade3-standard",
+        "component": "gpqa_diamond",
+        "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+       }
+      ]
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "17 of 113 new model releases cite GPQA Diamond.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "gpqa_diamond",
+        "name": "GPQA Diamond"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "gpqa_diamond",
+        "name": "GPQA Diamond"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  },
+  {
+   "id": "mmlu_pro",
+   "name": "MMLU-Pro",
+   "category": "Reasoning and knowledge",
+   "role": "counted",
+   "measures": "Knowledge and reasoning over fourteen subjects, with up to ten answer choices.",
+   "unit": "question",
+   "tiers": [
+    {
+     "tier": "quick",
+     "questions": 50,
+     "panel": "mmlu-pro-compare-batch-1-v1",
+     "counted": true
+    },
+    {
+     "tier": "standard",
+     "questions": 100,
+     "panel": "mmlu-pro-compare-batches-1-2-v1",
+     "counted": true
+    },
+    {
+     "tier": "full",
+     "questions": 200,
+     "panel": "mmlu-pro-compare-200-v1",
+     "counted": true
+    }
+   ],
+   "on_request": [],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": 65536,
+   "why_not_counted": null,
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "17 minutes for 50 questions (a 4B model at Q4_K_M on one RTX 4090).",
+     "minutes": 17,
+     "panel": "mmlu-pro-compare-batch-1-v1",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "reply_limits.minutes.quick.mmlu_pro",
+       "quote": "17"
+      },
+      {
+       "kind": "panel",
+       "panel": "mmlu-pro-compare-batch-1-v1"
+      },
+      {
+       "kind": "definition",
+       "at": "reply_limits.minutes.for",
+       "quote": "a 4B model at Q4_K_M on one RTX 4090"
+      }
+     ]
+    },
+    {
+     "says": "74 minutes for 100 questions (Spark X2.6 4B on one RTX 4090).",
+     "minutes": 74,
+     "panel": "mmlu-pro-compare-batches-1-2-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine13-4090/control13/spark-standard",
+       "component": "mmlu_pro",
+       "report_sha256": "120a8cf88dd6365fdc0ea192c15e4b7049eec14afffe2bbcf2dcfe902290821e"
+      },
+      {
+       "kind": "panel",
+       "panel": "mmlu-pro-compare-batches-1-2-v1"
+      }
+     ]
+    },
+    {
+     "says": "41 minutes for 100 questions (Nemotron Cascade 3 30B on one RTX 5090).",
+     "minutes": 41,
+     "panel": "mmlu-pro-compare-batches-1-2-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine12/cascade3-standard",
+       "component": "mmlu_pro",
+       "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+      },
+      {
+       "kind": "panel",
+       "panel": "mmlu-pro-compare-batches-1-2-v1"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "16 of 113 new model releases cite MMLU-Pro.",
+     "releases": {
+      "all": 16,
+      "small": 2,
+      "medium": 3,
+      "large": 12
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "MMLU-Pro",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "mmlu_pro",
+       "name": "MMLU-Pro"
+      }
+     ]
+    },
+    "room": {
+     "state": "yes",
+     "says": "Our best run: 80%, Qwen4 35B-A3B on 200 questions. Makers report 85 to 86% for the larger open models.",
+     "our_best": {
+      "model": "Qwen4 35B-A3B",
+      "parameters_billion": 35,
+      "score": 0.8,
+      "interval": [
+       0.7391,
+       0.8495
+      ],
+      "questions": 200,
+      "written": "2026-12-24",
+      "source": {
+       "kind": "run",
+       "folder": "machine4-2x3090/qwen4-mmlu-200",
+       "component": "mmlu_pro",
+       "report_sha256": "eb29c5dc588fff581a08e613ff0928b96ecda4954fd6b054a6b79eb7b92456b4"
+      }
+     },
+     "maker": {
+      "model": "larger open models",
+      "score": 86,
+      "source": {
+       "kind": "definition",
+       "at": "components.mmlu_pro.note",
+       "quote": "The larger open models' cards report 85 to 86%"
+      }
+     },
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine4-2x3090/qwen4-mmlu-200",
+       "component": "mmlu_pro",
+       "report_sha256": "eb29c5dc588fff581a08e613ff0928b96ecda4954fd6b054a6b79eb7b92456b4"
+      },
+      {
+       "kind": "definition",
+       "at": "components.mmlu_pro.note",
+       "quote": "The larger open models' cards report 85 to 86%"
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_settled",
+     "says": "4 small models scored 56% to 64% on the same 50 questions. On so few, that does not clearly tell even the lowest and the highest apart.",
+     "floor": 0.1156,
+     "runs": [
+      {
+       "model": "Nemotron 3.5 Bolt E2B",
+       "parameters_billion": 5.1,
+       "score": 0.56,
+       "interval": [
+        0.4231,
+        0.6884
+       ],
+       "questions": 50,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+        "component": "mmlu_pro",
+        "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6"
+       }
+      },
+      {
+       "model": "Minico M2 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.6,
+       "interval": [
+        0.4618,
+        0.7239
+       ],
+       "questions": 50,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine14-4090/minico-m2-1.7b-quick",
+        "component": "mmlu_pro",
+        "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795"
+       }
+      },
+      {
+       "model": "Spark X2.6 4B",
+       "parameters_billion": 4,
+       "score": 0.62,
+       "interval": [
+        0.4815,
+        0.7414
+       ],
+       "questions": 50,
+       "written": "2026-12-26",
+       "source": {
+        "kind": "run",
+        "folder": "machine15-4090/spark-quick-card-a",
+        "component": "mmlu_pro",
+        "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab"
+       }
+      },
+      {
+       "model": "LFM3 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.64,
+       "interval": [
+        0.5014,
+        0.7586
+       ],
+       "questions": 50,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine11-4090/card2/lfm3-quick",
+        "component": "mmlu_pro",
+        "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+       }
+      }
+     ],
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+       "component": "mmlu_pro",
+       "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6"
+      },
+      {
+       "kind": "run",
+       "folder": "machine14-4090/minico-m2-1.7b-quick",
+       "component": "mmlu_pro",
+       "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795"
+      },
+      {
+       "kind": "run",
+       "folder": "machine15-4090/spark-quick-card-a",
+       "component": "mmlu_pro",
+       "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab"
+      },
+      {
+       "kind": "run",
+       "folder": "machine11-4090/card2/lfm3-quick",
+       "component": "mmlu_pro",
+       "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+      },
+      {
+       "kind": "floor",
+       "value": 0.1156
+      }
+     ]
+    }
+   },
+   "retirement": {
+    "state": "open_question",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_met",
+      "says": "Our best run: 80%, Qwen4 35B-A3B on 200 questions. Makers report 85 to 86% for the larger open models.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine4-2x3090/qwen4-mmlu-200",
+        "component": "mmlu_pro",
+        "report_sha256": "eb29c5dc588fff581a08e613ff0928b96ecda4954fd6b054a6b79eb7b92456b4"
+       },
+       {
+        "kind": "definition",
+        "at": "components.mmlu_pro.note",
+        "quote": "The larger open models' cards report 85 to 86%"
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_met",
+      "says": "LFM3 1.7B scored 54% and Qwen4 35B-A3B 80% on the same 200 questions.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine5-4090/session/steps/mmlu-lfm3-56d693e7",
+        "component": "mmlu_pro",
+        "report_sha256": "a6bd03276bda53d48178b8f3049552af196b893ddb69a27f477dbfd783cb6272"
+       },
+       {
+        "kind": "run",
+        "folder": "machine4-2x3090/qwen4-mmlu-200",
+        "component": "mmlu_pro",
+        "report_sha256": "eb29c5dc588fff581a08e613ff0928b96ecda4954fd6b054a6b79eb7b92456b4"
+       }
+      ]
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "16 of 113 new model releases cite MMLU-Pro.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "mmlu_pro",
+        "name": "MMLU-Pro"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_settled",
+      "says": "1 of the releases names it under training data. That is a reason to look, not proof.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "mmlu_pro",
+        "name": "MMLU-Pro"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  },
+  {
+   "id": "ifbench",
+   "name": "IFBench",
+   "category": "Context and instructions",
+   "role": "counted",
+   "measures": "Following several unusual instructions at once in one reply.",
+   "unit": "question",
+   "tiers": [
+    {
+     "tier": "quick",
+     "questions": 30,
+     "panel": "ifbench-30-v1",
+     "counted": true
+    },
+    {
+     "tier": "standard",
+     "questions": 90,
+     "panel": "ifbench-batches-1-3-v1",
+     "counted": true
+    },
+    {
+     "tier": "full",
+     "questions": 300,
+     "panel": "ifbench-300-v1",
+     "counted": true
+    }
+   ],
+   "on_request": [],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": 65536,
+   "why_not_counted": null,
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "16 minutes for 30 questions (a 4B model at Q4_K_M on one RTX 4090).",
+     "minutes": 16,
+     "panel": "ifbench-30-v1",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "reply_limits.minutes.quick.ifbench",
+       "quote": "16"
+      },
+      {
+       "kind": "panel",
+       "panel": "ifbench-30-v1"
+      },
+      {
+       "kind": "definition",
+       "at": "reply_limits.minutes.for",
+       "quote": "a 4B model at Q4_K_M on one RTX 4090"
+      }
+     ]
+    },
+    {
+     "says": "95 minutes for 90 questions (Spark X2.6 4B on one RTX 4090).",
+     "minutes": 95,
+     "panel": "ifbench-batches-1-3-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine13-4090/control13/spark-standard",
+       "component": "ifbench",
+       "report_sha256": "120a8cf88dd6365fdc0ea192c15e4b7049eec14afffe2bbcf2dcfe902290821e"
+      },
+      {
+       "kind": "panel",
+       "panel": "ifbench-batches-1-3-v1"
+      }
+     ]
+    },
+    {
+     "says": "49 minutes for 90 questions (Nemotron Cascade 3 30B on one RTX 5090).",
+     "minutes": 49,
+     "panel": "ifbench-batches-1-3-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine12/cascade3-standard",
+       "component": "ifbench",
+       "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+      },
+      {
+       "kind": "panel",
+       "panel": "ifbench-batches-1-3-v1"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "16 of 113 new model releases cite IFBench.",
+     "releases": {
+      "all": 16,
+      "small": 5,
+      "medium": 3,
+      "large": 8
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "IFBench",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "ifbench",
+       "name": "IFBench"
+      }
+     ]
+    },
+    "room": {
+     "state": "yes",
+     "says": "Our best run: 76.7%, LFM3 1.7B on 30 questions. A maker reports 82.7% for Bienenelfe 1.1.",
+     "our_best": {
+      "model": "LFM3 1.7B",
+      "parameters_billion": 1.7,
+      "score": 0.7667,
+      "interval": [
+       0.5907,
+       0.8821
+      ],
+      "questions": 30,
+      "written": "2026-12-25",
+      "source": {
+       "kind": "run",
+       "folder": "machine11-4090/card2/lfm3-quick",
+       "component": "ifbench",
+       "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+      }
+     },
+     "maker": {
+      "model": "Bienenelfe 1.1",
+      "score": 82.7,
+      "source": {
+       "kind": "model_card",
+       "card": "Aleph-Alpha/Bienenelfe-1.1",
+       "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+       "row": "IFBench (loose-prompt)",
+       "score": 82.7
+      }
+     },
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine11-4090/card2/lfm3-quick",
+       "component": "ifbench",
+       "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+      },
+      {
+       "kind": "model_card",
+       "card": "Aleph-Alpha/Bienenelfe-1.1",
+       "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+       "row": "IFBench (loose-prompt)",
+       "score": 82.7
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_settled",
+     "says": "4 small models scored 50% to 76.7% on the same 30 questions. On so few, that does not clearly tell even the lowest and the highest apart.",
+     "floor": 0.0,
+     "runs": [
+      {
+       "model": "Nemotron 3.5 Bolt E2B",
+       "parameters_billion": 5.1,
+       "score": 0.5,
+       "interval": [
+        0.3315,
+        0.6685
+       ],
+       "questions": 30,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+        "component": "ifbench",
+        "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6"
+       }
+      },
+      {
+       "model": "Spark X2.6 4B",
+       "parameters_billion": 4,
+       "score": 0.5667,
+       "interval": [
+        0.392,
+        0.7262
+       ],
+       "questions": 30,
+       "written": "2026-12-26",
+       "source": {
+        "kind": "run",
+        "folder": "machine15-4090/spark-quick-card-a",
+        "component": "ifbench",
+        "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab"
+       }
+      },
+      {
+       "model": "Minico M2 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.7,
+       "interval": [
+        0.5212,
+        0.8334
+       ],
+       "questions": 30,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine14-4090/minico-m2-1.7b-quick",
+        "component": "ifbench",
+        "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795"
+       }
+      },
+      {
+       "model": "LFM3 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.7667,
+       "interval": [
+        0.5907,
+        0.8821
+       ],
+       "questions": 30,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine11-4090/card2/lfm3-quick",
+        "component": "ifbench",
+        "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+       }
+      }
+     ],
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+       "component": "ifbench",
+       "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6"
+      },
+      {
+       "kind": "run",
+       "folder": "machine15-4090/spark-quick-card-a",
+       "component": "ifbench",
+       "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab"
+      },
+      {
+       "kind": "run",
+       "folder": "machine14-4090/minico-m2-1.7b-quick",
+       "component": "ifbench",
+       "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795"
+      },
+      {
+       "kind": "run",
+       "folder": "machine11-4090/card2/lfm3-quick",
+       "component": "ifbench",
+       "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+      },
+      {
+       "kind": "floor",
+       "value": 0.0
+      }
+     ]
+    }
+   },
+   "retirement": {
+    "state": "open_question",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_met",
+      "says": "Our best run: 76.7%, LFM3 1.7B on 30 questions. A maker reports 82.7% for Bienenelfe 1.1.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine11-4090/card2/lfm3-quick",
+        "component": "ifbench",
+        "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+       },
+       {
+        "kind": "model_card",
+        "card": "Aleph-Alpha/Bienenelfe-1.1",
+        "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+        "row": "IFBench (loose-prompt)",
+        "score": 82.7
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_settled",
+      "says": "Spark X2.6 4B scored 74.4% and Nemotron Cascade 3 30B 58.9% on the same 90 questions. The larger model did not score higher. One pair on so few does not settle it.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine13-4090/control13/spark-standard",
+        "component": "ifbench",
+        "report_sha256": "120a8cf88dd6365fdc0ea192c15e4b7049eec14afffe2bbcf2dcfe902290821e"
+       },
+       {
+        "kind": "run",
+        "folder": "machine12/cascade3-standard",
+        "component": "ifbench",
+        "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+       }
+      ]
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "16 of 113 new model releases cite IFBench.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "ifbench",
+        "name": "IFBench"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "ifbench",
+        "name": "IFBench"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  },
+  {
+   "id": "livecodebench",
+   "name": "LiveCodeBench v6",
+   "category": "Coding",
+   "role": "counted",
+   "measures": "Writing one Python program for a programming contest problem, which is then run against the problem's hidden tests.",
+   "unit": "question",
+   "tiers": [
+    {
+     "tier": "quick",
+     "questions": 30,
+     "panel": "livecodebench-v6-30-v1",
+     "counted": true
+    },
+    {
+     "tier": "standard",
+     "questions": 90,
+     "panel": "livecodebench-v6-90-v1",
+     "counted": true
+    },
+    {
+     "tier": "full",
+     "questions": 168,
+     "panel": "livecodebench-v6-168-v1",
+     "counted": true
+    }
+   ],
+   "on_request": [],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": 65536,
+   "why_not_counted": null,
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "21 minutes for 30 questions (a 4B model at Q4_K_M on one RTX 4090).",
+     "minutes": 21,
+     "panel": "livecodebench-v6-30-v1",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "reply_limits.minutes.quick.livecodebench",
+       "quote": "21"
+      },
+      {
+       "kind": "panel",
+       "panel": "livecodebench-v6-30-v1"
+      },
+      {
+       "kind": "definition",
+       "at": "reply_limits.minutes.for",
+       "quote": "a 4B model at Q4_K_M on one RTX 4090"
+      }
+     ]
+    },
+    {
+     "says": "128 minutes for 90 questions (Nemotron Cascade 3 30B on one RTX 5090).",
+     "minutes": 128,
+     "panel": "livecodebench-v6-90-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine12/cascade3-standard",
+       "component": "livecodebench",
+       "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+      },
+      {
+       "kind": "panel",
+       "panel": "livecodebench-v6-90-v1"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "14 of 113 new model releases cite LiveCodeBench v6.",
+     "releases": {
+      "all": 14,
+      "small": 3,
+      "medium": 5,
+      "large": 6
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "LiveCodeBench v6",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "livecodebench_v6",
+       "name": "LiveCodeBench v6"
+      }
+     ]
+    },
+    "room": {
+     "state": "no",
+     "says": "Our best run: 77.8%, Nemotron Cascade 3 30B on 90 questions. A maker reports 93% for Bienenelfe 1.1.",
+     "our_best": {
+      "model": "Nemotron Cascade 3 30B",
+      "parameters_billion": 30,
+      "score": 0.7778,
+      "interval": [
+       0.6815,
+       0.8513
+      ],
+      "questions": 90,
+      "written": "2026-12-26",
+      "source": {
+       "kind": "run",
+       "folder": "machine12/cascade3-standard",
+       "component": "livecodebench",
+       "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+      }
+     },
+     "maker": {
+      "model": "Bienenelfe 1.1",
+      "score": 93.0,
+      "source": {
+       "kind": "model_card",
+       "card": "Aleph-Alpha/Bienenelfe-1.1",
+       "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+       "row": "LiveCodeBench v6",
+       "score": 93.0
+      }
+     },
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine12/cascade3-standard",
+       "component": "livecodebench",
+       "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+      },
+      {
+       "kind": "model_card",
+       "card": "Aleph-Alpha/Bienenelfe-1.1",
+       "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+       "row": "LiveCodeBench v6",
+       "score": 93.0
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_settled",
+     "says": "5 small models scored 33.3% to 60% on the same 30 questions. On so few, that does not clearly tell even the lowest and the highest apart.",
+     "floor": 0.0,
+     "runs": [
+      {
+       "model": "llm-jp 4.2 8B",
+       "parameters_billion": 8,
+       "score": 0.3333,
+       "interval": [
+        0.1923,
+        0.5122
+       ],
+       "questions": 30,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine14-4090/llm-jp-4.2-8b-thinking-quick",
+        "component": "livecodebench",
+        "report_sha256": "9835cd71f35bd4d594ff2a9db970ee923fa14c25b7d2320f6174354339636ea3"
+       }
+      },
+      {
+       "model": "Nemotron 3.5 Bolt E2B",
+       "parameters_billion": 5.1,
+       "score": 0.4333,
+       "interval": [
+        0.2738,
+        0.608
+       ],
+       "questions": 30,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+        "component": "livecodebench",
+        "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6"
+       }
+      },
+      {
+       "model": "Minico M2 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.5,
+       "interval": [
+        0.3315,
+        0.6685
+       ],
+       "questions": 30,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine14-4090/minico-m2-1.7b-quick",
+        "component": "livecodebench",
+        "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795"
+       }
+      },
+      {
+       "model": "LFM3 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.5667,
+       "interval": [
+        0.392,
+        0.7262
+       ],
+       "questions": 30,
+       "written": "2026-12-25",
+       "source": {
+        "kind": "run",
+        "folder": "machine11-4090/card2/lfm3-quick",
+        "component": "livecodebench",
+        "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+       }
+      },
+      {
+       "model": "Spark X2.6 4B",
+       "parameters_billion": 4,
+       "score": 0.6,
+       "interval": [
+        0.4232,
+        0.7541
+       ],
+       "questions": 30,
+       "written": "2026-12-26",
+       "source": {
+        "kind": "run",
+        "folder": "machine15-4090/spark-quick-card-a",
+        "component": "livecodebench",
+        "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab"
+       }
+      }
+     ],
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine14-4090/llm-jp-4.2-8b-thinking-quick",
+       "component": "livecodebench",
+       "report_sha256": "9835cd71f35bd4d594ff2a9db970ee923fa14c25b7d2320f6174354339636ea3"
+      },
+      {
+       "kind": "run",
+       "folder": "machine14-4090/nemotron-3.5-bolt-e2b-quick",
+       "component": "livecodebench",
+       "report_sha256": "e207d60566b5d25c9964a53e02d66c9af183390198354d9219e13877ee6c29a6"
+      },
+      {
+       "kind": "run",
+       "folder": "machine14-4090/minico-m2-1.7b-quick",
+       "component": "livecodebench",
+       "report_sha256": "a7587460dcfc929db1c0748e240e051f4065c0975f745262c7ed233bd6674795"
+      },
+      {
+       "kind": "run",
+       "folder": "machine11-4090/card2/lfm3-quick",
+       "component": "livecodebench",
+       "report_sha256": "e59a30d3ff59138f3d06ee0fe0587823d015df97fbbe1c5f1caec463c172f6f8"
+      },
+      {
+       "kind": "run",
+       "folder": "machine15-4090/spark-quick-card-a",
+       "component": "livecodebench",
+       "report_sha256": "d8635b07abee045c54eb323c3a258c64eae8b9b279f8837711c6c33894b980ab"
+      },
+      {
+       "kind": "floor",
+       "value": 0.0
+      }
+     ]
+    }
+   },
+   "retirement": {
+    "state": "meets_the_rule",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "met",
+      "says": "Our best run: 77.8%, Nemotron Cascade 3 30B on 90 questions. A maker reports 93% for Bienenelfe 1.1.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine12/cascade3-standard",
+        "component": "livecodebench",
+        "report_sha256": "4f7e15b00f4a9d78f93654d9f043de662769fcff1756581d5d95d59c87d98cc6"
+       },
+       {
+        "kind": "model_card",
+        "card": "Aleph-Alpha/Bienenelfe-1.1",
+        "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+        "row": "LiveCodeBench v6",
+        "score": 93.0
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_met",
+      "says": "LFM3 1.7B scored 26.7% and Qwen4 35B-A3B 60% on the same 30 questions.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+        "component": "livecodebench",
+        "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af"
+       },
+       {
+        "kind": "run",
+        "folder": "machine4-2x3090/qwen4-quick-c5",
+        "component": "livecodebench",
+        "report_sha256": "75932de46419ef43dcc449126b89226c26a1c945bcea41b0f0e9b9518e50c037"
+       }
+      ]
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "14 of 113 new model releases cite LiveCodeBench v6.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "livecodebench_v6",
+        "name": "LiveCodeBench v6"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "livecodebench_v6",
+        "name": "LiveCodeBench v6"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": [
+    {
+     "says": "A program can pass a problem without solving it, because the test runner executes it beside the expected outputs. Nobody independent has checked this arrangement.",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine12/cascade3-standard",
+       "component": "livecodebench",
+       "quote": "A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the result. Nobody independent has checked this arrangement."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "tau2_retail",
+   "name": "tau2 retail",
+   "category": "Tool use",
+   "role": "counted",
+   "measures": "Helping a customer at a shop's service desk: asking, looking things up and changing orders with tools, by the shop's rules, over a whole conversation.",
+   "unit": "conversation",
+   "tiers": [
+    {
+     "tier": "standard",
+     "questions": 36,
+     "panel": "tau2-retail-36-v1",
+     "counted": true
+    },
+    {
+     "tier": "full",
+     "questions": 114,
+     "panel": "tau2-retail-114-v1",
+     "counted": true
+    }
+   ],
+   "on_request": [],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": null,
+   "why_not_counted": null,
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "48 minutes for 36 conversations (Spark X2.6 4B on one RTX 5080).",
+     "minutes": 48,
+     "panel": "tau2-retail-36-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine18-spark-tau2-default/spark-tau2-default",
+       "component": "tau2_retail",
+       "report_sha256": "ddb925b2c59a4f241f25c83849b47710813d83e45f5298c1b4279323044da94e"
+      },
+      {
+       "kind": "panel",
+       "panel": "tau2-retail-36-v1"
+      }
+     ]
+    },
+    {
+     "says": "77 minutes for 36 conversations (Nemotron Cascade 3 30B on one RTX 5000 Ada Generation).",
+     "minutes": 77,
+     "panel": "tau2-retail-36-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine17-cascade-tau2/cascade3-standard-c14",
+       "component": "tau2_retail",
+       "report_sha256": "3e53e16c7d2fd8bdf82c77695c3fab0fbda867118cd7b850b6fc1f5381ed642c"
+      },
+      {
+       "kind": "panel",
+       "panel": "tau2-retail-36-v1"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "6 of 113 new model releases cite tau2-bench.",
+     "releases": {
+      "all": 6,
+      "small": 1,
+      "medium": 1,
+      "large": 4
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "tau2-bench",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "tau2_bench",
+       "name": "tau2-bench"
+      }
+     ]
+    },
+    "room": {
+     "state": "yes",
+     "says": "Our best run: 83.3%, LFM3 1.7B on 12 conversations. Google reports 86% for a 31B model.",
+     "our_best": {
+      "model": "LFM3 1.7B",
+      "parameters_billion": 1.7,
+      "score": 0.8333,
+      "interval": [
+       0.552,
+       0.953
+      ],
+      "questions": 12,
+      "written": "2026-12-24",
+      "source": {
+       "kind": "run",
+       "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+       "component": "tau2_retail",
+       "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af"
+      }
+     },
+     "maker": {
+      "model": "a 31B model",
+      "score": 86,
+      "source": {
+       "kind": "definition",
+       "at": "components.tau2_retail.note",
+       "quote": "Google reports 86% for a 31B model on retail alone"
+      }
+     },
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+       "component": "tau2_retail",
+       "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af"
+      },
+      {
+       "kind": "definition",
+       "at": "components.tau2_retail.note",
+       "quote": "Google reports 86% for a 31B model on retail alone"
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_settled",
+     "says": "2 small models scored 58.3% to 83.3% on the same 12 conversations. On so few, that does not clearly tell even the lowest and the highest apart.",
+     "floor": 0.0,
+     "runs": [
+      {
+       "model": "Spark X2.6 4B",
+       "parameters_billion": 4,
+       "score": 0.5833,
+       "interval": [
+        0.3195,
+        0.8067
+       ],
+       "questions": 12,
+       "written": "2026-12-24",
+       "source": {
+        "kind": "run",
+        "folder": "machine1-3090/spark-x2.6-4b-quick-c5",
+        "component": "tau2_retail",
+        "report_sha256": "b7f1c5b2a8e514e85eb64a89c947263a202890f9d9e2ff6eea015080fb9ddc5d"
+       }
+      },
+      {
+       "model": "LFM3 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.8333,
+       "interval": [
+        0.552,
+        0.953
+       ],
+       "questions": 12,
+       "written": "2026-12-24",
+       "source": {
+        "kind": "run",
+        "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+        "component": "tau2_retail",
+        "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af"
+       }
+      }
+     ],
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-x2.6-4b-quick-c5",
+       "component": "tau2_retail",
+       "report_sha256": "b7f1c5b2a8e514e85eb64a89c947263a202890f9d9e2ff6eea015080fb9ddc5d"
+      },
+      {
+       "kind": "run",
+       "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+       "component": "tau2_retail",
+       "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af"
+      },
+      {
+       "kind": "floor",
+       "value": 0.0
+      }
+     ]
+    }
+   },
+   "retirement": {
+    "state": "open_question",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_met",
+      "says": "Our best run: 83.3%, LFM3 1.7B on 12 conversations. Google reports 86% for a 31B model.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine5-4090/session/steps/quick-lfm3-51342cd1",
+        "component": "tau2_retail",
+        "report_sha256": "f3a9071e0c3326bd948cd8efd5d3f46cb80294fda9af00826652487135a970af"
+       },
+       {
+        "kind": "definition",
+        "at": "components.tau2_retail.note",
+        "quote": "Google reports 86% for a 31B model on retail alone"
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_settled",
+      "says": "Spark X2.6 4B scored 47.2% and Nemotron Cascade 3 30B 47.2% on the same 36 conversations. The larger model did not score higher. One pair on so few does not settle it.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine18-spark-tau2-default/spark-tau2-default",
+        "component": "tau2_retail",
+        "report_sha256": "ddb925b2c59a4f241f25c83849b47710813d83e45f5298c1b4279323044da94e"
+       },
+       {
+        "kind": "run",
+        "folder": "machine17-cascade-tau2/cascade3-standard-c14",
+        "component": "tau2_retail",
+        "report_sha256": "3e53e16c7d2fd8bdf82c77695c3fab0fbda867118cd7b850b6fc1f5381ed642c"
+       }
+      ]
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "6 of 113 new model releases cite tau2-bench.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "tau2_bench",
+        "name": "tau2-bench"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_settled",
+      "says": "1 of the releases names it under training data. That is a reason to look, not proof.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "tau2_bench",
+        "name": "tau2-bench"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": [
+    {
+     "says": "A second model plays the customer, so a score compares only with runs that had the same customer.",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "components.tau2_retail.note",
+       "quote": "A score depends on the customer model, so it compares only between runs with the same customer, and not with published numbers, whose customer is a strong API model."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mrcr",
+   "name": "OpenAI MRCR",
+   "category": "Context and instructions",
+   "role": "diagnostic",
+   "measures": "Finding one of eight near-identical passages in a long conversation and repeating it exactly.",
+   "unit": "question",
+   "tiers": [
+    {
+     "tier": "standard",
+     "questions": 48,
+     "panel": "mrcr-8needle-32k-48-v1",
+     "counted": false
+    },
+    {
+     "tier": "full",
+     "questions": 98,
+     "panel": "mrcr-8needle-32k-v1",
+     "counted": false
+    }
+   ],
+   "on_request": [],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": 32768,
+   "why_not_counted": {
+    "says": "by the retirement rule: no release among the 112 of the count cites it as an evaluation, and two cards list 'MRCR 200k' under synthetic training data. In the one real run here a 4B model scored 20.7% against a floor of 0.19. It is shown in the standard and full tiers, and context and instructions counts IFBench alone",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "components.mrcr.why_diagnostic",
+      "quote": "by the retirement rule: no release among the 112 of the count cites it as an evaluation, and two cards list 'MRCR 200k' under synthetic training data. In the one real run here a 4B model scored 20.7% against a floor of 0.19. It is shown in the standard and full tiers, and context and instructions counts IFBench alone"
+     }
+    ]
+   },
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "17 minutes for 48 questions (Nemotron Cascade 3 30B on one RTX 5000 Ada Generation).",
+     "minutes": 17,
+     "panel": "mrcr-8needle-32k-48-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine17-cascade-tau2/cascade3-standard-c14",
+       "component": "mrcr",
+       "report_sha256": "3e53e16c7d2fd8bdf82c77695c3fab0fbda867118cd7b850b6fc1f5381ed642c"
+      },
+      {
+       "kind": "panel",
+       "panel": "mrcr-8needle-32k-48-v1"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "no",
+     "says": "None of 113 new model releases cites it.",
+     "releases": {
+      "all": 0,
+      "small": 0,
+      "medium": 0,
+      "large": 0
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "MRCR",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "mrcr",
+       "name": "MRCR"
+      }
+     ]
+    },
+    "room": {
+     "state": "not_measured",
+     "says": "Our best run: 20.7%, Spark X2.6 4B on 24 questions. No maker's score has been looked up.",
+     "our_best": {
+      "model": "Spark X2.6 4B",
+      "parameters_billion": 4,
+      "score": 0.2067,
+      "interval": [
+       0.0557,
+       0.3578
+      ],
+      "questions": 24,
+      "written": "2026-12-24",
+      "source": {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "mrcr",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      }
+     },
+     "maker": null,
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "mrcr",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_settled",
+     "says": "2 small models scored 6.2% to 20.7% on the same 24 questions. On so few, that does not clearly tell even the lowest and the highest apart. The lowest is not clearly above the 19% that repeating any one of the eight answers scores.",
+     "floor": 0.19,
+     "runs": [
+      {
+       "model": "LFM3 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.0622,
+       "interval": [
+        0.0031,
+        0.1214
+       ],
+       "questions": 24,
+       "written": "2026-12-24",
+       "source": {
+        "kind": "run",
+        "folder": "quick2-lfm3-1.7b",
+        "component": "mrcr",
+        "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6"
+       }
+      },
+      {
+       "model": "Spark X2.6 4B",
+       "parameters_billion": 4,
+       "score": 0.2067,
+       "interval": [
+        0.0557,
+        0.3578
+       ],
+       "questions": 24,
+       "written": "2026-12-24",
+       "source": {
+        "kind": "run",
+        "folder": "machine1-3090/spark-quick-c4-again",
+        "component": "mrcr",
+        "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+       }
+      }
+     ],
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "quick2-lfm3-1.7b",
+       "component": "mrcr",
+       "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6"
+      },
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "mrcr",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      },
+      {
+       "kind": "floor",
+       "value": 0.19
+      }
+     ]
+    }
+   },
+   "retirement": {
+    "state": "not_counted",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_measured",
+      "says": "Our best run: 20.7%, Spark X2.6 4B on 24 questions. No maker's score has been looked up.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine1-3090/spark-quick-c4-again",
+        "component": "mrcr",
+        "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_measured",
+      "says": "No small and large model have answered the same questions under the same limits yet.",
+      "sources": []
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "met",
+      "says": "None of 113 new model releases cites it.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "mrcr",
+        "name": "MRCR"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_settled",
+      "says": "3 of the releases name it under training data. That is a reason to look, not proof.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "mrcr",
+        "name": "MRCR"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": [
+    {
+     "says": "MRCR v2, which 3 recent cards cite, is another benchmark and not a newer version of this one.",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "components.mrcr.note",
+       "quote": "'MRCR v2', which three recent cards cite, is not a newer version of this: it is another benchmark"
+      },
+      {
+       "kind": "citations",
+       "id": "mrcr_v2",
+       "name": "MRCR v2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "scicode",
+   "name": "SciCode",
+   "category": "Coding",
+   "role": "diagnostic",
+   "measures": "Writing research code: problems of 1 to 15 steps, one Python function a step, tested in a container.",
+   "unit": "problem",
+   "tiers": [
+    {
+     "tier": "full",
+     "questions": 20,
+     "panel": "scicode-20-v1",
+     "counted": false
+    }
+   ],
+   "on_request": [],
+   "reply_limit_tokens": 16384,
+   "last_reply_limit_tokens": null,
+   "why_not_counted": {
+    "says": "it needs Docker for every run, and about as many model cards cite it as cite LiveCodeBench v6 (13 and 14 of 112), which needs none and is counted for coding",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "components.scicode.why_diagnostic",
+      "quote": "it needs Docker for every run, and about as many model cards cite it as cite LiveCodeBench v6 (13 and 14 of 112), which needs none and is counted for coding"
+     }
+    ]
+   },
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "19 minutes for 6 problems (Spark X2.6 4B on one RTX 3090).",
+     "minutes": 19,
+     "panel": "scicode-6-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "scicode",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      },
+      {
+       "kind": "panel",
+       "panel": "scicode-6-v1"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "13 of 113 new model releases cite SciCode.",
+     "releases": {
+      "all": 13,
+      "small": 4,
+      "medium": 2,
+      "large": 7
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "SciCode",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "scicode",
+       "name": "SciCode"
+      }
+     ]
+    },
+    "room": {
+     "state": "yes",
+     "says": "Our best run: 34.8%, Spark X2.6 4B on 23 steps. A maker reports 45.1% for Bienenelfe 1.1.",
+     "our_best": {
+      "model": "Spark X2.6 4B",
+      "parameters_billion": 4,
+      "score": 0.3478,
+      "interval": [
+       0.0,
+       0.7319
+      ],
+      "questions": 23,
+      "written": "2026-12-24",
+      "source": {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "scicode",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      }
+     },
+     "maker": {
+      "model": "Bienenelfe 1.1",
+      "score": 45.1,
+      "source": {
+       "kind": "model_card",
+       "card": "Aleph-Alpha/Bienenelfe-1.1",
+       "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+       "row": "SciCode (sub-step)",
+       "score": 45.1
+      }
+     },
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "scicode",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      },
+      {
+       "kind": "model_card",
+       "card": "Aleph-Alpha/Bienenelfe-1.1",
+       "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+       "row": "SciCode (sub-step)",
+       "score": 45.1
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_settled",
+     "says": "2 small models scored 30.4% to 34.8% on the same 23 steps. On so few, that does not clearly tell even the lowest and the highest apart.",
+     "floor": 0.0,
+     "runs": [
+      {
+       "model": "LFM3 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.3043,
+       "interval": [
+        0.1245,
+        0.4842
+       ],
+       "questions": 23,
+       "written": "2026-12-24",
+       "source": {
+        "kind": "run",
+        "folder": "quick2-lfm3-1.7b",
+        "component": "scicode",
+        "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6"
+       }
+      },
+      {
+       "model": "Spark X2.6 4B",
+       "parameters_billion": 4,
+       "score": 0.3478,
+       "interval": [
+        0.0,
+        0.7319
+       ],
+       "questions": 23,
+       "written": "2026-12-24",
+       "source": {
+        "kind": "run",
+        "folder": "machine1-3090/spark-quick-c4-again",
+        "component": "scicode",
+        "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+       }
+      }
+     ],
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "quick2-lfm3-1.7b",
+       "component": "scicode",
+       "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6"
+      },
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "scicode",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      },
+      {
+       "kind": "floor",
+       "value": 0.0
+      }
+     ]
+    }
+   },
+   "retirement": {
+    "state": "not_counted",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_met",
+      "says": "Our best run: 34.8%, Spark X2.6 4B on 23 steps. A maker reports 45.1% for Bienenelfe 1.1.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine1-3090/spark-quick-c4-again",
+        "component": "scicode",
+        "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+       },
+       {
+        "kind": "model_card",
+        "card": "Aleph-Alpha/Bienenelfe-1.1",
+        "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+        "row": "SciCode (sub-step)",
+        "score": 45.1
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_measured",
+      "says": "No small and large model have answered the same questions under the same limits yet.",
+      "sources": []
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "13 of 113 new model releases cite SciCode.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "scicode",
+        "name": "SciCode"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "scicode",
+        "name": "SciCode"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  },
+  {
+   "id": "bbeh_mini",
+   "name": "BBEH mini",
+   "category": "Reasoning and knowledge",
+   "role": "diagnostic",
+   "measures": "Long multi-step reasoning: 23 tasks built to be hard for current models.",
+   "unit": "question",
+   "tiers": [
+    {
+     "tier": "full",
+     "questions": 115,
+     "panel": "bbeh-mini-115-v1",
+     "counted": false
+    }
+   ],
+   "on_request": [],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": 32768,
+   "why_not_counted": {
+    "says": "one of the 112 releases in the count of 24 Dec 2026 cites it. GPQA Diamond and MMLU-Pro are counted for reasoning and knowledge",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "components.bbeh_mini.why_diagnostic",
+      "quote": "one of the 112 releases in the count of 24 Dec 2026 cites it. GPQA Diamond and MMLU-Pro are counted for reasoning and knowledge"
+     }
+    ]
+   },
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "19 minutes for 23 questions (Spark X2.6 4B on one RTX 3090).",
+     "minutes": 19,
+     "panel": "bbeh-mini-23-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "bbeh_mini",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      },
+      {
+       "kind": "panel",
+       "panel": "bbeh-mini-23-v1"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "rarely",
+     "says": "1 of 113 new model releases cites BBEH.",
+     "releases": {
+      "all": 1,
+      "small": 0,
+      "medium": 0,
+      "large": 1
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "BBEH",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "bbeh",
+       "name": "BBEH"
+      }
+     ]
+    },
+    "room": {
+     "state": "yes",
+     "says": "Our best run: 34.8%, Spark X2.6 4B on 23 questions. A maker reports 35.6% for edama-petit-0.1-31b-a3b.",
+     "our_best": {
+      "model": "Spark X2.6 4B",
+      "parameters_billion": 4,
+      "score": 0.3478,
+      "interval": [
+       0.1881,
+       0.5511
+      ],
+      "questions": 23,
+      "written": "2026-12-24",
+      "source": {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "bbeh_mini",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      }
+     },
+     "maker": {
+      "model": "edama-petit-0.1-31b-a3b",
+      "score": 35.6,
+      "source": {
+       "kind": "model_card",
+       "card": "third-intelligence/edama-petit-0.1-31b-a3b",
+       "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+       "row": "Knowledge & reasoning BBEH 35.6",
+       "score": 35.6
+      }
+     },
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "bbeh_mini",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      },
+      {
+       "kind": "model_card",
+       "card": "third-intelligence/edama-petit-0.1-31b-a3b",
+       "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+       "row": "Knowledge & reasoning BBEH 35.6",
+       "score": 35.6
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_measured",
+     "says": "No two small models have answered the same questions under the same limits yet.",
+     "floor": 0.084,
+     "runs": [],
+     "sources": []
+    }
+   },
+   "retirement": {
+    "state": "not_counted",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_met",
+      "says": "Our best run: 34.8%, Spark X2.6 4B on 23 questions. A maker reports 35.6% for edama-petit-0.1-31b-a3b.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "machine1-3090/spark-quick-c4-again",
+        "component": "bbeh_mini",
+        "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+       },
+       {
+        "kind": "model_card",
+        "card": "third-intelligence/edama-petit-0.1-31b-a3b",
+        "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+        "row": "Knowledge & reasoning BBEH 35.6",
+        "score": 35.6
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_measured",
+      "says": "No small and large model have answered the same questions under the same limits yet.",
+      "sources": []
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_settled",
+      "says": "1 of 113 new model releases cites BBEH.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "bbeh",
+        "name": "BBEH"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "bbeh",
+        "name": "BBEH"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  },
+  {
+   "id": "bfcl_single",
+   "name": "BFCL single-turn",
+   "category": "Tool use",
+   "role": "diagnostic",
+   "measures": "Calling the right function with the right arguments for one request, or none when none fits.",
+   "unit": "question",
+   "tiers": [],
+   "on_request": [
+    40
+   ],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": 65536,
+   "why_not_counted": {
+    "says": "it does not tell models apart",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "components.bfcl_single.why_diagnostic",
+      "quote": "it does not tell models apart"
+     }
+    ]
+   },
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "3 minutes for 40 questions (Spark X2.6 4B on one RTX 3090).",
+     "minutes": 3,
+     "panel": "bfcl-single-turn-40-v1",
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "bfcl_single",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      },
+      {
+       "kind": "panel",
+       "panel": "bfcl-single-turn-40-v1"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "10 of 113 new model releases cite BFCL v4.",
+     "releases": {
+      "all": 10,
+      "small": 1,
+      "medium": 4,
+      "large": 5
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "BFCL v4",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "bfcl_v4",
+       "name": "BFCL v4"
+      }
+     ]
+    },
+    "room": {
+     "state": "not_measured",
+     "says": "Our best run: 82.5%, LFM3 1.7B on 40 questions. No maker's score has been looked up.",
+     "our_best": {
+      "model": "LFM3 1.7B",
+      "parameters_billion": 1.7,
+      "score": 0.825,
+      "interval": [
+       0.6805,
+       0.9125
+      ],
+      "questions": 40,
+      "written": "2026-12-24",
+      "source": {
+       "kind": "run",
+       "folder": "quick2-lfm3-1.7b",
+       "component": "bfcl_single",
+       "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6"
+      }
+     },
+     "maker": null,
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "quick2-lfm3-1.7b",
+       "component": "bfcl_single",
+       "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6"
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_settled",
+     "says": "2 small models scored 75% to 82.5% on the same 40 questions. On so few, that does not clearly tell even the lowest and the highest apart.",
+     "floor": 0.2,
+     "runs": [
+      {
+       "model": "Spark X2.6 4B",
+       "parameters_billion": 4,
+       "score": 0.75,
+       "interval": [
+        0.5981,
+        0.8581
+       ],
+       "questions": 40,
+       "written": "2026-12-24",
+       "source": {
+        "kind": "run",
+        "folder": "machine1-3090/spark-quick-c4-again",
+        "component": "bfcl_single",
+        "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+       }
+      },
+      {
+       "model": "LFM3 1.7B",
+       "parameters_billion": 1.7,
+       "score": 0.825,
+       "interval": [
+        0.6805,
+        0.9125
+       ],
+       "questions": 40,
+       "written": "2026-12-24",
+       "source": {
+        "kind": "run",
+        "folder": "quick2-lfm3-1.7b",
+        "component": "bfcl_single",
+        "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6"
+       }
+      }
+     ],
+     "sources": [
+      {
+       "kind": "run",
+       "folder": "machine1-3090/spark-quick-c4-again",
+       "component": "bfcl_single",
+       "report_sha256": "be15239b01665b67665d6fa0164c75f37439dae05a0f47a57d1e4c3f0dc92cb4"
+      },
+      {
+       "kind": "run",
+       "folder": "quick2-lfm3-1.7b",
+       "component": "bfcl_single",
+       "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6"
+      },
+      {
+       "kind": "floor",
+       "value": 0.2
+      }
+     ]
+    }
+   },
+   "retirement": {
+    "state": "not_counted",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_measured",
+      "says": "Our best run: 82.5%, LFM3 1.7B on 40 questions. No maker's score has been looked up.",
+      "sources": [
+       {
+        "kind": "run",
+        "folder": "quick2-lfm3-1.7b",
+        "component": "bfcl_single",
+        "report_sha256": "961a6c11190c56cf2e94c4d3ded99992bcc621f1cea169d7172b7b2c9f6432d6"
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_measured",
+      "says": "No small and large model have answered the same questions under the same limits yet.",
+      "sources": []
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "10 of 113 new model releases cite BFCL v4.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "bfcl_v4",
+        "name": "BFCL v4"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "bfcl_v4",
+        "name": "BFCL v4"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  },
+  {
+   "id": "bfcl",
+   "name": "BFCL multi-turn",
+   "category": "Tool use",
+   "role": "diagnostic",
+   "measures": "Whole conversations in which tools have to be used over several turns.",
+   "unit": "conversation",
+   "tiers": [],
+   "on_request": [
+    40
+   ],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": null,
+   "why_not_counted": {
+    "says": "its checker can fail good conversations",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "components.bfcl.why_diagnostic",
+      "quote": "its checker can fail good conversations"
+     }
+    ]
+   },
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "About an hour for 40 conversations.",
+     "minutes": null,
+     "panel": null,
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "on_request.bfcl.help",
+       "quote": "Also run BFCL multi-turn, 40 tool conversations. Shown beside the index, never counted. About an hour."
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "10 of 113 new model releases cite BFCL v4.",
+     "releases": {
+      "all": 10,
+      "small": 1,
+      "medium": 4,
+      "large": 5
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "BFCL v4",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "bfcl_v4",
+       "name": "BFCL v4"
+      }
+     ]
+    },
+    "room": {
+     "state": "not_measured",
+     "says": "No maker's score has been looked up.",
+     "our_best": null,
+     "maker": null,
+     "sources": []
+    },
+    "small_models": {
+     "state": "not_measured",
+     "says": "No two small models have answered the same questions under the same limits yet.",
+     "floor": 0.0,
+     "runs": [],
+     "sources": []
+    }
+   },
+   "retirement": {
+    "state": "not_counted",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_measured",
+      "says": "No maker's score has been looked up.",
+      "sources": []
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_measured",
+      "says": "No small and large model have answered the same questions under the same limits yet.",
+      "sources": []
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "10 of 113 new model releases cite BFCL v4.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "bfcl_v4",
+        "name": "BFCL v4"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "bfcl_v4",
+        "name": "BFCL v4"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  },
+  {
+   "id": "automation_bench",
+   "name": "AutomationBench",
+   "category": "Tool use",
+   "role": "diagnostic",
+   "measures": "Doing a business task in simulated apps by calling their APIs with three tools, within 50 replies; code then checks the state the apps are left in.",
+   "unit": "task",
+   "tiers": [],
+   "on_request": [
+    12,
+    30,
+    102
+   ],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": null,
+   "why_not_counted": {
+    "says": "it does not tell models apart here yet, and it does not run everywhere: it passed no task with a 4B model, its tools need a C++ compiler to install, and the pinned server fails on one large model's chat template with it. As many releases cite it as cite Terminal-Bench 2.1, more than any other benchmark here, so it stays on request and shown until it runs",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "components.automation_bench.why_diagnostic",
+      "quote": "it does not tell models apart here yet, and it does not run everywhere: it passed no task with a 4B model, its tools need a C++ compiler to install, and the pinned server fails on one large model's chat template with it. As many releases cite it as cite Terminal-Bench 2.1, more than any other benchmark here, so it stays on request and shown until it runs"
+     }
+    ]
+   },
+   "what_it_needs_to_count": [
+    "The fix for a null field in a tool call's arguments goes into llama.cpp upstream, so that the pinned server no longer fails on that model's chat template. It is prepared and not yet posted.",
+    "The pin moves from AutomationBench 1.0.5 to 1.0.6, the version that seven recent cards cite.",
+    "A prebuilt, pinned wheel takes the place of the C++ compiler that its harness needs to install.",
+    "It is run on a small, a mid-sized and a large model and scored on partial credit, the share of checks that hold, which has room where the pass rate has none.",
+    "Its harness takes a seed and a number of tasks for each domain, not which tasks, so it cannot be cut into batches: a counted place would be on fixed panels, outside the batches."
+   ],
+   "time": [
+    {
+     "says": "24 minutes for 12 tasks (a 4B model on one RTX 4090).",
+     "minutes": null,
+     "panel": null,
+     "sources": [
+      {
+       "kind": "note",
+       "where": "experiment_log",
+       "at": "entry 28, 24 Dec 2026",
+       "quote": "24 minutes for 12 tasks"
+      },
+      {
+       "kind": "note",
+       "where": "experiment_log",
+       "at": "entry 28, 24 Dec 2026",
+       "quote": "Spark-X2.6-4B Q4_K_M, `automation-bench-12-v1`"
+      },
+      {
+       "kind": "note",
+       "where": "experiment_log",
+       "at": "table of machines",
+       "quote": "| Machine 2 | RTX 4090 24 GB"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "23 of 113 new model releases cite AutomationBench.",
+     "releases": {
+      "all": 23,
+      "small": 2,
+      "medium": 3,
+      "large": 18
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "AutomationBench",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "automationbench",
+       "name": "AutomationBench"
+      }
+     ]
+    },
+    "room": {
+     "state": "yes",
+     "says": "A maker reports 63.7% for Agent-Venus-125BA6B.",
+     "our_best": null,
+     "maker": {
+      "model": "Agent-Venus-125BA6B",
+      "score": 63.7,
+      "source": {
+       "kind": "model_card",
+       "card": "inclusionAI/Agent-Venus-125BA6B",
+       "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+       "row": "AutomationBench 55.7 46.5 52.5 48.3 53.0 59.8 63.7",
+       "score": 63.7
+      }
+     },
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "inclusionAI/Agent-Venus-125BA6B",
+       "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+       "row": "AutomationBench 55.7 46.5 52.5 48.3 53.0 59.8 63.7",
+       "score": 63.7
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_measured",
+     "says": "No two small models have answered the same questions under the same limits yet.",
+     "floor": 0.0,
+     "runs": [],
+     "sources": []
+    }
+   },
+   "retirement": {
+    "state": "not_counted",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_met",
+      "says": "A maker reports 63.7% for Agent-Venus-125BA6B.",
+      "sources": [
+       {
+        "kind": "model_card",
+        "card": "inclusionAI/Agent-Venus-125BA6B",
+        "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+        "row": "AutomationBench 55.7 46.5 52.5 48.3 53.0 59.8 63.7",
+        "score": 63.7
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_measured",
+      "says": "No small and large model have answered the same questions under the same limits yet.",
+      "sources": []
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "23 of 113 new model releases cite AutomationBench.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "automationbench",
+        "name": "AutomationBench"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "automationbench",
+        "name": "AutomationBench"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  },
+  {
+   "id": "terminal_bench",
+   "name": "Terminal-Bench 2.1",
+   "category": "Coding",
+   "role": "extension",
+   "measures": "Working in a terminal as an agent until a task's own tests pass.",
+   "unit": "task",
+   "tiers": [],
+   "on_request": [
+    12,
+    30
+   ],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": null,
+   "why_not_counted": {
+    "says": "The index is one number on one scale that every model can run. The extension is harder and is for models that clear the index: agent tasks in a terminal, each benchmark reported as the number of its tasks that passed, with an interval. It is never averaged into the index, and its benchmarks are not averaged with each other.",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "extension.what",
+      "quote": "The index is one number on one scale that every model can run. The extension is harder and is for models that clear the index: agent tasks in a terminal, each benchmark reported as the number of its tasks that passed, with an interval. It is never averaged into the index, and its benchmarks are not averaged with each other."
+     }
+    ]
+   },
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "From 15 minutes to hours for each task. The 30 tasks may take up to 12 hours, and as long again for their tests.",
+     "minutes": null,
+     "panel": null,
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "components.terminal_bench.note",
+       "quote": "A task takes from 15 minutes to hours: the 30 tasks may take up to 12 hours of agent time and as long again for their tests"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "23 of 113 new model releases cite Terminal-Bench 2.1.",
+     "releases": {
+      "all": 23,
+      "small": 4,
+      "medium": 6,
+      "large": 14
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "Terminal-Bench 2.1",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "terminal_bench_2_1",
+       "name": "Terminal-Bench 2.1"
+      }
+     ]
+    },
+    "room": {
+     "state": "yes",
+     "says": "A maker reports 88.8% for Agent-Venus-125BA6B.",
+     "our_best": null,
+     "maker": {
+      "model": "Agent-Venus-125BA6B",
+      "score": 88.8,
+      "source": {
+       "kind": "model_card",
+       "card": "inclusionAI/Agent-Venus-125BA6B",
+       "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+       "row": "Terminal-Bench 2.1 87.6 84.3 83.1 86.5 85.4 86.7 88.8",
+       "score": 88.8
+      }
+     },
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "inclusionAI/Agent-Venus-125BA6B",
+       "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+       "row": "Terminal-Bench 2.1 87.6 84.3 83.1 86.5 85.4 86.7 88.8",
+       "score": 88.8
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_measured",
+     "says": "No two small models have answered the same questions under the same limits yet.",
+     "floor": 0.0,
+     "runs": [],
+     "sources": []
+    }
+   },
+   "retirement": {
+    "state": "not_counted",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_met",
+      "says": "A maker reports 88.8% for Agent-Venus-125BA6B.",
+      "sources": [
+       {
+        "kind": "model_card",
+        "card": "inclusionAI/Agent-Venus-125BA6B",
+        "revision": "9a2d2b8b7ced6bb795341d32ec644393eb913ff1",
+        "row": "Terminal-Bench 2.1 87.6 84.3 83.1 86.5 85.4 86.7 88.8",
+        "score": 88.8
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_measured",
+      "says": "No small and large model have answered the same questions under the same limits yet.",
+      "sources": []
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "23 of 113 new model releases cite Terminal-Bench 2.1.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "terminal_bench_2_1",
+        "name": "Terminal-Bench 2.1"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "terminal_bench_2_1",
+        "name": "Terminal-Bench 2.1"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  },
+  {
+   "id": "terminal_bench_4",
+   "name": "Terminal-Bench 4.1",
+   "category": "Coding",
+   "role": "extension",
+   "measures": "Working in a terminal as an agent on 52 harder tasks, each written to take an expert hours, until a task's own tests pass.",
+   "unit": "task",
+   "tiers": [],
+   "on_request": [
+    6,
+    12
+   ],
+   "reply_limit_tokens": 8192,
+   "last_reply_limit_tokens": null,
+   "why_not_counted": {
+    "says": "The index is one number on one scale that every model can run. The extension is harder and is for models that clear the index: agent tasks in a terminal, each benchmark reported as the number of its tasks that passed, with an interval. It is never averaged into the index, and its benchmarks are not averaged with each other.",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "extension.what",
+      "quote": "The index is one number on one scale that every model can run. The extension is harder and is for models that clear the index: agent tasks in a terminal, each benchmark reported as the number of its tasks that passed, with an interval. It is never averaged into the index, and its benchmarks are not averaged with each other."
+     }
+    ]
+   },
+   "what_it_needs_to_count": [],
+   "time": [
+    {
+     "says": "Not timed yet. One task may take up to an hour here, and its tests come on top.",
+     "minutes": null,
+     "panel": null,
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "components.terminal_bench_4.note",
+       "quote": "The agent gets one hour a task where upstream gives eight"
+      }
+     ]
+    }
+   ],
+   "evidence": {
+    "cited": {
+     "state": "yes",
+     "says": "7 of 113 new model releases cite Terminal-Bench 4.1.",
+     "releases": {
+      "all": 7,
+      "small": 1,
+      "medium": 0,
+      "large": 6
+     },
+     "of": 113,
+     "as_of": "28 Dec 2026",
+     "counted_as": "Terminal-Bench 4.1",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "terminal_bench_4_1",
+       "name": "Terminal-Bench 4.1"
+      }
+     ]
+    },
+    "room": {
+     "state": "yes",
+     "says": "A maker reports 61.1% for DeepSeek V4.1 Flash 1214.",
+     "our_best": null,
+     "maker": {
+      "model": "DeepSeek V4.1 Flash 1214",
+      "score": 61.1,
+      "source": {
+       "kind": "model_card",
+       "card": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+       "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+       "row": "Terminal-Bench 4.1",
+       "score": 61.1
+      }
+     },
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+       "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+       "row": "Terminal-Bench 4.1",
+       "score": 61.1
+      }
+     ]
+    },
+    "small_models": {
+     "state": "not_measured",
+     "says": "No two small models have answered the same questions under the same limits yet.",
+     "floor": 0.0,
+     "runs": [],
+     "sources": []
+    }
+   },
+   "retirement": {
+    "state": "not_counted",
+    "tests": [
+     {
+      "id": "above_90",
+      "state": "not_met",
+      "says": "A maker reports 61.1% for DeepSeek V4.1 Flash 1214.",
+      "sources": [
+       {
+        "kind": "model_card",
+        "card": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+        "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+        "row": "Terminal-Bench 4.1",
+        "score": 61.1
+       }
+      ]
+     },
+     {
+      "id": "within_a_few_points",
+      "state": "not_measured",
+      "says": "No small and large model have answered the same questions under the same limits yet.",
+      "sources": []
+     },
+     {
+      "id": "no_longer_cited",
+      "state": "not_met",
+      "says": "7 of 113 new model releases cite Terminal-Bench 4.1.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "terminal_bench_4_1",
+        "name": "Terminal-Bench 4.1"
+       }
+      ]
+     },
+     {
+      "id": "in_training_data",
+      "state": "not_met",
+      "says": "No release in the count names it under training data.",
+      "sources": [
+       {
+        "kind": "citations",
+        "id": "terminal_bench_4_1",
+        "name": "Terminal-Bench 4.1"
+       }
+      ]
+     }
+    ]
+   },
+   "caveats": []
+  }
+ ],
+ "candidates_are": "The definition holds no list of candidates. It names two benchmarks to look at. The others here are among the most cited benchmarks that the index does not hold, where our notes say something about the rules.",
+ "candidates": [
+  {
+   "id": "hle",
+   "name": "HLE",
+   "about": {
+    "says": "Very hard questions; the full set holds 2,500.",
+    "sources": [
+     {
+      "kind": "model_card",
+      "card": "moonshotai/Kimi-K3.1-Pro",
+      "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
+      "row": "note on HLE-Full",
+      "quote": "The full evaluation sets contain 2,500"
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "23 of 113 new model releases cite HLE.",
+    "releases": {
+     "all": 23,
+     "small": 6,
+     "medium": 1,
+     "large": 17
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "HLE",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "hle",
+      "name": "HLE"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "23 of 113 new model releases cite HLE.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "hle",
+       "name": "HLE"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "yes",
+     "says": "Makers report 51.1% for Kimi K3.1 Pro and 7.17% for LFM3 1.7B.",
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "moonshotai/Kimi-K3.1-Pro",
+       "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
+       "row": "HLE-Full",
+       "score": 51.1
+      },
+      {
+       "kind": "model_card",
+       "card": "LiquidAI/LFM3-1.7B",
+       "revision": "f72dfe953f534820b0cbbbff63b003fd2d43ced5",
+       "row": "HLE",
+       "score": 7.17
+      }
+     ]
+    },
+    {
+     "rule": "offline",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "no",
+     "says": "A second model has to judge whether an answer matches.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Reported beside the index\"",
+       "quote": "Needs a judge model to match answers"
+      }
+     ]
+    },
+    {
+     "rule": "affordable",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": null,
+   "stands_between": [
+    {
+     "says": "A judge model. The index only takes in what code can grade.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Reported beside the index\"",
+       "quote": "Needs a judge model to match answers"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "deepswe",
+   "name": "DeepSWE",
+   "about": {
+    "says": "Repairing real software as an agent: 113 tasks, graded by hidden tests.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "pinned mini-swe-agent; 113 tasks"
+     },
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "Hidden tests in a pristine verifier container"
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "17 of 113 new model releases cite DeepSWE.",
+    "releases": {
+     "all": 17,
+     "small": 1,
+     "medium": 0,
+     "large": 16
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "DeepSWE",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "deepswe",
+      "name": "DeepSWE"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "17 of 113 new model releases cite DeepSWE.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "deepswe",
+       "name": "DeepSWE"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "yes",
+     "says": "Makers report 77.0% for DeepSeek V4.1 Flash 1017 and 21.24% for Nanbeige4.3 3B.",
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+       "revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+       "row": "DeepSWE v1.1",
+       "score": 77.0
+      },
+      {
+       "kind": "model_card",
+       "card": "Nanbeige/Nanbeige4.3-3B",
+       "revision": "1839e48bbb22c1991b1b7ff53122a26d981fc82d",
+       "row": "DeepSWE",
+       "score": 21.24
+      }
+     ]
+    },
+    {
+     "rule": "offline",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "yes",
+     "says": "Its own tests grade it.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 150",
+       "quote": "113 tasks, graded by code"
+      }
+     ]
+    },
+    {
+     "rule": "affordable",
+     "state": "no",
+     "says": "The agent may work up to 180 minutes on one task alone.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "deepswe_reading",
+       "at": "table \"Which version\"",
+       "quote": "180 minutes since `0b9fabbb`"
+      }
+     ]
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": {
+    "says": "Up to 16.5 days for all its tasks one after another. A smaller fixed sample has not been chosen.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "deepswe_reading",
+      "at": "table \"Blocked\"",
+      "quote": "Up to 16.5 days for all tasks one after another"
+     }
+    ]
+   },
+   "stands_between": [
+    {
+     "says": "Three things in our setup: a grade file that it cannot read yet, a network guard that conflicts with the tasks, and an agent that runs inside the container.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 150",
+       "quote": "three blockers in the lane (a reward file with more than one key, a no-network agent phase that conflicts with the guard, and the published agent running inside the container)"
+      }
+     ]
+    },
+    {
+     "says": "It needs Docker on Linux, and one other agent benchmark has to run first.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "deepswe_reading",
+       "at": "table \"Blocked\"",
+       "quote": "Docker on Linux x86_64 with about 20 GB for each task"
+      },
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 150",
+       "quote": "to do after 4.1 has run once"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "aa_lcr",
+   "name": "AA-LCR",
+   "about": {
+    "says": "Questions about long documents.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "LLM-judged long-document questions"
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "16 of 113 new model releases cite AA-LCR.",
+    "releases": {
+     "all": 16,
+     "small": 4,
+     "medium": 2,
+     "large": 10
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "AA-LCR",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "aa_lcr",
+      "name": "AA-LCR"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "16 of 113 new model releases cite AA-LCR.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "aa_lcr",
+       "name": "AA-LCR"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "offline",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "no",
+     "says": "A second model judges the answers.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Left out, and why\"",
+       "quote": "| AA-LCR, AA-Omniscience, SimpleQA | Need LLM judges |"
+      }
+     ]
+    },
+    {
+     "rule": "affordable",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": null,
+   "stands_between": [
+    {
+     "says": "A judge model. The index only takes in what code can grade.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Left out, and why\"",
+       "quote": "| AA-LCR, AA-Omniscience, SimpleQA | Need LLM judges |"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "swe_bench_verified",
+   "name": "SWE-bench Verified",
+   "about": {
+    "says": "Repairing real software: 500 tasks, graded by the projects’ own tests.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "Unit tests in containers, 500 tasks"
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "16 of 113 new model releases cite SWE-bench Verified.",
+    "releases": {
+     "all": 16,
+     "small": 3,
+     "medium": 4,
+     "large": 10
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "SWE-bench Verified",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "swe_bench_verified",
+      "name": "SWE-bench Verified"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "16 of 113 new model releases cite SWE-bench Verified.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "swe_bench_verified",
+       "name": "SWE-bench Verified"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "offline",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "yes",
+     "says": "Unit tests grade it.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Unit tests in containers, 500 tasks"
+      }
+     ]
+    },
+    {
+     "rule": "affordable",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": null,
+   "stands_between": [
+    {
+     "says": "Our notes call its questions contaminated: models may have seen them in training. The same rule that retires a benchmark speaks against it.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Left out, and why\"",
+       "quote": "contaminated, x86-only images"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "browsecomp",
+   "name": "BrowseComp",
+   "about": {
+    "says": "Finding hard-to-find facts on the web.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "Live web search plus a judge"
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "17 of 113 new model releases cite BrowseComp.",
+    "releases": {
+     "all": 17,
+     "small": 2,
+     "medium": 1,
+     "large": 14
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "BrowseComp",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "browsecomp",
+      "name": "BrowseComp"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "17 of 113 new model releases cite BrowseComp.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "browsecomp",
+       "name": "BrowseComp"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "offline",
+     "state": "no",
+     "says": "It needs live web search.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Live web search plus a judge"
+      }
+     ]
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "no",
+     "says": "A second model judges the answers.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "LLM-judged short answers"
+      }
+     ]
+    },
+    {
+     "rule": "affordable",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": null,
+   "stands_between": [
+    {
+     "says": "Live web search and a judge model. It measures the search tool as much as the model.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Live web search plus a judge"
+      },
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Measures the search stack as much as the model"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "tau3_bench",
+   "name": "tau3-bench (banking)",
+   "about": {
+    "says": "Helping a bank’s customer with tools, over a whole conversation. The successor of tau2, which the index uses.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "work_log",
+      "at": "decision 121",
+      "quote": "tau3 is release 1.0.0 of the same upstream (18 March 2026)"
+     },
+     {
+      "kind": "note",
+      "where": "work_log",
+      "at": "decision 121",
+      "quote": "its new banking domain by name"
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "15 of 113 new model releases cite tau3-bench.",
+    "releases": {
+     "all": 15,
+     "small": 3,
+     "medium": 3,
+     "large": 9
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "tau3-bench",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "tau3_bench",
+      "name": "tau3-bench"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "15 of 113 new model releases cite tau3-bench.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "tau3_bench",
+       "name": "tau3-bench"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "offline",
+     "state": "yes",
+     "says": "Banking can run offline with its simpler way of looking things up.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "Banking is graded by code and can run offline with its simpler retrieval"
+      }
+     ]
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "yes",
+     "says": "Banking is graded by code. The retail part of tau3 is not: a model judges 40 of its 114 tasks.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "Banking is graded by code and can run offline with its simpler retrieval"
+      },
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "40 of the 114 retail tasks are judged by a model"
+      }
+     ]
+    },
+    {
+     "rule": "affordable",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": null,
+   "stands_between": [
+    {
+     "says": "The model that plays the customer has to use tools itself.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "its customer calls tools"
+      }
+     ]
+    },
+    {
+     "says": "It needs a second test environment, with an audio library that has to be compiled.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "work_log",
+       "at": "decision 121",
+       "quote": "it needs a second EvalScope environment with an audio library that needs a compiler"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "aime_2026",
+   "name": "AIME 2026",
+   "about": {
+    "says": "Olympiad-style mathematics with a whole number as the answer, 30 questions a year.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 3",
+      "quote": "Exact-match integer, 30 questions per year"
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "14 of 113 new model releases cite AIME 2026.",
+    "releases": {
+     "all": 14,
+     "small": 2,
+     "medium": 4,
+     "large": 8
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "AIME 2026",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "aime_2026",
+      "name": "AIME 2026"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "14 of 113 new model releases cite AIME 2026.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "aime_2026",
+       "name": "AIME 2026"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "no",
+     "says": "Too easy at the top: a 3B model is already at 95.08% by its maker’s report.",
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "Nanbeige/Nanbeige4.3-3B",
+       "revision": "1839e48bbb22c1991b1b7ff53122a26d981fc82d",
+       "row": "AIME 2026",
+       "score": 95.08
+      }
+     ]
+    },
+    {
+     "rule": "offline",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "yes",
+     "says": "The answer is a whole number that either matches or not.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "Exact-match integer, 30 questions per year"
+      }
+     ]
+    },
+    {
+     "rule": "affordable",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": null,
+   "stands_between": [
+    {
+     "says": "No room at the top, and new questions only once a year.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 2c",
+       "quote": "both are saturated"
+      },
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 3",
+       "quote": "30 questions per year"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "ifeval",
+   "name": "IFEval",
+   "about": {
+    "says": "Following simple formatting instructions.",
+    "sources": [
+     {
+      "kind": "note",
+      "where": "card_tally",
+      "at": "section 2c",
+      "quote": "IFBench has replaced it"
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "9 of 113 new model releases cite IFEval.",
+    "releases": {
+     "all": 9,
+     "small": 3,
+     "medium": 3,
+     "large": 4
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "IFEval",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "ifeval",
+      "name": "IFEval"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "9 of 113 new model releases cite IFEval.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "ifeval",
+       "name": "IFEval"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "no",
+     "says": "Too easy at the top: a 1.7B model is already at 96.66% by its maker’s report.",
+     "sources": [
+      {
+       "kind": "model_card",
+       "card": "LiquidAI/LFM3-1.7B",
+       "revision": "f72dfe953f534820b0cbbbff63b003fd2d43ced5",
+       "row": "IFEval",
+       "score": 96.66
+      }
+     ]
+    },
+    {
+     "rule": "offline",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "affordable",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": null,
+   "stands_between": [
+    {
+     "says": "No room at the top. IFBench, which the index counts, has taken its place.",
+     "sources": [
+      {
+       "kind": "note",
+       "where": "card_tally",
+       "at": "section 2c",
+       "quote": "IFBench has replaced it"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "longbench_v2",
+   "name": "LongBench v2 (short part)",
+   "about": {
+    "says": "Questions about long texts. The definition names its short part as one of two to look at, because the index has no counted benchmark with a long context.",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "known_limits.3",
+      "quote": "LongBench v2's short bucket, and MRCR v2 at longer lengths, are the ones to assess."
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "6 of 113 new model releases cite LongBench v2.",
+    "releases": {
+     "all": 6,
+     "small": 1,
+     "medium": 1,
+     "large": 4
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "LongBench v2",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "longbench_v2",
+      "name": "LongBench v2"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "6 of 113 new model releases cite LongBench v2.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "longbench_v2",
+       "name": "LongBench v2"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "offline",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "affordable",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": null,
+   "stands_between": [
+    {
+     "says": "Nobody has assessed the short part yet. Most questions of the whole set are longer than a laptop can hold.",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "known_limits.3",
+       "quote": "LongBench v2's short bucket, and MRCR v2 at longer lengths, are the ones to assess."
+      },
+      {
+       "kind": "note",
+       "where": "proposal",
+       "at": "table \"Left out, and why\"",
+       "quote": "Length cannot be controlled; most items exceed laptop context"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mrcr_v2",
+   "name": "MRCR v2",
+   "about": {
+    "says": "Finding one of several near-identical passages in a long text. The definition names it as one of two to look at.",
+    "sources": [
+     {
+      "kind": "definition",
+      "at": "known_limits.3",
+      "quote": "LongBench v2's short bucket, and MRCR v2 at longer lengths, are the ones to assess."
+     }
+    ]
+   },
+   "cited": {
+    "state": "yes",
+    "says": "3 of 113 new model releases cite MRCR v2.",
+    "releases": {
+     "all": 3,
+     "small": 0,
+     "medium": 0,
+     "large": 3
+    },
+    "of": 113,
+    "as_of": "28 Dec 2026",
+    "counted_as": "MRCR v2",
+    "sources": [
+     {
+      "kind": "citations",
+      "id": "mrcr_v2",
+      "name": "MRCR v2"
+     }
+    ]
+   },
+   "checklist": [
+    {
+     "rule": "cited",
+     "state": "yes",
+     "says": "3 of 113 new model releases cite MRCR v2.",
+     "sources": [
+      {
+       "kind": "citations",
+       "id": "mrcr_v2",
+       "name": "MRCR v2"
+      }
+     ]
+    },
+    {
+     "rule": "room",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "offline",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "graded_by_code",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "affordable",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    },
+    {
+     "rule": "nothing_of_our_own",
+     "state": "not_checked",
+     "says": "Not checked yet.",
+     "sources": []
+    }
+   ],
+   "time": null,
+   "stands_between": [
+    {
+     "says": "It has almost no questions at the lengths a local model is run at.",
+     "sources": [
+      {
+       "kind": "definition",
+       "at": "known_limits.3",
+       "quote": "MRCR v2 has almost nothing at lengths a local model is run at"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "cited_and_not_assessed": [
+  {
+   "id": "swe_bench_pro",
+   "name": "SWE-bench Pro",
+   "releases": {
+    "all": 15,
+    "small": 1,
+    "medium": 3,
+    "large": 11
+   }
+  },
+  {
+   "id": "aa_omniscience",
+   "name": "AA-Omniscience",
+   "releases": {
+    "all": 13,
+    "small": 2,
+    "medium": 1,
+    "large": 10
+   }
+  },
+  {
+   "id": "agents_last_exam",
+   "name": "Agents' Last Exam",
+   "releases": {
+    "all": 11,
+    "small": 1,
+    "medium": 0,
+    "large": 10
+   }
+  },
+  {
+   "id": "gdpval",
+   "name": "GDPval",
+   "releases": {
+    "all": 11,
+    "small": 3,
+    "medium": 2,
+    "large": 6
+   }
+  },
+  {
+   "id": "mbpp",
+   "name": "MBPP",
+   "releases": {
+    "all": 11,
+    "small": 2,
+    "medium": 3,
+    "large": 6
+   }
+  },
+  {
+   "id": "nl2repo",
+   "name": "NL2Repo",
+   "releases": {
+    "all": 11,
+    "small": 1,
+    "medium": 2,
+    "large": 8
+   }
+  },
+  {
+   "id": "terminal_bench_science",
+   "name": "Terminal-Bench-Science",
+   "releases": {
+    "all": 10,
+    "small": 0,
+    "medium": 0,
+    "large": 10
+   }
+  },
+  {
+   "id": "gdp_pdf",
+   "name": "GDP.pdf",
+   "releases": {
+    "all": 9,
+    "small": 0,
+    "medium": 0,
+    "large": 9
+   }
+  },
+  {
+   "id": "humaneval",
+   "name": "HumanEval",
+   "releases": {
+    "all": 9,
+    "small": 2,
+    "medium": 3,
+    "large": 4
+   }
+  },
+  {
+   "id": "osworld",
+   "name": "OSWorld",
+   "releases": {
+    "all": 9,
+    "small": 1,
+    "medium": 0,
+    "large": 8
+   }
+  },
+  {
+   "id": "skillsbench",
+   "name": "SkillsBench",
+   "releases": {
+    "all": 9,
+    "small": 1,
+    "medium": 1,
+    "large": 7
+   }
+  },
+  {
+   "id": "aime_2025",
+   "name": "AIME 2025",
+   "releases": {
+    "all": 8,
+    "small": 1,
+    "medium": 3,
+    "large": 4
+   }
+  },
+  {
+   "id": "gsm8k",
+   "name": "GSM8K",
+   "releases": {
+    "all": 8,
+    "small": 4,
+    "medium": 2,
+    "large": 3
+   }
+  },
+  {
+   "id": "hle_diamond",
+   "name": "HLE-Diamond",
+   "releases": {
+    "all": 8,
+    "small": 0,
+    "medium": 1,
+    "large": 7
+   }
+  },
+  {
+   "id": "mcp_atlas",
+   "name": "MCP-Atlas",
+   "releases": {
+    "all": 8,
+    "small": 1,
+    "medium": 0,
+    "large": 7
+   }
+  },
+  {
+   "id": "swe_bench",
+   "name": "SWE-bench (no variant)",
+   "releases": {
+    "all": 8,
+    "small": 1,
+    "medium": 2,
+    "large": 5
+   }
+  },
+  {
+   "id": "swe_bench_multilingual",
+   "name": "SWE-bench Multilingual",
+   "releases": {
+    "all": 8,
+    "small": 1,
+    "medium": 0,
+    "large": 7
+   }
+  },
+  {
+   "id": "deepsearchqa",
+   "name": "DeepSearchQA",
+   "releases": {
+    "all": 7,
+    "small": 1,
+    "medium": 1,
+    "large": 5
+   }
+  },
+  {
+   "id": "toolathlon",
+   "name": "Toolathlon",
+   "releases": {
+    "all": 7,
+    "small": 1,
+    "medium": 0,
+    "large": 6
+   }
+  },
+  {
+   "id": "apex_agents",
+   "name": "APEX-Agents",
+   "releases": {
+    "all": 6,
+    "small": 1,
+    "medium": 0,
+    "large": 5
+   }
+  },
+  {
+   "id": "cybergym",
+   "name": "CyberGym",
+   "releases": {
+    "all": 6,
+    "small": 0,
+    "medium": 0,
+    "large": 6
+   }
+  },
+  {
+   "id": "enterpriseops_gym",
+   "name": "EnterpriseOps-Gym",
+   "releases": {
+    "all": 6,
+    "small": 2,
+    "medium": 0,
+    "large": 4
+   }
+  },
+  {
+   "id": "frontiercode",
+   "name": "FrontierCode",
+   "releases": {
+    "all": 6,
+    "small": 0,
+    "medium": 0,
+    "large": 6
+   }
+  },
+  {
+   "id": "graphwalks",
+   "name": "GraphWalks",
+   "releases": {
+    "all": 6,
+    "small": 0,
+    "medium": 2,
+    "large": 4
+   }
+  },
+  {
+   "id": "hellaswag",
+   "name": "HellaSwag",
+   "releases": {
+    "all": 6,
+    "small": 1,
+    "medium": 2,
+    "large": 4
+   }
+  },
+  {
+   "id": "hmmt",
+   "name": "HMMT",
+   "releases": {
+    "all": 6,
+    "small": 1,
+    "medium": 2,
+    "large": 3
+   }
+  },
+  {
+   "id": "jobbench",
+   "name": "JobBench",
+   "releases": {
+    "all": 6,
+    "small": 1,
+    "medium": 0,
+    "large": 5
+   }
+  },
+  {
+   "id": "programbench",
+   "name": "ProgramBench",
+   "releases": {
+    "all": 6,
+    "small": 0,
+    "medium": 0,
+    "large": 6
+   }
+  },
+  {
+   "id": "claw_eval",
+   "name": "Claw-Eval",
+   "releases": {
+    "all": 5,
+    "small": 2,
+    "medium": 0,
+    "large": 3
+   }
+  },
+  {
+   "id": "cmmlu",
+   "name": "CMMLU",
+   "releases": {
+    "all": 5,
+    "small": 0,
+    "medium": 0,
+    "large": 5
+   }
+  },
+  {
+   "id": "gaia",
+   "name": "GAIA",
+   "releases": {
+    "all": 5,
+    "small": 1,
+    "medium": 1,
+    "large": 3
+   }
+  },
+  {
+   "id": "harvey_lab",
+   "name": "Harvey LAB",
+   "releases": {
+    "all": 5,
+    "small": 1,
+    "medium": 0,
+    "large": 4
+   }
+  },
+  {
+   "id": "multichallenge",
+   "name": "MultiChallenge",
+   "releases": {
+    "all": 5,
+    "small": 1,
+    "medium": 1,
+    "large": 3
+   }
+  },
+  {
+   "id": "officeqa_pro",
+   "name": "OfficeQA Pro",
+   "releases": {
+    "all": 5,
+    "small": 1,
+    "medium": 0,
+    "large": 4
+   }
+  },
+  {
+   "id": "piqa",
+   "name": "PIQA",
+   "releases": {
+    "all": 5,
+    "small": 0,
+    "medium": 1,
+    "large": 4
+   }
+  },
+  {
+   "id": "ruler",
+   "name": "RULER",
+   "releases": {
+    "all": 5,
+    "small": 2,
+    "medium": 1,
+    "large": 2
+   }
+  },
+  {
+   "id": "simpleqa",
+   "name": "SimpleQA",
+   "releases": {
+    "all": 5,
+    "small": 0,
+    "medium": 0,
+    "large": 5
+   }
+  },
+  {
+   "id": "strongreject",
+   "name": "StrongREJECT",
+   "releases": {
+    "all": 5,
+    "small": 1,
+    "medium": 0,
+    "large": 4
+   }
+  },
+  {
+   "id": "supergpqa",
+   "name": "SuperGPQA",
+   "releases": {
+    "all": 5,
+    "small": 0,
+    "medium": 0,
+    "large": 5
+   }
+  },
+  {
+   "id": "swe_atlas",
+   "name": "SWE-Atlas",
+   "releases": {
+    "all": 5,
+    "small": 1,
+    "medium": 0,
+    "large": 4
+   }
+  },
+  {
+   "id": "workspace_bench",
+   "name": "Workspace-Bench",
+   "releases": {
+    "all": 5,
+    "small": 1,
+    "medium": 1,
+    "large": 3
+   }
+  },
+  {
+   "id": "browsecomp_plus",
+   "name": "BrowseComp-Plus",
+   "releases": {
+    "all": 4,
+    "small": 2,
+    "medium": 1,
+    "large": 1
+   }
+  },
+  {
+   "id": "c_eval",
+   "name": "C-Eval",
+   "releases": {
+    "all": 4,
+    "small": 0,
+    "medium": 1,
+    "large": 3
+   }
+  },
+  {
+   "id": "critpt",
+   "name": "CritPt",
+   "releases": {
+    "all": 4,
+    "small": 0,
+    "medium": 0,
+    "large": 4
+   }
+  },
+  {
+   "id": "fortress",
+   "name": "FORTRESS",
+   "releases": {
+    "all": 4,
+    "small": 0,
+    "medium": 0,
+    "large": 4
+   }
+  },
+  {
+   "id": "imo_answerbench",
+   "name": "IMO-AnswerBench",
+   "releases": {
+    "all": 4,
+    "small": 1,
+    "medium": 1,
+    "large": 2
+   }
+  },
+  {
+   "id": "math_500",
+   "name": "MATH-500",
+   "releases": {
+    "all": 4,
+    "small": 1,
+    "medium": 1,
+    "large": 2
+   }
+  },
+  {
+   "id": "multi_if",
+   "name": "Multi-IF",
+   "releases": {
+    "all": 4,
+    "small": 2,
+    "medium": 1,
+    "large": 1
+   }
+  },
+  {
+   "id": "spreadsheetbench",
+   "name": "SpreadsheetBench",
+   "releases": {
+    "all": 4,
+    "small": 1,
+    "medium": 0,
+    "large": 3
+   }
+  },
+  {
+   "id": "agentdojo",
+   "name": "AgentDojo",
+   "releases": {
+    "all": 3,
+    "small": 0,
+    "medium": 1,
+    "large": 2
+   }
+  },
+  {
+   "id": "aime",
+   "name": "AIME (no year)",
+   "releases": {
+    "all": 3,
+    "small": 0,
+    "medium": 2,
+    "large": 1
+   }
+  },
+  {
+   "id": "arc_challenge",
+   "name": "ARC-Challenge",
+   "releases": {
+    "all": 3,
+    "small": 1,
+    "medium": 0,
+    "large": 3
+   }
+  },
+  {
+   "id": "bbh",
+   "name": "BBH",
+   "releases": {
+    "all": 3,
+    "small": 1,
+    "medium": 0,
+    "large": 3
+   }
+  },
+  {
+   "id": "bigcodebench",
+   "name": "BigCodeBench",
+   "releases": {
+    "all": 3,
+    "small": 0,
+    "medium": 1,
+    "large": 2
+   }
+  },
+  {
+   "id": "cyberseceval",
+   "name": "CyberSecEval",
+   "releases": {
+    "all": 3,
+    "small": 0,
+    "medium": 1,
+    "large": 2
+   }
+  },
+  {
+   "id": "deepresearch_bench",
+   "name": "DeepResearch Bench",
+   "releases": {
+    "all": 3,
+    "small": 2,
+    "medium": 0,
+    "large": 1
+   }
+  },
+  {
+   "id": "frontierscience",
+   "name": "FrontierScience",
+   "releases": {
+    "all": 3,
+    "small": 1,
+    "medium": 0,
+    "large": 2
+   }
+  },
+  {
+   "id": "harmbench",
+   "name": "HarmBench",
+   "releases": {
+    "all": 3,
+    "small": 2,
+    "medium": 1,
+    "large": 0
+   }
+  },
+  {
+   "id": "longbench",
+   "name": "LongBench (no version)",
+   "releases": {
+    "all": 3,
+    "small": 0,
+    "medium": 1,
+    "large": 2
+   }
+  },
+  {
+   "id": "minif2f",
+   "name": "miniF2F",
+   "releases": {
+    "all": 3,
+    "small": 0,
+    "medium": 1,
+    "large": 2
+   }
+  },
+  {
+   "id": "mmmlu",
+   "name": "MMMLU",
+   "releases": {
+    "all": 3,
+    "small": 1,
+    "medium": 0,
+    "large": 2
+   }
+  },
+  {
+   "id": "posttrainbench",
+   "name": "PostTrainBench",
+   "releases": {
+    "all": 3,
+    "small": 0,
+    "medium": 0,
+    "large": 3
+   }
+  },
+  {
+   "id": "toolsandbox",
+   "name": "ToolSandbox",
+   "releases": {
+    "all": 3,
+    "small": 3,
+    "medium": 0,
+    "large": 0
+   }
+  },
+  {
+   "id": "webarena",
+   "name": "WebArena",
+   "releases": {
+    "all": 3,
+    "small": 1,
+    "medium": 0,
+    "large": 2
+   }
+  },
+  {
+   "id": "widesearch",
+   "name": "WideSearch",
+   "releases": {
+    "all": 3,
+    "small": 0,
+    "medium": 0,
+    "large": 3
+   }
+  }
+ ],
+ "left_out": [
+  {
+   "name": "AA-Briefcase",
+   "why": "its questions are private; only a four-task sample is published",
+   "sources": [
+    {
+     "kind": "note",
+     "where": "work_log",
+     "at": "decision 67",
+     "quote": "a four-task Briefcase sample"
+    }
+   ]
+  },
+  {
+   "name": "Artificial Analysis Intelligence Index",
+   "why": "it is an index made of other benchmarks, not a benchmark",
+   "sources": [
+    {
+     "kind": "note",
+     "where": "work_log",
+     "at": "decision 67",
+     "quote": "publishes no runner for its index"
+    }
+   ]
+  }
+ ],
+ "sources": {
+  "where": {
+   "work_log": "work log of the capability index, December 2026",
+   "experiment_log": "experiment log of the capability index, December 2026",
+   "proposal": "proposal for the capability index, 19 December 2026",
+   "card_tally": "tally of 47 model cards, 19 December 2026, read mostly through a summarising tool",
+   "deepswe_reading": "reading of DeepSWE’s source, 23 December 2026"
+  },
+  "not_public": "The work log, the experiment log, the proposal, the tally of model cards and the folders of our runs are not in this repository. A report of a run is named by its folder and the sha256 of its file.",
+  "maker_scores": "A maker’s own score for its own model, looked up in the saved card at the revision named. Not a search for the highest score of any model: a higher one may exist.",
+  "runs": "Finished benchmarks of our own runs whose regrade gave the same score. For one model, one set of questions and one list of reply limits, the latest run. Runs that tested stopping, falling back or a forced sampler are left out. minutes is the time for that benchmark in that run.",
+  "checked": "Our notes about candidates were written with AI agents, and an AI agent chose and copied what is used here. A script then found each quote and each score of a model card in its source. No person has reviewed this snapshot yet."
+ },
+ "refresh": {
+  "snapshot": "2026-12-28b",
+  "previous": "2026-12-28",
+  "previous_as_of": "2026-12-28",
+  "reviewed_by_a_person": false,
+  "doubts": [
+   "GPQA Diamond lost a citation that it should probably keep. The card of Dory2.0-4B gives its score in a row called “GPQA”, and only its list of test sets says that this is GPQA Diamond. The reader judged that list on its own and called it “something else”.",
+   "The two readings differ on one mention of SkillsBench (Ling-3.3-flash) and one of Terminal-Bench 2.1 (Dory2.0-4B). The first is a note under a picture of results. The second is about cost and gives no score.",
+   "Four cards of the Ling family give the Artificial Analysis index and do not say who measured most of their other scores. Those scores are treated as that party’s and were not copied."
+  ],
+  "reading": {
+   "cards": 15,
+   "new_cards": 1,
+   "edited_cards": 4,
+   "mentions": 331,
+   "kinds": {
+    "reported_evaluation": 172,
+    "training_data": 82,
+    "comparison": 7,
+    "other": 70
+   },
+   "repeat_third_party_figures": 25,
+   "text_addressed_to_a_reader": 0,
+   "read_again": 110,
+   "same_kind": 108,
+   "read_again_on": "2026-12-28",
+   "read_again_by": "the same AI agent, in the same session"
+  },
+  "changes": {
+   "releases_before": 112,
+   "releases_now": 113,
+   "cited": [
+    {
+     "id": "automationbench",
+     "name": "AutomationBench",
+     "in_the_index": true,
+     "before": 23,
+     "now": 23,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": [
+      "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B"
+     ]
+    },
+    {
+     "id": "gpqa_diamond",
+     "name": "GPQA Diamond",
+     "in_the_index": true,
+     "before": 18,
+     "now": 17,
+     "came": [],
+     "went": [
+      "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B"
+     ]
+    },
+    {
+     "id": "browsecomp",
+     "name": "BrowseComp",
+     "in_the_index": false,
+     "before": 16,
+     "now": 17,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "aa_omniscience",
+     "name": "AA-Omniscience",
+     "in_the_index": false,
+     "before": 12,
+     "now": 13,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "terminal_bench_4_0",
+     "name": "Terminal-Bench 4.0",
+     "in_the_index": false,
+     "before": 12,
+     "now": 11,
+     "came": [],
+     "went": [
+      "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B"
+     ]
+    },
+    {
+     "id": "terminal_bench_science",
+     "name": "Terminal-Bench-Science",
+     "in_the_index": false,
+     "before": 9,
+     "now": 10,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "aa_briefcase",
+     "name": "AA-Briefcase",
+     "in_the_index": false,
+     "before": 10,
+     "now": 9,
+     "came": [],
+     "went": [
+      "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B"
+     ]
+    },
+    {
+     "id": "gdp_pdf",
+     "name": "GDP.pdf",
+     "in_the_index": false,
+     "before": 9,
+     "now": 9,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": [
+      "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B"
+     ]
+    },
+    {
+     "id": "skillsbench",
+     "name": "SkillsBench",
+     "in_the_index": false,
+     "before": 8,
+     "now": 9,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "hle_diamond",
+     "name": "HLE-Diamond",
+     "in_the_index": false,
+     "before": 7,
+     "now": 8,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "swe_bench",
+     "name": "SWE-bench (no variant)",
+     "in_the_index": false,
+     "before": 11,
+     "now": 8,
+     "came": [],
+     "went": [
+      "RecursiveSI/flint",
+      "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B",
+      "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B"
+     ]
+    },
+    {
+     "id": "aa_intelligence_index",
+     "name": "Artificial Analysis Intelligence Index",
+     "in_the_index": false,
+     "before": 6,
+     "now": 7,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "toolathlon",
+     "name": "Toolathlon",
+     "in_the_index": false,
+     "before": 6,
+     "now": 7,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "frontiercode",
+     "name": "FrontierCode",
+     "in_the_index": false,
+     "before": 5,
+     "now": 6,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "programbench",
+     "name": "ProgramBench",
+     "in_the_index": false,
+     "before": 5,
+     "now": 6,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "officeqa_pro",
+     "name": "OfficeQA Pro",
+     "in_the_index": false,
+     "before": 4,
+     "now": 5,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    },
+    {
+     "id": "simpleqa",
+     "name": "SimpleQA",
+     "in_the_index": false,
+     "before": 6,
+     "now": 5,
+     "came": [],
+     "went": [
+      "third-intelligence/edama-petit-0.1-31b-a3b"
+     ]
+    },
+    {
+     "id": "terminal_bench",
+     "name": "Terminal-Bench (no version)",
+     "in_the_index": false,
+     "before": 7,
+     "now": 4,
+     "came": [],
+     "went": [
+      "RecursiveSI/flint",
+      "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B",
+      "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B"
+     ]
+    },
+    {
+     "id": "frontierswe",
+     "name": "FrontierSWE",
+     "in_the_index": false,
+     "before": 1,
+     "now": 2,
+     "came": [
+      "inclusionAI/Ling-3.3-flash"
+     ],
+     "went": []
+    }
+   ],
+   "flags": [],
+   "evidence": [
+    {
+     "id": "bbeh_mini",
+     "name": "BBEH mini",
+     "about": "room",
+     "before": "not_measured",
+     "now": "yes"
+    }
+   ],
+   "new_candidates": [],
+   "no_longer_candidates": []
+  }
+ }
+}

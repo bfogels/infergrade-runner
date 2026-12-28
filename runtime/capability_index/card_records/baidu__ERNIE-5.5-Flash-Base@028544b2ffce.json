@@ -1,0 +1,149 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "baidu/ERNIE-5.5-Flash-Base",
+  "revision": "028544b2ffceea189b2d8768ed2b9d09b06f2343",
+  "sha256": "429b0bbdc841c15d81dc9e99c7e2afd5ec551ad7df9421dd7697405240a26a6f"
+ },
+ "link": "https://huggingface.co/baidu/ERNIE-5.5-Flash-Base/blob/028544b2ffceea189b2d8768ed2b9d09b06f2343/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 66,
+   "benchmark": "mrcr",
+   "kind": "training_data",
+   "quote": "synthesized MRCR-style retrieval",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 100,
+   "benchmark": "mmlu",
+   "kind": "reported_evaluation",
+   "quote": "MMLU (EM) 5-shot 93.3",
+   "repeats_third_party_figures": false,
+   "score": 93.3
+  },
+  {
+   "line": 101,
+   "benchmark": "mmlu_redux",
+   "kind": "reported_evaluation",
+   "quote": "MMLU-Redux (EM) 5-shot 94.1",
+   "repeats_third_party_figures": false,
+   "score": 94.1
+  },
+  {
+   "line": 102,
+   "benchmark": "mmlu_pro",
+   "kind": "reported_evaluation",
+   "quote": "MMLU-Pro (EM) 5-shot 78.4",
+   "repeats_third_party_figures": false,
+   "score": 78.4
+  },
+  {
+   "line": 103,
+   "benchmark": "cmmlu",
+   "kind": "reported_evaluation",
+   "quote": "CMMLU (EM) 5-shot 90.0",
+   "repeats_third_party_figures": false,
+   "score": 90.0
+  },
+  {
+   "line": 105,
+   "benchmark": "simpleqa",
+   "kind": "reported_evaluation",
+   "quote": "SimpleQA (LLM-Judge) 10-shot 34.1",
+   "repeats_third_party_figures": false,
+   "score": 34.1
+  },
+  {
+   "line": 111,
+   "benchmark": "gpqa",
+   "kind": "reported_evaluation",
+   "quote": "GPQA (EM) 5-shot 60.2",
+   "repeats_third_party_figures": false,
+   "score": 60.2
+  },
+  {
+   "line": 115,
+   "benchmark": "bbh",
+   "kind": "reported_evaluation",
+   "quote": "BBH (EM, direct) 3-shot 77.1",
+   "repeats_third_party_figures": false,
+   "score": 77.1
+  },
+  {
+   "line": 116,
+   "benchmark": "bbh",
+   "kind": "reported_evaluation",
+   "quote": "BBH (EM, CoT) 3-shot CoT 89.2",
+   "repeats_third_party_figures": false,
+   "score": 89.2
+  },
+  {
+   "line": 117,
+   "benchmark": "winogrande",
+   "kind": "reported_evaluation",
+   "quote": "WinoGrande (EM) 5-shot 87.8",
+   "repeats_third_party_figures": false,
+   "score": 87.8
+  },
+  {
+   "line": 118,
+   "benchmark": "piqa",
+   "kind": "reported_evaluation",
+   "quote": "PIQA (EM) 5-shot 96.0",
+   "repeats_third_party_figures": false,
+   "score": 96.0
+  },
+  {
+   "line": 120,
+   "benchmark": "mmmlu",
+   "kind": "reported_evaluation",
+   "quote": "MMMLU-lite (EM) 5-shot 81.0",
+   "repeats_third_party_figures": false,
+   "score": 81.0
+  },
+  {
+   "line": 124,
+   "benchmark": "humaneval",
+   "kind": "reported_evaluation",
+   "quote": "HumanEval+ (Pass@1) 1-shot 82.3",
+   "repeats_third_party_figures": false,
+   "score": 82.3
+  },
+  {
+   "line": 125,
+   "benchmark": "mbpp",
+   "kind": "reported_evaluation",
+   "quote": "MBPP+ (Pass@1) 0-shot 81.5",
+   "repeats_third_party_figures": false,
+   "score": 81.5
+  },
+  {
+   "line": 126,
+   "benchmark": "livecodebench",
+   "kind": "reported_evaluation",
+   "quote": "LiveCodeBench (Pass@1) 1-shot 40.1",
+   "repeats_third_party_figures": false,
+   "score": 40.1
+  },
+  {
+   "line": 134,
+   "benchmark": "longbench_v2",
+   "kind": "reported_evaluation",
+   "quote": "LongBench-v2 (EM) 0-shot 48.7",
+   "repeats_third_party_figures": false,
+   "score": 48.7
+  }
+ ],
+ "notes": [
+  {
+   "about": "something_else",
+   "says": "The mention of MRCR stands under the line \"Pre-training Data\", which is bold text and no heading. So the script took it for an evaluation.",
+   "quote": "Pre-training Data"
+  }
+ ]
+}

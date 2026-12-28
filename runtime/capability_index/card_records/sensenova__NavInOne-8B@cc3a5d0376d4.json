@@ -1,0 +1,14 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "sensenova/NavInOne-8B",
+  "revision": "cc3a5d0376d4ab5fa2112a043eb2feba5ad3408a",
+  "sha256": "bf360cae5d28563e178be43c99b6cc3e390f5b78b89dcfae6d896c5ceefe99eb"
+ },
+ "link": "https://huggingface.co/sensenova/NavInOne-8B/blob/cc3a5d0376d4ab5fa2112a043eb2feba5ad3408a/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [],
+ "notes": []
+}

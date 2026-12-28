@@ -1,0 +1,61 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "inclusionAI/Ling-3.1-flash-1019",
+  "revision": "2109a6863fb14361eecc346ef98b3db88b8cdaee",
+  "sha256": "5cf9092c20e08f00ab0cb4f602ebd4798a8b42e72f98aa871813972eb3082357"
+ },
+ "link": "https://huggingface.co/inclusionAI/Ling-3.1-flash-1019/blob/2109a6863fb14361eecc346ef98b3db88b8cdaee/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 6,
+   "benchmark": "aa_briefcase",
+   "kind": "reported_evaluation",
+   "quote": "AA-Briefcase",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 6,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "quote": "AutomationBench-AA",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 6,
+   "benchmark": "critpt",
+   "kind": "reported_evaluation",
+   "quote": "CritPt",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 6,
+   "benchmark": "scicode",
+   "kind": "reported_evaluation",
+   "quote": "SciCode",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 6,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "quote": "Artificial Analysis Intelligence Index",
+   "repeats_third_party_figures": true,
+   "score": null
+  }
+ ],
+ "notes": [
+  {
+   "about": "whose_figures",
+   "says": "The card gives the Artificial Analysis Intelligence Index and does not say who measured the other scores in the same paragraphs. They are treated as that party’s.",
+   "quote": null
+  }
+ ]
+}

@@ -1,0 +1,671 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+  "revision": "d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be",
+  "sha256": "4ea414881133b638b64a690976320c070fd39eae96aa31fa939844f46661b778"
+ },
+ "link": "https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16/blob/d6a003a0790b0bf3b9b03a3b3f9e452b4b50d5be/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 49,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "quote": "From one to four loops, AIME25 rises from 74.8 to 94.6",
+   "repeats_third_party_figures": false,
+   "score": 94.6
+  },
+  {
+   "line": 49,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "quote": "SWE-bench Verified from 47.1 to 65.5",
+   "repeats_third_party_figures": false,
+   "score": 65.5
+  },
+  {
+   "line": 50,
+   "benchmark": "tau3_bench",
+   "kind": "reported_evaluation",
+   "quote": "Dory2.0-4B achieves the highest score among the compared models on tau3-Banking, AIME25, AIME26, IMO-AnswerBench and AA-LCR",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 50,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "quote": "Dory2.0-4B achieves the highest score among the compared models on tau3-Banking, AIME25, AIME26, IMO-AnswerBench and AA-LCR",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 50,
+   "benchmark": "aime_2026",
+   "kind": "reported_evaluation",
+   "quote": "Dory2.0-4B achieves the highest score among the compared models on tau3-Banking, AIME25, AIME26, IMO-AnswerBench and AA-LCR",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 50,
+   "benchmark": "imo_answerbench",
+   "kind": "reported_evaluation",
+   "quote": "Dory2.0-4B achieves the highest score among the compared models on tau3-Banking, AIME25, AIME26, IMO-AnswerBench and AA-LCR",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 50,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "quote": "Dory2.0-4B achieves the highest score among the compared models on tau3-Banking, AIME25, AIME26, IMO-AnswerBench and AA-LCR",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 74,
+   "benchmark": "gdpval",
+   "kind": "reported_evaluation",
+   "quote": "Agentic GDPval (knowledge work, Elo) 651 878 941 943",
+   "repeats_third_party_figures": false,
+   "score": 943.0
+  },
+  {
+   "line": 75,
+   "benchmark": "tau3_bench",
+   "kind": "reported_evaluation",
+   "quote": "tau3-Banking 10.7 18.4 20.0 19.7",
+   "repeats_third_party_figures": false,
+   "score": 20.0
+  },
+  {
+   "line": 76,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "quote": "Terminal-Bench 2.1 14.5 25.8 30.8 30.1",
+   "repeats_third_party_figures": false,
+   "score": 30.8
+  },
+  {
+   "line": 77,
+   "benchmark": "hle",
+   "kind": "reported_evaluation",
+   "quote": "Knowledge HLE (Humanity's Last Exam) 8.5 13.7 15.7 15.8",
+   "repeats_third_party_figures": false,
+   "score": 15.8
+  },
+  {
+   "line": 78,
+   "benchmark": "gpqa",
+   "kind": "reported_evaluation",
+   "quote": "GPQA (graduate-level science) 65.7 72.5 74.6 75.6",
+   "repeats_third_party_figures": false,
+   "score": 75.6
+  },
+  {
+   "line": 79,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "quote": "Math AIME25 74.8 91.4 93.2 94.6",
+   "repeats_third_party_figures": false,
+   "score": 94.6
+  },
+  {
+   "line": 80,
+   "benchmark": "aime_2026",
+   "kind": "reported_evaluation",
+   "quote": "AIME26 72.8 89.6 91.4 93.4",
+   "repeats_third_party_figures": false,
+   "score": 93.4
+  },
+  {
+   "line": 81,
+   "benchmark": "imo_answerbench",
+   "kind": "reported_evaluation",
+   "quote": "IMO-AnswerBench (olympiad math) 59.2 76.6 81.4 82.8",
+   "repeats_third_party_figures": false,
+   "score": 82.8
+  },
+  {
+   "line": 82,
+   "benchmark": "scicode",
+   "kind": "reported_evaluation",
+   "quote": "Coding SciCode 20.3 32.4 35.2 35.2",
+   "repeats_third_party_figures": false,
+   "score": 35.2
+  },
+  {
+   "line": 83,
+   "benchmark": "livecodebench_v6",
+   "kind": "reported_evaluation",
+   "quote": "LiveCodeBench v6 57.8 72.8 76.0 77.4",
+   "repeats_third_party_figures": false,
+   "score": 77.4
+  },
+  {
+   "line": 84,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "quote": "SWE-bench Verified 47.1 61.5 64.1 65.5",
+   "repeats_third_party_figures": false,
+   "score": 65.5
+  },
+  {
+   "line": 85,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "quote": "Instruction following IFBench 67.0 72.7 75.3 76.0",
+   "repeats_third_party_figures": false,
+   "score": 76.0
+  },
+  {
+   "line": 86,
+   "benchmark": "aa_lcr",
+   "kind": "reported_evaluation",
+   "quote": "Long context AA-LCR 57.0 69.2 72.2 73.0",
+   "repeats_third_party_figures": false,
+   "score": 73.0
+  },
+  {
+   "line": 105,
+   "benchmark": "scicode",
+   "kind": "other",
+   "quote": "by more than half on SciCode, GDPval and Terminal-Bench 2.1",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 105,
+   "benchmark": "gdpval",
+   "kind": "other",
+   "quote": "by more than half on SciCode, GDPval and Terminal-Bench 2.1",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 105,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "quote": "by more than half on SciCode, GDPval and Terminal-Bench 2.1",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 134,
+   "benchmark": "terminal_bench",
+   "kind": "other",
+   "quote": "agentic tasks such as Terminal-Bench and SWE-bench",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 134,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "quote": "agentic tasks such as Terminal-Bench and SWE-bench",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 337,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "quote": "GSM8K 4/23/2025",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 378,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "quote": "MMLU Auxiliary Train Legacy Download",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 422,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "quote": "Scale HLE Unknown",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 442,
+   "benchmark": "graphwalks",
+   "kind": "training_data",
+   "quote": "Search Graph Walks — SFT MiniMax-M2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 444,
+   "benchmark": "tau3_bench",
+   "kind": "training_data",
+   "quote": "Knowledge Agent Tau3, Reasoning Off — SFT Undisclosed",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 470,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "quote": "Nemotron-Pretraining-Multiple-Choice Text 1.6B MMLU Auxiliary Train DeepSeek-V3",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 473,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "quote": "More Synthetic Tasks from DeepSeek-V3 and Qwen3-235B-A22B Text 1.1B train splits of acp_bench; ai2_arc; babi; gsm8k",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 473,
+   "benchmark": "ifeval",
+   "kind": "training_data",
+   "quote": "More Synthetic Tasks from DeepSeek-V3 and Qwen3-235B-A22B Text 1.1B train splits of acp_bench; ai2_arc; babi; gsm8k; hendrycks_math; IFEval",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 473,
+   "benchmark": "mmlu_pro",
+   "kind": "training_data",
+   "quote": "More Synthetic Tasks from DeepSeek-V3 and Qwen3-235B-A22B Text 1.1B train splits of acp_bench; ai2_arc; babi; gsm8k; hendrycks_math; IFEval; MedText; mediqa_qa; mlqa; MMLU-Pro",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 473,
+   "benchmark": "mmlu_prox",
+   "kind": "training_data",
+   "quote": "More Synthetic Tasks from DeepSeek-V3 and Qwen3-235B-A22B Text 1.1B train splits of acp_bench; ai2_arc; babi; gsm8k; hendrycks_math; IFEval; MedText; mediqa_qa; mlqa; MMLU-Pro; mmlu-pro-plus; MMLU-ProX",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 473,
+   "benchmark": "truthfulqa",
+   "kind": "training_data",
+   "quote": "More Synthetic Tasks from DeepSeek-V3 and Qwen3-235B-A22B Text 1.1B train splits of acp_bench; ai2_arc; babi; gsm8k; hendrycks_math; IFEval; MedText; mediqa_qa; mlqa; MMLU-Pro; mmlu-pro-plus; MMLU-ProX; nq_open; tinyGSM8k; truthful_qa; truthfulqa-multi",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 473,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "quote": "MedText; mediqa_qa; mlqa; MMLU-Pro; mmlu-pro-plus; MMLU-ProX; nq_open; tinyGSM8k; truthful_qa; truthfulqa-multi; MATH-lighteval; mmlu",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 474,
+   "benchmark": "mmlu_pro",
+   "kind": "training_data",
+   "quote": "mastermind_24_mcq_random; mastermind_24_mcq_close; quote-repetition; redefine-math; Repetitive Algebra; sig-figs; MMLU-Pro",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 474,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "quote": "mastermind_24_mcq_close; quote-repetition; redefine-math; Repetitive Algebra; sig-figs; MMLU-Pro; MC-TACO; MedConceptsQA; MMLU_dataset",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 474,
+   "benchmark": "piqa",
+   "kind": "training_data",
+   "quote": "quote-repetition; redefine-math; Repetitive Algebra; sig-figs; MMLU-Pro; MC-TACO; MedConceptsQA; MMLU_dataset; OpenbooksQA; PIQA (Physical Interaction Question Answering)",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 474,
+   "benchmark": "truthfulqa",
+   "kind": "training_data",
+   "quote": "OpenbooksQA; PIQA (Physical Interaction Question Answering); SocialIQA; SuperGLUE; tinyAI2_arc; tinyMMLU; tinyWinogrande; TruthfulQA",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 474,
+   "benchmark": "winogrande",
+   "kind": "training_data",
+   "quote": "Interaction Question Answering); SocialIQA; SuperGLUE; tinyAI2_arc; tinyMMLU; tinyWinogrande; TruthfulQA; WebQuestions; Winogrande",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 474,
+   "benchmark": "gpqa",
+   "kind": "training_data",
+   "quote": "Question Answering); SocialIQA; SuperGLUE; tinyAI2_arc; tinyMMLU; tinyWinogrande; TruthfulQA; WebQuestions; Winogrande; GPQA",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 474,
+   "benchmark": "mbpp",
+   "kind": "training_data",
+   "quote": "Question Answering); SocialIQA; SuperGLUE; tinyAI2_arc; tinyMMLU; tinyWinogrande; TruthfulQA; WebQuestions; Winogrande; GPQA; MBPP DeepSeek v3",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 480,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "quote": "Synthetic STEM seeded with OpenStax, Open Textbook Library, and GSM8K from DeepSeek-R1, DeepSeek-V3, DeepSeek-V3-0324, and Qwen2.5-72B",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 488,
+   "benchmark": "gsm8k",
+   "kind": "training_data",
+   "quote": "Synthetic Art of Problem Solving from Qwen2.5-32B-Instruct, Qwen2.5-Math-72B, Qwen2.5-Math-7B, and Qwen2.5-72B-Instruct Text Undisclosed Art of Problem Solving; American Mathematics Competitions 8; American Mathematics Competitions 10; GSM8K",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 489,
+   "benchmark": "mmlu",
+   "kind": "training_data",
+   "quote": "Synthetic MMLU Auxiliary Train from DeepSeek-R1 Text 0.5B MMLU Auxiliary Train DeepSeek-R1",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 504,
+   "benchmark": "hle",
+   "kind": "training_data",
+   "quote": "Synthetic Offline Search MCQA HLE from DeepSeek-R1-0528 Text Undisclosed - DeepSeek-R1-0528",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 505,
+   "benchmark": "gpqa",
+   "kind": "training_data",
+   "quote": "Synthetic Offline Search MCQA GPQA from Qwen3-235B-A22B and DeepSeek-R1-0528 Text Undisclosed - Qwen3-235B-A22B",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 524,
+   "benchmark": "terminal_bench",
+   "kind": "training_data",
+   "quote": "Vendor Terminal Bench-like Tasks from Mercor Text Undisclosed [Terminal bench like tasks curated by the vendor",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 529,
+   "benchmark": "arc_agi",
+   "kind": "training_data",
+   "quote": "Synthetic ARC-AGI Ultra Data Text 192,016 [ARC-AGI-2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 529,
+   "benchmark": "arc_agi_2",
+   "kind": "training_data",
+   "quote": "Synthetic ARC-AGI Ultra Data Text 192,016 [ARC-AGI-2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 531,
+   "benchmark": "mrcr",
+   "kind": "training_data",
+   "quote": "Synthetic Long Context from Qwen3-235B-A22B-Instruct-2507 Text Undisclosed [Long-context SFT seed blend (pre-training blend + nano-v1 post-training data)]; [Long-context SFT data: lc_nothink 256k, MRCR 200k, RULER 256k",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 531,
+   "benchmark": "ruler",
+   "kind": "training_data",
+   "quote": "Synthetic Long Context from Qwen3-235B-A22B-Instruct-2507 Text Undisclosed [Long-context SFT seed blend (pre-training blend + nano-v1 post-training data)]; [Long-context SFT data: lc_nothink 256k, MRCR 200k, RULER 256k",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 531,
+   "benchmark": "aa_lcr",
+   "kind": "training_data",
+   "quote": "seed blend (pre-training blend + nano-v1 post-training data)]; [Long-context SFT data: lc_nothink 256k, MRCR 200k, RULER 256k]; [AALCR seed blend: SEC Filings, CC, Wikipedia, FinePDFs, ArXiv, Pile-NIH",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 536,
+   "benchmark": "ifeval",
+   "kind": "training_data",
+   "quote": "Synthetic Instruction Following for RL Text Undisclosed [WildChat-1M]; [LMSYS-340B-Eval Dataset]; [LMSYS-Chat-1M Prompts]; [IFEval",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "gdpval",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "tau3_bench",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks; Terminal-Bench 2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "hle",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks; Terminal-Bench 2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "gpqa_diamond",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks; Terminal-Bench 2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "aime_2025",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks; Terminal-Bench 2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "aime_2026",
+   "kind": "other",
+   "quote": "2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems; AIME26, 30 problems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "imo_answerbench",
+   "kind": "other",
+   "quote": "tasks), knowledge (HLE, 2,158 text-only questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems; AIME26, 30 problems; IMO-AnswerBench, 400 problems), coding (SciCode, 65 problems with 288 subproblems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "scicode",
+   "kind": "other",
+   "quote": "questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems; AIME26, 30 problems; IMO-AnswerBench, 400 problems), coding (SciCode, 65 problems with 288 subproblems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "livecodebench_v6",
+   "kind": "other",
+   "quote": "(AIME25, 30 problems; AIME26, 30 problems; IMO-AnswerBench, 400 problems), coding (SciCode, 65 problems with 288 subproblems; LiveCodeBench v6, 454 problems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "swe_bench_verified",
+   "kind": "other",
+   "quote": "30 problems; IMO-AnswerBench, 400 problems), coding (SciCode, 65 problems with 288 subproblems; LiveCodeBench v6, 454 problems; SWE-bench Verified, 500 tasks), instruction following (IFBench, 300 prompts) and",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "ifbench",
+   "kind": "other",
+   "quote": "65 problems with 288 subproblems; LiveCodeBench v6, 454 problems; SWE-bench Verified, 500 tasks), instruction following (IFBench, 300 prompts) and long-context reasoning (AA-LCR, 100 questions).",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 566,
+   "benchmark": "aa_lcr",
+   "kind": "other",
+   "quote": "v6, 454 problems; SWE-bench Verified, 500 tasks), instruction following (IFBench, 300 prompts) and long-context reasoning (AA-LCR, 100 questions).",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "gdpval",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "tau3_bench",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks; Terminal-Bench 2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "hle",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks; Terminal-Bench 2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "gpqa_diamond",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks; Terminal-Bench 2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "aime_2025",
+   "kind": "other",
+   "quote": "Properties: 13 public benchmarks, listed in the Benchmarks section: agentic tasks (GDPval, 220 tasks; tau3-Banking, 97 tasks; Terminal-Bench 2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "aime_2026",
+   "kind": "other",
+   "quote": "2.1, 89 tasks), knowledge (HLE, 2,158 text-only questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems; AIME26, 30 problems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "imo_answerbench",
+   "kind": "other",
+   "quote": "tasks), knowledge (HLE, 2,158 text-only questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems; AIME26, 30 problems; IMO-AnswerBench, 400 problems), coding (SciCode, 65 problems with 288 subproblems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "scicode",
+   "kind": "other",
+   "quote": "questions; GPQA Diamond, 198 questions), math (AIME25, 30 problems; AIME26, 30 problems; IMO-AnswerBench, 400 problems), coding (SciCode, 65 problems with 288 subproblems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "livecodebench_v6",
+   "kind": "other",
+   "quote": "(AIME25, 30 problems; AIME26, 30 problems; IMO-AnswerBench, 400 problems), coding (SciCode, 65 problems with 288 subproblems; LiveCodeBench v6, 454 problems",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "swe_bench_verified",
+   "kind": "other",
+   "quote": "30 problems; IMO-AnswerBench, 400 problems), coding (SciCode, 65 problems with 288 subproblems; LiveCodeBench v6, 454 problems; SWE-bench Verified, 500 tasks), instruction following (IFBench, 300 prompts) and",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "ifbench",
+   "kind": "other",
+   "quote": "65 problems with 288 subproblems; LiveCodeBench v6, 454 problems; SWE-bench Verified, 500 tasks), instruction following (IFBench, 300 prompts) and long-context reasoning (AA-LCR, 100 questions).",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 578,
+   "benchmark": "aa_lcr",
+   "kind": "other",
+   "quote": "v6, 454 problems; SWE-bench Verified, 500 tasks), instruction following (IFBench, 300 prompts) and long-context reasoning (AA-LCR, 100 questions).",
+   "repeats_third_party_figures": false,
+   "score": null
+  }
+ ],
+ "notes": []
+}

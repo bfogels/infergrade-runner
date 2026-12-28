@@ -1,0 +1,69 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "amazon/LAR-27B",
+  "revision": "468ca9d8298afc1506daeffafbb3b5405be7a45b",
+  "sha256": "c513e16b04de4067ebad9e8f17746857ac13022d532d697b2daa47199ff00e93"
+ },
+ "link": "https://huggingface.co/amazon/LAR-27B/blob/468ca9d8298afc1506daeffafbb3b5405be7a45b/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 9,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "quote": "Model Size SWE-Bench-Verified TB-2.0 TB-2.1",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 9,
+   "benchmark": "terminal_bench_2_0",
+   "kind": "reported_evaluation",
+   "quote": "Model Size SWE-Bench-Verified TB-2.0 TB-2.1",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 9,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "reported_evaluation",
+   "quote": "Model Size SWE-Bench-Verified TB-2.0 TB-2.1",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 17,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "quote": "1.2 Init TB-2.1 containers",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 20,
+   "benchmark": "terminal_bench_2_1",
+   "kind": "other",
+   "quote": "2. Run TB-2.1 evaluation using PSWF with Terminus-2",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 25,
+   "benchmark": "swe_rebench",
+   "kind": "training_data",
+   "quote": "trained only on a filtered subset of SWE-Rebench",
+   "repeats_third_party_figures": false,
+   "score": null
+  }
+ ],
+ "notes": [
+  {
+   "about": "something_else",
+   "says": "The benchmarks name the columns, so the scores stand in another line than the names and are not in the quotes.",
+   "quote": "SWE-Bench-Verified"
+  }
+ ]
+}

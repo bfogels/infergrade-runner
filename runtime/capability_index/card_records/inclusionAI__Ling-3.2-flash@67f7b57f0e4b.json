@@ -1,0 +1,61 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "inclusionAI/Ling-3.2-flash",
+  "revision": "67f7b57f0e4b83cd4b73c895a00ff46dab21280c",
+  "sha256": "17f1c36d83972601bf457ba53f3ea2db2253bf3f53cc9138b28484bd5c6848c5"
+ },
+ "link": "https://huggingface.co/inclusionAI/Ling-3.2-flash/blob/67f7b57f0e4b83cd4b73c895a00ff46dab21280c/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 7,
+   "benchmark": "deepswe",
+   "kind": "reported_evaluation",
+   "quote": "DeepSWE",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 7,
+   "benchmark": "terminal_bench_science",
+   "kind": "reported_evaluation",
+   "quote": "Terminal-Bench-Science",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 7,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "quote": "Artificial Analysis Intelligence Index",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 9,
+   "benchmark": "gdp_pdf",
+   "kind": "reported_evaluation",
+   "quote": "GDP.pdf",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 9,
+   "benchmark": "aa_briefcase",
+   "kind": "reported_evaluation",
+   "quote": "AA-Briefcase",
+   "repeats_third_party_figures": true,
+   "score": null
+  }
+ ],
+ "notes": [
+  {
+   "about": "whose_figures",
+   "says": "The card gives the Artificial Analysis Intelligence Index and does not say who measured the other scores in the same paragraphs. They are treated as that party’s.",
+   "quote": null
+  }
+ ]
+}

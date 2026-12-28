@@ -1,0 +1,69 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "inclusionAI/Ling-3.2-air",
+  "revision": "3916830cb103f417b20d31ee4bec501627ea5385",
+  "sha256": "c8e3df1bff0afcdd1933d54bfd92d647be9b99a3db4232cef57853a7a49e50bf"
+ },
+ "link": "https://huggingface.co/inclusionAI/Ling-3.2-air/blob/3916830cb103f417b20d31ee4bec501627ea5385/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 7,
+   "benchmark": "automationbench",
+   "kind": "reported_evaluation",
+   "quote": "AutomationBench-AA",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 7,
+   "benchmark": "gdp_pdf",
+   "kind": "reported_evaluation",
+   "quote": "GDP.pdf",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 7,
+   "benchmark": "aa_briefcase",
+   "kind": "reported_evaluation",
+   "quote": "AA-Briefcase",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 7,
+   "benchmark": "terminal_bench_4_0",
+   "kind": "reported_evaluation",
+   "quote": "Terminal-Bench 4.0",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 7,
+   "benchmark": "aa_intelligence_index",
+   "kind": "reported_evaluation",
+   "quote": "Artificial Analysis Intelligence Index",
+   "repeats_third_party_figures": true,
+   "score": null
+  },
+  {
+   "line": 9,
+   "benchmark": "harvey_lab",
+   "kind": "reported_evaluation",
+   "quote": "Harvey LAB-AA",
+   "repeats_third_party_figures": true,
+   "score": null
+  }
+ ],
+ "notes": [
+  {
+   "about": "whose_figures",
+   "says": "The card gives the Artificial Analysis Intelligence Index and does not say who measured the other scores in the same paragraphs. They are treated as that party’s.",
+   "quote": null
+  }
+ ]
+}

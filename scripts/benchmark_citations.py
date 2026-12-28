@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import capability_index_definition as index_definition  # noqa: E402
 
 FOLDER = ROOT / "runtime/capability_index"
+CACHE = Path.home() / ".cache/infergrade/benchmark_cards"  # the cards of a collection stay on this machine
 MAKERS, NAMES = FOLDER / "model_makers.json", FOLDER / "benchmark_names.json"
 MAKERS_SCHEMA, NAMES_SCHEMA = "infergrade.model_makers.experimental_v1", "infergrade.benchmark_names.experimental_v1"
 COLLECTION_SCHEMA, TALLY_SCHEMA = "infergrade.benchmark_citations.collection.experimental_v1", "infergrade.benchmark_citations.experimental_v1"
@@ -447,9 +448,26 @@ def _card_file(repository: str) -> str:
     return "cards/%s.md" % repository.replace("/", "__")
 
 
-def read_model(hub: Any, entry: Dict[str, Any], output: Path, problems: List[str]) -> None:
+def kept_cards(folder: Path) -> Dict[Tuple[str, str], bytes]:
+    """The cards of an earlier collection by repository and revision. One whose text is no longer what the collection says is not used."""
+    folder, kept = Path(folder), {}
+    collection = json.loads((folder / "collection.json").read_text(encoding="utf-8"))
+    if collection.get("schema_version") != COLLECTION_SCHEMA:
+        raise Problem("%s is not a collection in the format %s" % (folder / "collection.json", COLLECTION_SCHEMA))
+    for release in collection["releases"]:
+        for entry in release["models"]:
+            card = entry.get("card")
+            if card and card.get("revision") and (folder / card["file"]).is_file():
+                body = (folder / card["file"]).read_bytes()
+                if hashlib.sha256(body).hexdigest() == card["sha256"]:
+                    kept[(card["repository"], card["revision"])] = body
+    return kept
+
+
+def read_model(hub: Any, entry: Dict[str, Any], output: Path, problems: List[str], kept: Optional[Mapping[Tuple[str, str], bytes]] = None) -> None:
     """Save the one card that is read for a model, and settle the model's size. A gated repository is never asked for its README.
-    A README that is not there is no problem. One that the Hub refuses, cuts short or sends too large is: the count would be wrong."""
+    A README that is not there is no problem. One that the Hub refuses, cuts short or sends too large is: the count would be wrong.
+    `kept` holds cards of an earlier collection. One at the same revision is not asked for again."""
     passed: List[str] = []
     entry["card"], text = None, ""
     for one in entry["repositories"]:
@@ -457,7 +475,10 @@ def read_model(hub: Any, entry: Dict[str, Any], output: Path, problems: List[str
             passed.append("%s: gated, not read" % one["id"])
             continue
         try:
-            status, _, body = hub.get("%s%s/raw/%s/README.md" % (HUB, urllib.parse.quote(one["id"], safe="/"), one["revision"] or "main"), LARGEST_CARD)
+            if (one["id"], one["revision"]) in (kept or {}):
+                status, body = 200, kept[(one["id"], one["revision"])]
+            else:
+                status, _, body = hub.get("%s%s/raw/%s/README.md" % (HUB, urllib.parse.quote(one["id"], safe="/"), one["revision"] or "main"), LARGEST_CARD)
         except Problem as problem:
             problems.append("%s: its README could not be read: %s" % (one["id"], problem))
             passed.append("%s: its README could not be read" % one["id"])
@@ -491,12 +512,12 @@ def read_model(hub: Any, entry: Dict[str, Any], output: Path, problems: List[str
 
 
 def collect(hub: Any, makers: Mapping[str, Any], since: str, until: str, output: Path, log: Callable[[str], None] = lambda line: None,
-            now: Optional[datetime] = None) -> Dict[str, Any]:
+            now: Optional[datetime] = None, kept: Optional[Mapping[Tuple[str, str], bytes]] = None, page: int = 100) -> Dict[str, Any]:
     (output / "cards").mkdir(parents=True, exist_ok=True)
     problems: List[str] = []
     repos: List[Dict[str, Any]] = []
     for one in makers["makers"]:
-        query = [("author", one["organisation"]), ("sort", "createdAt"), ("direction", "-1"), ("limit", "100")] + [("expand[]", field) for field in _LISTED]
+        query = [("author", one["organisation"]), ("sort", "createdAt"), ("direction", "-1"), ("limit", str(page))] + [("expand[]", field) for field in _LISTED]
         seen: List[str] = []
 
         def older(repo: Mapping[str, Any], seen: List[str] = seen) -> bool:
@@ -537,7 +558,7 @@ def collect(hub: Any, makers: Mapping[str, Any], since: str, until: str, output:
     releases, excluded, other_kinds = releases_of(repos, makers, since, until, created_before)
     for release in releases:
         for entry in release["models"]:
-            read_model(hub, entry, output, problems)
+            read_model(hub, entry, output, problems, kept)
         log("%s  %-50s %s" % (release["created"], release["release"], ", ".join(
             "%s (%s)" % (entry["model"], "read" if entry["card"] else "not read") for entry in release["models"])))
 
@@ -838,8 +859,20 @@ def _by_class(releases: Iterable[Mapping[str, Any]], counts: Callable[[Mapping[s
     return found
 
 
-def tally(collection: Mapping[str, Any], cards: Mapping[str, str], names: Names, definition: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """Count the citations of a collection. `cards` gives the text of each card by its file name in the collection."""
+def as_a_reader_said(read: Dict[str, Any], verdicts: Mapping[str, Iterable[str]]) -> Dict[str, Any]:
+    """What a card cites by a reader's verdicts, in place of the section a name stands in. `verdicts` gives the kinds of a benchmark's
+    mentions (scripts/benchmark_mentions.py). Where a name stood stays as the script found it; a benchmark it had only under training
+    data stands `elsewhere`."""
+    places = read["evaluations"]
+    return {**read, "evaluations": {one: places.get(one, "elsewhere") for one in sorted(verdicts) if "reported_evaluation" in verdicts[one]},
+            "training_data": sorted(one for one in verdicts if "training_data" in verdicts[one])}
+
+
+def tally(collection: Mapping[str, Any], cards: Mapping[str, str], names: Names, definition: Optional[Mapping[str, Any]] = None,
+          readings: Optional[Mapping[Tuple[str, str], Mapping[str, Iterable[str]]]] = None) -> Dict[str, Any]:
+    """Count the citations of a collection. `cards` gives the text of each card by its file name in the collection. `readings` gives, for
+    the cards that a reader has read, by repository and revision, the kinds of every benchmark's mentions: they decide in place of the script."""
+    readings = readings or {}
     releases: List[Dict[str, Any]] = []
     gated: List[Dict[str, Any]] = []
     order = [name for name, _, _ in SIZE_CLASSES] + [UNKNOWN_SIZE]
@@ -848,6 +881,9 @@ def tally(collection: Mapping[str, Any], cards: Mapping[str, str], names: Names,
         for entry in release["models"]:
             card = entry.get("card")
             read = read_card(cards[card["file"]], names) if card else {"evaluations": {}, "training_data": [], "unrecognised": [], "result_pictures": 0}
+            said = readings.get((card["repository"], card["revision"])) if card else None
+            if said is not None:
+                read = {**as_a_reader_said(read, said), "read_by": "a reader"}
             models.append({
                 "model": entry["model"], "parameters": entry.get("parameters"), "parameters_from": entry.get("parameters_from"),
                 "active_parameters": entry.get("active_parameters"), "size_class": entry.get("size_class") or size_class(entry.get("parameters")),
@@ -916,6 +952,8 @@ def tally(collection: Mapping[str, Any], cards: Mapping[str, str], names: Names,
         "releases": releases, "gated_not_read": gated, "left_out": collection.get("left_out", []),
         "other_kinds_of_model": collection.get("other_kinds_of_model", {}), "unlisted_makers": collection.get("unlisted_makers", []),
         "problems": collection.get("problems", [])}
+    if readings:
+        result["cards_read_by_a_reader"] = sum(1 for release in releases for entry in release["models"] if entry.get("read_by"))
     result["fit_for_the_rules"] = fit_for_the_rules(result["counts"], result["problems"])
     if definition:
         result["definition"] = against(definition, result, names)
@@ -1085,8 +1123,11 @@ def _collect(args: argparse.Namespace) -> int:
         raise Problem("a day is written YYYY-MM-DD") from None
     if since > until:
         raise Problem("the window ends before it begins")
-    output = Path(args.output)
-    collection = collect(Hub(pause=max(args.pause, 0.5)), load_makers(Path(args.makers)), since, until, output, log=lambda line: print(line, file=sys.stderr, flush=True))
+    output = Path(args.output) if args.output else CACHE / ("%s_%s" % (since, until))
+    if not 1 <= args.page <= 100:
+        raise Problem("a page of the Hub's list holds 1 to 100 repositories")
+    collection = collect(Hub(pause=max(args.pause, 0.5)), load_makers(Path(args.makers)), since, until, output, log=lambda line: print(line, file=sys.stderr, flush=True),
+                         kept=kept_cards(Path(args.known)) if args.known else None, page=args.page)
     models = [entry for release in collection["releases"] for entry in release["models"]]
     print("%d releases (%d models) from %s to %s; %d cards read, %d not read; %d requests. Written to %s" % (
         len(collection["releases"]), len(models), since, until, sum(1 for entry in models if entry["card"]),
@@ -1104,7 +1145,13 @@ def _tally(args: argparse.Namespace) -> int:
     cards = {entry["card"]["file"]: (folder / entry["card"]["file"]).read_text(encoding="utf-8")
              for release in collection["releases"] for entry in release["models"] if entry.get("card")}
     definition = None if args.definition == "none" else index_definition.load(args.definition or index_definition.CURRENT)
-    result = tally(collection, cards, Names(Path(args.names)), definition)
+    readings = None
+    if args.records:
+        import benchmark_mentions  # imports this module, so not at the top
+
+        names = Names(Path(args.names))
+        readings = benchmark_mentions.readings(benchmark_mentions.load_records(Path(args.records)), collection, cards, names)
+    result = tally(collection, cards, Names(Path(args.names)), definition, readings)
     output = Path(args.output or folder)
     output.mkdir(parents=True, exist_ok=True)
     text = report(result)
@@ -1121,14 +1168,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     one.add_argument("--since", help="first day of the window, YYYY-MM-DD (UTC)")
     one.add_argument("--until", help="last day of the window; today when left out")
     one.add_argument("--days", type=int, default=60, help="without --since: this many days up to --until (default 60)")
-    one.add_argument("--output", required=True, help="folder for collection.json and cards/")
+    one.add_argument("--output", help="folder for collection.json and cards/ (default: %s/<since>_<until>, outside the repository)" % CACHE)
     one.add_argument("--makers", default=str(MAKERS))
+    one.add_argument("--known", help="folder of an earlier collection: a card at the same revision is copied from there and not asked for again")
+    one.add_argument("--page", type=int, default=100, help="repositories in one page of the Hub's list (default 100, at most 100)")
     one.add_argument("--pause", type=float, default=1.0, help="seconds before every request (default 1, at least 0.5)")
     one.set_defaults(run=_collect)
     one = commands.add_parser("tally", help="count the citations in a collected folder")
     one.add_argument("folder")
     one.add_argument("--definition", help="an index name in runtime/capability_index, 'none' for no comparison; the current one when left out")
     one.add_argument("--names", default=str(NAMES))
+    one.add_argument("--records", help="folder of a reader's records (scripts/benchmark_mentions.py): where a card has one, its verdicts decide")
     one.add_argument("--output", help="folder for citations.json and citations.txt; the collected folder when left out")
     one.set_defaults(run=_tally)
     args = parser.parse_args(argv)

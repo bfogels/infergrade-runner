@@ -88,6 +88,58 @@ class TheSnapshot(unittest.TestCase):
             self.assertNotIn("/private/", text)
 
 
+class TheRefresh(unittest.TestCase):
+    """The snapshot that the reader's records made, held against the one before it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.name = AS_OF + "b"
+        cls.definition, cls.citations, cls.evidence = status_script.load(cls.name)
+        cls.path = status_script.FOLDER / cls.name / "status.json"
+        cls.status = json.loads(cls.path.read_text(encoding="utf-8"))
+
+    def test_the_committed_file_is_what_the_script_writes_and_says_nobody_reviewed_it(self):
+        self.assertEqual(self.path.read_text(encoding="utf-8"), status_script.made(self.name))
+        self.assertFalse(self.status["refresh"]["reviewed_by_a_person"])
+        self.assertIn("**No person has reviewed this yet.**", status_script.pull_request(self.status))
+
+    def test_the_text_of_the_pull_request_carries_the_doubts_the_changes_and_the_rate(self):
+        refresh, text = self.status["refresh"], status_script.pull_request(self.status)
+        for doubt in refresh["doubts"]:
+            self.assertIn("- " + doubt, text)
+        for one in refresh["changes"]["cited"]:
+            self.assertIn("| %s | %s | %d | %d |" % (one["name"], "yes" if one["in_the_index"] else "no", one["before"], one["now"]), text)
+        self.assertIn("%d of %d verdicts were the same" % (refresh["reading"]["same_kind"], refresh["reading"]["read_again"]), text)
+        self.assertEqual(sum(refresh["reading"]["kinds"].values()), refresh["reading"]["mentions"])
+
+    def test_the_count_follows_the_records(self):
+        records = status_script.records_of(status_script.refresh_of(self.name))
+        self.assertEqual(status_script.against_the_records(self.citations, records), [])
+        changed = copy.deepcopy(records)
+        next(one for record in changed for one in record["mentions"] if one["kind"] == "training_data")["benchmark"] = "gaia"
+        self.assertEqual(len(status_script.against_the_records(self.citations, changed)), 1)
+
+    def test_a_release_with_another_name_is_the_same_release(self):
+        old = {"counts": {"releases": 1}, "releases": [{"release": "acme/Lark-3-Flash", "models": [{"repositories": [{"id": "acme/Lark-3-Flash"}, {"id": "acme/Lark-3-Air"}]}]}],
+               "benchmarks": [{"id": "x", "name": "X", "evaluation_releases": ["acme/Lark-3-Flash"]}], "definition": {"components": []}}
+        new = copy.deepcopy(old)
+        new["releases"][0]["release"] = "acme/Lark-3-Air"
+        new["benchmarks"][0]["evaluation_releases"] = ["acme/Lark-3-Air"]
+        empty = {"benchmarks": [], "candidates": [], "cited_and_not_assessed": []}
+        self.assertEqual(status_script.changes(empty, empty, old, new)["cited"], [])
+        new["releases"][0]["models"][0]["repositories"] = [{"id": "acme/Wren-1"}]
+        self.assertEqual([(one["came"], one["went"]) for one in status_script.changes(empty, empty, old, new)["cited"]], [(["acme/Lark-3-Air"], ["acme/Lark-3-Flash"])])
+
+    def test_a_score_on_a_card_counts_for_the_same_part_and_never_from_a_third_party(self):
+        citations = {"definition": {"components": [{"component": "tau2_retail", "benchmark": "tau2_bench"}, {"component": "bfcl", "benchmark": "bfcl_v4"}, {"component": "ifbench", "benchmark": "ifbench"}]}}
+        one = lambda benchmark, quote, score, **more: {"benchmark": benchmark, "quote": quote, "score": score, "kind": "reported_evaluation", "repeats_third_party_figures": False, **more}  # noqa: E731
+        record = {"card": {"repository": "a/b", "revision": "c"}, "mentions": [
+            one("tau2_bench", "tau2-bench Telecom 98.2", 98.2), one("tau2_bench", "tau2-bench Retail 77.9", 77.9), one("bfcl_v4", "BFCL v4 99", 99),
+            one("ifbench", "IFBench", None, repeats_third_party_figures=True), one("ifbench", "IFBench 70", 70, kind="comparison")]}
+        found = status_script.with_card_scores({"maker_scores": []}, [record], citations)["maker_scores"]
+        self.assertEqual([(score["component"], score["score"]) for score in found], [("tau2_retail", 77.9)])
+
+
 class TheRules(unittest.TestCase):
     def test_a_small_and_a_large_model_are_compared_only_on_the_same_questions_and_limits(self):
         small, large = run(0.5, 0.4, 0.6, 1.7, "small"), run(0.8, 0.71, 0.87, 35, "large")

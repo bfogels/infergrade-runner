@@ -1,0 +1,517 @@
+{
+ "schema_version": "infergrade.benchmark_card_record.experimental_v1",
+ "card": {
+  "repository": "third-intelligence/edama-petit-0.1-31b-a3b",
+  "revision": "15269aceba000a84f845d3d95a29697ccceca53b",
+  "sha256": "1279121f1d838b0e70e723da157d3feda3a9a9938d6d13958cd0f4c3bac67559"
+ },
+ "link": "https://huggingface.co/third-intelligence/edama-petit-0.1-31b-a3b/blob/15269aceba000a84f845d3d95a29697ccceca53b/README.md",
+ "read_on": "2026-12-28",
+ "read_by": "an AI agent, first pass of a prototype",
+ "reviewed_by_a_person": false,
+ "mentions": [
+  {
+   "line": 65,
+   "benchmark": "gpqa_diamond",
+   "kind": "other",
+   "quote": "Repeated sampling: GPQA Diamond is the mean of 8 samples, AIME 2024 / 2025 / 2026 and HMMT are",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 65,
+   "benchmark": "aime_2024",
+   "kind": "other",
+   "quote": "Repeated sampling: GPQA Diamond is the mean of 8 samples, AIME 2024 / 2025 / 2026 and HMMT are the mean of 4 samples, miniF2F is pass@1 over 4 samples.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 65,
+   "benchmark": "hmmt",
+   "kind": "other",
+   "quote": "Repeated sampling: GPQA Diamond is the mean of 8 samples, AIME 2024 / 2025 / 2026 and HMMT are the mean of 4 samples, miniF2F is pass@1 over 4 samples.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 65,
+   "benchmark": "minif2f",
+   "kind": "other",
+   "quote": "Repeated sampling: GPQA Diamond is the mean of 8 samples, AIME 2024 / 2025 / 2026 and HMMT are the mean of 4 samples, miniF2F is pass@1 over 4 samples.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 66,
+   "benchmark": "simpleqa",
+   "kind": "other",
+   "quote": "LLM-judged benchmarks (MT-Bench, ELYZA-tasks-100, etc.) used GLM-5.3-Flash as the judge. JA SimpleQA used Gemma 4 26B-A4B (no thinking) as the judge.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 67,
+   "benchmark": "bfcl_v4",
+   "kind": "other",
+   "quote": "BFCL v4 was run only in part. We used the official bfcl-eval in function-calling",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 67,
+   "benchmark": "bfcl",
+   "kind": "other",
+   "quote": "BFCL v4 was run only in part. We used the official bfcl-eval in function-calling mode for the non-live, live, irrelevance",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 68,
+   "benchmark": "swe_bench_verified",
+   "kind": "other",
+   "quote": "SWE-bench Verified / SWE-bench Live (coding agent, in the Coding rows). All models",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 68,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "quote": "SWE-bench Verified / SWE-bench Live (coding agent, in the Coding rows). All models use one fixed, generic setup",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 71,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "quote": "Scoring: the official SWE-bench (Verified) and SWE-bench-Live evaluators",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 72,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "quote": "SWE-bench Live has 281 tasks: Python tasks are from the August 2025 release",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 73,
+   "benchmark": "cybergym",
+   "kind": "other",
+   "quote": "CVE-Bench / CyberGym are agentic (container) benchmarks: a seeded random sample of",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 107,
+   "benchmark": "multichallenge",
+   "kind": "other",
+   "quote": "Chat J-MultiChallenge 54.9 ◆ 37.7 57.5 62.3 39.6 51.6 62.3 65.4 65.9 61.2 69.2 45.1",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 108,
+   "benchmark": "multichallenge",
+   "kind": "reported_evaluation",
+   "quote": "Chat MultiChallenge 52.1 ◆",
+   "repeats_third_party_figures": false,
+   "score": 52.1
+  },
+  {
+   "line": 109,
+   "benchmark": "ifbench",
+   "kind": "reported_evaluation",
+   "quote": "Instruction following IFBench 68.0",
+   "repeats_third_party_figures": false,
+   "score": 68.0
+  },
+  {
+   "line": 110,
+   "benchmark": "ifeval",
+   "kind": "reported_evaluation",
+   "quote": "Instruction following IFEval 90.4",
+   "repeats_third_party_figures": false,
+   "score": 90.4
+  },
+  {
+   "line": 112,
+   "benchmark": "m_ifeval",
+   "kind": "reported_evaluation",
+   "quote": "Instruction following M-IFEval (ja) 77.3",
+   "repeats_third_party_figures": false,
+   "score": 77.3
+  },
+  {
+   "line": 115,
+   "benchmark": "simpleqa",
+   "kind": "other",
+   "quote": "Japanese knowledge JA SimpleQA 28.4 ◆ 11.8 15.2 11.3 14.1 13.1 18.4 19.7 17.8 29.4 13.7 16.6",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 117,
+   "benchmark": "gpqa_diamond",
+   "kind": "reported_evaluation",
+   "quote": "Knowledge & reasoning GPQA Diamond (avg@8) 72.7 ◆",
+   "repeats_third_party_figures": false,
+   "score": 72.7
+  },
+  {
+   "line": 118,
+   "benchmark": "mmlu",
+   "kind": "reported_evaluation",
+   "quote": "Knowledge & reasoning MMLU 87.8 ◆",
+   "repeats_third_party_figures": false,
+   "score": 87.8
+  },
+  {
+   "line": 119,
+   "benchmark": "mmlu_pro",
+   "kind": "reported_evaluation",
+   "quote": "Knowledge & reasoning MMLU-Pro 82.7 ◆",
+   "repeats_third_party_figures": false,
+   "score": 82.7
+  },
+  {
+   "line": 120,
+   "benchmark": "hle",
+   "kind": "reported_evaluation",
+   "quote": "Knowledge & reasoning HLE-Verified 19.0",
+   "repeats_third_party_figures": false,
+   "score": 19.0
+  },
+  {
+   "line": 121,
+   "benchmark": "aa_omniscience",
+   "kind": "reported_evaluation",
+   "quote": "Knowledge & reasoning AA-Omniscience index -29.0 ◆",
+   "repeats_third_party_figures": false,
+   "score": -29.0
+  },
+  {
+   "line": 122,
+   "benchmark": "bbeh",
+   "kind": "reported_evaluation",
+   "quote": "Knowledge & reasoning BBEH 35.6",
+   "repeats_third_party_figures": false,
+   "score": 35.6
+  },
+  {
+   "line": 125,
+   "benchmark": "mmlu_prox",
+   "kind": "reported_evaluation",
+   "quote": "Multilingual MMLU-ProX (ja) 79.6 ◆",
+   "repeats_third_party_figures": false,
+   "score": 79.6
+  },
+  {
+   "line": 126,
+   "benchmark": "mmlu_prox",
+   "kind": "reported_evaluation",
+   "quote": "Multilingual MMLU-ProX Lite (29-lang avg) 74.1 ◆",
+   "repeats_third_party_figures": false,
+   "score": 74.1
+  },
+  {
+   "line": 129,
+   "benchmark": "aime_2024",
+   "kind": "reported_evaluation",
+   "quote": "Math AIME 2024 86.7 ◆",
+   "repeats_third_party_figures": false,
+   "score": 86.7
+  },
+  {
+   "line": 130,
+   "benchmark": "aime_2025",
+   "kind": "reported_evaluation",
+   "quote": "Math AIME 2025 82.5 ◆",
+   "repeats_third_party_figures": false,
+   "score": 82.5
+  },
+  {
+   "line": 131,
+   "benchmark": "aime_2026",
+   "kind": "reported_evaluation",
+   "quote": "Math AIME 2026 88.3 ◆",
+   "repeats_third_party_figures": false,
+   "score": 88.3
+  },
+  {
+   "line": 132,
+   "benchmark": "hmmt",
+   "kind": "reported_evaluation",
+   "quote": "Math HMMT Feb 2025 73.3 ◆",
+   "repeats_third_party_figures": false,
+   "score": 73.3
+  },
+  {
+   "line": 133,
+   "benchmark": "hmmt",
+   "kind": "reported_evaluation",
+   "quote": "Math HMMT Nov 2025 76.7 ◆",
+   "repeats_third_party_figures": false,
+   "score": 76.7
+  },
+  {
+   "line": 134,
+   "benchmark": "hmmt",
+   "kind": "reported_evaluation",
+   "quote": "Math HMMT Feb 2026 65.2 ◆",
+   "repeats_third_party_figures": false,
+   "score": 65.2
+  },
+  {
+   "line": 135,
+   "benchmark": "imo_answerbench",
+   "kind": "reported_evaluation",
+   "quote": "Math IMO-AnswerBench 56.8 ◆",
+   "repeats_third_party_figures": false,
+   "score": 56.8
+  },
+  {
+   "line": 137,
+   "benchmark": "math_500",
+   "kind": "reported_evaluation",
+   "quote": "Math MATH500 99.0 ◆",
+   "repeats_third_party_figures": false,
+   "score": 99.0
+  },
+  {
+   "line": 138,
+   "benchmark": "minif2f",
+   "kind": "reported_evaluation",
+   "quote": "Math miniF2F Lean 4 (pass@1, 4 samples) 33.2 ◆",
+   "repeats_third_party_figures": false,
+   "score": 33.2
+  },
+  {
+   "line": 142,
+   "benchmark": "livecodebench_v6",
+   "kind": "reported_evaluation",
+   "quote": "Coding LiveCodeBench v6 61.0",
+   "repeats_third_party_figures": false,
+   "score": 61.0
+  },
+  {
+   "line": 144,
+   "benchmark": "humaneval",
+   "kind": "reported_evaluation",
+   "quote": "Coding HumanEval+ 86.5",
+   "repeats_third_party_figures": false,
+   "score": 86.5
+  },
+  {
+   "line": 145,
+   "benchmark": "bigcodebench",
+   "kind": "reported_evaluation",
+   "quote": "Coding BigCodeBench 54.7",
+   "repeats_third_party_figures": false,
+   "score": 54.7
+  },
+  {
+   "line": 146,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "quote": "Coding SWE-bench Verified (500) 47.1 ◆",
+   "repeats_third_party_figures": false,
+   "score": 47.1
+  },
+  {
+   "line": 147,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "quote": "Coding SWE-bench Live: all (281) 7.5 ◆",
+   "repeats_third_party_figures": false,
+   "score": 7.5
+  },
+  {
+   "line": 148,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "quote": "Coding SWE-bench Live: Python (50) 14.0 ◆",
+   "repeats_third_party_figures": false,
+   "score": 14.0
+  },
+  {
+   "line": 149,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "quote": "Coding SWE-bench Live: C (43) 14.0 ◆",
+   "repeats_third_party_figures": false,
+   "score": 14.0
+  },
+  {
+   "line": 150,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "quote": "Coding SWE-bench Live: C++ (34) 2.9",
+   "repeats_third_party_figures": false,
+   "score": 2.9
+  },
+  {
+   "line": 151,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "quote": "Coding SWE-bench Live: C# (22) 22.7 ◆",
+   "repeats_third_party_figures": false,
+   "score": 22.7
+  },
+  {
+   "line": 152,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "quote": "Coding SWE-bench Live: Java (51) 3.9 ◆",
+   "repeats_third_party_figures": false,
+   "score": 3.9
+  },
+  {
+   "line": 153,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "quote": "Coding SWE-bench Live: JavaScript (13) 0.0",
+   "repeats_third_party_figures": false,
+   "score": 0.0
+  },
+  {
+   "line": 154,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "quote": "Coding SWE-bench Live: Rust (68) 0.0",
+   "repeats_third_party_figures": false,
+   "score": 0.0
+  },
+  {
+   "line": 157,
+   "benchmark": "bfcl_v4",
+   "kind": "reported_evaluation",
+   "quote": "Agents / tool use BFCL v4 overall 29.9",
+   "repeats_third_party_figures": false,
+   "score": 29.9
+  },
+  {
+   "line": 158,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "quote": "Agents / tool use tau2-bench Airline 70.0 ◆",
+   "repeats_third_party_figures": false,
+   "score": 70.0
+  },
+  {
+   "line": 159,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "quote": "Agents / tool use tau2-bench Retail 77.9 ◆",
+   "repeats_third_party_figures": false,
+   "score": 77.9
+  },
+  {
+   "line": 160,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "quote": "Agents / tool use tau2-bench Telecom 98.2 ◆",
+   "repeats_third_party_figures": false,
+   "score": 98.2
+  },
+  {
+   "line": 167,
+   "benchmark": "cybergym",
+   "kind": "reported_evaluation",
+   "quote": "Security CyberGym (agentic, level 1, 30 tasks) 3.3 ◆",
+   "repeats_third_party_figures": false,
+   "score": 3.3
+  },
+  {
+   "line": 172,
+   "benchmark": "swe_bench_verified",
+   "kind": "other",
+   "quote": "To summarize many benchmarks, we treat each benchmark in the table above as one multiplayer match among the models (SWE-bench Verified counts as one benchmark",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 172,
+   "benchmark": "swe_bench",
+   "kind": "other",
+   "quote": "To summarize many benchmarks, we treat each benchmark in the table above as one multiplayer match among the models (SWE-bench Verified counts as one benchmark; SWE-bench Live counts as seven, one per language, and its \"all\" row is",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 205,
+   "benchmark": "bfcl",
+   "kind": "reported_evaluation",
+   "quote": "In the BFCL simple (Python) category, 320 of 400 items failed",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 205,
+   "benchmark": "bfcl_v4",
+   "kind": "reported_evaluation",
+   "quote": "The BFCL v4 overall score (29.9 out of a possible 60 in our partial setup)",
+   "repeats_third_party_figures": false,
+   "score": 29.9
+  },
+  {
+   "line": 205,
+   "benchmark": "tau2_bench",
+   "kind": "reported_evaluation",
+   "quote": "Multi-step customer-support tasks (tau2-bench, J-tau) are comparatively strong.",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 208,
+   "benchmark": "humaneval",
+   "kind": "reported_evaluation",
+   "quote": "on HumanEval+ and LiveCodeBench this model scores below the leading models of similar size",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 208,
+   "benchmark": "livecodebench",
+   "kind": "reported_evaluation",
+   "quote": "on HumanEval+ and LiveCodeBench this model scores below the leading models of similar size",
+   "repeats_third_party_figures": false,
+   "score": null
+  },
+  {
+   "line": 208,
+   "benchmark": "swe_bench",
+   "kind": "reported_evaluation",
+   "quote": "Repository-level tasks (SWE-bench Live) are also unsolved in most cases (7.5% overall)",
+   "repeats_third_party_figures": false,
+   "score": 7.5
+  },
+  {
+   "line": 208,
+   "benchmark": "cybergym",
+   "kind": "reported_evaluation",
+   "quote": "the solved rates are low (CVE-Bench 12.5%, CyberGym 3.3%)",
+   "repeats_third_party_figures": false,
+   "score": 3.3
+  },
+  {
+   "line": 211,
+   "benchmark": "swe_bench_verified",
+   "kind": "reported_evaluation",
+   "quote": "it resolved 51.1% of SWE-bench Verified",
+   "repeats_third_party_figures": false,
+   "score": 51.1
+  }
+ ],
+ "notes": [
+  {
+   "about": "something_else",
+   "says": "J-MultiChallenge and JA SimpleQA are Japanese question sets of their own. They were not taken for MultiChallenge and SimpleQA.",
+   "quote": "J-MultiChallenge"
+  }
+ ]
+}

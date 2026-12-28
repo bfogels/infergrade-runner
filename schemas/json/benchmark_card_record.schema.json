@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infergrade.dev/schemas/benchmark_card_record.schema.json",
+  "title": "What one model card means where it names a benchmark (experimental)",
+  "description": "Written by a reading agent, one file for a card at one revision. scripts/benchmark_mentions.py checks what a schema cannot: that every quote is in the card word for word, that every mention has a verdict, and that a third party's figure is not copied.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "card", "link", "read_on", "read_by", "reviewed_by_a_person", "mentions", "notes"],
+  "properties": {
+    "schema_version": {"const": "infergrade.benchmark_card_record.experimental_v1"},
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "revision", "sha256"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"},
+        "revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "link": {"type": "string", "pattern": "^https://huggingface\\.co/[A-Za-z0-9._/-]+/blob/[0-9a-f]{40}/README\\.md$"},
+    "read_on": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "read_by": {"type": "string", "minLength": 1, "maxLength": 80},
+    "reviewed_by_a_person": {"type": "boolean"},
+    "mentions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["line", "benchmark", "kind", "quote", "repeats_third_party_figures", "score"],
+        "properties": {
+          "line": {"type": "integer", "minimum": 0},
+          "benchmark": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+          "kind": {"enum": ["reported_evaluation", "training_data", "comparison", "other"]},
+          "quote": {"type": "string", "minLength": 2, "maxLength": 300},
+          "repeats_third_party_figures": {"type": "boolean"},
+          "score": {"type": ["number", "null"]}
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["about", "says", "quote"],
+        "properties": {
+          "about": {"enum": ["text_addressed_to_a_reader_or_an_ai", "scores_in_a_picture", "whose_figures", "something_else"]},
+          "says": {"type": "string", "minLength": 1, "maxLength": 300},
+          "quote": {"type": ["string", "null"], "maxLength": 300}
+        }
+      }
+    }
+  }
+}

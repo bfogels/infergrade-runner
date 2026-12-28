@@ -1,0 +1,33 @@
+{
+ "schema_version": "infergrade.benchmark_status_refresh.experimental_v1",
+ "snapshot": "2026-12-28b",
+ "previous": "2026-12-28",
+ "evidence": "2026-12-28",
+ "count": {
+  "since": "2026-10-14",
+  "until": "2026-12-28"
+ },
+ "reviewed_by_a_person": false,
+ "doubts": [
+  "GPQA Diamond lost a citation that it should probably keep. The card of Dory2.0-4B gives its score in a row called “GPQA”, and only its list of test sets says that this is GPQA Diamond. The reader judged that list on its own and called it “something else”.",
+  "The two readings differ on one mention of SkillsBench (Ling-3.3-flash) and one of Terminal-Bench 2.1 (Dory2.0-4B). The first is a note under a picture of results. The second is about cost and gives no score.",
+  "Four cards of the Ling family give the Artificial Analysis index and do not say who measured most of their other scores. Those scores are treated as that party’s and were not copied."
+ ],
+ "records": [
+  "RecursiveSI__flint@2a247be0c0ae.json",
+  "amazon__LAR-27B@468ca9d8298a.json",
+  "amazon__LAR-9B@b06e5fc205da.json",
+  "baidu__ERNIE-5.5-Flash-Base@028544b2ffce.json",
+  "inclusionAI__Agent-Venus-125BA6B@9a2d2b8b7ced.json",
+  "inclusionAI__Agent-Venus-35BA3B@b462b7c093d3.json",
+  "inclusionAI__Ling-3.1-flash-1019@2109a6863fb1.json",
+  "inclusionAI__Ling-3.2-air@3916830cb103.json",
+  "inclusionAI__Ling-3.2-flash@67f7b57f0e4b.json",
+  "inclusionAI__Ling-3.3-flash@dc830a57e4d0.json",
+  "nvidia__NVIDIA-Nemotron-3.5-Bolt-E2B-2GB@2d9e14bfc11f.json",
+  "nvidia__NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF@df53755cb874.json",
+  "nvidia__NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16@d6a003a0790b.json",
+  "sensenova__NavInOne-8B@cc3a5d0376d4.json",
+  "third-intelligence__edama-petit-0.1-31b-a3b@15269aceba00.json"
+ ]
+}

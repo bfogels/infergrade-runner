@@ -1,0 +1,41 @@
+name: Benchmark Records
+
+# Holds a pull request that brings records of model cards against the cards themselves. It fetches each card at its
+# revision from huggingface.co, without a token, and looks for every quote in it. It runs on such a pull request and by
+# hand, never on a schedule. It writes nothing. docs/benchmark_status_refresh.md is the guide.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "runtime/capability_index/card_records/**"
+      - "runtime/capability_index/benchmark_status/**"
+      - "scripts/benchmark_mentions.py"
+      - "scripts/benchmark_status.py"
+      - "schemas/json/benchmark_card_record.schema.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  records:
+    name: Every quote is in its card
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Hold the records against the cards at their revisions
+        run: python3 scripts/benchmark_mentions.py validate --fetch
+      - name: Make every snapshot again and compare
+        run: |
+          for folder in runtime/capability_index/benchmark_status/*/; do
+            python3 scripts/benchmark_status.py check --as-of "$(basename "$folder")"
+          done
