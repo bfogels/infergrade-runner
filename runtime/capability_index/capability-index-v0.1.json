@@ -2,6 +2,7 @@
  "schema_version": "infergrade.capability_index_definition.experimental_v1",
  "index": "capability-index-v0.1",
  "state": "draft",
+ "succeeds": "capability-index-v1.0-candidate.16",
  "what_it_answers": "How capable is this model file, run the way its makers intend, on the kinds of work people use local models for?",
  "protocol": "reference_v1",
  "aggregation": "The mean of the measured categories, each the mean of its counted components. A missing component is never a zero. An index that lacks a counted component is an estimate, whatever the reason: the machine could not run it, it has no score, or the tier does not ask it.",

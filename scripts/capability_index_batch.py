@@ -107,7 +107,7 @@ def left_out_because(one: Dict[str, Any]) -> Optional[str]:
 
 
 def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str], shared: bool, output: Path) -> List[str]:
-    words = RUN + ["run", "--model", model["given"], "--tier", args.tier, "--output", str(output), "--files", str(Path(args.folder).resolve() / "files")]
+    words = RUN + ["run", "--model", model["given"], "--tier", index.tier_shown(args.tier), "--output", str(output), "--files", str(Path(args.folder).resolve() / "files")]
     if cards is not None:
         words += ["--cards", cards]
     if shared:
@@ -139,7 +139,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 def _main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--models", required=True, help="Comma-separated: listed models or model JSON files. In the order to run them.")
-    parser.add_argument("--tier", choices=sorted(index.TIERS), default="quick")
+    index.tier_option(parser)
     parser.add_argument("--folder", default="index-runs", help="Where the run folders, logs and the comparison go. Default: index-runs")
     parser.add_argument("--components", help="As for `capability_index.py run`.")
     parser.add_argument("--slots", type=int, help="As for `capability_index.py run`.")
@@ -187,7 +187,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 had = (json.loads(saved.read_text(encoding="utf-8")).get("setup") or {}).get("cards")
                 if had and all(card in cards for card in had.split(",")):
                     model["cards_before"] = had.split(",")
-    print("%d models, tier %s, %s" % (len(queue), args.tier, "one at a time" if not cards else "one on each of cards %s where they fit" % ", ".join(cards)), flush=True)
+    print("%d models, tier %s, %s" % (len(queue), index.tier_shown(args.tier), "one at a time" if not cards else "one on each of cards %s where they fit" % ", ".join(cards)), flush=True)
     while queue or running:
         if stopping:
             for one in running:

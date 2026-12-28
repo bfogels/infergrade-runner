@@ -156,7 +156,7 @@ def deliver(args: argparse.Namespace, index: Any) -> int:
     output = Path(args.output).expanduser().resolve()
     body, report = prepared(output, index)
     asked = [row["name"] for row in (*report["components"], *report["extension"]["components"])]
-    print("delivering %s, tier %s: %s" % (report["setup"]["model"]["label"], report["setup"]["tier"], ", ".join(asked)), flush=True)
+    print("delivering %s, tier %s: %s" % (report["setup"]["model"]["label"], index.tier_shown(report["setup"]["tier"]), ", ".join(asked)), flush=True)
     receipt = send(api_url, body, index)
     print("%s: result %s" % ("the Hub has this report already" if receipt.get("already_delivered") is True else "the Hub keeps the report", receipt["job_id"]))
     page = receipt.get("page")

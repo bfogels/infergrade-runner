@@ -205,6 +205,7 @@ def use(found: Mapping[str, Any]) -> None:
     DEFINITION, INDEX, CUSTOMER, PROTOCOL = found, found["index"], found.get("customer") or {}, found["protocol"]
     COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(found)
     capability_index_html.CATEGORIES, capability_index_html.NO_COUNTED = CATEGORIES, NOT_IN_THIS_RUN  # the page's names are the report's
+    capability_index_html.TIER_NAMES = {tier: definition.tier_name(found, tier) for tier in TIERS}
 
 
 @contextlib.contextmanager
@@ -225,7 +226,7 @@ def named_index(words: Optional[Sequence[str]]) -> Optional[str]:
     None where it names none, or one that is not here, which the parser or the command then says."""
     words = list(sys.argv[1:] if words is None else words)
     found = next((words[at + 1] if word == "--index" else word[8:] for at, word in enumerate(words) if word.startswith("--index=") or word == "--index" and at + 1 < len(words)), None)
-    return found if found in (definition.CURRENT, definition.DRAFT) and (definition.FOLDER / (found + ".json")).is_file() else None
+    return found if found in (definition.CURRENT, *definition.DRAFTS) and (definition.FOLDER / (found + ".json")).is_file() else None
 
 
 def tier_here(setup: Mapping[str, Any]) -> str:
@@ -235,6 +236,30 @@ def tier_here(setup: Mapping[str, Any]) -> str:
     if asked == INDEX or not (definition.FOLDER / (str(asked) + ".json")).is_file():
         return setup["tier"]
     return definition.same_tier(definition.load(asked), setup["tier"], DEFINITION) or setup["tier"]
+
+
+def tier_shown(tier: str) -> str:
+    """What a person reads for a tier of the definition in use. What is stored and sent is its id."""
+    return definition.tier_name(DEFINITION, tier)
+
+
+def tier_as_asked(summary: Mapping[str, Any]) -> str:
+    """A run's tier by the name it has in the index that the run was asked under, with that index: "Standard (v0.1-stable-ids)"."""
+    asked = (summary.get("asked_under") or {}).get("index") or definition.CURRENT
+    found = definition.load(asked) if (definition.FOLDER / (asked + ".json")).is_file() else DEFINITION
+    tier = summary["setup"]["tier"]
+    return "%s (%s)" % (definition.tier_name(found, definition.same_tier(DEFINITION, tier, found) or tier), migrate.short(asked))
+
+
+def of_a_draft(summaries: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether these runs were asked under several indexes and one is a draft. A tier's name alone then says too little."""
+    asked = {(summary.get("asked_under") or {}).get("index") for summary in summaries}
+    return len(asked) > 1 and bool(asked & set(definition.DRAFTS))
+
+
+def tiers_of_drafts(names: Sequence[str], summaries: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """For a pool: each run's tier with its index, where they were asked under several and one is a draft. Nothing otherwise."""
+    return {"tiers": {name: tier_as_asked(summary) for name, summary in zip(names, summaries)}} if of_a_draft(summaries) else {}
 
 
 def add_extras(args: argparse.Namespace) -> None:
@@ -2127,7 +2152,7 @@ def not_measured(index: Mapping[str, Any], results: List[Mapping[str, Any]], set
     the mean of the categories that were measured stands in for the whole."""
     left, lacking, why = setup.get("left_out") or {}, [], why_not_counted
     tier, meant = TIERS.get(setup["tier"], {}), expected()
-    not_asked = "not part of the %s tier" % setup["tier"]  # a tier may leave a counted component out. The index lacks it all the same
+    not_asked = "not part of the %s tier" % tier_shown(setup["tier"])  # a tier may leave a counted component out. The index lacks it all the same
 
     for name, label in CATEGORIES.items():
         mine = [part for part in COMPONENTS if COMPONENTS[part]["category"] == name and not COMPONENTS[part].get("diagnostic")]
@@ -2238,7 +2263,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
              "Machine%s" % ("s  %d: see each row" % len(setup["machines"]) if setup.get("machines") else "   %s" % (
                  ", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"])),
              "Setup     tier %s · thinking on, the makers' sampler · seed %s · %s · cards %s · %s%s" % (
-                 setup["tier"], setup["seed"], at_once_words(setup), setup["cards"] or "-", setup["runtime"],
+                 tier_shown(setup["tier"]), setup["seed"], at_once_words(setup), setup["cards"] or "-", setup["runtime"],
                  " · customer %s" % setup["customer"]["label"] if setup.get("customer") else ""),
              "Runner    %s" % (setup["commit"] or "unknown")]
     if summary.get("batch"):
@@ -2335,10 +2360,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines += ["", capability_index_html.SEVERAL_MACHINES + "."]
     if summary.get("projected_hours"):
         lines += ["", "At the speed and reply lengths seen here, the components of this run would need about: " +
-                  ", ".join("%s %.1f h" % (name, hours) for name, hours in summary["projected_hours"].items())]
+                  ", ".join("%s %.1f h" % (tier_shown(name), hours) for name, hours in summary["projected_hours"].items())]
         lacks = {name: names for name, names in (summary.get("projection_lacks") or {}).items() if name in summary["projected_hours"]}
         if lacks:
-            lines.append("Not in those figures, because this run did not ask them: " + "; ".join("%s %s" % (name, ", ".join(names)) for name, names in lacks.items()))
+            lines.append("Not in those figures, because this run did not ask them: " + "; ".join("%s %s" % (tier_shown(name), ", ".join(names)) for name, names in lacks.items()))
     fewer = [one for one in summary["components"] if not COMPONENTS[one["component"]].get("one_at_a_time") and not COMPONENTS[one["component"]].get("agent")
              and one.get("slots") and one["slots"] < (setup.get("slots") or 1)]
     if fewer and setup.get("at_once"):
@@ -2424,7 +2449,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
             one["outcome_in_words"] = in_words(one)
     summary["other_versions"] = other_versions(summary)
     if setup.get("batch"):  # a run that asked a batch says which questions these are
-        summary["batch"] = batches.described(TIERS, setup["batch"], setup["panels"], DEFINITION.get("batches"), setup.get("round", 1))
+        summary["batch"] = batches.described(TIERS, setup["batch"], setup["panels"], DEFINITION.get("batches"), setup.get("round", 1), tier_shown(definition.first_tier(DEFINITION)))
         for one in results:
             one["batch"] = summary["batch"]["components"].get(one["component"])
     held = DEFINITION.get("extension") or {}
@@ -2706,8 +2731,8 @@ def at_once_words(setup: Mapping[str, Any]) -> str:
 def batch_folder(args: argparse.Namespace, model: Mapping[str, Any]) -> str:
     """The default folder of a run: one for each tier, one for each batch, and one for each asking of a batch."""
     again = getattr(args, "batch_round", 1) or 1
-    named = INDEX.replace("capability-index", "") + "-" if INDEX == definition.DRAFT else "-"  # its `standard` is not the current index's
-    return "index-runs/%s%s%s%s" % (model["label"], named + args.tier, "-batch-%d" % args.batch if getattr(args, "batch", None) else "", "-round-%d" % again if again > 1 else "")
+    named = INDEX.replace("capability-index", "") + "-" if INDEX in definition.DRAFTS else "-"  # its `standard` is not the current index's
+    return "index-runs/%s%s%s%s" % (model["label"], named + (tier_shown(args.tier).lower() if INDEX in definition.DRAFTS else args.tier), "-batch-%d" % args.batch if getattr(args, "batch", None) else "", "-round-%d" % again if again > 1 else "")
 
 
 MOST_ROUNDS = 20  # how often `--batch next` begins again at batch 1 with another seed before it says that there is nothing left to ask
@@ -2729,7 +2754,7 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     if word is None:
         return
     if args.tier != definition.first_tier(DEFINITION):
-        raise IndexError_("--batch goes with --tier %s: a batch is a part of each benchmark of that tier's size" % definition.first_tier(DEFINITION))
+        raise IndexError_("--batch goes with --tier %s: a batch is a part of each benchmark of that tier's size" % tier_shown(definition.first_tier(DEFINITION)))
     if word != "next":
         return
     declared = DEFINITION.get("batches")
@@ -2814,11 +2839,11 @@ def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
             if not spec.get("conversations"):  # a conversation's figure is its run's budget of replies, which no conversation comes near: shown, and not added
                 tokens_in_all, hours_in_all = tokens_in_all + most, hours_in_all + most / rate / 3600
                 once_tokens, once_hours = once_tokens + once, once_hours + once / rate / 3600
-            lines.append("%-9s %-18s %9d %-30s %13s %5.1f%s" % (tier, spec["name"], size_of(component, panels[component]), ", ".join(format(step, ",") for step in steps) + (
+            lines.append("%-9s %-18s %9d %-30s %13s %5.1f%s" % (tier_shown(tier), spec["name"], size_of(component, panels[component]), ", ".join(format(step, ",") for step in steps) + (
                 " a reply" if spec.get("conversations") else ""), format(most, ","), most / rate / 3600, "*" if component in own else ""))
-        lines.append("%-9s %-18s %9s %-30s %13s %5.1f" % (tier, "in all", "", "without conversations", format(tokens_in_all, ","), hours_in_all))
+        lines.append("%-9s %-18s %9s %-30s %13s %5.1f" % (tier_shown(tier), "in all", "", "without conversations", format(tokens_in_all, ","), hours_in_all))
         if once_tokens != tokens_in_all:
-            lines.append("%-9s %-18s %9s %-30s %13s %5.1f" % (tier, "asked once", "", "where the cards hold the last limit", format(once_tokens, ","), once_hours))
+            lines.append("%-9s %-18s %9s %-30s %13s %5.1f" % (tier_shown(tier), "asked once", "", "where the cards hold the last limit", format(once_tokens, ","), once_hours))
     lines.append("A conversation's figure is the run's budget of replies for it, which is far more than a conversation writes, so it is not added to its tier's total.")
     lines.append("Not in these figures: loading the model for each limit, testing the programs of a coding benchmark, the second model of a conversation, and agent tasks.")
     if not earlier:
@@ -2832,7 +2857,7 @@ def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
                 continue
             tokens = (one.get("escalation") or {}).get("output_tokens") or one.get("output_tokens")
             lines.append("%-28s %-9s %-18s %9s %-24s %11s %8s %9s %s%s" % (
-                name[:28], summary["setup"]["tier"], one["name"], one.get("questions") or "-", ", ".join(format(step, ",") for step in one["reply_limits_asked"]),
+                name[:28], tier_shown(summary["setup"]["tier"]), one["name"], one.get("questions") or "-", ", ".join(format(step, ",") for step in one["reply_limits_asked"]),
                 "-" if tokens is None else format(tokens, ","), "-" if not one.get("wall_seconds") else "%.0f" % (one["wall_seconds"] / 60),
                 "-" if not one.get("tokens_per_second") else "%.0f" % one["tokens_per_second"], "-" if one.get("cut_off") is None else one["cut_off"],
                 "" if one["state"] == "complete" else "  (not finished)"))
@@ -2848,7 +2873,7 @@ def time_line(args: argparse.Namespace, panels: Mapping[str, str], model: Mappin
         return None
     minutes = about.get(args.tier)
     if not minutes:
-        return "No time estimate: no whole run of the %s tier has been measured." % args.tier
+        return "No time estimate: no whole run of the %s tier has been measured." % tier_shown(args.tier)
     place = card_sampling.CARD if card_for_sampling(args.tier, kind, model)["asked"] else card_sampling.PROCESSOR
     runs, size = [one for one in about.get("runs") or [] if one["sampling"] == place], bytes_of(model) / 1e9
     if runs and memory_decides(args, kind) and set(panels) == set(TIERS[args.tier]) and not args.reply_limit and min(one["file_gb"] for one in runs) / 2 <= size <= 2 * max(one["file_gb"] for one in runs) \
@@ -2856,7 +2881,7 @@ def time_line(args: argparse.Namespace, panels: Mapping[str, str], model: Mappin
         each = [value / one["file_gb"] for one in runs for value in one["minutes"]]  # minutes for each GB of the file
         return "Time: about %d to %d minutes, from %d whole runs of files of %s GB on %s. It depends mostly on how long the model's replies are: with short ones it can be under half the lower figure." % (
             5 * round(size * min(each) / 1.5 / 5), 5 * round(size * max(each) * 1.5 / 5), len(each), " and ".join("%.1f" % one for one in sorted({one["file_gb"] for one in runs})), about["measured_on"])
-    return "No time estimate for this run. The whole %s tier takes about %d minutes for %s (%s). It depends mostly on how long a model's replies are, and less on its file." % (args.tier, sum(minutes.values()), about["for"], about["is"])
+    return "No time estimate for this run. The whole %s tier takes about %d minutes for %s (%s). It depends mostly on how long a model's replies are, and less on its file." % (tier_shown(args.tier), sum(minutes.values()), about["for"], about["is"])
 
 
 def plan(args: argparse.Namespace) -> int:
@@ -2866,7 +2891,7 @@ def plan(args: argparse.Namespace) -> int:
     most = memory_decides(args, kind)
     usual = args.slots or default_slots(kind, model)
     slots = most or usual
-    print("%s, tier %s, on %s, %s" % (model["label"], args.tier, kind, "at most %d questions at once: as many as the cards' free memory holds when the run starts" % most if most else
+    print("%s, tier %s, on %s, %s" % (model["label"], tier_shown(args.tier), kind, "at most %d questions at once: as many as the cards' free memory holds when the run starts" % most if most else
                                       "%d question%s at once" % (slots, "" if slots == 1 else "s")))
     on_card = card_for_sampling(args.tier, kind, model)
     if on_card["asked"]:
@@ -2919,7 +2944,7 @@ def plan(args: argparse.Namespace) -> int:
         print(line)
     left = [COMPONENTS[name]["name"] for name in definition.left_out_by(DEFINITION, args.tier)]
     if left and not args.components:
-        print("The %s tier does not ask %s, which the index counts: its index is an estimate and says so." % (args.tier, ", ".join(left)))
+        print("The %s tier does not ask %s, which the index counts: its index is an estimate and says so." % (tier_shown(args.tier), ", ".join(left)))
     for component, panel in panels.items():
         if too_few(component, panel):
             print("%s is asked and shown, not counted: it counts from %d %ss on, and this run asks %d. So this run's index has no %s." % (
@@ -3120,7 +3145,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         raise IndexError_(no_python)
     output.mkdir(parents=True, exist_ok=True)
     held.enter_context(file_lock(output / RUNNING, shared=True))  # shared: it keeps no other run out, and never did
-    say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], args.tier, kind, at_once_words({"slots": slots, "at_once": by_memory}), output))
+    say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], tier_shown(args.tier), kind, at_once_words({"slots": slots, "at_once": by_memory}), output))
     unprepared = prepare(panels, say, cache, python=args.python)
     missing = [name for name in panels if name in unprepared and name not in done]
     if missing:  # said again where the asking begins: the line above it can be far up
@@ -3674,7 +3699,8 @@ def compare(args: argparse.Namespace) -> int:
             summary["index"].get("estimated") or summary["index"]["categories_measured"] < len(CATEGORIES)
             or set(expected()) - set(summary["index"]["components_counted"]))
     tiers = sorted({str(summary["setup"]["tier"]) for summary in summaries}, key=lambda tier: list(TIERS).index(tier) if tier in TIERS else len(TIERS))
-    print("Capability index, tier%s %s. Scores in percent with 95%% intervals over the choice of questions.\n" % ("" if len(tiers) == 1 else "s", " and ".join(tiers)))
+    read = sorted({tier_as_asked(summary) for summary in summaries}) if of_a_draft(summaries) else [tier_shown(tier) for tier in tiers]
+    print("Capability index, tier%s %s. Scores in percent with 95%% intervals over the choice of questions.\n" % ("" if len(read) == 1 else "s", " and ".join(read)))
     print("%-30s %s%s" % ("model", "%-22s " % "index", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
     daggers = False
     # A run is verified here when every score that the comparison uses of it is: the ones that some pair of it is compared on.
@@ -3791,7 +3817,7 @@ def compare(args: argparse.Namespace) -> int:
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,
                                       "all_verified": not any(unsure) if compared else None, "pairs": result, "extension": {"results": beyond["results"], "pairs": beyond["pairs"]}})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(tiers), summaries, result, compared, widened, ". ".join(about_index), verified_note, said, told, beyond["lines"], sides, marks), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(" and ".join(read), summaries, result, compared, widened, ". ".join(about_index), verified_note, said, told, beyond["lines"], sides, marks), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
     return 0
 
@@ -3866,6 +3892,27 @@ def orderly_stop() -> Iterator[None]:
             signal.signal(signal.SIGTERM, before if before is not None else signal.SIG_DFL)
 
 
+def typed_by(found: Mapping[str, Any]) -> Callable[[str], str]:
+    """The tier's id for the word that a person typed, by the definition that the command line was built for."""
+    def tier(word: str) -> str:
+        try:
+            meant, note = definition.tier_typed(found, word)
+        except definition.DefinitionError as error:
+            raise argparse.ArgumentTypeError(str(error)) from None
+        if note:
+            print(note, file=sys.stderr)
+        return meant
+    return tier
+
+
+def tier_option(parser: argparse.ArgumentParser) -> None:
+    """--tier. Where the index gives its tiers names, a person types those and the run works with the ids. Otherwise the two are one word."""
+    if any(one.get("name") for one in DEFINITION["tiers"].values()):
+        parser.add_argument("--tier", type=typed_by(DEFINITION), default=tier_shown(definition.first_tier(DEFINITION)), metavar="{%s}" % ",".join(tier_shown(tier).lower() for tier in TIERS))
+    else:
+        parser.add_argument("--tier", choices=sorted(TIERS), default=definition.first_tier(DEFINITION))
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """The commands and their options: for this module's own command line, and for `infergrade capability-index`."""
     commands = parser.add_subparsers(dest="index_command", required=True)
@@ -3875,8 +3922,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         sub.add_argument("--sampler", metavar="SETTINGS", help="For a GGUF file: what its model card recommends, such as temperature=0.6,top_p=0.95,top_k=20.")
         sub.add_argument("--sampler-source", metavar="URL", help="The model card that names those settings: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
-        sub.add_argument("--index", choices=(definition.CURRENT, definition.DRAFT), help="Which index to ask. Default %s. %s is a draft with other tiers." % (definition.CURRENT, definition.DRAFT))
-        sub.add_argument("--tier", choices=sorted(TIERS), default=definition.first_tier(DEFINITION))
+        sub.add_argument("--index", choices=(definition.CURRENT, *definition.DRAFTS), help="Which index to ask. Default %s. The others are drafts with other tiers." % definition.CURRENT)
+        sub.set_defaults(options_of=INDEX)  # the index that these tiers and options are of, see `command`
+        tier_option(sub)
         if DEFINITION.get("extras"):
             sub.add_argument("--extras", metavar="LIST", help="Also ask these, beside the index and never in it: %s. NAME=SIZE where one has several sizes." % ", ".join(
                 one["component"] for one in DEFINITION["extras"]["choose"]))
@@ -3885,7 +3933,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                                                                                          "at most 16. Elsewhere 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="One fixed reply limit for one component, in place of the definition's, "
                                                                                              "which for most benchmarks escalates. Another measurement.")
-        sub.add_argument("--batch", metavar="N", help="With --tier " + definition.first_tier(DEFINITION) + ": ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "
+        sub.add_argument("--batch", metavar="N", help="With --tier " + tier_shown(definition.first_tier(DEFINITION)) + ": ask batch N of each benchmark, questions that batches 1 to N-1 did not ask. "
                                                       "Batch 1 is that tier itself. `next` takes the lowest batch that the finished runs of this setup beside this one lack, "
                                                       "and after the last one begins again at batch 1 with the next seed.")
         for component, one in DEFINITION["on_request"].items():  # each benchmark that runs only when asked for, with one panel or a choice of them
@@ -3927,8 +3975,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     together_.add_argument("runs", nargs="+", metavar="RUN", help="Run folders of one model file and setup. The first one says what the setup is.")
     together_.add_argument("--json", help="Also write the pooled report to this file.")
     for sub in (shown, both, together_):
-        sub.add_argument("--index", choices=(definition.CURRENT, definition.DRAFT), help="Which index to read the runs with. Default: %s, unless every run was asked under %s." % (
-            definition.CURRENT, definition.DRAFT))
+        sub.add_argument("--index", choices=(definition.CURRENT, *definition.DRAFTS), help="Which index to read the runs with. Default: %s, unless every run was asked under one draft." % definition.CURRENT)
     told = commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
     told.add_argument("--index", metavar="NAME", help="Any index whose definition is here. Default %s." % definition.CURRENT)
     migrate.add_arguments(commands)
@@ -3948,9 +3995,11 @@ def command(args: argparse.Namespace) -> int:
         if args.index_command == "migrate":
             return migrate.command(args, sys.modules[__name__])
         named = getattr(args, "index", None)
+        if named and getattr(args, "options_of", named) != named:  # --ind, or --index twice: the tier was read by another index's words
+            raise IndexError_("write --index %s once and in full: the tiers and options of the line depend on it" % named)
         if not named and args.index_command in ("report", "compare", "pool"):  # runs of the draft alone are read with it
             asked = definition.of_folders([args.output] if args.index_command == "report" else args.runs)
-            named = asked if asked == definition.DRAFT else None
+            named = asked if asked in definition.DRAFTS else None
         with working_by(named), orderly_stop():
             add_extras(args)
             return {"plan": plan, "run": run, "report": report, "deliver": deliver, "compare": compare, "pool": pool}[args.index_command](args)

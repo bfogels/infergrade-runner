@@ -28,7 +28,9 @@ a tier without a list of limits can say those two as well.
 
 capability-index-v0.1 is a draft beside the candidates, chosen with `--index`. A file can say since: which tier's panels are batch 1
 and which tier asks several batches (`batches.first_tier`, `batches.larger_tier`), because its tiers have other names; the `extras`
-that a person can add to a tier; and for each benchmark `asked_with`, what of the harness decides its replies and grades.
+that a person can add to a tier; and for each benchmark `asked_with`, what of the harness decides its replies and grades; and
+`succeeds`, the index that it goes on from. capability-index-v0.1-stable-ids is a second draft with the same content. Its tiers keep
+the ids of the candidates, which are stored and sent, and each has a `name`, which is all that a person types and reads.
 """
 
 from __future__ import annotations
@@ -47,6 +49,8 @@ ROOT = runner_root()  # the checkout, or what an installed Runner carries in its
 FOLDER = ROOT / "runtime/capability_index"
 CURRENT = "capability-index-v1.0-candidate.16"
 DRAFT = "capability-index-v0.1"  # asked only by name, with --index: nothing uses it by itself
+DRAFT_STABLE_IDS = "capability-index-v0.1-stable-ids"  # the other way to name the same tiers. One of the two is to be chosen
+DRAFTS = (DRAFT, DRAFT_STABLE_IDS)
 # The values of a tier's `sampling_on_card`: for every model, or only for one with a plain sampler. A wish, never a condition of the run.
 WHERE_IT_WORKS, WHERE_PLAIN = "where_it_works", "where_the_sampler_is_plain"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
@@ -145,6 +149,9 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
             return "%s counts from a number of questions on, so it has to be counted and say why it is only shown below that" % name
         if "reply_limit_escalates_to" in one and (one["reply_limit_escalates_to"] <= one["reply_limit_tokens"] or one.get("conversations") or one.get("agent") or one.get("clustered")):
             return "%s can escalate its reply limit only to a larger one, and only if one question is one reply" % name
+    names = [one.get("name") for one in definition["tiers"].values()]
+    if any(names) and (not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z]+", name) for name in names) or len({name.casefold() for name in names}) != len(names)):
+        return "either no tier has a name, or each has one of its own, of letters alone"
     for tier, spec in definition["tiers"].items():
         for name in spec.get("shown", ()):
             if name not in spec["panels"] or "counted_from_questions" not in components[name]:
@@ -194,6 +201,29 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
 def first_tier(definition: Mapping[str, Any]) -> str:
     """The tier whose panels are batch 1 of each benchmark. Up to candidate.16 it is the quick tier, and no file says so."""
     return (definition.get("batches") or {}).get("first_tier", "quick")
+
+
+def tier_name(definition: Mapping[str, Any], tier: str) -> str:
+    """What a person reads for a tier, and types: its name, or its id in a definition that gives its tiers no names."""
+    return (definition["tiers"].get(tier) or {}).get("name") or tier
+
+
+def tier_typed(definition: Mapping[str, Any], word: str) -> Tuple[str, Optional[str]]:
+    """The id of the tier that a person means by this word, and a line to tell them, or None.
+
+    Where tiers have names, the names decide, in any case, and before the ids: `standard` is the tier called Standard, never the one that
+    is stored under that id. An id that is no other tier's name is an old name for the same questions, and is taken with a line that
+    gives the new one. Any other word is refused."""
+    names = {one["name"].casefold(): tier for tier, one in definition["tiers"].items() if one.get("name")}
+    if not names:
+        if word in definition["tiers"]:
+            return word, None
+    elif word.casefold() in names:
+        return names[word.casefold()], None
+    elif word.casefold() in definition["tiers"]:
+        tier = word.casefold()
+        return tier, "%s is the old name of %s, which asks the same questions." % (tier, tier_name(definition, tier))
+    raise DefinitionError("%s has no tier %s. It has: %s" % (definition["index"], word, ", ".join(tier_name(definition, tier) for tier in definition["tiers"])))
 
 
 def larger_tier(definition: Mapping[str, Any]) -> str:
@@ -253,7 +283,7 @@ def described(definition: Mapping[str, Any]) -> str:
         for name, one in definition["components"].items():
             if one["category"] != category["id"] or one["role"] == EXTENSION:
                 continue
-            where = ", ".join("%s %s" % (tier, spec["panels"][name]) for tier, spec in definition["tiers"].items() if name in spec["panels"]) \
+            where = ", ".join("%s %s" % (tier_name(definition, tier), spec["panels"][name]) for tier, spec in definition["tiers"].items() if name in spec["panels"]) \
                 or "on request, %s%s" % (definition["on_request"][name]["flag"], " (%s)" % ", ".join(definition["on_request"][name]["panels"]) if "panels" in definition["on_request"][name] else "")
             lines.append("  %-18s %s%s" % (one["name"], one["role"], ": " + one["why_diagnostic"] if one["role"] == "diagnostic" else ""))
             lines.append("  %-18s %s" % ("", one["measures"]))
@@ -264,7 +294,7 @@ def described(definition: Mapping[str, Any]) -> str:
             lines.append("  no counted component: %s" % category["no_counted_component"])
         lines.append("")
     for tier, spec in definition["tiers"].items():
-        lines.append("Tier %s: %s" % (tier, spec["for"]))
+        lines.append("Tier %s%s: %s" % (tier_name(definition, tier), " (stored as %s)" % tier if spec.get("name") else "", spec["for"]))
         left = left_out_by(definition, tier)
         if left:
             lines.append("  counted and not asked in this tier: %s" % ", ".join(definition["components"][name]["name"] for name in left))
@@ -291,7 +321,7 @@ def described(definition: Mapping[str, Any]) -> str:
     batches = definition.get("batches")
     if batches:
         lines += ["Batches: " + batches["what"], "  " + batches["tiers"], "  " + batches["next"], "  " + batches["pooled"], "  " + batches["limit"]]
-        lines += ["  %-18s batches of %d, %s" % (definition["components"][name]["name"], one["size"], "the %s tier asks %d of them" % (larger_tier(definition), one[larger_tier(definition)])
+        lines += ["  %-18s batches of %d, %s" % (definition["components"][name]["name"], one["size"], "the %s tier asks %d of them" % (tier_name(definition, larger_tier(definition)), one[larger_tier(definition)])
                                                        if one[larger_tier(definition)] else "asked by no tier")
                   for name, one in batches["components"].items()] + [""]
     limits = definition.get("reply_limits")
@@ -302,7 +332,7 @@ def described(definition: Mapping[str, Any]) -> str:
         for tier in definition["tiers"]:
             one = (limits.get("by_tier") or {}).get(tier) or {}
             if limits.get("by_tier"):
-                lines.append("  %-9s %s" % (tier, (", ".join(format(step, ",") for step in one["limits"]) if one.get("limits") else "every doubling up to the benchmark's last limit") + (
+                lines.append("  %-9s %s" % (tier_name(definition, tier), (", ".join(format(step, ",") for step in one["limits"]) if one.get("limits") else "every doubling up to the benchmark's last limit") + (
                     "; one asking with the last where the cards hold it" if one.get("one_limit_where_it_fits") else "") + (
                     "; at most %d at once, as many as the cards' free memory holds" % one["most_at_once"] if one.get("most_at_once") else "") + (
                     "" if not one.get("sampling_on_card") else "; sampling on the card where that works" + (

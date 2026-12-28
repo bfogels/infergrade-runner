@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Make the draft capability-index-v0.1.json from the definition of candidate.16.
+"""Make a draft of index v0.1 from the definition of candidate.16. There are two, which ask and count the same.
 
-  python3 scripts/make_capability_index_draft.py            # writes runtime/capability_index/capability-index-v0.1.json
-  python3 scripts/make_capability_index_draft.py --check    # exit 1 if the file is not what this script writes
+  python3 scripts/make_capability_index_draft.py                 # writes runtime/capability_index/capability-index-v0.1.json
+  python3 scripts/make_capability_index_draft.py --stable-ids    # writes capability-index-v0.1-stable-ids.json
+  python3 scripts/make_capability_index_draft.py --check         # exit 1 if the file is not what this script writes
+
+The first stores its tiers as `standard` and `complete`. The second keeps candidate.16's stored ids, `quick` and `standard`, and
+gives each the name that a person types and reads: Standard and Complete. One of them is to be chosen, and the other deleted.
 
 To change the draft, change this script and run it: a test holds the file against it. It also reads the harness locks and
 scoring versions of this checkout, so run it again when one of those changes. Once v0.1 is published its file stays as it
@@ -46,10 +50,32 @@ def cut(text, start, end, words):
     return text[:a] + words + text[b:]
 
 
-def build(d, harness):
+def with_stable_ids(d):
+    """The same draft with candidate.16's ids for its tiers and the new names beside them. No panel, limit or weight is touched."""
+    ids = {'standard': 'quick', 'complete': 'standard'}
+    d['index'] = 'capability-index-v0.1-stable-ids'
+    d['changes'] = {'v0.1-stable-ids': d['changes']['v0.1'].replace(
+        "(1) The tiers have new names. Standard is candidate.16's quick tier and Complete its standard tier.",
+        "(1) The tiers have names to read and type, and keep the ids that are stored and sent. The tier quick is called Standard, and the tier standard is called Complete.")}
+    assert 'keep the ids' in d['changes']['v0.1-stable-ids']
+    d['tiers'] = {ids[tier]: {'name': tier.capitalize(), **one} for tier, one in d['tiers'].items()}
+    b = d['batches']
+    b['first_tier'], b['larger_tier'] = ids[b['first_tier']], ids[b['larger_tier']]
+    b['tiers'] = b['tiers'].replace('(`complete` below)', '(`standard` below, the id that Complete is stored under)')
+    assert 'stored under' in b['tiers']
+    for one in b['components'].values():
+        one['standard'] = one.pop('complete')
+    r = d['reply_limits']
+    r['by_tier'] = {ids[tier]: one for tier, one in r['by_tier'].items()}
+    r['minutes']['quick'] = r['minutes'].pop('standard')
+    return d
+
+
+def build(d, harness, stable_ids=False):
     """The draft, from the definition `d` and the harness locks. Every replaced sentence has to be there, or this stops."""
     d['index'] = 'capability-index-v0.1'
     d['state'] = 'draft'
+    d['succeeds'] = 'capability-index-v1.0-candidate.16'
     d['changes'] = {
         'v0.1': ('A draft of the first public version, which counts what capability-index-v1.0-candidate.16 counts, on the same '
          'questions with the same reply limits, sampler rule, floors and weights. So a Standard run here is the same measurement'
@@ -222,6 +248,7 @@ def build(d, harness):
         'schema_version',
         'index',
         'state',
+        'succeeds',
         'what_it_answers',
         'protocol',
         'aggregation',
@@ -234,17 +261,19 @@ def build(d, harness):
         'batches',
     ]
     d = {k: d[k] for k in order + [k for k in d if k not in order]}
-    return d
+    return with_stable_ids(d) if stable_ids else d
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source", type=Path, default=DEFINITIONS / "capability-index-v1.0-candidate.16.json", help="the definition it goes on from")
     parser.add_argument("--harnesses", type=Path, default=ROOT / "runtime/public_harness/harnesses.json", help="the harness locks")
-    parser.add_argument("--output", type=Path, default=DEFINITIONS / "capability-index-v0.1.json", help="the file to write, or to check")
+    parser.add_argument("--stable-ids", action="store_true", help="make the draft whose tiers keep candidate.16's ids and carry new names")
+    parser.add_argument("--output", type=Path, help="the file to write, or to check. Default: the draft's own file")
     parser.add_argument("--check", action="store_true", help="write nothing, and exit 1 if the file differs")
     args = parser.parse_args(argv)
-    found = build(json.loads(args.source.read_text(encoding="utf-8")), json.loads(args.harnesses.read_text(encoding="utf-8"))["harnesses"])
+    args.output = args.output or DEFINITIONS / ("capability-index-v0.1%s.json" % ("-stable-ids" if args.stable_ids else ""))
+    found = build(json.loads(args.source.read_text(encoding="utf-8")), json.loads(args.harnesses.read_text(encoding="utf-8"))["harnesses"], args.stable_ids)
     made = (json.dumps(found, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
     if args.check:
         same = args.output.is_file() and args.output.read_bytes() == made

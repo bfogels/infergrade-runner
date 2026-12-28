@@ -299,7 +299,7 @@ def next_number(tiers: Mapping[str, Mapping[str, str]], already: Mapping[str, Ma
 
 
 def described(tiers: Mapping[str, Mapping[str, str]], number: int, panels: Mapping[str, str], declared: Optional[Mapping[str, Any]] = None,
-              round_: int = 1) -> Dict[str, Any]:
+              round_: int = 1, first_name: Optional[str] = None) -> Dict[str, Any]:
     """What a run's report says of its batch: for each benchmark asked, which of its questions these are."""
     batches, parts = plan(tiers, declared), {}
     for component, panel in panels.items():
@@ -312,7 +312,7 @@ def described(tiers: Mapping[str, Mapping[str, str]], number: int, panels: Mappi
     again = "" if round_ == 1 else " This is asking %d of these batches, with another seed: the same questions, answered anew." % round_
     return {"number": number, "round": round_, "components": parts,
             "words": "Batch %d of each benchmark: questions that the batches before it did not ask. Batch 1 is the %s tier's panel. "
-                     "`pool` reports the batches of one setup together.%s" % (number, (declared or {}).get("first_tier", FIRST), again)}
+                     "`pool` reports the batches of one setup together.%s" % (number, first_name or (declared or {}).get("first_tier", FIRST), again)}
 
 
 # One report over several run folders ---------------------------------------------------------------------
@@ -581,7 +581,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     return {"version": POOL_VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
             "asked_under": {name: {**summary["asked_under"], "words": index.asked_under_words(summary["asked_under"])} for name, (_, summary) in zip(names, summaries)},
-            "pooled_runs": [name for name, _ in used], "index": found, "components": components, "separated": separated,
+            "pooled_runs": [name for name, _ in used], **index.tiers_of_drafts(names, [summary for _, summary in summaries]), "index": found, "components": components, "separated": separated,
             "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
             "pooled_all_the_same": {name: values for name, values in varies.items() if len({json.dumps(value, sort_keys=True) for value in values}) > 1},
             "many_empty_replies": hollow, "many_empty_replies_words": {counted: index.empty_words([
@@ -607,7 +607,8 @@ def pooled_text(found: Mapping[str, Any]) -> str:
     lines = ["InferGrade capability index, pooled over %d run%s of one setup (experimental, %s): measured on this model file, on the machines of these runs" % (
                  len(found["pooled_runs"]), "" if len(found["pooled_runs"]) == 1 else "s", index["index"]), "",
              "Model     %s  (sha256 %s...)" % (found["model"]["label"], str(found["model"]["sha256"])[:16]),
-             "Runs      %s" % ", ".join(found["pooled_runs"]), ""]
+             "Runs      %s" % ", ".join(found["pooled_runs"]),
+             *(["Tiers     %s" % "; ".join("%s: %s" % pair for pair in found["tiers"].items())] if found.get("tiers") else []), ""]
     if index["value"] is None:
         lines.append("INDEX     none: no counted score could be pooled")
     else:

@@ -16,7 +16,7 @@ from html import escape
 import math
 import re
 import time
-from typing import Any, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import capability_index_batches as batches
 from . import capability_index_definition as definition
@@ -93,6 +93,7 @@ def machine_of(seen: Mapping[str, Any]) -> str:
     return ", ".join(counted) or seen.get("chip") or seen["system"]
 
 
+TIER_NAMES: Dict[str, str] = {}  # what a reader sees for a tier's id, where the index in use gives its tiers names (capability_index.use)
 SEVERAL_MACHINES = "Its benchmarks ran on different machines, so times and speeds are each row's own, and there is no estimate for other tiers"
 
 
@@ -358,7 +359,7 @@ def _setup(summary: Mapping[str, Any]) -> str:
                                                                       escape(str(model["source"].get("revision") or "")[:12])))] if provider_of(model) else []),
             ("Machines", escape("; ".join(machine_words(seen, setup["machines"]) for seen in setup["machines"]))) if setup.get("machines") else
             ("Machine", escape(machine_of(setup["machine"]) + (" · %s" % setup["machine"]["os"] if setup["machine"].get("os") else ""))),
-            ("Tier", escape(str(setup["tier"]))),
+            ("Tier", escape(TIER_NAMES.get(setup["tier"], str(setup["tier"])))),
             ("How it was asked", "Thinking on, the makers' sampler%s" % (escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
                                                                       if sampler.get("settings") else "")),
             ("Seed", escape(str(setup["seed"]))), ("Questions asked at once", escape(("at most %s, by the cards' memory" if setup.get("at_once") else "%s") % setup["slots"]))]
@@ -448,7 +449,7 @@ def page(summary: Mapping[str, Any]) -> str:
     label, maker = setup["model"]["label"], provider_of(setup["model"])
     out: List[str] = [head("Capability index: %s" % label, "InferGrade capability index · experimental candidate", label,
                            "Measured on this model file, on %s · %s · %s tier%s" % (
-                               "%d machines: see each row under All figures" % len(setup["machines"]) if setup.get("machines") else "this machine: %s" % machine_of(setup["machine"]), day(summary["written"]), setup["tier"], " · quant by %s" % maker if maker else ""))]
+                               "%d machines: see each row under All figures" % len(setup["machines"]) if setup.get("machines") else "this machine: %s" % machine_of(setup["machine"]), day(summary["written"]), TIER_NAMES.get(setup["tier"], setup["tier"]), " · quant by %s" % maker if maker else ""))]
     # One block: the headline number, and beside it the categories it is the mean of, each with its interval and its number of questions.
     out.append('<section class="card"><div class="block">%s%s</div>' % (_headline(index, components), _categories(index, components)))
     # With the number: at most two short lines, the ones a reader needs before the number is used. How many replies hit the reply limit
@@ -506,8 +507,8 @@ def page(summary: Mapping[str, Any]) -> str:
         under.append(SEVERAL_MACHINES)
     if summary.get("projected_hours"):
         lacks = {name: names for name, names in (summary.get("projection_lacks") or {}).items() if name in summary["projected_hours"]}
-        under.append("At this speed a whole tier takes about: %s" % ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items()))
-        under += ["Not in those hours, because this run did not ask them: %s" % "; ".join("%s %s" % (name, ", ".join(names)) for name, names in lacks.items())] if lacks else []
+        under.append("At this speed a whole tier takes about: %s" % ", ".join("%s %.1f h" % (TIER_NAMES.get(name, name), hours) for name, hours in summary["projected_hours"].items()))
+        under += ["Not in those hours, because this run did not ask them: %s" % "; ".join("%s %s" % (TIER_NAMES.get(name, name), ", ".join(names)) for name, names in lacks.items())] if lacks else []
     if setup.get("shared_machine"):
         under.append("This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence")
     out.append(closed("All figures", "".join(table) + notes(under), "every number, with its decimal"))
