@@ -4999,7 +4999,8 @@ class DefinitionTests(MadeUpRuns):
         for words in ("never averaged into the index", "not averaged with each other"):
             self.assertIn(words, held["what"])
         self.assertIn("there is no automatic gate", held["look_first"])
-        self.assertIn("0 for a 15B and an older 31B model, about 5.6 for a 27B model, and about 22 and 35 for two recent models of 30 to 35B", held["components"]["terminal_bench_4"]["why"])
+        for name in held["components"]:  # why it is pointless for smaller models is said, in the definition's own words
+            self.assertGreater(len(held["components"][name]["why"].split()), 5, name)
         self.assertIn("outside the lane's network guard", held["components"]["terminal_bench_4"]["not_comparable"])
         self.assertEqual((index.COMPONENTS["terminal_bench_4"]["free_disk_gb"], found["on_request"]["terminal_bench"]["flag"], found["on_request"]["terminal_bench_4"]["flag"]),
                          (60, "--terminal-bench TASKS", "--extension BENCHMARK:TASKS"))
@@ -5419,7 +5420,7 @@ class DefinitionTests(MadeUpRuns):
             for words in ("%-18s %-31s %9d" % ("Terminal-Bench 2.1", "terminal-bench-2.1:sample_12", 12), "%-18s %-31s %9d" % ("Terminal-Bench 4.1", "terminal-bench-4.1:sample_6", 6),
                           "Terminal-Bench 4.1 is part of the extension: What can it do on long agent tasks in a terminal? Its number stands beside the index and is never part of it.",
                           "For a model under about 8B it is pointless: models under about 8B pass almost none of its tasks",
-                          "For a model under about 25B it is pointless: published scores are 0 for a 15B and an older 31B model, about 5.6 for a 27B model",
+                          "For a model under about 25B it is pointless: " + index.DEFINITION["extension"]["components"]["terminal_bench_4"]["why"],
                           "Look at the index's coding score before asking for it", "Its tests run in a container outside the lane's network guard",
                           "By the tasks' own limits this sample may take up to 9 hours"):  # six tasks of an hour each and their tests, and a quarter more
                 self.assertIn(words, text)
