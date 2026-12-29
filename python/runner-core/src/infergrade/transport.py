@@ -53,6 +53,14 @@ class RunBundleUploadError(RuntimeError):
         super().__init__("Hub did not confirm the result upload (HTTP %d)." % status)
 
 
+class BundleUploadTimeoutError(urllib_error.URLError):
+    """Hub did not answer an upload in time, which does not say whether it stored the bundle."""
+
+    def __str__(self) -> str:
+        return ("Hub did not answer the upload in time. It may have stored the result anyway, "
+                "so check in Hub before you upload or run it again.")
+
+
 class RunnerConnectionError(RuntimeError):
     """Raised when Hub does not acknowledge registration, readiness or job completion."""
 
@@ -516,10 +524,19 @@ def _brief_payload_result(result: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _upload_request(api_url: str, path: str, bundle_dir: str, **tokens: Any) -> Tuple[int, Dict[str, Any]]:
+    try:
+        return _json_request(api_url, path, method="POST", payload=bundle_payload(bundle_dir),
+                             timeout=UPLOAD_TIMEOUT_SECONDS, **tokens)
+    except urllib_error.URLError as exc:
+        if isinstance(exc.reason, socket.timeout):
+            raise BundleUploadTimeoutError(exc.reason) from exc
+        raise
+
+
 def upload_bundle(bundle_dir: str, api_url: str, api_token: str = None) -> Dict[str, Any]:
     """Upload a local bundle to the hosted catalog."""
-    status, payload = _json_request(api_url, "/bundles", method="POST", payload=bundle_payload(bundle_dir), api_token=api_token,
-                                    timeout=UPLOAD_TIMEOUT_SECONDS)
+    status, payload = _upload_request(api_url, "/bundles", bundle_dir, api_token=api_token)
     if status >= 400:
         detail = payload.get("detail") or payload.get("error") or ""
         if isinstance(detail, dict):
@@ -530,15 +547,7 @@ def upload_bundle(bundle_dir: str, api_url: str, api_token: str = None) -> Dict[
 
 def upload_run_bundle(bundle_dir: str, api_url: str, run_id: str, run_token: str = None, api_token: str = None) -> Dict[str, Any]:
     """Upload a local bundle through the run-scoped upload route."""
-    status, payload = _json_request(
-        api_url,
-        "/v1/runs/%s/bundle" % run_id,
-        method="POST",
-        payload=bundle_payload(bundle_dir),
-        api_token=api_token,
-        run_token=run_token,
-        timeout=UPLOAD_TIMEOUT_SECONDS,
-    )
+    status, payload = _upload_request(api_url, "/v1/runs/%s/bundle" % run_id, bundle_dir, api_token=api_token, run_token=run_token)
     if status >= 400:
         raise RunBundleUploadError(status)
     return payload

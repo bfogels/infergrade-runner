@@ -1,6 +1,9 @@
 """A Hub that takes a request and never answers must not stop a benchmark."""
 import ast
+import contextlib
+import io
 import socket
+import tempfile
 import threading
 import time
 import unittest
@@ -9,7 +12,8 @@ from pathlib import Path
 from unittest import mock
 from urllib.error import URLError
 
-from infergrade import doctor, request, transport
+from infergrade import cli, doctor, request, transport
+from infergrade.worker.failures import classify_worker_failure
 
 SOURCE = Path(transport.__file__).parent
 
@@ -19,6 +23,11 @@ class SilentHubTest(unittest.TestCase):
         self.server = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(self.server.close)
         self.url = "http://127.0.0.1:%d" % self.server.getsockname()[1]
+        folder = tempfile.TemporaryDirectory()  # no pairing of this machine takes part
+        self.addCleanup(folder.cleanup)
+        paired = mock.patch.dict("os.environ", {"INFERGRADE_CONFIG_DIR": folder.name})
+        paired.start()
+        self.addCleanup(paired.stop)
 
     def assert_ends(self, call, *kinds):
         raised = []
@@ -61,6 +70,24 @@ class SilentHubTest(unittest.TestCase):
                 upload()
             self.assertEqual(sent.call_args.kwargs["timeout"], transport.UPLOAD_TIMEOUT_SECONDS)
         self.assertGreater(transport.UPLOAD_TIMEOUT_SECONDS, transport.HUB_TIMEOUT_SECONDS)
+
+    def test_an_upload_that_times_out_says_that_hub_may_have_stored_it(self):
+        stored = "may have stored the result anyway"
+        with mock.patch.object(transport, "UPLOAD_TIMEOUT_SECONDS", 0.2), \
+                mock.patch.object(transport, "bundle_payload", return_value={}):
+            with self.assertRaises(URLError) as run_upload:
+                transport.upload_run_bundle("bundle", self.url, "run-1")
+            self.assertIn(stored, classify_worker_failure(run_upload.exception)["message"])
+            with mock.patch("infergrade.cli.runner_api_credential_source", return_value="none"), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as command:
+                cli.main(["--all", "upload-bundle", "bundle", "--api-url", self.url])
+            self.assertIn(stored, str(command.exception))
+
+    def test_an_upload_that_is_refused_a_connection_does_not_say_so(self):
+        self.server.close()
+        with mock.patch.object(transport, "bundle_payload", return_value={}), self.assertRaises(URLError) as refused:
+            transport.upload_run_bundle("bundle", self.url, "run-1")
+        self.assertNotIn("stored", str(refused.exception))
 
 
 class EveryCallHasALimitTest(unittest.TestCase):
