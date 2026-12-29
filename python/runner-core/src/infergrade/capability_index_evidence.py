@@ -13,6 +13,7 @@ Reads the files of a run. Starts nothing, writes nothing, and asks no model.
 """
 from __future__ import annotations
 
+from collections import Counter
 import contextlib
 import json
 import math
@@ -69,6 +70,21 @@ def _asked_at(folder: Path, report: Mapping[str, Any]) -> List[Tuple[Mapping[str
     return found
 
 
+Proof = Tuple[Optional[bool], Optional[str], Optional[str], str]  # confirmed, kind, against, because
+
+
+def _together(told: Sequence[Proof]) -> Proof:
+    """What several proofs show together, whatever their order: a kind only where every one of them has it. Otherwise what is said against it, and before that
+    what is missing: a contradiction before a gap, and among those the first by their words."""
+    if not told:
+        return None, None, None, NOT_SHOWN
+    against = sorted((one for one in told if one[1] is None), key=lambda one: (one[0] is not False, one[3]))
+    if against:
+        return against[0]
+    kinds = sorted(set(told), key=repr)
+    return kinds[0] if len({one[1] for one in kinds}) == 1 else (None, None, None, "two_kinds_of_proof")
+
+
 def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompts: Optional[Mapping[str, int]] = None, answered: Optional[int] = None) -> Dict[str, Any]:
     """Whether the server showed the way that this benchmark was asked to think, and by which `kind` of proof. Only prompts that it rendered count.
 
@@ -77,31 +93,32 @@ def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompt
     - `declared_marker`: with one documented level, the words that the model's entry declares of its pinned template are in the prompt.
     - `fixed_mode`: nothing can be selected, and the prompt is the one that the entry declares. It is no level that was selected, so `confirmed` stays null.
 
-    For the first three a request as the harness sends it has to render the selected prompt. Where the benchmark's saved answers hold each whole question, `answered` is
+    A kind stands only where every start of the server that was asked shows it. For each kind a request as the harness sends it has to render the selected prompt. Where the benchmark's saved answers hold each whole question, `answered` is
     their number, also of a benchmark that did not finish or was continued, and each of those questions has to have reached the model as long as the server renders it
     so (`prompts`). For a switch, at least one has to be of another length the other way. `answered` is None for a conversation, which has no such count. `confirmed` is false where something shows the contrary, and null where nothing shows it."""
-    def one_start(one: Mapping[str, Any]) -> Tuple[Optional[bool], Optional[str], Optional[str], str]:
+    def one_start(one: Mapping[str, Any]) -> Proof:
         if level == batches.TEMPLATES_OWN:
             return None, None, None, "its_levels_are_not_declared"
         if level in (batches.NO_THINKING, batches.ALWAYS):
             shown = one.get(lane.FIXED_SHOWN)
-            return (None, None, None, "no_fixed_mode_is_declared") if shown is None else (None, FIXED, None, AS_EXPECTED) if shown else (False, None, None, "another_prompt_than_the_fixed_mode_has")
-        if level in (batches.ON, batches.OFF):
+            if shown is not True:
+                return (False, None, None, "another_prompt_than_the_fixed_mode_has") if shown is False else (None, None, None, NOT_SHOWN if lane.FIXED_SHOWN in one else "no_fixed_mode_is_declared")
+            said: Proof = (None, FIXED, None, AS_EXPECTED)
+        elif level in (batches.ON, batches.OFF):
             differ = one.get("thinking_switch")
-            if not differ:
-                return differ, None, None, "on_and_off_render_alike" if differ is False else NOT_SHOWN
-            said: Tuple[Optional[bool], Optional[str], Optional[str], str] = (True, "on_against_off", batches.OFF if level == batches.ON else batches.ON, "on_and_off_render_differently")
+            if differ is not True:
+                return (False, None, None, "on_and_off_render_alike") if differ is False else (None, None, None, NOT_SHOWN)
+            said = (True, "on_against_off", batches.OFF if level == batches.ON else batches.ON, "on_and_off_render_differently")
         else:  # a report from before the proof was recorded has the old word alone, which rested on refusals too
             proof = one.get(lane.EFFORT_PROOF) or {"against": None, "because": NOT_SHOWN}
             if one.get(lane.EFFORT_CONFIRMED) is not True or not one.get(lane.EFFORT_PROOF):
                 return (one.get(lane.EFFORT_CONFIRMED) if one.get(lane.EFFORT_PROOF) else None), None, None, proof["because"]
             said = (True, "two_documented_levels" if proof["against"] else MARKER, proof["against"], proof["because"])
         matches = one.get(lane.PRODUCTION)
-        return said if matches else (matches, None, None, "the_benchmarks_requests_render_another_prompt" if matches is False else "the_benchmarks_requests_were_not_rendered")
+        return said if matches is True else (False, None, None, "the_benchmarks_requests_render_another_prompt") if matches is False else (None, None, None, "the_benchmarks_requests_were_not_rendered")
 
-    told = [one_start(one) for one in starts] or [(None, None, None, NOT_SHOWN)]
-    found = next((one for wanted in (False, None) for one in told if one[0] is wanted), told[0])
-    if found[0] and answered is not None:
+    found = _together([one_start(one) for one in starts])
+    if found[1] and answered is not None:
         if not prompts or prompts["questions"] != answered:
             found = (None, None, None, "not_every_saved_answer_was_checked")
         elif prompts["as_rendered"] != answered:
@@ -165,14 +182,13 @@ def harness_of(identity: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _whole(rows: Sequence[Mapping[str, Any]], pinned: Optional[bool]) -> Dict[str, Any]:
-    """For the run: confirmed where every benchmark's server showed it. Otherwise what stands on the first that did not, a contradiction before a gap.
-    `prompts` is over all benchmarks whose questions could be checked. What an entry declares is of the build that Runner pins, and shows nothing on another."""
+    """For the run: a kind of proof only where every benchmark that was asked has it (`_together`). `prompts` is over all benchmarks whose questions could be
+    checked. What an entry declares is of the build that Runner pins, and shows nothing on another."""
     checked = [one["prompts"] for one in rows if one["prompts"]]
-    prompts = {name: sum(one[name] for one in checked) for name in checked[0]} if checked else None
-    found = dict(next((one for wanted in (False, None) for one in rows if one["confirmed"] is wanted), rows[0])) if rows else {**dict.fromkeys(("confirmed", "kind", "against")), "because": NOT_SHOWN}
-    if found["kind"] in (MARKER, FIXED) and pinned is not True:
-        found.update(confirmed=None, kind=None, against=None, because="what_the_entry_declares_is_of_the_pinned_build")
-    return {**found, "prompts": prompts}
+    found = _together([(one["confirmed"], one["kind"], one["against"], one["because"]) for one in rows])
+    if found[1] in (MARKER, FIXED) and pinned is not True:
+        found = (None, None, None, "what_the_entry_declares_is_of_the_pinned_build")
+    return {**dict(zip(("confirmed", "kind", "against", "because"), found)), "prompts": {name: sum(one[name] for one in checked) for name in checked[0]} if checked else None}
 
 
 # The pinned builds by what ran, not by a name: llama-server can be the very same file in two builds, and what lies beside it differs. They stand in Runner's own
@@ -319,8 +335,26 @@ def spread(values: Sequence[Optional[float]]) -> Dict[str, Optional[float]]:
     return {name: round(found[name], 3) if found.get(name, math.inf) < math.inf else None for name in ("median_seconds", "p90_seconds", "longest_seconds")}
 
 
-def _figures(unit: str, times: Sequence[Optional[float]], waited: Optional[Sequence[float]], at_once: Optional[int], clock: Optional[str], covers: str) -> Dict[str, Any]:
-    return {"unit": unit, "timed": sum(one is not None for one in times), "without_a_time": sum(one is None for one in times), **spread(times), "at_once": at_once,
+def _reconciled(items: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]) -> Tuple[Optional[List[Mapping[str, Any]]], int]:
+    """(the door's records of the answers that were saved, how many others there are). The door notes a reply before the harness has it, so one that the harness
+    never saved, or asked for again, has a record too. A record and an answer belong together by the tokens of the question and of the reply, as the server counted
+    them. A record of which no saved answer has the lengths is left out. Where more records than answers have the same ones, nothing says which of them the
+    answer was, and the first is None."""
+    wanted = Counter((item.get("input_tokens"), item.get("output_tokens")) for item in items)
+    held = Counter((row.get("prompt_n"), row.get("n")) for row in rows)
+    if any(wanted[lengths] and count > wanted[lengths] for lengths, count in held.items()):
+        return None, 0
+    mine = [row for row in rows if wanted[row.get("prompt_n"), row.get("n")]]
+    return mine, len(rows) - len(mine)
+
+
+WITHHELD, A_ROW_WITHHELD = "more_replies_than_saved_answers_and_nothing_tells_them_apart", "a_benchmark_of_the_run_has_no_figure"
+
+
+def _figures(unit: str, times: Sequence[Optional[float]], waited: Optional[Sequence[float]], at_once: Optional[int], clock: Optional[str], covers: str, left_out: int = 0,
+             withheld: Optional[str] = None) -> Dict[str, Any]:
+    """`left_out`: replies of the server that belong to no saved answer. `withheld`: why there are no figures, where the times cannot be told apart."""
+    return {"left_out": left_out, "withheld": withheld, "unit": unit, "timed": sum(one is not None for one in times), "without_a_time": sum(one is None for one in times), **spread(times), "at_once": at_once,
             "waited": spread(waited) if waited else None, "clock": clock, "words": covers}
 
 
@@ -340,18 +374,21 @@ def task_times(folder: Path, report: Mapping[str, Any], unit: str, agent: bool, 
         return None
     items, identity = [item for item in report["items"] if "output_tokens" in item], report["identity"]
     benchmark = lane.load_panel(identity["panel_id"])["benchmark"]
-    waited: Optional[List[float]] = None
+    waited, left_out = None, 0  # type: Optional[List[float]], int
     if queue.queued(identity):
         path = folder / "private" / queue.RECORD
         rows = [row for row in (lane._jsonl(path) if path.is_file() else []) if "at_server" in row]
-        found = [_real(row["ended"] - row["began"]) for row in rows]
-        times, waited, clock = [*found, *[None] * max(0, len(items) - len(found))], [row["waited"] for row in rows], DOOR
         covers = "from the question going on to the model's server until its whole reply was there"
+        mine, left_out = _reconciled(items, rows)
+        if mine is None:
+            return {"times": [], "waited": None, "figures": _figures(unit, [None] * len(items), None, at_once, DOOR, covers, withheld=WITHHELD)}
+        found = [_real(row["ended"] - row["began"]) for row in mine]
+        times, waited, clock = [*found, *[None] * (len(items) - len(found))], [row["waited"] for row in mine], DOOR
     else:
         field = "problem_seconds" if benchmark == "scicode" else "seconds"
         times, clock = [_real(item.get(field)) or None for item in items], HARNESS
         covers = {"scicode": "a whole problem: its replies, its tests and the tool's own work"}.get(benchmark) or lane.MULTI_TIMING.get(benchmark) or "from the request being sent until its whole reply was there"
-    return {"times": times, "waited": waited, "figures": _figures(unit, times, waited, at_once, clock, covers)} if any(one is not None for one in times) else None
+    return {"times": times, "waited": waited, "figures": _figures(unit, times, waited, at_once, clock, covers, left_out)} if any(one is not None for one in times) else None
 
 
 def of_run(rows: Sequence[Mapping[str, Any]], held: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -359,10 +396,12 @@ def of_run(rows: Sequence[Mapping[str, Any]], held: Mapping[str, Mapping[str, An
     single = [(row, held[row["component"]]) for row in rows if row["component"] in held and row.get("time_per_task") and row["time_per_task"]["unit"] == "question"]
     if not single:
         return None
+    covers = "from a question being sent until its whole reply was there, over every question with one reply"
+    if any(times["figures"]["withheld"] for _, times in single):
+        return _figures("question", [None] * sum(row["time_per_task"]["timed"] + row["time_per_task"]["without_a_time"] for row, _ in single), None, None, None, covers, withheld=A_ROW_WITHHELD)
     numbers, clocks = {row["time_per_task"]["at_once"] for row, _ in single}, {row["time_per_task"]["clock"] for row, _ in single}
     waited = [one for _, times in single for one in times["waited"] or [0.0] * len(times["times"])] if DOOR in clocks else None
-    return _figures("question", [one for _, times in single for one in times["times"]], waited, numbers.pop() if len(numbers) == 1 else None, clocks.pop() if len(clocks) == 1 else None,
-                    "from a question being sent until its whole reply was there, over every question with one reply")
+    return _figures("question", [one for _, times in single for one in times["times"]], waited, numbers.pop() if len(numbers) == 1 else None, clocks.pop() if len(clocks) == 1 else None, covers, sum(times["figures"]["left_out"] for _, times in single))
 
 
 def seconds_words(value: Optional[float]) -> str:
@@ -379,7 +418,11 @@ def time_rows(summary: Mapping[str, Any]) -> List[Tuple[str, List[str], str]]:
             words = ["%d %s%s" % (many, one["unit"], "" if many == 1 else "s"), "not all with the same number at once" if one["at_once"] is None else "one at a time" if one["at_once"] == 1 else "%d at once" % one["at_once"]]
             if one["waited"] and one["waited"]["longest_seconds"]:
                 words.append("before that half waited %s or less, and one %s" % tuple(seconds_words(one["waited"][part]) for part in ("median_seconds", "longest_seconds")))
+            if one["withheld"]:
+                found.append((name, ["-"] * 3, "%s, not given: %s" % (words[0], one["withheld"].replace("_", " "))))
+                continue
             words += ["%d without a time, counted as the longest" % one["without_a_time"]] if one["without_a_time"] else []
+            words += ["%d more repl%s of the server left out, because no saved answer is theirs" % (one["left_out"], "y" if one["left_out"] == 1 else "ies")] if one["left_out"] else []
             words += [one["words"]] if one["unit"] != "question" else []
             found.append((name, [seconds_words(one[part]) for part in ("median_seconds", "p90_seconds", "longest_seconds")], ", ".join(words)))
     return found

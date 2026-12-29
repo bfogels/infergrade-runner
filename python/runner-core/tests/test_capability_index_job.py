@@ -23,7 +23,7 @@ import unittest
 from unittest import mock
 
 from infergrade import capability_index_job as index_job
-from infergrade import cleanup_hold, cli, experimental_jobs as jobs, experimental_setup
+from infergrade import cleanup_hold, cli, llama_cpp_builds, experimental_jobs as jobs, experimental_setup
 from infergrade import public_harness as lane
 from test_experimental_jobs import EXAMPLES, FakeHub
 
@@ -114,6 +114,7 @@ class StandInRun(Worker):
 
     def main(self, words):
         self.calls.append(list(words))
+        words = [word for word in words if word != "--unattended"]
         option = dict(zip(words[1::2], words[2::2]))
         self.model_named = json.loads(Path(option["--model"]).read_text())
         output = Path(option["--output"])
@@ -150,7 +151,7 @@ class StandInRun(Worker):
     def test_the_job_and_the_setup_become_the_runs_own_command(self):
         hub = FakeHub(JOB)
         self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
-        self.assertEqual(self.calls, [["run", "--model", str(self.folder / "index-model.json"), "--tier", "quick", "--hours", "12.0",
+        self.assertEqual(self.calls, [["run", "--model", str(self.folder / "index-model.json"), "--tier", "quick", "--hours", "12.0", "--unattended",
                                        "--output", str(self.folder / "index"), "--files", str(self.work / "state" / index_job.FILES)]])
         # The model is the setup's file under the setup's label, to be checked against the setup's digest, with the sampler that the job quotes.
         self.assertEqual(self.model_named, {**self.setups["small-q4"]["model"], "sampler": JOB["sampler"]})
@@ -1252,7 +1253,7 @@ class RealRunHere(Worker):
                 (index, "prepare", lambda panels, say, cache=None, python=None: {}), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
                 (index, "server_files", server_files), (index, "fetch", mock.Mock(side_effect=AssertionError("a test fetches nothing"))),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
-                (index.escalate, "memory_of", lambda request, cache, say: None),
+                (index.escalate, "memory_of", lambda request, cache, say: None), (index.escalate, "mac_memory", lambda enough=None: None),
                 (lane, "run", lane_stand_in(self.asked, lambda component: self.during(component), lambda component: self.ends(component))), (lane, "rescore", rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -1273,6 +1274,85 @@ class RealRun(RealRunHere):
             return act(action, claim, payload)
         hub.act = keep
         return bodies
+
+    TAKES = {"cache_mib_per_token": 0.05, "other_mib": 5000.0, "working_set_mib": 27648.0, "processor_mib": 100.0}  # 2,048 MiB for one question of 40,960 tokens
+
+    def usable(self, mib):
+        """A Mac with this much memory that can be used, by every look at it."""
+        return mock.patch.object(index.escalate, "mac_memory", lambda enough=None: {"mib": mib, "stands": False})
+
+    def test_a_job_that_the_memory_estimate_has_no_room_for_is_given_back_before_anything_is_prepared_or_fetched(self):
+        self.job = dict(self.job, slots=4)  # also where the job names a number
+        nothing = mock.Mock(side_effect=AssertionError("nothing may be prepared, fetched or started"))
+        sha256 = lane._sha256_file(self.model)
+        kept = self.work / "cache" / index.at_once_measured.KEPT
+        with mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index, "bytes_of", lambda model: 30 * 2 ** 30):
+            for known, room, refused in ((None, 20000.0, True), (self.TAKES, 7000.0, True), (self.TAKES, 9000.0, False)):
+                with self.subTest((known, room)):
+                    shutil.rmtree(self.work / "state", ignore_errors=True)
+                    if known:  # what this very model took when it was loaded here before
+                        kept.mkdir(parents=True, exist_ok=True)
+                        (kept / (index.TAKES % sha256[:32])).write_text(json.dumps(known))
+                    hub, self.asked[:] = FakeHub(self.job), []
+                    bodies = self.sent(hub)
+                    patches = [mock.patch.object(index, name, nothing) for name in ("prepare", "server_files", "model_file")] if refused else []
+                    with contextlib.ExitStack() as stack:
+                        for patch in [self.usable(room), *patches]:
+                            stack.enter_context(patch)
+                        outcome = self.once(hub)
+                    if refused:
+                        self.assertEqual((outcome["status"], outcome["reason"], hub.status, bodies, self.asked), ("failed", "memory estimate exceeded available budget, run not attempted", "failed", [], []), self.said)
+                        self.assertFalse((self.folder / "index").exists())
+                    else:
+                        self.assertEqual((outcome["status"], len(bodies)), ("completed", 1), self.said)
+
+    def test_a_machine_without_a_server_is_told_so_before_its_memory_is_looked_at(self):
+        """Neither has room for the model nor a server for it: the server is the reason, and nothing was looked at, prepared, fetched or loaded to find it."""
+        table = copy.deepcopy(llama_cpp_builds.table())
+        table["builds"][table["current"]]["archives"] = {}
+        nothing = mock.Mock(side_effect=AssertionError("nothing may be looked at, prepared, fetched or started"))
+        looks = [(index.escalate, "mac_memory"), (index.escalate, "memory_of"), (index.escalate, "free_gpu_mib"), (index, "wait_until_free"), (index, "over_budget_before"),
+                 (index, "prepare"), (index, "server_files"), (index, "model_file")]
+        with contextlib.ExitStack() as stack:
+            for target, name in looks:
+                stack.enter_context(mock.patch.object(target, name, nothing))
+            for kind in ("metal", "cuda"):
+                stack.enter_context(mock.patch.object(index, "accelerator", lambda kind=kind: kind))
+                with self.subTest(kind):
+                    shutil.rmtree(self.work / "state", ignore_errors=True)
+                    with mock.patch.object(llama_cpp_builds, "table", lambda: copy.deepcopy(table)):
+                        with mock.patch.object(index_job, "offer_problem", lambda *_: None):  # a job that was claimed all the same
+                            outcome = self.once(FakeHub(self.job))
+                        self.assertIsNotNone(index_job.offer_problem({}, index_job.Machine(model_fetch=True)))
+                    self.assertEqual((outcome["status"], outcome["reason"], self.asked), ("failed", "the pinned llama.cpp build has no server for this kind of machine yet", []), self.said)
+                    self.assertFalse((self.folder / "index").exists())
+        nothing.assert_not_called()
+
+    def test_and_before_the_first_question_where_only_the_loaded_model_shows_it(self):
+        for room, refused in ((7000.0, True), (9000.0, False)):
+            with self.subTest(room), self.usable(room), mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index.escalate, "MAC_SETTLES_SECONDS", 0), \
+                    mock.patch.object(index.escalate, "memory_of", lambda request, cache, say: dict(self.TAKES)):
+                shutil.rmtree(self.work / "state", ignore_errors=True)
+                hub, self.asked[:] = FakeHub(dict(self.job, slots=4)), []
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome.get("reason"), bool(self.asked)), ("failed", index.OVER_BUDGET, False) if refused else ("completed", None, True), self.said)
+
+    def test_a_person_can_start_it_all_the_same_and_is_warned_and_the_report_says_it(self):
+        with self.usable(5900.0), mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index.escalate, "MAC_SETTLES_SECONDS", 0), \
+                mock.patch.object(index.escalate, "memory_of", lambda request, cache, say: dict(self.TAKES)):
+            out, model = io.StringIO(), self.work / "model.json"
+            model.write_text(json.dumps({"label": "some-model-q4", "path": str(self.model), "sampler": JOB["sampler"]}))
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = index.main(["run", "--model", str(model), "--output", str(self.work / "by-hand"), "--files", str(self.work / "files")])
+        said, folder = out.getvalue(), self.work / "by-hand"
+        self.assertEqual(code, 0, said)
+        words = "one question at a time needs about 5.7 GB with the model, and 5.0 GB can be used"
+        self.assertEqual(said.count("WARNING: the memory estimate was exceeded: %s. The run starts all the same, one at a time. Its memory guard, which stops it when memory pressure is critical, is the protection" % words), 1, said)
+        self.assertNotIn("1 at once fits now", said)
+        report = json.loads((folder / "index-report.json").read_text())
+        self.assertEqual([(row["at_once_chosen"]["used"], row["at_once_chosen"]["memory"]["estimate_exceeded"]) for row in report["components"] if "at_once_chosen" in row][:1], [(1, True)])
+        self.assertIn("The memory estimate was exceeded when the run began: %s. A person started it all the same." % words, (folder / "index-report.txt").read_text())
+        self.assertIn("The memory estimate was exceeded when the run began", (folder / "index-report.html").read_text())
 
     def test_another_run_of_the_lane_gives_the_job_back_and_uses_no_attempt(self):
         # The normal listener holds the lane's lock from download to upload, with no model server in the process list. The lane then

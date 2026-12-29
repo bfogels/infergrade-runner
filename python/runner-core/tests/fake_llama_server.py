@@ -308,7 +308,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/apply-template" and BEHAVIOR.get("renders"):
             return self.answer({"prompt": rendered(body)})
         if self.path == "/apply-template":
-            return self.answer({"prompt": opening(body)})
+            return self.answer({"prompt": "<|user|>x" + opening(body)})  # a real one is never empty
         if self.path == "/tokenize" and BEHAVIOR.get("counts"):  # how long a prompt is that ends with thinking on, and one with it off
             return self.answer({"tokens": [0] * BEHAVIOR["counts"][0 if body["content"].endswith("<think>") else 1]})
         if self.path == "/tokenize":

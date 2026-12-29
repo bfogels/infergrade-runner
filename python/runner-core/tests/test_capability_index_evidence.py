@@ -142,9 +142,39 @@ class TheServersOwnWord(unittest.TestCase):
                 ("on", [{"thinking_switch": True}], (None, None, None, "the_benchmarks_requests_were_not_rendered")), ("on", [{"thinking_switch": True, lane.PRODUCTION: False}], (False, None, None, "the_benchmarks_requests_render_another_prompt")),
                 ("on", [{**asked, "thinking_switch": False}], (False, None, None, "on_and_off_render_alike")), ("on", [{**asked, "thinking_switch": None}], (None, None, None, evidence.NOT_SHOWN)),
                 (batches.ALWAYS, [{**asked, lane.FIXED_SHOWN: True}], (None, "fixed_mode", None, evidence.AS_EXPECTED)), (batches.NO_THINKING, [{lane.FIXED_SHOWN: False}], (False, None, None, "another_prompt_than_the_fixed_mode_has")),
-                (batches.NO_THINKING, [asked], (None, None, None, "no_fixed_mode_is_declared")), (batches.TEMPLATES_OWN, [{**asked, "thinking_switch": True}], (None, None, None, "its_levels_are_not_declared"))):
+                (batches.NO_THINKING, [asked], (None, None, None, "no_fixed_mode_is_declared")), (batches.NO_THINKING, [{**asked, lane.FIXED_SHOWN: None}], (None, None, None, evidence.NOT_SHOWN)), (batches.TEMPLATES_OWN, [{**asked, "thinking_switch": True}], (None, None, None, "its_levels_are_not_declared"))):
             with self.subTest((name, servers)):
                 self.assertEqual(tuple(evidence._confirmed(servers, name).values()), (*said, None))
+
+    def test_a_kind_stands_only_where_every_start_and_every_row_has_it_in_whatever_order(self):
+        asked = {lane.PRODUCTION: True}
+        proof = lambda against, because: {**asked, lane.EFFORT_CONFIRMED: True, lane.EFFORT_PROOF: {"against": against, "because": because}}  # noqa: E731
+        kinds = {"two_documented_levels": ("high", proof("low", "another_documented_level_renders_otherwise"), {**asked}),
+                 "declared_marker": ("high", proof(None, "the_declared_marker_is_in_the_prompt"), {**asked}),
+                 "on_against_off": ("on", {**asked, "thinking_switch": True}, {**asked, "thinking_switch": None}),
+                 "fixed_mode": (batches.ALWAYS, {**asked, lane.FIXED_SHOWN: True}, {**asked})}
+        counts = {"questions": 2, "as_rendered": 2, "told_apart": 2}
+        for kind, (level, good, missing) in kinds.items():
+            whole = (None if kind == "fixed_mode" else True, kind)
+            def said(starts, prompts=counts, answered=2):
+                found = evidence._confirmed(starts, level, prompts, answered)  # noqa: B023 - called here and now
+                return found["confirmed"], found["kind"]
+            self.assertEqual((said([good]), said([good, good])), (whole, whole), kind)
+            for bad, confirmed in ((missing, None), ({**good, lane.PRODUCTION: None}, None), ({**good, lane.PRODUCTION: False}, False), ({key: value for key, value in good.items() if key != lane.PRODUCTION}, None)):
+                rows = [evidence._confirmed([one], level, counts, 2) for one in (good, bad)]
+                for order in (1, -1):
+                    with self.subTest((kind, bad, order)):
+                        self.assertEqual(said([good, bad][::order]), (confirmed, None))
+                        run = evidence._whole(rows[::order], True)
+                        self.assertEqual((run["confirmed"], run["kind"]), (confirmed, None))
+                self.assertEqual(evidence._confirmed([good, bad], level, counts, 2), evidence._confirmed([bad, good], level, counts, 2))
+                self.assertEqual(evidence._whole(rows, True), evidence._whole(rows[::-1], True))
+            for prompts, answered, confirmed in ((None, 2, None), ({**counts, "questions": 1, "as_rendered": 1}, 2, None), ({**counts, "as_rendered": 1}, 2, False)):
+                self.assertEqual(said([good], prompts, answered), (confirmed, None), (kind, prompts))
+        # Several things that speak against it: always the same one is named, a contradiction before a gap.
+        starts = [{}, {**asked, "thinking_switch": False}, {"thinking_switch": True}, {**asked, "thinking_switch": True}]
+        self.assertEqual({json.dumps(evidence._confirmed([starts[place] for place in order], "on", counts, 2)) for order in __import__("itertools").permutations(range(4))}, {
+            json.dumps({"confirmed": False, "kind": None, "against": None, "because": "on_and_off_render_alike", "prompts": counts})})
 
     def test_the_questions_themselves_have_to_have_been_asked_that_way(self):
         on = [{lane.PRODUCTION: True, "thinking_switch": True}]
@@ -224,12 +254,45 @@ class HowLongATaskTakes(unittest.TestCase):
 
     def test_in_a_queue_the_wait_at_the_door_is_apart(self):
         (self.folder / "private").mkdir()
-        rows = [{"server": 0}] + [{"at_server": 0, "began": 100.0 + waited, "ended": 100.0 + waited + took, "waited": waited, "n": 5, "ms": 1.0} for waited, took in ((0.0, 10.0), (0.0, 12.0), (8.5, 11.0))]
+        rows = [{"server": 0}] + [{"at_server": 0, "began": 100.0 + waited, "ended": 100.0 + waited + took, "waited": waited, "prompt_n": 7, "n": 5, "ms": 1.0} for waited, took in ((0.0, 10.0), (0.0, 12.0), (8.5, 11.0))]
         (self.folder / "private" / queue.RECORD).write_text("".join(json.dumps(row) + "\n" for row in rows))
-        items = [{"output_tokens": 5, "seconds": one} for one in (10.0, 12.0, 19.5)]  # the tool's clock holds the wait too
+        items = [{"input_tokens": 7, "output_tokens": 5, "seconds": one} for one in (10.0, 12.0, 19.5)]  # the tool's clock holds the wait too
         found = self.times(items, at_once=2, identity={queue.FIELD: True})["figures"]
         self.assertEqual((found["median_seconds"], found["longest_seconds"], found["waited"], found["clock"]), (11.0, 12.0, {"median_seconds": 0.0, "p90_seconds": 8.5, "longest_seconds": 8.5}, evidence.DOOR))
         self.assertEqual(self.times([*items, items[0]], identity={queue.FIELD: True})["figures"]["without_a_time"], 1)  # an answer that the door has no record of
+
+    def door(self, *records):
+        (self.folder / "private").mkdir(exist_ok=True)
+        (self.folder / "private" / queue.RECORD).write_text("".join(json.dumps({"at_server": 0, "began": 0, "ended": took, "waited": waited, "prompt_n": read, "n": wrote, "ms": 1.0}) + "\n" for read, wrote, took, waited in records))
+
+    def test_a_reply_that_the_harness_never_saved_is_in_no_figure(self):
+        items = [{"input_tokens": 7, "output_tokens": 4}, {"input_tokens": 9, "output_tokens": 6}]
+        for extra in ((7, 5, 110.0, 90.0), (8, 4, 110.0, 90.0)):  # another length of the reply, or of the question: nobody's
+            for place in range(3):
+                records = [(7, 4, 10.0, 0.0), (9, 6, 12.0, 1.0)]
+                records.insert(place, extra)
+                self.door(*records)
+                found = self.times(items, identity={queue.FIELD: True})["figures"]
+                self.assertEqual((found["timed"], found["median_seconds"], found["longest_seconds"], found["waited"]["longest_seconds"], found["left_out"], found["withheld"]), (2, 11.0, 12.0, 1.0, 1, None))
+        self.door((7, 4, 10.0, 0.0), (7, 4, 110.0, 0.0), (9, 6, 12.0, 0.0))  # the same question answered twice at one length: which was saved?
+        found = self.times(items, identity={queue.FIELD: True})
+        self.assertEqual((found["figures"]["timed"], found["figures"]["without_a_time"], found["figures"]["median_seconds"], found["figures"]["withheld"]), (0, 2, None, evidence.WITHHELD))
+        # The reviewer's case: records without the length of the question, two answers of one length and three records.
+        for records, median, longest in (([(None, 4, 10, 0), (None, 4, 12, 0)], 11.0, 12.0), ([(None, 4, 10, 0), (None, 4, 12, 0), (None, 4, 110, 0)], None, None)):
+            self.door(*records)
+            found = self.times([{"output_tokens": 4}] * 2, identity={queue.FIELD: True})["figures"]
+            self.assertEqual((found["median_seconds"], found["longest_seconds"], bool(found["withheld"])), (median, longest, median is None))
+
+    def test_a_run_with_a_figure_withheld_has_none_of_its_own_and_says_why(self):
+        self.door((7, 4, 10.0, 0.0), (7, 4, 110.0, 0.0))
+        one = self.times([{"input_tokens": 7, "output_tokens": 4}], identity={queue.FIELD: True})
+        other = self.times([{"output_tokens": 9, "seconds": 3.0}])
+        rows = [{"component": name, "name": name, "time_per_task": held["figures"]} for name, held in (("a", one), ("b", other))]
+        whole = evidence.of_run(rows, {"a": one, "b": other})
+        self.assertEqual((whole["median_seconds"], whole["timed"], whole["without_a_time"], whole["withheld"]), (None, 0, 2, evidence.A_ROW_WITHHELD))
+        lines = evidence.time_lines({"components": rows, "time_per_task": whole})
+        self.assertIn("1 question, not given: more replies than saved answers and nothing tells them apart", lines[3])
+        self.assertIn("2 questions, not given: a benchmark of the run has no figure", lines[5])
 
     def test_a_conversation_a_problem_and_an_agents_task_are_timed_whole(self):
         found = self.times([{"output_tokens": 9, "seconds": 5.0, "problem_seconds": 60.0}], "problem", panel="scicode-6-v1")["figures"]

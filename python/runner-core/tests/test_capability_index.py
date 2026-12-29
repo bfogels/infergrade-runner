@@ -1267,12 +1267,13 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
 
     def test_every_ending_that_the_adapters_can_name_has_a_sentence_and_only_a_final_one_is_not_asked_again(self):
         # The adapters' own lists. A name added there without a sentence here fails this test.
-        self.assertEqual(set(index.ENDINGS), {*tau2.NO_OUTCOME, *tau2.FINAL, *automation.NO_OUTCOME, lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE, "customer_server_exited",
+        self.assertEqual(set(index.ENDINGS), {*tau2.NO_OUTCOME, *tau2.FINAL, *automation.NO_OUTCOME, lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE, "customer_server_exited", "memory_pressure_critical",
                                               "the_grader_could_not_test_a_program"})
         self.assertFalse([name for name, words in index.ENDINGS.items() if "_" in words])
+        self.assertTrue(index.ENDINGS["memory_pressure_critical"].startswith("started, stopped at the memory guard"))
         # One name is both benchmarks', and after it both can be continued. The names of folders from before are final, as they were then.
         self.assertEqual(automation.SERVER_FAILED, tau2.SERVER[0])
-        continued = {*tau2.SERVER, automation.SERVER_FAILED, "customer_server_exited", "interrupted", "wall_time_limit", "server_exited", lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE}
+        continued = {*tau2.SERVER, automation.SERVER_FAILED, "customer_server_exited", "memory_pressure_critical", "interrupted", "wall_time_limit", "server_exited", lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE}
         final = {*tau2.FINAL, *tau2.NO_OUTCOME, *automation.NO_OUTCOME} - continued
         with tempfile.TemporaryDirectory() as temporary:
             for name in sorted(final | continued):

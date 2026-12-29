@@ -1174,6 +1174,24 @@ def _base_env(extra: Mapping[str, str]) -> Dict[str, str]:
     return {**{key: os.environ[key] for key in keep if key in os.environ}, **extra}
 
 
+def usable_render(prompt: Any) -> bool:
+    """Whether what a server gave for a prompt is one: text with something in it. Anything else is a failed rendering. It proves nothing, and it differs from nothing."""
+    return isinstance(prompt, str) and bool(prompt.strip())
+
+
+def _render(root: str, messages: Any, timeout: float = 10, **fields: Any) -> str:
+    """The prompt that the server makes of these messages. ValueError where it gives none that is usable."""
+    prompt = _http_json(root + "/apply-template", {"messages": messages, **fields}, timeout=timeout)["prompt"]
+    if not usable_render(prompt):
+        raise ValueError("the server rendered no prompt")
+    return str(prompt)
+
+
+def _alike(one: Optional[str], other: Optional[str]) -> Optional[bool]:
+    """Whether two renderings are the same. None where either failed."""
+    return None if one is None or other is None else one == other
+
+
 def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], log_start: int = 0, production: bool = False) -> Dict[str, Any]:
     """What the server itself reports. Anything it does not report stays null.
     `production`: also whether a request as this lane's harnesses send it renders the prompt that was selected.
@@ -1196,31 +1214,35 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
             served = []
         seen["served_model_sha256"] = _digest(served) if served else None
     with contextlib.suppress(Exception):
-        def rendered(**switch: Any) -> Any:
+        def rendered(**switch: Any) -> Optional[str]:
+            """The prompt, or None where the server gave none after RENDER_TRIES."""
             for left in reversed(range(RENDER_TRIES)):
                 try:
-                    return _http_json(root + "/apply-template", {"messages": ONE_WORD, **switch})["prompt"]
+                    return _render(root, ONE_WORD, **switch)
                 except (OSError, ValueError, KeyError, TypeError) as error:  # HTTP errors are among them. One that says "not like this" is final
-                    if not left or isinstance(error, urllib.error.HTTPError) and error.code < 500 and error.code != 429:
-                        raise
-                    time.sleep(1)
+                    if isinstance(error, urllib.error.HTTPError) and error.code < 500 and error.code != 429:
+                        return None
+                    if left:
+                        time.sleep(1)
+            return None
         off, on = (rendered(chat_template_kwargs={"enable_thinking": value}) for value in (False, True))
-        seen["thinking_switch"] = off != on
+        seen["thinking_switch"] = None if _alike(off, on) is None else off != on
         # What this server makes of one short question when no switch is sent. It shows the prompt,
         # not what the model then does, and a server that cannot render it leaves this null.
         plain = rendered()
-        seen["prompt_without_switch"] = ("template_has_no_switch" if off == on else "same_as_on") if plain == on \
+        seen["prompt_without_switch"] = None if None in (off, on, plain) else ("template_has_no_switch" if off == on else "same_as_on") if plain == on \
             else "same_as_off" if plain == off else "differs_from_both"
         if EFFORT in request["server"]:
             seen[EFFORT_CONFIRMED], seen[EFFORT_PROOF] = _took_the_level(rendered, on, request["server"][EFFORT], request["server"].get(LEVELS) or [],
                                                                          request["server"].get(EXPECTED), seen["chat_template_sha256"])
         elif EXPECTED in request["server"]:
             wanted = request["server"][EXPECTED]
-            seen[FIXED_SHOWN] = wanted["template_sha256"] == seen["chat_template_sha256"] and on == off and hashlib.sha256(on.encode()).hexdigest() == wanted["render_sha256"]
+            seen[FIXED_SHOWN] = None if on is None or off is None else (
+                wanted["template_sha256"] == seen["chat_template_sha256"] and on == off and hashlib.sha256(on.encode()).hexdigest() == wanted["render_sha256"])
         if production and request["protocol"] == "reference_v1":
             asks = generation_config(request)
             sent = rendered(**{name: asks[name] for name in ("temperature", "seed", "max_tokens")}, **asks["extra_body"])
-            seen[PRODUCTION] = sent == (off if request.get(THINKING) == OFF else on)
+            seen[PRODUCTION] = _alike(sent, off if request.get(THINKING) == OFF else on)
     if log is not None:
         logged = log.read_bytes()[log_start:]
         found = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", logged.decode("utf-8", errors="replace"))
@@ -1266,7 +1288,7 @@ def _prompts_as_rendered(base: str, request: Mapping[str, Any], saved: Sequence[
     others = [{"enable_thinking": True, EFFORT: name} for name in documented if name != level] if level else [{"enable_thinking": off}]
 
     def tokens(messages: Any, **switch: Any) -> int:
-        prompt = _http_json(root + "/apply-template", {"messages": messages, "chat_template_kwargs": switch}, timeout=20)["prompt"]
+        prompt = _render(root, messages, 20, chat_template_kwargs=switch)
         return len(_http_json(root + "/tokenize", {"content": prompt, "add_special": True, "parse_special": True}, timeout=20)["tokens"])
 
     names = [_digest([messages, output]) for messages, output in saved]
@@ -1280,7 +1302,7 @@ def _prompts_as_rendered(base: str, request: Mapping[str, Any], saved: Sequence[
     return {"questions": len(known), "as_rendered": sum(same for same, _ in known), "told_apart": sum(apart for _, apart in known)} if known else None
 
 
-def _took_the_level(rendered: Callable[..., Any], asked: str, level: str, documented: Sequence[str], expected: Optional[Mapping[str, str]] = None,
+def _took_the_level(rendered: Callable[..., Optional[str]], asked: Optional[str], level: str, documented: Sequence[str], expected: Optional[Mapping[str, str]] = None,
                     template: Optional[str] = None) -> Tuple[Optional[bool], Dict[str, Any]]:
     """Whether this server, as it was started, renders a question with the requested level of reasoning, and by what that is known.
 
@@ -1289,14 +1311,11 @@ def _took_the_level(rendered: Callable[..., Any], asked: str, level: str, docume
     nobody documents. With no other documented level there is nothing to tell this one from: that is no confirmation, and is null, unless the model's entry
     declares a `marker` of this very chat template, which then has to be in the prompt."""
     def at(name: str) -> Optional[str]:
-        try:
-            return rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name})
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
+        return rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name})
 
     mine = at(level)
-    if mine is None:
-        return False, {"against": None, "because": "the_level_could_not_be_rendered"}
+    if mine is None or asked is None:
+        return None, {"against": None, "because": "the_level_could_not_be_rendered"}
     if mine != asked:
         return False, {"against": None, "because": "the_server_renders_another_level_by_itself"}
     others = {name: at(name) for name in documented if name != level}
@@ -1308,7 +1327,7 @@ def _took_the_level(rendered: Callable[..., Any], asked: str, level: str, docume
     if not others:
         return None, {"against": None, "because": "no_other_level_is_documented"}
     against = next((name for name, prompt in others.items() if prompt is not None and prompt != mine), None)
-    return bool(against), {"against": against, "because": "another_documented_level_renders_otherwise" if against else
+    return True if against else None if None in others.values() else False, {"against": against, "because": "another_documented_level_renders_otherwise" if against else
                            "another_level_could_not_be_rendered" if None in others.values() else "every_documented_level_renders_alike"}
 
 

@@ -528,6 +528,8 @@ def page(summary: Mapping[str, Any]) -> str:
         lacks = {name: names for name, names in (summary.get("projection_lacks") or {}).items() if name in summary["projected_hours"]}
         under.append("At this speed a whole tier takes about: %s" % ", ".join("%s %.1f h" % (TIER_NAMES.get(name, name), hours) for name, hours in summary["projected_hours"].items()))
         under += ["Not in those hours, because this run did not ask them: %s" % "; ".join("%s %s" % (TIER_NAMES.get(name, name), ", ".join(names)) for name, names in lacks.items())] if lacks else []
+    if any(((one.get("at_once_chosen") or {}).get("memory") or {}).get("estimate_exceeded") for one in components):
+        under.append("The memory estimate was exceeded when the run began. A person started it all the same, one at a time")
     if setup.get("shared_machine"):
         under.append("This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence")
     out.append(closed("All figures", "".join(table) + notes(under), "every number, with its decimal"))

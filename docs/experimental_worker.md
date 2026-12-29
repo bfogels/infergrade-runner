@@ -63,6 +63,10 @@ job xjob-0123456789abcdef: capability-index, tier quick, batch 2, model spark-x2
 delivered the report of job xjob-0123456789abcdef to the Hub
 ```
 
+**A model that this machine has no room for.** Nobody watches a worker, so on a Mac a capability index job whose memory estimate has no room for even one question at a time is not started. It fails
+with `memory estimate exceeded available budget, run not attempted`, before anything is prepared or fetched where that is known by then. That is what this machine could give at that moment. It is no
+score, and does not say that the file cannot run here: `infergrade capability-index run` starts it with a warning. On NVIDIA cards the same is looked at once the model's server has said what it takes.
+
 **Index results are public.** A worker that offers the capability index says so once when it starts, before it asks for a job: what anyone can read, what is never shown (your
 name, this machine's name and the model's answers), and that a run by hand sends nothing. The desktop app shows none of the worker's lines but the one of the job that it runs.
 
