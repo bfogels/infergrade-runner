@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 
@@ -59,6 +60,13 @@ SKIPPED_DIRS = {
 SKIPPED_GENERATED_PATHS = {
     "apps/desktop-runner/src-tauri/desktop-python",
 }
+
+
+# The desktop app's list of trusted certificate authorities comes with this Python, inside pip, and nothing else
+# updates it. The release of 28 July 2026 was still pinned in December, two months after certifi had dropped a
+# root over a key compromise (GHSA-6q48-6c7w-9gw2). Upstream releases several times a month, so 60 days
+# leaves room to pick one. Nothing runs this by itself: run it before each release.
+MAX_DESKTOP_PYTHON_AGE_DAYS = 60
 
 
 @dataclass(frozen=True)
@@ -254,6 +262,32 @@ def check_public_identity_hygiene(root: Path) -> CheckResult:
     )
 
 
+def _today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def check_desktop_python_age(root: Path, today: date | None = None) -> CheckResult:
+    """Fail when the pinned Python of the desktop app, and with it the app's trust list, is old."""
+    name = "desktop_python_age"
+    manifest = "runtime/desktop_python_runtime.json"
+    try:
+        release = json.loads(read_text(root, manifest))["release"]
+        released = datetime.strptime(release, "%Y%m%d").date()
+    except (OSError, ValueError, KeyError, TypeError):
+        return CheckResult(name, "fail", f"{manifest} names no release date")
+    age = ((today or _today()) - released).days
+    if age < 0:
+        return CheckResult(name, "fail", f"pinned Python release {release} is in the future")
+    if age > MAX_DESKTOP_PYTHON_AGE_DAYS:
+        return CheckResult(
+            name,
+            "fail",
+            f"pinned Python release {release} is {age} days old, more than {MAX_DESKTOP_PYTHON_AGE_DAYS}; "
+            f"its list of trusted certificate authorities is as old: pin a newer release in {manifest}",
+        )
+    return CheckResult(name, "pass", f"pinned Python release {release} is {age} days old")
+
+
 def local_checks(root: Path) -> list[CheckResult]:
     return [
         check_git_repository_state(root),
@@ -263,6 +297,7 @@ def local_checks(root: Path) -> list[CheckResult]:
         check_secret_filenames(root),
         check_docs_honesty(root),
         check_public_identity_hygiene(root),
+        check_desktop_python_age(root),
         CheckResult(
             "github_settings",
             "manual",

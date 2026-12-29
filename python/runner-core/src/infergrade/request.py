@@ -4,8 +4,10 @@ import argparse
 import copy
 import json
 import os
+import socket
 import re
 from typing import Any, Callable, Dict, List, Optional
+from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 from infergrade.benchmark_catalog import normalize_request_selection
@@ -234,8 +236,11 @@ def request_from_file(path: str, simulate: bool = True, warn: Optional[Callable[
 
 def request_from_url(url: str, simulate: bool = True) -> RunRequest:
     """Load a JSON request document from a remote URL."""
-    with urllib_request.urlopen(url, context=verified_https_context(url)) as response:
-        payload = response.read().decode("utf-8")
+    try:
+        with urllib_request.urlopen(url, context=verified_https_context(url), timeout=30) as response:
+            payload = response.read().decode("utf-8")
+    except socket.timeout as exc:  # urllib leaves this bare when the wait is for the answer
+        raise urllib_error.URLError(exc) from None
     data = json.loads(payload)
     data = sanitize_hub_supplied_payload(data)
     return request_from_dict(data, simulate=simulate, run_config_source=url)

@@ -110,7 +110,7 @@ Run the full local Python verification pass with:
 ./scripts/test_all.sh
 ```
 
-That script runs the runner-core unit and integration-style tests with stdlib `unittest` (the repo intentionally does not use pytest). CI also lints Python with `ruff check python scripts`; the rule set lives in [`ruff.toml`](ruff.toml).
+That script runs the runner-core unit and integration-style tests with stdlib `unittest` (the repo intentionally does not use pytest), divided between four processes. To run a few files, name them: `PYTHONPATH=python/runner-core/src python3 scripts/run_tests.py test_cli test_doctor`. `--jobs` sets how many processes run at once, and `--limit` how many seconds one may take. CI also lints Python with `ruff check python scripts`; the rule set lives in [`ruff.toml`](ruff.toml).
 
 For the baseline Rust workspace checks, run:
 

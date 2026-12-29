@@ -10,7 +10,7 @@ Run everything from the repository root.
 ```bash
 python3 -m pip install -e ./python/runner-core          # set up (Python 3.8 or later)
 
-./scripts/test_all.sh                                   # the whole Python suite; about 20 minutes
+./scripts/test_all.sh                                   # the whole Python suite, in four processes
 PYTHONPATH=python/runner-core/src python3 -m unittest discover \
   -s python/runner-core/tests -p "test_contracts.py"    # one test module
 

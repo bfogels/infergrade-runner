@@ -24,6 +24,27 @@ class RuntimePlacementTests(unittest.TestCase):
         self.assertEqual(receipt["observed_context_per_sequence_tokens"], 4096)
         self.assertEqual(receipt["allocations"][1]["bytes"], 128 * 1024**2)
 
+    def test_records_only_placement_options_that_it_knows(self):
+        for arguments, field, expected in (
+            (["--split-mode", "row"], "requested_split_mode", "row"),
+            (["--split-mode", "diagonal"], "requested_split_mode", None),
+            (["--device", "CUDA0,CUDA1"], "requested_devices", ["CUDA0", "CUDA1"]),
+            (["--device", "CUDA0,/private/path"], "requested_devices", None),
+            (["--device", ",".join(["CUDA0"] * 17)], "requested_devices", None),
+            (["--tensor-split", "3,1"], "requested_tensor_split", "3,1"),
+            (["--tensor-split", ",".join(["1"] * 17)], "requested_tensor_split", None),
+            (["--device"], "requested_devices", None),
+        ):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(parse_runtime_placement("", ["llama-server", *arguments])[field], expected)
+
+    def test_records_only_accelerator_apis_that_it_knows(self):
+        for api, expected in (("metal", "metal"), ("/private/path", None), (None, None)):
+            with self.subTest(api=api):
+                request = SimpleNamespace(output_dir=None, runtime_selector={"accelerator": {"api": api}})
+                receipt = record_runtime_placement(request, [], "", "capability_server")
+                self.assertEqual(receipt["requested_accelerator_api"], expected)
+
     def test_sequence_context_alias_from_native_metal_server(self):
         logs = (
             "0.01.517.005 I llama_context: n_ctx         = 4096\n"

@@ -708,6 +708,14 @@ jobs:
           app="$work/InferGrade Runner.app"
           codesign --verify --deep --strict "$app"
           spctl --assess --type execute "$app"
+          check="$GITHUB_WORKSPACE/scripts/prepare_desktop_python_runtime.py"
+          python3 "$check" --check-packaged-ca "$app"
+          mkdir dmg
+          hdiutil attach "$GITHUB_WORKSPACE/output/signed-mac/InferGrade.Runner.macOS-arm64.dmg" -readonly -nobrowse -mountpoint "$work/dmg"
+          trap 'hdiutil detach "$work/dmg"' EXIT
+          python3 "$check" --check-packaged-ca "$work/dmg/InferGrade Runner.app"
+          hdiutil detach "$work/dmg"
+          trap - EXIT
           mkdir home tmp
           env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$PATH" \
             "$app/Contents/Resources/python-runtime/bin/python3.12" -I -B \

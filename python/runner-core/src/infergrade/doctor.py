@@ -491,9 +491,9 @@ def _python_version_check() -> Dict[str, Any]:
 def _api_health_check(api_url: str) -> Dict[str, Any]:
     url = api_url.rstrip("/") + "/healthz"
     try:
-        with urllib_request.urlopen(url, context=verified_https_context(url)) as response:
+        with urllib_request.urlopen(url, context=verified_https_context(url), timeout=30) as response:
             payload = response.read().decode("utf-8")
-    except urllib_error.URLError as exc:
+    except OSError as exc:  # URLError, or a bare timeout while it waits for the answer
         return _check(
             "api_health",
             "error",
