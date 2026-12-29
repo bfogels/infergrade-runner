@@ -48,7 +48,7 @@ jobs:
           python3 scripts/capability_index.py plan --model lfm3-1.7b --tier standard
           # A batch is planned from the panel files alone: the second 50 or 30 questions of each benchmark of
           # the quick tier. That tier asks no tau2 retail, which the index counts, and the plan has to say so.
-          python3 scripts/capability_index.py plan --model lfm3-1.7b --tier quick --batch 2 | tee "$RUNNER_TEMP/batch.txt"
+          python3 scripts/capability_index.py plan --model lfm3-1.7b --tier quick --details --batch 2 | tee "$RUNNER_TEMP/batch.txt"
           for panel in gpqa-diamond-batch-2-v1 mmlu-pro-compare-batch-2-v1 ifbench-batch-2-v1 livecodebench-v6-batch-2-v1; do
             grep -q "$panel" "$RUNNER_TEMP/batch.txt" || { echo "the plan does not name $panel"; exit 1; }
           done

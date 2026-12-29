@@ -92,7 +92,7 @@ class TwoDrafts(unittest.TestCase):
 class WhatAPersonTypes(v01.Runs):
     def plan(self, *words):
         with mock.patch.object(index, "accelerator", lambda: "metal"):
-            return self.said("plan", "--model", "spark-x2.6-4b", *words)
+            return self.said("plan", "--details", "--model", "spark-x2.6-4b", *words)
 
     def test_standard_is_the_short_tier_under_either_draft_and_complete_the_long_one(self):
         def panels(said):
@@ -155,7 +155,7 @@ class WhatAPersonTypes(v01.Runs):
     def test_the_installed_command_and_the_batch_command_take_the_names_too(self):
         out = io.StringIO()
         with mock.patch.object(index, "accelerator", lambda: "cpu"), contextlib.redirect_stdout(out):
-            self.assertEqual(cli.main(["capability-index", "plan", "--index", STABLE, "--tier-name", "Complete", "--model", "spark-x2.6-4b"]), 0)
+            self.assertEqual(cli.main(["capability-index", "plan", "--details", "--index", STABLE, "--tier-name", "Complete", "--model", "spark-x2.6-4b"]), 0)
         self.assertIn(" %s " % LONG_TIER, out.getvalue())
         with index.working_by(STABLE):  # as it will be once such an index is the current one
             args = index.argparse.Namespace(tier="standard", folder="/runs", components=None, slots=None, terminal_bench=None, tool_use_diagnostic=False, python=None, reply_limit=None)
@@ -444,13 +444,14 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
         run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
         said = [self.said("describe", "--index", STABLE)[1]]
         with mock.patch.object(index, "accelerator", lambda: "metal"):
-            for words in ((), ("--tier-name", "complete"), ("--batch", "2"), ("--components", "ifbench"), ("--extras", "mrcr,scicode")):
+            for words in ((), ("--tier-name", "complete"), ("--batch", "2"), ("--components", "ifbench"), ("--extras", "mrcr,scicode"), ("--details",), ("--tier-name", "complete", "--details"),
+                          ("--batch", "2", "--details"), ("--extras", "mrcr,scicode", "--details")):
                 code, text = self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", *words)
                 self.assertEqual(code, 0, text)
                 said.append(text)
-            said.append(self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", "--tier-name", "complete", "--batch", "2")[1])
+            said.append(self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", "--tier-name", "complete", "--batch", "2", "--details")[1])
         with mock.patch.object(index, "accelerator", lambda: "cuda"):
-            said.append(self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b")[1])
+            said += [self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", *words)[1] for words in ((), ("--details",))]
         for name, words in (("standard", ()), ("complete", ()), ("standard", ("--batch", "2")), ("standard", ("--components", "ifbench"))):
             place = "%s%d" % ("a", len(said))
             said.append(run(place, "--index", STABLE, "--tier-name", name, *words)[1])
@@ -507,9 +508,18 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
         for more in ((), ("--ceiling", "16"), ("--ceiling", "9")):
             not_now["found"] = None
             said.append(self.said("measure-at-once", "--model", self.root / "model.gguf", "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE, "--files", self.root / "files", *more)[1])
+        # The speed report, by the index in use: once with everything in it, and once on a machine that cannot be measured now.
+        read = {"build": "b1", "reading": [{"prompt_tokens": 512, "tokens_per_second": 2000.0, "first_token_seconds": 0.3, "readings": 3}], "measured": "now",
+                "holding": {"context_tokens": 8192, "one_at_a_time": 60.0, "at_once": 8, "together": 200.0}}
+        for found in (read, {"not_measured": "another local model server or benchmark is running"}):
+            with mock.patch.object(index.speed_report, "probe", lambda *_, found=found: found), index.working_by(STABLE):
+                code, text = self.said("speed", "--model", self.root / "model.gguf", "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE, "--files", self.root / "files",
+                                       "--output", self.root / "speed", "--measure-again")
+            self.assertEqual(code, 0, text)
+            said += [text, (self.root / "speed/speed-report.html").read_text(), *self.words_of(json.loads((self.root / "speed/speed-report.json").read_text()))]
         with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(escalate, "mac_look", lambda: {"free": 5000.0, "others": 20000.0}):
-            said += [self.said("plan", "--index", STABLE, "--tier-name", tier, "--model", "spark-x2.6-4b")[1] for tier in ("standard", "complete")]
-        for sentence in ("With them closed about 16 would fit", "GB can be used now, and other programs hold", "slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "was not measured (another local", "How many at once was given for this run", "does not fit in memory now"):
+            said += [self.said("plan", "--index", STABLE, "--tier-name", tier, "--model", "spark-x2.6-4b", *words)[1] for tier in ("standard", "complete") for words in ((), ("--details",))]
+        for sentence in ("Reads prompts  at 2,000 tokens a second", "First token    not measured", "Over the run: ", "In short bursts before it: ", "With them closed about 16 would fit", "GB can be used now, and other programs hold", "slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "was not measured (another local", "How many at once was given for this run", "does not fit in memory now"):
             self.assertTrue(any(sentence in text for text in said), sentence)
         self.assertEqual([line for text in said for line in self.ids_in(text)], [])
 
@@ -548,7 +558,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
 
     def test_the_guess_of_tokens_names_this_indexs_tiers_and_whose_runs_it_rests_on(self):
         with mock.patch.object(index, "accelerator", lambda: "metal"):
-            told = {name: next(line for line in self.said("plan", "--index", name, "--model", "spark-x2.6-4b")[1].splitlines() if line.startswith("About ")).split("a rough guess: ")[1] for name in (CANDIDATE_16, V01, STABLE)}
+            told = {name: next(line for line in self.said("plan", "--details", "--index", name, "--model", "spark-x2.6-4b")[1].splitlines() if line.startswith("About ")).split("a rough guess: ")[1] for name in (CANDIDATE_16, V01, STABLE)}
         self.assertEqual(told[CANDIDATE_16], "whole quick runs of thinking models wrote 0.3 to 2.1 times it, and a standard run of a 30B model 2.8 times.")
         self.assertEqual(told[STABLE], "whole Standard runs of thinking models wrote 0.3 to 2.1 times it, and a Complete run of a 30B model 2.8 times, measured on runs of earlier candidates.")
         self.assertEqual(told[V01], told[STABLE].replace("Standard", "standard").replace("Complete", "complete"))

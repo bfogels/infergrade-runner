@@ -15,7 +15,8 @@ python3 scripts/capability_index.py run --model spark-x2.6-4b --batch next
 python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick index-runs/spark-x2.6-4b-q4_k_m-quick-batch-2
 ```
 
-`plan` shows what would be asked and changes nothing. `run` begins, or continues a run that was stopped.
+`plan` says in about ten lines what would be asked, how many at once, how long that takes and on what the time rests, and changes nothing.
+`plan --details` prints everything behind it. `speed` measures how fast this machine serves the model, in a few minutes and without a question ([speed report](speed_report.md)). `run` begins, or continues a run that was stopped.
 `report` writes the report again from the saved runs. `run --batch next` asks the next part of each benchmark, and
 `pool` reports the runs of one setup together ([batches](#batches)).
 
@@ -335,9 +336,10 @@ the interval is not a finding.
 
 **How long a tier takes.** Measured on one RTX 4090, whole quick runs: **81 minutes for a 4B model** that samples on
 the card (GPQA Diamond 25, MMLU-Pro 17, IFBench 16, LiveCodeBench 21), and **43 to 45 for LFM3 1.7B** on the
-processor. The definition holds these runs (`reply_limits.minutes`). From them `plan` prints a range for a quick run of a
-file of 0.6 to 5.2 GB with 22,000 MiB free on the card: minutes for each GB of the file, divided and multiplied by 1.5. It gives
-none for other runs. It also prints the most that each tier can write and what the earlier runs of the model wrote ([Reply limits](#reply-limits)). What is known:
+processor. The definition holds these runs (`reply_limits.minutes`). `plan` gives a range for any run and says what it rests on: an earlier run of the model, the measured speed of this machine, or another
+machine's with a warning ([how](#how-plan-estimates-the-time)). For a quick run of a
+file of 0.6 to 5.2 GB with 22,000 MiB free on the card it is from the runs above: minutes for each GB of the file, divided and multiplied by 1.5.
+`plan --details` also prints the most that each tier can write and what the earlier runs of the model wrote ([Reply limits](#reply-limits)). What is known:
 
 - **The first real run of `candidate.6`** spent about three hours on the quick tier's 50 GPQA Diamond questions
   alone, with one 4B model on one RTX 4090, and was stopped there. That run is why `candidate.7` exists.
@@ -349,12 +351,12 @@ none for other runs. It also prints the most that each tier can write and what t
 - **MMLU-Pro:** its 200 questions took under half an hour for a small model, with a fixed limit of 8,192 tokens.
 - **GPQA Diamond:** one 4B model at Q4_K_M on one RTX 4090 took 31, 53 and 90 seconds a question on the first 50,
   with fixed limits of 8,192, 16,384 and 32,768 tokens. With escalating limits the time depends on how long the
-  model thinks: a question whose reply runs out is asked more than once. `plan` prints these figures.
+  model thinks: a question whose reply runs out is asked more than once. `plan --details` prints these figures.
 - **A quick tier of `candidate.4`,** for a 4B model on an RTX 3090, took 110 minutes of benchmark time; IFBench's 30
   questions were 23 of them and tau2 retail's 12 conversations 18.
 - **Not yet run to the end:** the standard and full tiers of any model.
-- `plan` prints a guess in tokens for the first asking of each question. The figures for GPQA Diamond, IFBench and
-  LiveCodeBench in it are guesses, and `plan` marks each; the definition says why. Not in it: replies that are asked again with
+- `plan --details` prints a guess in tokens for the first asking of each question. The figures for GPQA Diamond, IFBench and
+  LiveCodeBench in it are guesses, and it marks each; the definition says why. Not in it: replies that are asked again with
   a larger limit, the customer's replies in tau2 retail, and the time to test LiveCodeBench's programs (about 4, 12
   and 22 minutes for the three tiers, by a guess from stand-in answers).
 
@@ -392,6 +394,25 @@ index does not need. Its first use fetches 1 GB of test data and builds the cont
 `mrcr`. With `--extension`, `--terminal-bench`, `--automation-bench`, `--bfcl-single-turn` or
 `--tool-use-diagnostic`, name `terminal_bench`, `terminal_bench_4`, `automation_bench`, `bfcl_single` or `bfcl` in
 that list too: an option and the list have to agree, and the command says so if they do not.
+
+### How `plan` estimates the time
+
+`plan` gives a range and what it rests on. The first of these that there is:
+
+1. a finished run of this model file on this machine, beside this run's folder;
+2. one on the same kind of machine: the same chip or cards, another amount of memory or number of cores;
+3. the kept measurement on this machine, which a run or [`speed`](speed_report.md) makes;
+4. a run of this model on another kind of machine, and after that the whole runs on an RTX 4090 that the definition holds. Both with a warning.
+
+**How many tokens** a run will write comes from finished runs of this model on any machine, by the length of each question's last reply: every question counts
+once. Without such a run it is `plan`'s rough guess times 0.3 to 2.1, or to 2.8 above the first tier, which is what whole runs wrote against that guess.
+
+**How fast:** a run is slower than the short bursts of the measurement, because long replies are written slower and places stand empty at the end of a benchmark. How
+much of the measured speed a run keeps comes from finished runs here, of any model. Without one, the fast end has every place
+busy all the time. The slow end adds one whole reply limit for each benchmark's last replies, and uses "Long context" where the speed report has measured it. It can still be
+too short, and `plan` says so.
+
+A report does not name its machine, so another one with the same chip, cards, cores and memory counts as this one.
 
 ## What every run uses
 
@@ -682,7 +703,7 @@ no difference between them on that benchmark. Both runs and all their scores are
   standard run are kept apart on GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench, and so is a run with a fixed limit
   below its tier's last.
 
-**`plan` prints the most a tier can write,** a ceiling and not the time to expect, for every tier and benchmark: every reply running to its limit, on
+**`plan --details` prints the most a tier can write,** a ceiling and not the time to expect, for every tier and benchmark: every reply running to its limit, on
 every limit of the tier, in tokens and in hours at the speeds the definition records or at the model's own where an
 earlier run beside this one measured it. Below it, what each earlier run of the model in that folder wrote: its
 limits, tokens, minutes, tokens a second, and the replies that had not ended at the last limit. `--output` names
@@ -695,7 +716,7 @@ the folder that `run` would use; the runs beside it are read.
 | The default on NVIDIA cards, and on a Mac whose memory holds several | Several at once on every limit, a larger limit as many as the memory holds | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
 | `--slots 1`, and the default elsewhere | One at a time on every limit, with the same seed | The reply that ran out, with more room. The lane checks that each one begins with the one before it | `re-asks continued` (`continued`) |
 
-`plan` says which of the two a run will be. For the exact continued run in the fewest tokens,
+`plan --details` says which of the two a run will be. For the exact continued run in the fewest tokens,
 ask once with the last limit: `--reply-limit gpqa_diamond=65536 --slots 1` gives the same final replies, as one
 fixed-limit measurement that says so.
 
@@ -755,12 +776,12 @@ python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier standa
   the page as a section of its own. The index, its interval, its asterisk and whether the run ends as complete are
   the same with and without it, also when one of its benchmarks ends without a result.
 - **Look at the index's coding score first.** A model that solves few of LiveCodeBench's problems passes no task
-  here. `plan` says for whom each benchmark is pointless. There is no automatic gate.
+  here. `plan --details` says for whom each benchmark is pointless. There is no automatic gate.
 - **It needs Linux on x86_64 with Docker.** On any other machine, and without Docker, a request for it is refused
   in a sentence.
 - **It takes hours to a day.** By the tasks' own limits, `sample_12` of 2.1 may take up to 11 hours and `sample_30`
   up to 31, `sample_6` of 4.1 up to 9 and `sample_12` up to 19. The run gives the tasks that time whatever `--hours`
-  says, and `plan` prints the figure. One task at a time, and never beside another run.
+  says, and `plan --details` prints the figure. One task at a time, and never beside another run.
 - **Terminal-Bench 4.1's tests run outside the lane's network guard.** Harbor starts a container of their own for
   them, without the guard's file, and some tasks compile and run the agent's code there. Run it on a machine that
   holds nothing sensitive. The row says so.

@@ -217,7 +217,7 @@ def key_of(request: Mapping[str, Any], machine: Mapping[str, Any], settings: Map
     return {"version": VERSION, "machine": {name: machine.get(name) for name in ("accelerator", "system", "machine", "os", "chip", "gpus", "cpu_count", "memory_bytes")},
             "model_sha256": request["model"]["sha256"], "server_sha256": server["binary_sha256"], "beside_server_sha256": lane._libraries_digest(Path(server["binary"])),
             "context_tokens": server["context_tokens"], "gpu_layers": server["gpu_layers"], "sampler": lane.sampler(request), "sampled_on_card": card_sampling.asked(request),
-            "settings": dict(settings), "prompts_sha256": lane._digest(PROMPTS)}
+            "settings": dict(settings), "prompts_sha256": lane._digest(PROMPTS), **({"kv_cache": dict(server["kv_cache"])} if server.get("kv_cache") else {})}  # only where a request names it
 
 
 def _place(folder: Path, key: Mapping[str, Any]) -> Path:
@@ -234,6 +234,24 @@ def _kept(folder: Path, key: Mapping[str, Any]) -> Dict[str, Any]:
     return {}
 
 
+def kept_for(cache: Path, model_sha256: Any, here: Callable[[Mapping[str, Any]], bool]) -> Dict[int, List[float]]:
+    """The readings, by how many at once, of the newest kept measurement of this model file on a machine that `here` accepts, or nothing. For an
+    estimate alone, so whatever its server build and context were: a run goes by `key_of`."""
+    newest: Tuple[str, Dict[int, List[float]]] = ("", {})
+    for path in sorted((cache / KEPT).glob("*.json")) if model_sha256 else ():
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            key = lane._load(path)["key"]
+            found = _kept(path.parent, key) if key["version"] == VERSION and key["model_sha256"] == model_sha256 and here(key["machine"]) else {}
+            if found and found["measured"] >= newest[0]:
+                newest = found["measured"], found["readings"]
+    return newest[1]
+
+
+def tried_again(readings: Mapping[int, Any], ceiling: int) -> List[int]:
+    """Of the numbers that would be tried under this ceiling, those that these readings can be chosen among."""
+    return [count for count in counts_to_try(ceiling) if count in readings and (count == 1 or count - 1 in readings)] if 1 in readings else []
+
+
 # The choice ----------------------------------------------------------------------------------------
 
 def busy(shared: bool = False) -> Optional[str]:
@@ -244,6 +262,25 @@ def busy(shared: bool = False) -> Optional[str]:
         if not problem or time.monotonic() > until:
             return problem
         time.sleep(2)
+
+
+@contextlib.contextmanager
+def own_server(request: Mapping[str, Any], cache: Path, deadline: float, locked: bool = False) -> Any:
+    """(a context that starts this request's server with so many places and gives its address, the lane's stop). The lane's lock is held meanwhile,
+    unless the caller holds it already."""
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.ExitStack() as stack:
+        if not locked:
+            stack.enter_context(file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."))
+        stop, scratch = stack.enter_context(lane._Stop()), Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="ig-at-once-")))
+
+        @contextlib.contextmanager
+        def server(places: int) -> Any:
+            port = lane._free_port()
+            with lane.leashed(lane.server_command(request, port, places), lane._base_env({"HOME": str(scratch)}), scratch / "server.log", scratch) as process:
+                lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, deadline, lambda: None)
+                yield "http://127.0.0.1:%d" % port
+        yield server, stop
 
 
 def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any], cache: Path, say: Callable[[str], None], *, afresh: bool = False,
@@ -270,20 +307,9 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
             problem = busy()
             if problem:
                 return {"not_measured": problem}
-            cache.mkdir(parents=True, exist_ok=True, mode=0o700)
             say("measuring how many at once this server writes fastest: %s. Each place writes a text of its own, with its own seed. A setup measurement, not a result about the model" % ", ".join(map(str, needed(trying))))
-            with contextlib.ExitStack() as stack:
-                if not locked:
-                    stack.enter_context(file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."))
-                stop, scratch = stack.enter_context(lane._Stop()), Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="ig-at-once-")))
-                deadline = began + settings["seconds"]
-
-                @contextlib.contextmanager
-                def server(places: int) -> Any:
-                    port = lane._free_port()
-                    with lane.leashed(lane.server_command(request, port, places), lane._base_env({"HOME": str(scratch)}), scratch / "server.log", scratch) as process:
-                        lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, deadline, lambda: None)
-                        yield "http://127.0.0.1:%d" % port
+            deadline = began + settings["seconds"]
+            with own_server(request, cache, deadline, locked) as (server, stop):
                 try:
                     readings, settled = readings_of(request, trying, settings, server, deadline, lambda: stop.reason)
                 except lane.HarnessError:
@@ -298,10 +324,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
             with contextlib.suppress(OSError):  # a result that cannot be kept is still a result
                 folder.mkdir(exist_ok=True, mode=0o700)
                 write_json_atomic(str(_place(folder, key)), found)
-        readings = {count: found["readings"][count] for count in needed(counts)}
-        used, apart, against = choice(readings, counts)
-        return {"used": used, "ceiling": ceiling, "tried": shown(readings), "told_apart_from": round(apart, 4), "against": against, "words": against_words(used, against), "seconds": found["seconds"], "measured": found["measured"], "kept": not trying,
-                "context_tokens": request["server"]["context_tokens"], "texts": settings["texts"], "first_seed": settings["first_seed"]}
+        return _told(found, counts, ceiling, not trying, request, settings)
     except lane.HarnessError as error:
         if str(error).startswith("interrupted"):
             raise
@@ -310,6 +333,20 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
         return {"not_measured": str(error)}
     except (OSError, ValueError, urllib.error.URLError) as error:
         return {"not_measured": "the measurement could not be made (%s)" % type(error).__name__}
+
+
+def _told(found: Mapping[str, Any], counts: Sequence[int], ceiling: int, kept: bool, request: Mapping[str, Any], settings: Mapping[str, Any]) -> Dict[str, Any]:
+    readings = {count: found["readings"][count] for count in needed(counts)}
+    used, apart, against = choice(readings, counts)
+    return {"used": used, "ceiling": ceiling, "tried": shown(readings), "told_apart_from": round(apart, 4), "against": against, "words": against_words(used, against), "seconds": found["seconds"], "measured": found["measured"], "kept": kept,
+            "context_tokens": request["server"]["context_tokens"], "texts": settings["texts"], "first_seed": settings["first_seed"]}
+
+
+def as_kept(request: Mapping[str, Any], machine: Mapping[str, Any], cache: Path) -> Dict[str, Any]:
+    """What `measured` would give for everything that is kept for this request, whatever memory allows now. Empty where nothing is. Starts nothing."""
+    found = _kept(cache / KEPT, key_of(request, machine, SETTINGS))
+    counts = tried_again(found["readings"], max(found["readings"])) if found else []
+    return _told(found, counts, max(counts), True, request, SETTINGS) if len(counts) > 1 else {}
 
 
 def shown(readings: Mapping[int, Sequence[float]]) -> List[Dict[str, Any]]:

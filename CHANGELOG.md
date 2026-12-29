@@ -14,6 +14,11 @@ incremental changes only — see the git history.
   question at once can make a server slower. It takes a minute or two, is kept, and is made again when one of those changes or with
   `--measure-again`. `capability-index measure-at-once` makes it by hand. To continue a Mac run that an earlier version began
   without `--slots`, add `--slots 1`.
+- **`infergrade capability-index speed`, experimental.** How fast this machine serves a model file, in a few minutes: one at a time, the best number at
+  once, the time to the first token, how fast prompts are read, and writing with a long context held. No question is asked and nothing is graded.
+  An index run's report has a "Speed" section with the run's own speed beside the short measurement. See [the speed report](docs/speed_report.md).
+- **`capability-index plan` is ten lines and says how long a run takes.** A range with what it rests on: an earlier run of the model, the measured speed of
+  this machine, or another machine's with a warning. Everything it printed before is behind `--details`; `--json` is unchanged.
 - **`capability-index run --one-queue`, experimental and off by default.** The benchmarks that take several questions at once
   share one model server and are asked in one queue, each question once with the tier's last reply limit. The server then
   stays busy until the last question of the run, where it used to run dry at the end of every benchmark. Such a run has a speed

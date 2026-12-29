@@ -514,6 +514,9 @@ def page(summary: Mapping[str, Any]) -> str:
     if setup.get("shared_machine"):
         under.append("This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence")
     out.append(closed("All figures", "".join(table) + notes(under), "every number, with its decimal"))
+    ran = summary.get("speed")
+    if ran:
+        out.append(closed("Speed", notes([*ran["words"], ran["what"]]), "%.0f tokens a second over the run" % ran["run"]["tokens_per_second"]))
     out.append(closed("Setup", _setup(summary), "model file, sampler, seed, versions"))
     floors = ["%s: %s" % (one["name"], one.get("floor_is") or definition.GUESSING) for one in components if one.get("floor")]
     out.append(how_to_read([

@@ -137,17 +137,17 @@ class ChosenByName(Runs):
             self.assertIn(words, said)
         self.assertEqual(self.said("describe")[1].splitlines()[0], CANDIDATE_16 + " (candidate)")
         with mock.patch.object(index, "accelerator", lambda: "metal"):
-            code, said = self.said("plan", "--index", V01, "--model", "spark-x2.6-4b", "--extras", "mrcr=48,scicode,bfcl_single")
+            code, said = self.said("plan", "--details", "--index", V01, "--model", "spark-x2.6-4b", "--extras", "mrcr=48,scicode,bfcl_single")
             self.assertEqual((code, "tier standard" in said), (0, True), said)
             for panel in ("gpqa-diamond-50-v1", "livecodebench-v6-30-v1", "mrcr-8needle-32k-48-v1", "scicode-6-v1", "bfcl-single-turn-40-v1"):
                 self.assertIn(" %s " % panel, said)
-            code, said = self.said("plan", "--index=" + V01, "--model", "spark-x2.6-4b", "--tier", "complete")
+            code, said = self.said("plan", "--details", "--index=" + V01, "--model", "spark-x2.6-4b", "--tier", "complete")
             self.assertEqual((code, "tau2-retail-36-v1" in said, "mrcr-8needle" in said), (0, True, False), said)
-            code, said = self.said("plan", "--model", "spark-x2.6-4b")
+            code, said = self.said("plan", "--details", "--model", "spark-x2.6-4b")
             self.assertEqual((code, "tier quick" in said), (0, True), said)
             for words, sentence in ((("--extras", "ifbench"), "unknown extra: ifbench. There are: mrcr, "), (("--extras", "mrcr=7"), "the extra mrcr takes one of: 24, 48, 98"),
                                     (("--extras", "bfcl_single=3"), "has one size"), (("--batch", "2", "--tier", "complete"), "--batch goes with --tier standard")):
-                code, said = self.said("plan", "--index", V01, "--model", "spark-x2.6-4b", *words)
+                code, said = self.said("plan", "--details", "--index", V01, "--model", "spark-x2.6-4b", *words)
                 self.assertEqual((code, sentence in said), (2, True), said)
         self.assertEqual(index.INDEX, CANDIDATE_16)
         code, said = self.said("describe", "--index", "capability-index-v9")
@@ -159,7 +159,7 @@ class ChosenByName(Runs):
             import io
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                code = cli.main(["capability-index", "plan", "--index", V01, "--tier", "complete", "--model", "spark-x2.6-4b"])
+                code = cli.main(["capability-index", "plan", "--details", "--index", V01, "--tier", "complete", "--model", "spark-x2.6-4b"])
         self.assertEqual((code, "tier complete" in out.getvalue(), index.INDEX), (0, True, CANDIDATE_16))
 
     def test_an_agents_extra_is_the_extension(self):

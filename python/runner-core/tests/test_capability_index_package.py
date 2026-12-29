@@ -141,7 +141,7 @@ class Command(unittest.TestCase):
         self.assertNotIn("capability-index", self.said("--help")[1])
         code, text = self.said("capability-index", "--help")
         # `pool` is a prototype (capability_index_batches); with it the usage line no longer fits one line of a terminal.
-        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,measure-at-once,report,deliver,compare,pool,describe,migrate}"))
+        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,measure-at-once,speed,report,deliver,compare,pool,describe,migrate}"))
 
     def test_it_has_the_scripts_commands_and_options(self):
         def options(parser):
@@ -155,14 +155,14 @@ class Command(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ours.parse_args(["describe"]).index_command, "describe")  # its options are read when it is used
         self.assertEqual(options(ours), options(script))
-        self.assertEqual(sorted(options(script)), ["compare", "deliver", "describe", "measure-at-once", "migrate", "plan", "pool", "report", "run"])
+        self.assertEqual(sorted(options(script)), ["compare", "deliver", "describe", "measure-at-once", "migrate", "plan", "pool", "report", "run", "speed"])
         self.assertIn("--hours", {flag for row in options(ours)["run"] for flag in row[0]})
 
     def test_describe_and_plan_say_what_the_script_says(self):
         with mock.patch.object(index, "accelerator", return_value="metal"), mock.patch.object(index, "docker_ready", return_value=True), \
-                mock.patch.object(index, "memory_gb", return_value=64.0), mock.patch.object(index, "sandbox_problem", return_value=None), \
+                mock.patch.object(index, "memory_gb", return_value=64.0), mock.patch.object(index, "sandbox_problem", return_value=None), mock.patch.object(index.escalate, "mac_look", return_value=None), \
                 mock.patch.dict("os.environ", {"INFERGRADE_HARNESS_CACHE_DIR": tempfile.gettempdir() + "/no-such-harness-cache"}):
-            for words in (("describe",), ("plan", "--model", "lfm3-1.7b", "--tier", "standard"), ("plan", "--model", "spark-x2.6-4b", "--tier", "full", "--tool-use-diagnostic")):
+            for words in (("describe",), ("plan", "--model", "lfm3-1.7b", "--tier", "standard"), ("plan", "--model", "spark-x2.6-4b", "--tier", "full", "--tool-use-diagnostic", "--details")):
                 with self.subTest(words=words):
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):

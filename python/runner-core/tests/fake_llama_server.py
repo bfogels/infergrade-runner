@@ -55,6 +55,18 @@ def clock():
 
 ASKED_BEFORE = set()
 BURST = []  # the places that are writing for the setup measurement now
+PROMPTS = {}  # by place, the prompt that it holds
+
+
+def burst_timings(body, count):
+    """Of one of `count` requests of a setup measurement. A prompt in tokens is read at "reads" tokens a second, but for the part that its place holds
+    already, and after a long one the server writes at "holding" of its speed."""
+    prompt = body["prompt"] if isinstance(body["prompt"], list) else [0] * 20
+    held = PROMPTS.get(body["id_slot"], []) if body["cache_prompt"] and not BEHAVIOR.get("reads_again") else []
+    alike = next((at for at, (one, other) in enumerate(zip(prompt, held)) if one != other), min(len(prompt), len(held)))
+    PROMPTS[body["id_slot"]], left = prompt, max(1, len(prompt) - alike)
+    each = BEHAVIOR["speeds"][str(count)] * (BEHAVIOR.get("holding", 1) if len(prompt) > 4096 else 1) / count
+    return {"prompt_n": left, "prompt_ms": 1000 * left / BEHAVIOR.get("reads", 2000), "predicted_n": body["n_predict"], "predicted_ms": 1000 * body["n_predict"] / each}
 
 
 def names(text, prompt):
@@ -306,7 +318,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/apply-template":
             return self.answer({"prompt": opening(body)})
         if self.path == "/tokenize":
-            return self.answer({"tokens": [0] * (len(body["content"]) // BEHAVIOR.get("characters_per_token", 4))})
+            return self.answer({"tokens": [ord(body["content"][at]) for at in range(0, len(body["content"]) - BEHAVIOR.get("characters_per_token", 4) + 1, BEHAVIOR.get("characters_per_token", 4))]})
         if self.path == "/completion":  # a burst of the setup measurement: "speeds" has the tokens a second for so many at once
             with open(MODEL + ".bursts", "a", encoding="utf-8") as log:
                 log.write(json.dumps(body, sort_keys=True) + "\n")
@@ -315,7 +327,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             count = len(BURST)
             time.sleep(0.05)
             BURST.remove(body["id_slot"])
-            return self.answer({"content": "x", "timings": {"predicted_n": body["n_predict"], "predicted_ms": 1000 * body["n_predict"] * count / BEHAVIOR["speeds"][str(count)]}})
+            return self.answer({"content": "x", "timings": burst_timings(body, count)})
         BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
         if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
             return self.answer({"error": {"code": 500, "message": "busy"}}, 500)

@@ -54,6 +54,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Which benchmarks do new model cards cite? (experimental)](benchmark_citations.md)
 - [What another setup of the same model loses (experimental)](setup_effects.md)
 - [Reply budget: how much of a score depends on the reply limit (experimental)](reply_budget.md)
+- [Speed report: how fast this machine serves a model, in a few minutes (experimental)](speed_report.md)
 - [Speed grid: how fast this machine runs a model, and what fits (experimental)](speed_grid.md)
 - [Server session: one command runs a queue of these on the two-GPU server (experimental)](server_session.md)
 - [MRCR as a long-context component (experimental)](mrcr.md)

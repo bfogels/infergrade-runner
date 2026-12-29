@@ -453,7 +453,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
             from contextlib import redirect_stderr
             with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "docker_ready", return_value=True), mock.patch.object(index, "accelerator", return_value=kind), \
                     mock.patch.object(index, "memory_gb", return_value=memory):
-                return index.main(["plan", "--model", "minicpm5-15b-a2.5b", *words]), out.getvalue()
+                return index.main(["plan", "--details", "--model", "minicpm5-15b-a2.5b", *words]), out.getvalue()
 
         code, text = planned(16.0)
         self.assertEqual(code, 0)
@@ -483,7 +483,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True), mock.patch.object(index, "accelerator", return_value="cuda"), \
                 mock.patch.object(index, "memory_gb", return_value=64.0):
-            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b"]), 0)
+            self.assertEqual(index.main(["plan", "--details", "--model", "spark-x2.6-4b"]), 0)
         self.assertIn("Downloads: the model (2.6 GB), the pinned llama-server", out.getvalue())
 
     def test_a_large_file_is_asked_fewer_questions_at_once(self):
@@ -518,18 +518,18 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
                     index.load_model(str(file), sampler, link)
             out = io.StringIO()
             with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=False):
-                self.assertEqual(index.main(["plan", "--model", str(file), "--sampler", "temperature=0.6", "--sampler-source", source]), 0)
+                self.assertEqual(index.main(["plan", "--details", "--model", str(file), "--sampler", "temperature=0.6", "--sampler-source", source]), 0)
             self.assertIn("my-model.q4_k_m, tier quick", out.getvalue())
 
     def test_plan_prints_every_component_without_touching_anything(self):
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True):
-            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tier", "standard", "--reply-limit", "ifbench=32768"]), 0)
+            self.assertEqual(index.main(["plan", "--details", "--model", "spark-x2.6-4b", "--tier", "standard", "--reply-limit", "ifbench=32768"]), 0)
         text = out.getvalue()
         for word in ("ifbench-100-v1", "mmlu-pro-compare-200-v1", "bbeh-mini-115-v1", "mrcr-8needle-32k-48-v1", "scicode-20-v1", "32,768"):
             self.assertIn(word, text)
         with mock.patch.object(index, "docker_ready", return_value=True):
-            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
+            self.assertEqual(index.main(["plan", "--details", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
 
     def test_the_server_is_unpacked_once_and_a_folder_in_use_is_never_written_over(self):
         import hashlib
@@ -579,7 +579,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
 
     def test_terminal_bench_runs_only_on_request_and_only_where_it_can(self):
         from infergrade import agent_tasks
-        model, arguments = index.MODELS["spark-x2.6-4b"], ["plan", "--model", "spark-x2.6-4b", "--terminal-bench", "sample_12"]
+        model, arguments = index.MODELS["spark-x2.6-4b"], ["plan", "--details", "--model", "spark-x2.6-4b", "--terminal-bench", "sample_12"]
         request = index.request_for("terminal_bench", index.TERMINAL_BENCH + "sample_12", model, FOUND, "cuda", 4, 1, 8192, 12)
         checked = agent_tasks.validate_request(request)
         self.assertEqual((checked["tasks"], checked["trials"], checked["protocol"], checked["server"]["context_tokens"]), ("sample_12", 1, "reference_v1", 65536))
@@ -608,7 +608,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
 
     def test_a_flag_and_the_list_of_components_must_agree(self):
         linux = (mock.patch.object(index.platform, "system", return_value="Linux"), mock.patch.object(index.platform, "machine", return_value="x86_64"))
-        base = ["plan", "--model", "spark-x2.6-4b"]
+        base = ["plan", "--details", "--model", "spark-x2.6-4b"]
         with redirect_stdout(io.StringIO()) as out, mock.patch.object(index, "docker_ready", return_value=True), linux[0], linux[1]:
             self.assertEqual(index.main(base + ["--terminal-bench", "sample_12", "--components", "ifbench"]), 2)       # the flag would be dropped
             self.assertEqual(index.main(base + ["--tool-use-diagnostic", "--components", "ifbench"]), 2)
@@ -681,8 +681,8 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_without_docker_the_coding_component_is_left_out_and_said_so_or_refused_when_asked_for(self):
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=False):
-            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tier", "standard"]), 0)
-            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--components", "ifbench,scicode"]), 2)
+            self.assertEqual(index.main(["plan", "--details", "--model", "spark-x2.6-4b", "--tier", "standard"]), 0)
+            self.assertEqual(index.main(["plan", "--details", "--model", "spark-x2.6-4b", "--components", "ifbench,scicode"]), 2)
         self.assertIn("Docker is not running here, so SciCode is left out and coding is not measured", out.getvalue())
         self.assertNotIn("scicode-20-v1", out.getvalue())
 
@@ -943,7 +943,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertEqual(index.write_report(folder, setup, {})["index"]["components_counted"], ["ifbench"])
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=False):
-            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tool-use-diagnostic"]), 0)
+            self.assertEqual(index.main(["plan", "--details", "--model", "spark-x2.6-4b", "--tool-use-diagnostic"]), 0)
         self.assertIn("bfcl-multi-turn-40-v1", out.getvalue())
         self.assertIn("never counted", out.getvalue())
 
@@ -3356,7 +3356,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(index.request_for("gpqa_diamond", "gpqa-diamond-50-v1", model, FOUND, "cuda", 4, 1, 16384, 12)["server"]["context_tokens"], 16384 + index.PROMPT_ROOM)
 
     def test_plan_says_what_each_tier_asks_what_it_leaves_out_and_what_is_a_guess(self):
-        code, quick = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "quick")
+        code, quick = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", "quick")
         self.assertEqual(code, 0)
         for words in ("GPQA Diamond       gpqa-diamond-50-v1                     50           16,384 300,000  (a guess)\n",
                       "LiveCodeBench v6   livecodebench-v6-30-v1                 30           16,384 240,000  (a guess)\n",
@@ -3369,11 +3369,11 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
             self.assertIn(words, quick)
         for words in ("mrcr", "MMLU-Pro", "BBEH", "SciCode", "BFCL", "is a diagnostic"):
             self.assertNotIn(words, quick.split(MOST)[0] + quick.split(AFTER_MOST)[1])  # the table of what every tier can write names every tier's benchmarks
-        code, standard = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "standard")
+        code, standard = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", "standard")
         self.assertIn("MRCR               mrcr-8needle-32k-48-v1                 48            8,192 288,000\n", standard)
         self.assertNotIn("does not ask", standard)
         self.assertIn("fetched once, on first use: GPQA Diamond (2 MB), LiveCodeBench v6 (124 MB), MRCR (192 MB).", standard)
-        code, full = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
+        code, full = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
         for words in ("MMLU-Pro           mmlu-pro-compare-200-v1               200            8,192 600,000\n", "BBEH mini          bbeh-mini-115-v1                      115           16,384 1,610,000\n",
                       "SciCode            scicode-20-v1                          83           16,384 539,500\n", "MMLU-Pro is a diagnostic: shown beside the index, never counted.",
                       "BBEH mini is a diagnostic: shown beside the index, never counted.", "SciCode is a diagnostic: shown beside the index, never counted."):
@@ -3382,17 +3382,17 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual([line[:16].strip() for line in full.split("\ncomponent ")[1].splitlines()[1:9]], ["GPQA Diamond", "IFBench", "LiveCodeBench v6", "MRCR", "tau2 retail", "MMLU-Pro", "SciCode", "BBEH mini"])
         # Without Docker the full tier loses SciCode, which the index does not need. Coding is still measured.
         self.docker = False
-        code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
+        code, text = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
         self.assertEqual(code, 0)
         self.assertIn("Docker is not running here, so SciCode is left out. It is only shown beside the index, which does not need it\n", text)
         self.assertNotIn("coding is not measured", text)
         self.docker = True
         # A tier's own set is all that --components can name. BFCL single-turn runs with its own option, on its panel of 40.
-        code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "quick", "--components", "ifbench,mrcr")
+        code, text = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", "quick", "--components", "ifbench,mrcr")
         self.assertEqual((code, text.strip().splitlines()[-1]), (2, "capability index: unknown component: mrcr. There are: gpqa_diamond, ifbench, livecodebench, tau2_retail"))
-        self.assertEqual(self.said("plan", "--model", "minicpm5-15b-a2.5b", "--components", "bfcl_single")[0], 2)
-        self.assertEqual(self.said("plan", "--model", "minicpm5-15b-a2.5b", "--bfcl-single-turn", "--components", "ifbench")[0], 2)
-        code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--bfcl-single-turn", "--tool-use-diagnostic")
+        self.assertEqual(self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--components", "bfcl_single")[0], 2)
+        self.assertEqual(self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--bfcl-single-turn", "--components", "ifbench")[0], 2)
+        code, text = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--bfcl-single-turn", "--tool-use-diagnostic")
         self.assertEqual(code, 0)
         self.assertIn("BFCL single-turn   bfcl-single-turn-40-v1                 40            8,192 32,000\n", text)
         self.assertIn("BFCL multi-turn    bfcl-multi-turn-40-v1                  40            8,192 600,000\n", text)
@@ -3443,7 +3443,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
             self.assertNotIn(word, lede.split(" · ", 1)[1])
         # Closed until asked for, with no script: what to read before using a score, the reply-limit curves, every figure, and the setup.
         self.assertEqual(__import__("re").findall(r'<details class="card"><summary><h2>([^<]+)</h2>', page),
-                         ["Shape by category", "Read before using a score", "Would a smaller reply limit have changed the score?", "All figures", "Setup", "How to read this"])
+                         ["Shape by category", "Read before using a score", "Would a smaller reply limit have changed the score?", "All figures", "Speed", "Setup", "How to read this"])
         self.assertNotIn("<details open", page)
         for inside in ("<h3>The index</h3>", "<h3>GPQA Diamond</h3>", "<th>Median tokens</th>", "<tr><th>Seed</th>", '<div class="ci-radar">'):
             self.assertGreater(page.index(inside), page.index('<details class="card">'))
@@ -3815,7 +3815,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         index.use({**swapped, "sha256": "0" * 64})
         self.assertEqual((index.INDEX, index.CUSTOMER, index.expected()), ("capability-index-v1.0-candidate.6", {}, ["gpqa_diamond", "ifbench", "mrcr", "livecodebench", "automation_bench"]))
         self.assertNotIn("automation_bench", index.DEFINITION["on_request"])  # and its option is gone with its entry
-        code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "quick")
+        code, text = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", "quick")
         self.assertEqual(code, 0)
         self.assertIn("AutomationBench    automation-bench-12-v1                 12            8,192 84,000  (a guess)\n", text)
         for words in ("tau2", "customer", "is a diagnostic"):
@@ -5414,12 +5414,12 @@ class DefinitionTests(MadeUpRuns):
         # No tier asks it. On a Mac a request for it is refused in a sentence.
         for words in (("--extension", "terminal-bench-4.1:sample_6"), ("--terminal-bench", "sample_12")):
             with mock.patch.object(index.platform, "system", return_value="Darwin"), mock.patch.object(index.platform, "machine", return_value="arm64"):
-                code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full", *words)
+                code, text = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", "full", *words)
             self.assertEqual((code, text.splitlines()[-1]), (2, "capability index: Terminal-Bench needs Linux on x86_64: its task containers are built for it"))
-        code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
+        code, text = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
         self.assertEqual((code, "Terminal-Bench" in text), (0, False))
         with mock.patch.object(index.platform, "system", lambda: "Linux"), mock.patch.object(index.platform, "machine", lambda: "x86_64"):
-            code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "quick", "--extension", "terminal-bench-2.1:sample_12", "--extension", "terminal-bench-4.1:sample_6")
+            code, text = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", "quick", "--extension", "terminal-bench-2.1:sample_12", "--extension", "terminal-bench-4.1:sample_6")
             self.assertEqual(code, 0, text)
             for words in ("%-18s %-31s %9d" % ("Terminal-Bench 2.1", "terminal-bench-2.1:sample_12", 12), "%-18s %-31s %9d" % ("Terminal-Bench 4.1", "terminal-bench-4.1:sample_6", 6),
                           "Terminal-Bench 4.1 is part of the extension: What can it do on long agent tasks in a terminal? Its number stands beside the index and is never part of it.",
@@ -5672,7 +5672,7 @@ class TodaysIndexTests(MadeUpRuns):
         for tier, panels in index.TIERS.items():
             with mock.patch.object(index.platform, "system", lambda: "Linux"), mock.patch.object(index.platform, "machine", lambda: "x86_64"), \
                     mock.patch.object(index, "accelerator", lambda: "cuda"):
-                code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", tier)
+                code, text = self.said("plan", "--details", "--model", "minicpm5-15b-a2.5b", "--tier", tier)
             self.assertEqual(code, 0, tier)
             for component, panel in panels.items():
                 self.assertIn("%-18s %-31s" % (index.COMPONENTS[component]["name"], panel), text)

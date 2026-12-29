@@ -250,7 +250,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertEqual((index.batch_folder(args, {"label": "m"}), index.batch_folder(index.argparse.Namespace(tier="quick"), {"label": "m"}),
                           index.batch_folder(index.argparse.Namespace(tier="quick", batch=1, batch_round=2), {"label": "m"})),
                          ("index-runs/m-quick-batch-3", "index-runs/m-quick", "index-runs/m-quick-batch-1-round-2"))
-        code, said = self.said("plan", "--model", self.file, "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--batch", "4")
+        code, said = self.said("plan", "--details", "--model", self.file, "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--batch", "4")
         self.assertEqual((code, "%-18s %-31s %9d" % ("GPQA Diamond", "gpqa-diamond-batch-4-v1", 48) in said, "This is batch 4. `pool` reports the batches of one setup together" in said), (0, True, True), said)
 
     def test_next_takes_the_lowest_batch_that_this_setup_lacks_and_after_the_last_begins_again_with_another_seed(self):
@@ -665,7 +665,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         def plan(*words):
             with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(index.lane, "default_cache", lambda: self.root / "cache"), \
                     mock.patch.object(escalate, "mac_look", lambda: {"free": 9000.0, "others": 14336.0}):
-                return self.said("plan", "--model", "spark-x2.6-4b", *words)[1]
+                return self.said("plan", "--details", "--model", "spark-x2.6-4b", *words)[1]
         self.assertIn("Memory: 8.8 GB can be used now, and other programs hold 14.0 GB. How many at once fit is known once this model was loaded here.\n", plan())
         kept = self.root / "cache" / index.at_once_measured.KEPT
         kept.mkdir(parents=True)
@@ -883,7 +883,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
 
     def test_plan_on_a_mac_says_that_its_memory_decides(self):
         with mock.patch.object(index, "accelerator", lambda: "metal"):
-            code, said = self.said("plan", "--model", "spark-x2.6-4b")
+            code, said = self.said("plan", "--details", "--model", "spark-x2.6-4b")
         self.assertEqual(code, 0, said)
         self.assertIn("at most 16 questions at once: as many as this Mac's free memory holds when the run starts", said)
         self.assertIn("Where this Mac's free memory holds 4 questions at once with the last limit, every question is asked once", said)
@@ -1111,7 +1111,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
 
     def test_plan_says_the_most_each_tier_can_write_and_what_the_runs_beside_it_wrote(self):
         self.assertEqual(self.run_tier("quick", output="runs/plain")[0], 0)
-        ask = ("plan", "--model", self.file, "--sampler", "temperature=0.6,top_p=0.95", "--sampler-source", self.SOURCE, "--tier", "quick", "--slots", "4", "--output")
+        ask = ("plan", "--details", "--model", self.file, "--sampler", "temperature=0.6,top_p=0.95", "--sampler-source", self.SOURCE, "--tier", "quick", "--slots", "4", "--output")
         code, said = self.said(*ask, self.root / "elsewhere/next")  # no run of this model beside it: the hours are at the definition's speeds
         self.assertEqual(code, 0, said)
         self.assertIn("No finished run of", said)
@@ -1144,10 +1144,10 @@ class BatchRunTests(made.CandidateFiveRunTests):
     def test_plan_gives_a_range_of_minutes_where_whole_runs_were_measured_and_says_so_where_not(self):
         def line(*words, kind="cuda", free=24563.0):
             with mock.patch.object(index, "accelerator", lambda: kind), mock.patch.object(escalate, "free_gpu_mib", lambda: free):
-                code, said = self.said("plan", *words)
+                code, said = self.said("plan", "--details", *words)
             self.assertEqual(code, 0, said)
             self.assertNotIn("hours. A run measures", said)
-            return next(one for one in said.splitlines() if one.startswith(("Time: ", "No time estimate")))
+            return next(one for one in said.splitlines() if one.startswith(("Time: ", "No time estimate", "The whole quick tier takes")))
         spark, lfm3 = ("--model", "spark-x2.6-4b"), ("--model", "lfm3-1.7b")
         # The whole commands took 81 minutes with sampling on the card, and 43 to 45 on the processor.
         self.assertEqual(line(*spark), "Time: about 45 to 120 minutes, from 4 whole runs of files of 1.1 and 2.6 GB on one RTX 4090 with 24 GB. It depends mostly on how long the model's replies are: with short ones it can be under half the lower figure.")
@@ -1158,7 +1158,8 @@ class BatchRunTests(made.CandidateFiveRunTests):
             with mock.patch.dict(index.MODELS, {name: {**index.MODELS[name], "sampler": {**index.MODELS[name]["sampler"], "settings": settings}}}):
                 low, high = [int(word) for word in line("--model", name).split() if word.isdigit()][:2]
             self.assertTrue(all(low < value < high for value in one["minutes"]), one)
-        none = "No time estimate for this run. The whole quick tier takes about 79 minutes for a 4B model at Q4_K_M on one RTX 4090 (measured). It depends mostly on how long a model's replies are, and less on its file."
+        none = "The whole quick tier takes about 79 minutes for a 4B model at Q4_K_M on one RTX 4090 (measured). It depends mostly on how long a model's replies are, and less on its file."
+        # The estimate for this very run stands further up, from other cards or none: with its warning.
         for words, named in (((*spark, "--slots", "4"), {}), (spark, {"free": 12000.0}), (spark, {"free": None}), (spark, {"kind": "metal"}), (("--model", "minicpm5-15b-a2.5b"), {}),
                              ((*spark, "--components", "ifbench"), {}), ((*spark, "--reply-limit", "ifbench=8192"), {}), ((*spark, "--tool-use-diagnostic"), {})):
             self.assertEqual(line(*words, **named), none, (words, named))

@@ -1,0 +1,39 @@
+# Speed report (experimental)
+
+How fast does this machine serve one model file? A few minutes, no benchmark question, nothing graded.
+
+```bash
+infergrade capability-index speed --model lfm3-1.7b
+infergrade capability-index speed --model /models/my-model-Q4_K_M.gguf --sampler temperature=0.6 \
+  --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
+```
+
+It writes `speed-report.txt`, `.json` and `.html` to `index-runs/<model>-speed/`. It is a measurement of a setup and says
+nothing about what the model can do.
+
+| Line | What it is |
+|---|---|
+| One at a time, Best at once | [The measurement that an index run makes](capability_index_run.md#the-fastest-number-below-the-ceiling) to choose its number at once. A kept one is used here, and a run uses this one |
+| First token | The server's own clock for a prompt of 512 and of 8,192 tokens, with nobody waiting before it |
+| Reads prompts | The same two prompts, in tokens a second |
+| Long context | How fast it writes when each place holds 8,192 tokens already. The long replies of a run are written at about this speed |
+| Thinking | Neither on nor off: the prompts go in without the chat template. Thinking changes how much is written, not how fast |
+
+Every figure is from `timings` in llama-server's answers, so nothing of the network or of Runner is in it. The prompts are the neutral ones
+of the measurement at once, repeated to the length. Results are kept in the harness cache (`speed/`) and made again when the machine, the
+system version, the model file, the server build or the sampler changes, or with `--measure-again`.
+
+On a machine that is busy, or where memory holds only one now, the report has what could be measured and says why the rest is
+missing. On NVIDIA cards the command does the same, but nobody has tried it on one yet.
+
+## In an index run
+
+A run's report has a section "Speed" with two figures that are not the same thing, and says which is which:
+
+- **Over the run:** every token of every benchmark over the hours they took. In one queue it also says how much of the time all places were busy.
+- **In short bursts before it:** the measurement that chose the number at once. Where there was none, the section says so and why.
+
+A run takes no longer for it. Conversations with a second model are not in it, and a run on several machines has no such section. In the
+JSON it is `speed`.
+
+`plan` uses the same measurements to say [how long a run will take](capability_index_run.md#how-plan-estimates-the-time).
