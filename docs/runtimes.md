@@ -29,7 +29,9 @@ llama.cpp v1.2.0 (b13368). Runner takes the first entry in `runtime/llama_cpp_na
 | Linux x86_64, CPU | Portable glibc 2.28 build, then upstream | |
 | Linux aarch64, CPU | Upstream | GPU builds, such as for DGX Spark or Jetson, are not managed yet |
 
-NVIDIA's CUDA 12 needs a driver from R525 on. R570 or newer is recommended. `infergrade doctor` shows yours.
+NVIDIA's minimum driver for a CUDA 12 build is **528.33 on Windows** and **525.60.13 on Linux**
+([table 2](https://docs.nvidia.com/cuda/archive/12.4.0/cuda-toolkit-release-notes/index.html)). R570 or newer is
+recommended. Runner does not enforce these minimums. `nvidia-smi` shows your version.
 
 **What this table does not show.** Builds are checked for loading on machines without a GPU. That is no proof of a completed
 benchmark on a given card. Windows with NVIDIA is a [preview](windows_nvidia_cuda_beta.md). vLLM runs in a container on Linux
