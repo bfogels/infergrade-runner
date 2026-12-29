@@ -176,11 +176,31 @@ def model_source(url: Any) -> Optional[Dict[str, str]]:
     return {"repository": "%s/%s" % found.group(1, 2), "revision": found.group(3), "provider": found.group(1)} if found else None
 
 
-def source_of(model: Mapping[str, Any]) -> Optional[Dict[str, str]]:
-    """The setup's `model.source`, with how it is known: `fetched`, from the address that this run fetches the file from and checks by its digest, or `stated`, by a
-    person for a file on this machine. Nothing here checks a statement: a Hub can, by the file's digest and size."""
+FETCHED_FROM = ".infergrade-fetched.json"  # beside a model file that this Runner fetched, with its name before it
+
+
+def _note_of_fetching(file: Path) -> Dict[str, Any]:
+    try:
+        found = json.loads(file.with_name(file.name + FETCHED_FROM).read_text(encoding="utf-8"))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def source_of(model: Mapping[str, Any], file: Path, sha256: str) -> Optional[Dict[str, str]]:
+    """The setup's `model.source`: where the file is from by its address, and in `known_from` how that is known.
+
+    `stated`: a person said it of a file on this machine. `fetched`: this Runner fetched this very file from that Hugging Face repository at a full commit, by the note that
+    it wrote beside the file while it did, whose address, digest and size are the file's. Without either there is no `known_from`: a file that was there already and has no
+    such note may have come from anywhere. Runner's downloads never use a token. Nothing here checks a statement: a Hub can, by the file's digest and size."""
     found = model_source(model.get("url"))
-    return {**found, "known_from": "stated" if model.get("path") else "fetched"} if found else None
+    if not found:
+        return None
+    if model.get("path"):
+        return {**found, "known_from": "stated"}
+    whole = {"state": "fetched", "url": model["url"], "sha256": sha256, "size_bytes": file.stat().st_size}
+    note = _note_of_fetching(file) if re.fullmatch(r"[0-9a-f]{40}", found["revision"]) else {}
+    return {**found, **({"known_from": "fetched"} if {key: note.get(key) for key in whole} == whole else {})}
 
 
 def stated_source(link: Any) -> str:
@@ -656,10 +676,21 @@ def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str],
         if target.name != wished.name and os.path.lexists(wished):
             say("%s holds other data and is left as it is, so the file gets the name %s. Remove it only if you have made sure that it is left from a copy that broke off" % (wished, target.name))
         listener = watching or (lambda stage, there, whole: None)
+        # Which address every byte is from is noted before the first one, so that a download that goes on later is known to be of one address too.
+        begun, partial = {"url": url, "sha256": sha256, "size_bytes": size}, pinned_files.partial_of(target, sha256)
+        if stage == MODEL:
+            earlier = _note_of_fetching(target)
+            known = not os.path.lexists(partial) or {key: earlier.get(key) for key in begun} == begun and earlier.get("state") == "begun"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_json_atomic(str(target.with_name(target.name + FETCHED_FROM)), {"state": "begun" if known else "of_unknown_origin", **begun})
         try:
             fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
         finally:
             listener(None, 0, 0)
+            if stage == MODEL and not os.path.lexists(target) and not os.path.lexists(partial):  # it was refused, and nothing of it is left
+                target.with_name(target.name + FETCHED_FROM).unlink(missing_ok=True)
+        if stage == MODEL and known:
+            write_json_atomic(str(target.with_name(target.name + FETCHED_FROM)), {"state": "fetched", **begun})
     return target
 
 
@@ -4299,7 +4330,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        "size_bytes": Path(found["model"]).stat().st_size,  # measured on the file that runs
-                       "source": source_of(model)},  # null for a local file of which nobody said it, or another address
+                       "source": source_of(model, Path(found["model"]), found["model_sha256"])},  # null for a local file of which nobody said it, or another address
              "machine": machine(kind), "commit": commit(), "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "shared_machine": shared, "hours": args.hours, "left_out": left,
              # From here on also the usual value is written (USUAL): a reader cannot tell a field that is missing because all was as usual from one that was not recorded.
              "customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"], "threads": CUSTOMER["threads"]} if with_customer else None,

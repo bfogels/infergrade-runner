@@ -697,7 +697,6 @@ class WhatARunRecords(v01.Runs):
         (self.root / "both.json").write_text(json.dumps({**both, "url": link}))  # the file on this machine is what runs, so its address is a statement too
         self.assertEqual(run("both", "--model", str(self.root / "both.json"))[0], 0)
         self.assertEqual(self.found("both")["setup"]["model"]["source"], said_of)
-        self.assertEqual(index.source_of(index.MODELS["spark-x2.6-4b"])["known_from"], "fetched")
         for wrong, why in ((link.replace(commit, "main"), "main is a branch or a tag, which can point to another file tomorrow: name the commit"), (link.replace(commit, commit[:12]), "name the commit"),
                            (link.replace("resolve", "blob"), "<40-digit commit>"), (link.replace("huggingface.co", "example.com"), "<40-digit commit>"), (link.replace(".gguf", ".bin"), "<40-digit commit>")):
             code, said = run("refused", "--model-source", wrong)
