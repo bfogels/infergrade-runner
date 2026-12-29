@@ -4,7 +4,8 @@ It acts on two kinds of install that it can recognise from where its own files l
 the Mac app. For anything else it changes nothing and says how that kind is updated. docs/updating.md says what each way verifies.
 
 The new copy is made beside the old one and tried there. Only then do the names change, each in one step of the system's, so that a run that
-is cut off at any moment leaves a copy that works. The layout of the Linux install is install.sh's. install.sh runs before any Runner is
+is cut off at any moment leaves a copy that works. Nothing is removed or replaced that this run did not make itself or has not just recognised
+as Runner's own; anything else in the way is a reason to refuse. The layout of the Linux install is install.sh's. install.sh runs before any Runner is
 there and so shares no code with this file; tests/test_self_update.py compares the launcher that both write.
 """
 from __future__ import annotations
@@ -18,20 +19,21 @@ import os
 from pathlib import Path, PurePosixPath
 import plistlib
 import re
+import secrets
 import shlex
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from infergrade import __version__, place_file
+from infergrade import __version__, minisign, place_file
 from infergrade.process_locks import file_lock
 from infergrade.tls import verified_https_context
 
@@ -51,8 +53,15 @@ MOST_UNPACKED, MOST_FILES = 8 << 30, 200_000
 BUNDLE_ID = "com.infergrade.runner"
 THE_APP = Path("/Applications/InferGrade Runner.app")
 KEPT = "InferGrade Runner.previous"  # no `.app`, so that macOS does not offer it as an app
-STAGE = ".infergrade-update"
-PREVIOUS = ".infergrade-previous"  # in a Linux release folder: the name of the folder that it replaced
+LOCK = ".infergrade-update.lock"  # stays for good, so that two runs always mean the same file
+OWN = ".infergrade-update-"  # with random letters behind it: what one run makes for itself and removes again
+EARLIER = "earlier"  # in a run's own folder: the kept app that is about to be replaced. While it is there, the folder is never removed
+PREVIOUS = ".infergrade-previous"  # in a Linux release folder: the name of the folder that it replaced, and what was in that
+# The desktop app's updater key, as in apps/desktop-runner/src-tauri/tauri.conf.json. It comes with the installed copy, not with a release
+UPDATER_KEY = ("dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhDQ0E5RjlBQUY1NjUyQjEKUldTeFVsYXZtcC9LalAxSkNuY2NGWUl2VnNZMk1lMmtoNXVuWTVMaDBt"
+               "REF4TFBVc29XNm9yWFoK")
+UNSIGNED = "--accept-checksum-only"
+RELEASE_NAME = r"[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{64}"
 COMMANDS = ("infergrade-runner", "infergrade")  # `infergrade` last: an update cut off between them is finished by the next one
 CORE = Path("runner/python/runner-core/src/infergrade")
 
@@ -158,10 +167,18 @@ def command_folder(release: Path) -> Path:
     if len(found) != 1:
         raise Refused("%s command link leads to this release (looked in ~/.local/bin, INFERGRADE_BIN_DIR and PATH). Run the `infergrade` that is in use%s." % (
             ("More than one" if found else "No"), ", and keep one link" if found else ", or set INFERGRADE_BIN_DIR to the folder that has it"))
-    other = found[0] / "infergrade-runner"
-    if os.path.lexists(other) and not (other.is_symlink() and other.resolve().parent.parent.parent == release.parent):
-        raise Refused("%s is not a link into this install. Move it away first." % other)
+    link_to(found[0], "infergrade-runner", release.parent)
     return found[0]
+
+
+def link_to(commands: Path, name: str, releases: Path) -> Path:
+    """The release of this install that a command link leads to. Refused if it is anything else than such a link."""
+    link = commands / name
+    release = Path(os.readlink(str(link))).parent.parent if link.is_symlink() else link
+    if not link.is_symlink() or not re.fullmatch(RELEASE_NAME, release.name) or release.parent.resolve() != releases \
+            or Path(os.readlink(str(link))) != release / "bin" / name:
+        raise Refused("%s is not a link into this install. Move it away and run install.sh again." % link)
+    return release.parent.resolve() / release.name
 
 
 # What runs from it
@@ -309,26 +326,26 @@ def archive_name(installed: Installed, version: str) -> str:
 # Making the new copy
 
 @contextlib.contextmanager
-def staging(beside: Path) -> Iterator[Path]:
-    """An empty folder of this command's own on the same disk. One update at a time. What a run that was cut off left there is removed."""
-    folder = beside / STAGE
+def alone(beside: Path) -> Iterator[None]:
+    """One update at a time. The lock is a file of its own that no run ever removes."""
     try:
-        with contextlib.suppress(FileExistsError):
-            folder.mkdir(mode=0o700)
-        seen = folder.lstat()
-        if not stat.S_ISDIR(seen.st_mode) or seen.st_uid != os.getuid():
-            raise Refused("%s is not a folder of this command's. Move it away first." % folder)
-        with file_lock(folder / "lock", blocking=False, busy_message="Another update is running."):
-            work = folder / "work"
-            if os.path.lexists(work):
-                shutil.rmtree(work)
-            work.mkdir(mode=0o700)
-            try:
-                yield work
-            finally:
-                shutil.rmtree(folder, ignore_errors=True)
+        with file_lock(beside / LOCK, blocking=False, busy_message="Another update is running."):
+            yield
     except RuntimeError as error:  # the lock's own
         raise Refused(str(error)) from error
+
+
+@contextlib.contextmanager
+def staging(beside: Path, say: Say) -> Iterator[Path]:
+    """A new folder that only this run has, on the same disk. It alone is removed at the end, and not while the only copy of something is in it."""
+    for path in sorted(beside.glob(OWN + "*")):
+        say("%s is from an update that was cut off, or somebody else's. It was left as it is. Remove it if you do not need it." % path)
+    work = Path(tempfile.mkdtemp(prefix=OWN, dir=str(beside)))
+    try:
+        yield work
+    finally:
+        if not os.path.lexists(work / EARLIER):
+            shutil.rmtree(str(work), ignore_errors=True)
 
 
 def clean_environment() -> Dict[str, str]:
@@ -346,6 +363,14 @@ def run(command: Sequence[str]) -> Tuple[int, str]:
     return done.returncode, done.stdout.decode("utf-8", "replace")
 
 
+def blake2b_of(path: Path) -> bytes:
+    digest = hashlib.blake2b()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.digest()
+
+
 def fetched(release: Release, name: str, work: Path, say: Say) -> Path:
     if name not in release.sums:
         raise Failed("release %s has no %s in its list of checksums" % (release.version, name))
@@ -356,6 +381,21 @@ def fetched(release: Release, name: str, work: Path, say: Say) -> Path:
     if digest != release.sums[name]:
         raise Failed("%s does not match its checksum" % name)
     return path
+
+
+def check_updater_signature(release: Release, name: str, archive: Path) -> None:
+    """Signed with the key that the desktop app's own updater asks for. The key is in this copy, so a release cannot bring its own."""
+    written = _Memory()
+    download("%s/download/v%s/%s.sig" % (RELEASES, release.version, name), written, SMALL, SMALL_SECONDS)
+    try:
+        signature = minisign.read_signature(written.data.decode("ascii"))
+    except ValueError as error:
+        raise Failed("the updater signature of %s cannot be read" % name) from error
+    if not minisign.valid(UPDATER_KEY, signature, blake2b_of(archive)):
+        raise Failed("%s is not signed with the updater key that this copy knows" % name)
+    versions = [part[len("version:"):] for part in signature.comment.split("\t") if part.startswith("version:")]
+    if versions and versions != [release.version]:  # older signatures name none. The archive's own version is compared in any case
+        raise Failed("the updater signature of %s is for another version" % name)
 
 
 def unpack(archive: Path, folder: Path, links: bool) -> None:
@@ -426,7 +466,17 @@ def check_signature(app: Path, team: str) -> None:
 def check_notarized(app: Path) -> None:
     code, printed = run(["/usr/sbin/spctl", "--assess", "--type", "execute", "--verbose=4", str(app)])
     if code or not re.search(r"^source=Notarized Developer ID$", printed, re.MULTILINE):
-        raise Failed("macOS does not accept the new app as notarized")
+        raise Failed("macOS does not accept the other copy as notarized")
+
+
+def recognise_kept(kept: Path, team: str) -> None:
+    """Whether a kept copy may be replaced: Runner's own, sealed, and so without a file that somebody added or changed."""
+    try:
+        if kept.is_symlink() or not kept.is_dir() or app_facts(kept)[0] != BUNDLE_ID:
+            raise Failed("it is something else")
+        check_signature(kept, team)
+    except (Failed, Refused) as error:
+        raise Refused("An update would replace %s, but that is not an unchanged InferGrade Runner of the same team. Move it away first." % kept) from error
 
 
 def app_place(app: Path) -> None:
@@ -434,9 +484,6 @@ def app_place(app: Path) -> None:
     that it guards, also where it lets the names change. The swap itself finds out."""
     if "/AppTranslocation/" in str(app) or not os.access(str(app.parent), os.W_OK):
         raise Refused("You cannot change %s from here. Move the app to /Applications, or update it from its own window." % app)
-    kept = app.parent / KEPT
-    if os.path.lexists(kept) and (kept.is_symlink() or not kept.is_dir() or app_facts(kept)[0] != BUNDLE_ID):
-        raise Refused("%s is not an earlier InferGrade Runner. Move it away first." % kept)
 
 
 def exchange_apps(app: Path) -> None:
@@ -449,31 +496,44 @@ def exchange_apps(app: Path) -> None:
                      "or update the app from its own window") from error
 
 
-def install_app(app: Path, new: Path, work: Path) -> None:
-    """Put the new app under the kept name, then swap. An earlier kept copy is out of the way until that has worked."""
-    kept, earlier = app.parent / KEPT, work / "earlier"
+def install_app(app: Path, new: Path, work: Path, team: str) -> None:
+    """Put the new app under the kept name, then swap. An earlier kept copy is out of the way until that has worked, and is put back if not."""
+    kept, earlier = app.parent / KEPT, work / EARLIER
     let_finish()
     if os.path.lexists(kept):
-        os.rename(kept, earlier)
+        rename_new(kept, earlier)
     try:
-        os.rename(new, kept)
+        if os.path.lexists(earlier):
+            recognise_kept(earlier, team)  # here nobody else changes it any more
+        rename_new(new, kept)
         exchange_apps(app)
     except BaseException:
         try:
-            if not new.exists() and os.path.lexists(kept):
-                os.rename(kept, new)
+            if not os.path.lexists(new):
+                rename_new(kept, new)
             if os.path.lexists(earlier):
-                os.rename(earlier, kept)
-        except OSError as error:
-            raise Unclear("The app at %s is as it was, but the copy that was kept beside it could not be put back (%s)." % (app, error)) from error
+                rename_new(earlier, kept)
+        except (OSError, Failed) as error:
+            raise Unclear("The app at %s is as it was. The copy that was kept beside it could not be put back (%s). Look for it in %s." % (app, error, work)) from error
         raise
+    if os.path.lexists(earlier):
+        rename_new(earlier, work / "replaced")  # from here on it goes with this run's folder
+
+
+def rename_new(source: Path, target: Path) -> None:
+    """Give something a name that nothing has."""
+    if not place_file.rename_exclusive(source, target):
+        raise Failed("this disk cannot give a name without the risk of replacing something. Update the app from its own window")
 
 
 def update_app(installed: Installed, release: Release, work: Path, say: Say) -> str:
     app = installed.where
     team = team_of(app)
+    if os.path.lexists(app.parent / KEPT):
+        recognise_kept(app.parent / KEPT, team)
     archive = fetched(release, MAC_ARCHIVE, work, say)
     say("Unpacking and checking it.")
+    check_updater_signature(release, MAC_ARCHIVE, archive)
     unpack(archive, work / "new", links=True)
     found = list((work / "new").iterdir())
     if len(found) != 1 or found[0].suffix != ".app" or found[0].is_symlink():
@@ -485,7 +545,7 @@ def update_app(installed: Installed, release: Release, work: Path, say: Say) -> 
     check_notarized(new)
     says_version(new / "Contents/MacOS/infergrade-sidecar", release.version)
     refuse_while_used(installed)  # it may have been opened during the download
-    install_app(app, new, work)
+    install_app(app, new, work, team)
     return "The copy of before, %s, is kept as %s." % (installed.version, app.parent / KEPT)
 
 
@@ -496,6 +556,7 @@ def roll_back_app(installed: Installed, say: Say) -> str:
     _, version = app_facts(kept)
     say("Checking %s, which was kept." % version)
     check_signature(kept, team_of(app))
+    check_notarized(kept)
     says_version(kept / "Contents/MacOS/infergrade-sidecar", version)
     refuse_while_used(installed)
     let_finish()
@@ -521,13 +582,88 @@ def launcher(release: Path) -> str:
     ))
 
 
-def finish_release(folder: Path) -> None:
-    """What install.sh does in a release folder after unpacking. The folder has its last name already, because the launcher and venv hold it."""
+def finish_release(folder: Path, last: Path) -> None:
+    """What install.sh does in a release folder after unpacking, for the place that the folder gets at the end."""
     code, printed = run([getattr(sys, "_base_executable", None) or sys.executable, "-m", "venv", "--without-pip", str(folder / "venv")])
     if code:
         raise Failed("Python could not make the new copy's environment: %s" % " ".join(printed.split())[-300:])
-    (folder / "bin/infergrade").write_text(launcher(folder), encoding="utf-8")
+    for path in [folder / "venv/pyvenv.cfg", *(folder / "venv/bin").glob("[Aa]ctivate*")]:  # they name their own place
+        path.write_text(path.read_text(encoding="utf-8").replace(str(folder), str(last)), encoding="utf-8")
+    (folder / "bin/infergrade").write_text(launcher(last), encoding="utf-8")
     (folder / "bin/infergrade").chmod(0o755)
+
+
+def contents(folder: Path) -> Dict[str, str]:
+    """Every file, folder and link of a release with what it holds. Without what Python caches, and without this command's own note."""
+    found = {}
+    for place, folders, files in os.walk(str(folder)):
+        folders[:] = [name for name in folders if name != "__pycache__" or os.path.islink(os.path.join(place, name))]
+        for name in folders + files:
+            path = Path(place) / name
+            inside = str(path.relative_to(folder))
+            if inside == PREVIOUS:
+                continue
+            if path.is_symlink():
+                found[inside] = "link " + os.readlink(str(path))
+            elif path.is_dir():
+                found[inside] = "folder"
+            elif path.is_file():
+                digest = hashlib.sha256()
+                with path.open("rb") as handle:
+                    for block in iter(lambda: handle.read(1 << 20), b""):
+                        digest.update(block)
+                found[inside] = "%s %s" % ("program" if path.stat().st_mode & 0o100 else "file", digest.hexdigest())
+            else:
+                found[inside] = "something else"
+    return found
+
+
+def in_one(found: Dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(found, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def python_of(release: Path) -> Tuple[str, bool]:
+    """The Python that a release's environment starts, and whether it is cut off from packages of the system."""
+    with contextlib.suppress(OSError, UnicodeError):
+        settings = (release / "venv/pyvenv.cfg").read_text(encoding="utf-8").replace(" ", "").lower().splitlines()
+        return os.path.realpath(str(release / "venv/bin/python")), "include-system-site-packages=false" in settings
+    return "", False
+
+
+def check_reused(folder: Path, bundle: Path) -> None:
+    """A release folder that is here already is used only if it holds what the finished new one would. `bundle` is that new one."""
+    if folder.is_symlink() or not folder.is_dir():
+        raise Refused("%s is not a release folder. Move it away first." % folder)
+    here, wanted = contents(folder), contents(bundle)
+    # install.sh makes the same environment with other names for the same Python. What counts is which Python it is, and that it has no packages
+    odd = sorted(name for name in set(here) | set(wanted) if here.get(name) != wanted.get(name)
+                 and not (name.startswith("venv/") and "/site-packages/" not in name))
+    if not odd and python_of(folder) != python_of(bundle):
+        odd = ["venv"]
+    if odd:
+        raise Refused("%s is here already and is not what the release holds (first difference: %s). Move it away first." % (folder, odd[0]))
+
+
+def previous_of(release: Path) -> Optional[Tuple[str, str]]:
+    """The note about the release that this one replaced: its folder's name and its contents then. None without a note."""
+    note = release / PREVIOUS
+    if not os.path.lexists(note):
+        return None
+    with contextlib.suppress(OSError, UnicodeError):
+        if not note.is_symlink() and note.is_file() and note.stat().st_size < 1000:
+            parts = note.read_text(encoding="utf-8").split("\n")
+            if len(parts) == 3 and re.fullmatch(RELEASE_NAME, parts[0]) and re.fullmatch(r"[0-9a-f]{64}", parts[1]) and not parts[2]:
+                return parts[0], parts[1]
+    raise Refused("%s is not a note of this command's. Move it away first." % note)
+
+
+def write_previous(release: Path, old: Path) -> None:
+    """In place of an earlier note only, which was recognised just before."""
+    previous_of(release)
+    fresh = release / (PREVIOUS + "-" + secrets.token_hex(8))
+    with fresh.open("x", encoding="utf-8") as handle:
+        handle.write("%s\n%s\n" % (old.name, in_one(contents(old))))
+    os.replace(str(fresh), str(release / PREVIOUS))
 
 
 def tried(folder: Path, version: str) -> None:
@@ -538,50 +674,74 @@ def tried(folder: Path, version: str) -> None:
 
 
 def switch_links(commands: Path, old: Path, new: Path) -> None:
-    """Point both commands at another release. Each link is replaced in one step. The old release stays whole, so either link always works."""
-    def point(name: str, release: Path) -> None:
-        fresh = commands / (".%s.update" % name)
-        with contextlib.suppress(FileNotFoundError):
-            fresh.unlink()
-        fresh.symlink_to(release / "bin" / name)
-        os.replace(str(fresh), str(commands / name))
+    """Point both commands at another release. A link and its replacement swap names in one step each, and what came out is looked at:
+    if it is not this install's link, it goes back. The old release stays whole, so either link always works."""
+    made, swapped = [], []  # type: List[Path], List[Tuple[Path, Path]]
+
+    def swap(one: Path, other: Path) -> None:
+        if not place_file.exchange(one, other):
+            raise Failed("this disk cannot swap two names in one step. Run install.sh of the new release instead")
 
     let_finish()
+    whole = True
     try:
         for name in COMMANDS:
-            point(name, new)
+            fresh = commands / (OWN + secrets.token_hex(8))
+            fresh.symlink_to(new / "bin" / name)  # fails if the name is taken
+            made.append(fresh)
+            swap(fresh, commands / name)
+            swapped.append((fresh, commands / name))
+            out = os.readlink(str(fresh)) if fresh.is_symlink() else ""
+            leads = Path(out).parent.parent
+            if Path(out).parts[-2:] != ("bin", name) or leads.parent.resolve() != old.parent or not re.fullmatch(RELEASE_NAME, leads.name) \
+                    or (name == "infergrade" and leads.name != old.name):
+                raise Refused("%s was changed meanwhile and is no link to this release any more." % (commands / name))
     except BaseException:
         try:
-            for name in COMMANDS:
-                point(name, old)
-        except OSError as error:
-            raise Unclear("The links in %s could not be put back (%s). The release of before is whole: %s." % (commands, error, old)) from error
+            for fresh, link in reversed(swapped):
+                swap(fresh, link)
+        except (OSError, Failed) as error:
+            whole = False
+            raise Unclear("The links in %s could not be put back (%s). What was there is under the names that begin with %s. The release of before is whole: %s." % (
+                commands, error, OWN, old)) from error
         raise
+    finally:
+        if whole:  # then each holds the link made above, or the one that was just recognised
+            for fresh in made:
+                with contextlib.suppress(OSError):
+                    fresh.unlink()
+
+
+def place_release(bundle: Path, new: Path) -> None:
+    """Give the finished folder its name. Never in the place of anything."""
+    try:
+        if not place_file.rename_exclusive(bundle, new):
+            new.mkdir()  # fails if the name is taken. A rename then replaces only this empty folder, and fails if it is not empty any more
+            os.rename(str(bundle), str(new))
+    except FileExistsError as error:
+        raise Refused("%s appeared meanwhile. Run this again." % new) from error
 
 
 def update_headless(installed: Installed, release: Release, work: Path, say: Say) -> str:
     old, name = installed.where, archive_name(installed, release.version)
     commands = command_folder(old)
-    if name not in release.sums:
-        raise Failed("release %s has no %s in its list of checksums" % (release.version, name))
-    new = old.parent / ("%s-%s" % (release.version, release.sums[name]))
+    archive = fetched(release, name, work, say)
+    new, bundle = old.parent / ("%s-%s" % (release.version, release.sums[name])), work / "bundle"
+    say("Unpacking and trying it.")
+    unpack(archive, bundle, links=False)
+    if not (bundle / CORE / "cli.py").is_file() or not (bundle / "bin/infergrade-runner").is_file() \
+            or any(os.path.lexists(bundle / part) for part in ("venv", "bin/infergrade", PREVIOUS)):
+        raise Failed("the archive is not a Linux release of Runner")
+    finish_release(bundle, new)
     made = not os.path.lexists(new)
     if made:
-        archive = fetched(release, name, work, say)
-        say("Unpacking and trying it.")
-        unpack(archive, work / "bundle", links=False)
-        core = work / "bundle" / CORE
-        if not (core / "cli.py").is_file() or not (work / "bundle/bin/infergrade-runner").is_file():
-            raise Failed("the archive is not a Linux release of Runner")
-        if not place_file.rename_exclusive(work / "bundle", new):
-            os.rename(work / "bundle", new)  # a folder is never put in the place of one that has files
+        place_release(bundle, new)
     else:
-        say("Release %s is here already, from an earlier install or update." % release.version)
+        check_reused(new, bundle)
+        say("Release %s is here already and holds the same files." % release.version)
     try:
-        if made or not (new / "bin/infergrade").is_file():
-            finish_release(new)
         tried(new, release.version)
-        (new / PREVIOUS).write_text(old.name + "\n", encoding="utf-8")
+        write_previous(new, old)
         refuse_while_used(installed)
         switch_links(commands, old, new)
     except Unclear:
@@ -595,15 +755,14 @@ def update_headless(installed: Installed, release: Release, work: Path, say: Say
 
 def roll_back_headless(installed: Installed, say: Say) -> str:
     old, commands = installed.where, command_folder(installed.where)
-    try:
-        name = (old / PREVIOUS).read_text(encoding="utf-8").strip()
-    except OSError:
-        name = ""
-    target = old.parent / name
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{64}", name) or not (target / "bin/infergrade").is_file():
+    note = previous_of(old)
+    target = old.parent / note[0] if note else old
+    if not note or not (target / "bin/infergrade").is_file():
         raise Refused("It is not known which release was used before this one: only an update by this command writes that down. The releases here are in %s." % old.parent)
-    version = name.split("-")[0]
-    say("Trying %s, which is still here." % version)
+    version = target.name.split("-")[0]
+    say("Checking %s, which is still here." % version)
+    if target.is_symlink() or in_one(contents(target)) != note[1]:
+        raise Refused("%s is not as it was when it was replaced. Run install.sh of the version that you want." % target)
     tried(target, version)
     refuse_while_used(installed)
     switch_links(commands, old, target)
@@ -617,6 +776,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.description = "Replace this copy of Runner with the latest release. Pairing, settings, runs and downloads stay as they are."
     parser.epilog = ("Exit codes: 0 updated (or gone back; with --check: there is an update that this command can install), 3 up to date already, 4 refused, "
                      "5 failed and nothing changed, 6 a person has to look.")
+    parser.add_argument(UNSIGNED, dest="accept_checksum_only", action="store_true",
+                        help="Linux install only: allow a release that carries no signature. Its checksum finds a damaged download, not a bad release.")
     one = parser.add_mutually_exclusive_group()
     one.add_argument("--check", action="store_true", help="Say what is installed, what is published and what an update would do. Changes nothing.")
     one.add_argument("--rollback", action="store_true", help="Go back to the version that the last update replaced.")
@@ -626,11 +787,28 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def writable(installed: Installed) -> None:
     if installed.kind == MAC_APP:
         app_place(installed.where)
-    elif not all(os.access(str(folder), os.W_OK) for folder in (installed.where.parent, command_folder(installed.where))):
+    elif not all(os.access(str(folder), os.W_OK) for folder in (installed.where.parent, installed.where.parent.parent, command_folder(installed.where))):
         raise Refused("You may not change this install. Run this as the user who installed it.")
 
 
-def check(installed: Installed, say: Say) -> int:
+def signed_or_accepted(installed: Installed, accepted: bool) -> None:
+    """Nothing of a release is started that is only compared with a checksum, unless the person says so."""
+    if installed.kind == HEADLESS and not accepted:
+        raise Refused("The Linux release is not signed. Only its checksum can be compared, and whoever could publish a bad release could publish its checksum too. "
+                      "To accept that for this update, as install.sh does, add %s." % UNSIGNED)
+
+
+def beside(installed: Installed) -> Path:
+    return installed.where.parent if installed.kind == MAC_APP else installed.where.parent.parent
+
+
+def still(installed: Installed) -> None:
+    """Under the lock: another update may have ended since this one looked."""
+    if installed.kind == MAC_APP and app_facts(installed.where) != (BUNDLE_ID, installed.version):
+        raise Refused("The app was changed meanwhile. Run this again.")
+
+
+def check(installed: Installed, accepted: bool, say: Say) -> int:
     say("Installed: InferGrade Runner %s, %s." % (installed.version, installed.what))
     release = latest()
     say("Latest release: %s." % release.version)
@@ -644,7 +822,7 @@ def check(installed: Installed, say: Say) -> int:
     else:
         say("`infergrade update` would fetch %s, compare it with the release's checksum, %s." % (
             archive_name(installed, release.version),
-            "check that it is signed by the same team as this app and notarized by Apple, start its command line once and then swap it with this app. "
+            "check its updater signature, that it is signed by the same team as this app and that Apple notarized it, start its command line once and then swap it with this app. "
             "This version would be kept as %s" % (installed.where.parent / KEPT) if installed.kind == MAC_APP else
             "unpack it beside this release, start it once and then point the command links at it. This release would stay where it is"))
         if release.notes:
@@ -652,6 +830,7 @@ def check(installed: Installed, say: Say) -> int:
         code = UPDATED
         try:
             writable(installed)
+            signed_or_accepted(installed, accepted)
             refuse_while_used(installed)
         except Refused as reason:
             say("Right now it would refuse: %s" % reason)
@@ -660,7 +839,7 @@ def check(installed: Installed, say: Say) -> int:
     return code
 
 
-def update(installed: Installed, again: bool, say: Say) -> int:
+def update(installed: Installed, again: bool, accepted: bool, say: Say) -> int:
     if installed.how:
         raise Refused("This is %s. `infergrade update` does not update that kind of install. %s" % (installed.what, installed.how))
     if again and installed.kind != MAC_APP:
@@ -674,12 +853,13 @@ def update(installed: Installed, again: bool, say: Say) -> int:
         say("That is the latest release. Nothing was changed.")
         return UP_TO_DATE
     writable(installed)
+    signed_or_accepted(installed, accepted)
     refuse_while_used(installed)
     say("Updating to %s." % release.version)
     if release.notes:
         say("The release says: %s" % release.notes)
-    beside = installed.where.parent if installed.kind == MAC_APP else installed.where.parent.parent
-    with staging(beside) as work:
+    with alone(beside(installed)), staging(beside(installed), say) as work:
+        still(installed)
         kept = (update_app if installed.kind == MAC_APP else update_headless)(installed, release, work, say)
     program = shlex.quote(str(installed.where / "Contents/MacOS/infergrade-sidecar")) if installed.kind == MAC_APP else "infergrade"
     say("Updated to %s. %s To go back: %s update --rollback" % (release.version, kept, program))
@@ -692,8 +872,8 @@ def roll_back(installed: Installed, say: Say) -> int:
         raise Refused("This is %s. `infergrade update` does not manage that kind of install. %s" % (installed.what, installed.how))
     writable(installed)
     refuse_while_used(installed)
-    beside = installed.where.parent if installed.kind == MAC_APP else installed.where.parent.parent
-    with staging(beside):  # for its lock
+    with alone(beside(installed)):
+        still(installed)
         done = (roll_back_app if installed.kind == MAC_APP else roll_back_headless)(installed, say)
     say(done)
     say("Pairing, settings, runs and downloads were not touched.")
@@ -712,8 +892,8 @@ def command(args: argparse.Namespace, installed: Optional[Installed] = None) -> 
     try:
         installed = installed or detect()
         if args.check:
-            return check(installed, say)
-        return roll_back(installed, say) if args.rollback else update(installed, args.repair, say)
+            return check(installed, args.accept_checksum_only, say)
+        return roll_back(installed, say) if args.rollback else update(installed, args.repair, args.accept_checksum_only, say)
     except Refused as reason:
         complain("Refused: %s\nNothing was changed." % reason)
         return REFUSED
