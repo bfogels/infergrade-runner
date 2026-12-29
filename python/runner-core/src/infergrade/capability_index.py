@@ -3251,10 +3251,10 @@ def first_things(summary: Dict[str, Any]) -> None:
             continue
         if budget.get("no_answer") is not None:
             lacking = budget["no_answer"]
-            if lacking > NEVER_ANSWERED_MUCH * budget["replies"]:
-                never.append({"component": one["component"], "name": one["name"], "replies": budget["replies"], "never_answered": lacking})
+            if lacking:  # every benchmark with one is named. `much` of one is what makes the report say it with the index
+                never.append({"component": one["component"], "name": one["name"], "replies": budget["replies"], "never_answered": lacking, "much": lacking > NEVER_ANSWERED_MUCH * budget["replies"]})
         elif (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]:
-            never.append({"component": one["component"], "name": one["name"], "replies": one["questions"], "never_answered": None, "ran_out": one["cut_off"]})
+            never.append({"component": one["component"], "name": one["name"], "replies": one["questions"], "never_answered": None, "ran_out": one["cut_off"], "much": True})
     index["never_answered"] = never
     found = []
     if index.get("estimated"):
@@ -3266,7 +3266,7 @@ def first_things(summary: Dict[str, Any]) -> None:
                               if one["counted"] and (one.get("empty_replies") or {}).get("many")]
     if index["empty_replies"] and index["value"] is not None:
         found.append({"caveat": MANY_EMPTY, "words": empty_words(["%s %s" % (one["name"], empty_count(one)) for one in index["empty_replies"]])})
-    if never and index["value"] is not None:
+    if any(one["much"] for one in never) and index["value"] is not None:
         found.append({"caveat": "never_answered", "words": "Never answered, graded wrong: %s" % ", ".join(
             "%s %d of %d replies" % (one["name"], one["never_answered"], one["replies"]) if one["never_answered"] is not None else
             "%s %d of %d %ss with a reply that ran out" % (one["name"], one["ran_out"], one["replies"], unit_of(one["component"])) for one in never)})

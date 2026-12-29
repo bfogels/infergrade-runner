@@ -531,7 +531,8 @@ If Metal or macOS does not give a figure, the run asks one at a time and says th
 the model takes may begin without that figure, and also that needs a reading of the free memory.
 
 That number is a ceiling. The setup says `at_once.chosen_by: this_macs_free_memory` with the tier's most, and each row's
-`at_once_chosen` has the figures. Where a measurement chose the number, `measured_by` is `this_run` or `an_earlier_measurement`, whose result was kept, and `measured_at` is when it was made. The text report and
+`at_once_chosen` has the figures. In `measurement`, `tried` has every number that was measured, with its readings. `against` has only the larger candidates that were compared with the chosen number and lost:
+a number that was measured because it is one fewer than a candidate (9 beside 10) is no candidate, and stands in `tried` alone. Where a measurement chose the number, `measured_by` is `this_run` or `an_earlier_measurement`, whose result was kept, and `measured_at` is when it was made. The text report and
 the page say the same.
 
 #### The fastest number below the ceiling
@@ -1220,8 +1221,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     with no answer at all (still thinking, or for programs without one). The page shows both shares under each
     benchmark's name and both counts in its table.
 - **Replies that never reached an answer are said with the index.** Where more than a tenth of a counted
-  benchmark's replies hold no answer, because they were empty or cut off while the model was still thinking, the line `Never answered, graded wrong:` stands with the number in the text report, with
-  the counts (`never_answered` in the JSON, `no_answer` in a row's `reply_budget`). A reply that was cut off in the middle of its answer is not among them: it is graded as it stands. Every row with more than a tenth of its replies cut off says so under
+  benchmark's replies hold no answer, because they were empty or cut off while the model was still thinking, the line `Never answered, graded wrong:` stands with the number in the text report. It then names every counted
+  benchmark with such a reply, also those with fewer, with the counts (`never_answered` in the JSON, where `much` marks the ones above a tenth, `no_answer` in a row's `reply_budget`). A reply that was cut off in the middle of its answer is not among them: it is graded as it stands. Every row with more than a tenth of its replies cut off says so under
   "Read before using a score", with what the replies that ended scored. Where more than a quarter of a counted
   benchmark's replies were cut off, a line `REPLY LIMIT:` stands among the index's lines there, and `cut_off_much`
   holds it in the JSON: such a score may say how often the model stops in time and not what its benchmark measures,

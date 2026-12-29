@@ -112,7 +112,8 @@ def choice(readings: Mapping[int, Sequence[float]], candidates: Sequence[int]) -
       a benchmark every number is passed on the way down, and a place waits between two questions. A number that is faster only while nothing is idle
       loses that again.
 
-    Where the two disagree the smaller number stands."""
+    Where the two disagree the smaller number stands. What was said against a number is there for the candidates alone. One that was measured as one fewer than a
+    candidate has its readings and no entry."""
     medians = {count: statistics.median(readings[count]) for count in needed(candidates)}
     used = [readings[count] for count in medians]
     spread = statistics.median(statistics.stdev(found) / statistics.fmean(found) if len(found) > 1 else 0.0 for found in used)
