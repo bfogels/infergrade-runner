@@ -429,6 +429,36 @@ class WhatARunRecords(v01.Runs):
             self.assertIn("the sampler, quoted from the model's card (temperature 0.6, top p 0.95)", told)
             self.assertNotRegex(told, r"gpqa_diamond|mmlu_pro|ifbench|mrcr\b|_")  # a benchmark by its name
 
+    def test_plan_and_the_first_lines_of_run_name_every_setting_given_by_hand(self):
+        run, _ = self.begin()
+        ends = " This run will count as other settings, not as a reference run."
+        listed = index.MODELS["minicpm5-15b-a2.5b"]
+        with mock.patch.object(index, "model_file", lambda model, *_: (str(self.root / "model.gguf"), listed["sha256"])), mock.patch.object(index, "_load_model", lambda *_: dict(listed)), \
+                mock.patch.object(index, "prepare", lambda panels, say, cache=None, python=None: say("preparing") or {}):
+            for name, words, lines in (
+                    ("plain", ("--hours", "12", "--reply-limit", "ifbench=32768", "--thinking", "highest"), []),
+                    ("off", ("--thinking", "off"), ["By hand: thinking off; the index's own is its highest level." + ends]),
+                    ("three", ("--thinking", "off", "--reply-limit", "gpqa_diamond=8192", "--components", "ifbench,gpqa_diamond"),
+                     ["By hand: reply limit of GPQA Diamond 8,192 tokens; the index's own is 32,768 tokens.", "By hand: thinking off; the index's own is its highest level.",
+                      "By hand: MMLU-Pro, LiveCodeBench v6 not asked; the index's own is every benchmark of the tier." + ends]),
+                    ("hours", ("--hours", "2.5"), ["By hand: at most 2.5 hours for a benchmark; the index's own is 12 hours." + ends])):
+                with self.subTest(name):
+                    said = run(name, *words)[1].splitlines()
+                    self.assertEqual([line for line in said[:said.index("preparing")] if line.startswith("By hand: ")], lines)  # before anything is fetched
+                    self.assertEqual(len(self.given(name)), len(lines))  # and as many as its report then has
+                    if name != "hours":  # `plan` has no such option
+                        planned = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--output", self.root / "next", *words[2 if name == "plain" else 0:])
+                        self.assertEqual((planned[0], [line for line in planned[1].splitlines() if line.startswith("By hand: ")]), (0, lines), planned[1])
+
+    def test_off_with_the_prompt_of_a_level_is_never_called_confirmed(self):
+        start = {"thinking_switch": True, lane.PRODUCTION: True}
+        apart = {"apart": True, "asks_at": None, "because": "off_renders_another_prompt_than_every_level"}
+        shown = lambda **more: evidence._confirmed([{**start, **more}], "off", levels=("low", "high"))  # noqa: E731
+        self.assertEqual((shown(**{lane.OFF_PROOF: apart})["confirmed"], shown(**{lane.OFF_PROOF: apart})["kind"]), (True, "on_against_off"))
+        self.assertEqual(shown(**{lane.OFF_PROOF: {"apart": False, "asks_at": "low", "because": "off_renders_the_prompt_of_a_level"}})["because"], "off_renders_the_prompt_of_a_level")
+        self.assertEqual((shown()["confirmed"], shown()["because"]), (None, "off_was_not_held_against_the_levels"))  # a run from before it was looked at
+        self.assertIs(evidence._confirmed([start], "off")["confirmed"], True)  # such a run of a model without levels stands as it did
+
     def test_the_level_stands_beside_what_was_shown_of_it(self):
         run, _ = self.begin()
         words = ("--thinking-levels", "low,high", "--thinking-source", SOURCE)

@@ -983,6 +983,8 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
         request["server"][lane.EXPECTED] = dict(held["expected"])
     if held.get("level") == OFF:
         request[lane.THINKING] = OFF
+        if held.get("levels"):  # thinking off has to be another prompt than each of them
+            request["server"][lane.LEVELS] = list(held["levels"])
     return with_escalation(request, component, reply, ceiling, count, ladder)
 
 
@@ -2415,7 +2417,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     seen = machines_of(folder, report)
     result.update(machine=seen[0] if seen else None, **({"other_machines": seen[1:]} if len(seen) > 1 else {}))
     if report.get("trials") or any("output_tokens" in item or item.get("steps") for item in report.get("items") or []):  # whatever became of it. Without an answer there is nothing to show
-        result.update(server=evidence.server_of(folder, report, level_of(setup or {})), harness=evidence.harness_of(identity))
+        result.update(server=evidence.server_of(folder, report, level_of(setup or {}), ((setup or {}).get("reasoning") or {}).get("levels") or ()), harness=evidence.harness_of(identity))
     if spec.get("agent"):
         return agent_result(result, report)
     # The lane writes the floor under a tau2 score into its report. The one used here is read from the panel, and the two have to agree.
@@ -3355,10 +3357,10 @@ def first_things(summary: Dict[str, Any]) -> None:
             continue
         if budget.get("no_answer") is not None:
             lacking = budget["no_answer"]
-            if lacking > NEVER_ANSWERED_MUCH * budget["replies"]:
-                never.append({"component": one["component"], "name": one["name"], "replies": budget["replies"], "never_answered": lacking})
+            if lacking:  # every benchmark with one is named. `much` of one is what makes the report say it with the index
+                never.append({"component": one["component"], "name": one["name"], "replies": budget["replies"], "never_answered": lacking, "much": lacking > NEVER_ANSWERED_MUCH * budget["replies"]})
         elif (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]:
-            never.append({"component": one["component"], "name": one["name"], "replies": one["questions"], "never_answered": None, "ran_out": one["cut_off"]})
+            never.append({"component": one["component"], "name": one["name"], "replies": one["questions"], "never_answered": None, "ran_out": one["cut_off"], "much": True})
     index["never_answered"] = never
     found = []
     if index.get("estimated"):
@@ -3370,7 +3372,7 @@ def first_things(summary: Dict[str, Any]) -> None:
                               if one["counted"] and (one.get("empty_replies") or {}).get("many")]
     if index["empty_replies"] and index["value"] is not None:
         found.append({"caveat": MANY_EMPTY, "words": empty_words(["%s %s" % (one["name"], empty_count(one)) for one in index["empty_replies"]])})
-    if never and index["value"] is not None:
+    if any(one["much"] for one in never) and index["value"] is not None:
         found.append({"caveat": "never_answered", "words": "Never answered, graded wrong: %s" % ", ".join(
             "%s %d of %d replies" % (one["name"], one["never_answered"], one["replies"]) if one["never_answered"] is not None else
             "%s %d of %d %ss with a reply that ran out" % (one["name"], one["ran_out"], one["replies"], unit_of(one["component"])) for one in never)})
@@ -3906,6 +3908,34 @@ def model_of(args: argparse.Namespace) -> Dict[str, Any]:
     return load_model(args.model, args.sampler, args.sampler_source, args.label, getattr(args, "thinking_levels", None), getattr(args, "thinking_source", None))
 
 
+def set_by_hand(args: argparse.Namespace, setup: Mapping[str, Any], model: Mapping[str, Any], sha256: Optional[str], earlier: Sequence[Mapping[str, Any]] = (), pinned: bool = False) -> List[Dict[str, Any]]:
+    """The setup's `overrides`. `model` as it was named, before it was asked to think in some way. `pinned`: the server that a folder began with is one that Runner
+    pinned, and named by its path it sets nothing otherwise."""
+    python = getattr(args, "python", None)
+    return evidence.overrides(
+        setup, tier=TIERS[args.tier], own_limits={name: spec["reply"] for name, spec in COMPONENTS.items()},
+        rises=[name for name, spec in COMPONENTS.items() if spec.get("reply_ceiling") and len(definition.ladder(DEFINITION, name, args.tier)) > 1],
+        agents=[name for name, spec in COMPONENTS.items() if spec.get("agent")], custom_server=bool(getattr(args, "server_binary", None)) and not pinned,
+        listed=next((one for one in MODELS.values() if one["sha256"] == sha256), None), model=model,
+        turns=setup.get("terminal_bench_turns"), python=python_version(python) or "not known" if python else None, earlier=earlier)
+
+
+def by_hand(args: argparse.Namespace, asked: Mapping[str, Any], panels: Mapping[str, str], left: Mapping[str, str], output: Optional[Path] = None) -> List[str]:
+    """The same before anything is fetched, a line for each, for `plan` and the first lines of `run`. In a folder that a run began (`output`), with what it asked."""
+    model, before, server = model_of(args), {}, getattr(args, "server_binary", None)  # type: ignore[var-annotated]
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        before = json.loads((output / "index-run.json").read_text(encoding="utf-8"))["setup"] if output else {}
+    sha256, path = model.get("sha256"), Path(model["path"]).expanduser() if model.get("path") else None
+    if not sha256 and path and path.is_file() and path.stat().st_size in {one["bytes"] for one in MODELS.values()}:  # perhaps a file that Runner lists, given by its path
+        sha256 = sha256_of(path)
+    binary, limits = Path(server).expanduser() if server else None, reply_limits(args)
+    digest = sha256_of(binary) if binary and binary.is_file() else ""
+    setup = {"panels": {**(before.get("panels") or {}), **panels}, "left_out": {**(before.get("left_out") or {}), **left}, "reply_limits": {name: limits[name] for name in panels}, "reply_ceilings": reply_ceilings(args),
+             "reasoning": asked.get("thinking"), "batch": getattr(args, "batch", None), "hours": getattr(args, "hours", None) or evidence.HOURS,
+             "server_sha256": digest, "terminal_bench_turns": (getattr(args, "terminal_bench_turns", None) or None) if "terminal_bench" in panels else None}
+    return evidence.by_hand_lines(set_by_hand(args, setup, model, sha256, before.get("overrides") or [], bool(digest) and digest == before.get("server_sha256") and before.get("runtime") != batches.CUSTOM_SERVER), lambda name: COMPONENTS[name]["name"], {name: spec["reply"] for name, spec in COMPONENTS.items()})
+
+
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = asked_to_think(model_of(args), getattr(args, "thinking", None)), reply_limits(args), accelerator()
     runtime_pin(kind)  # what `run` would fetch first has to be there
@@ -3918,8 +3948,9 @@ def plan(args: argparse.Namespace) -> int:
     files = Path(args.files).expanduser().resolve() if getattr(args, "files", None) else output.parent / "files"
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
     left: List[str] = []  # what this machine cannot ask is said further down
-    panels = with_a_sandbox(chosen(args, left.append), lane.default_cache(), bool(args.components), left.append)
-    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), left.append)
+    gone: Dict[str, str] = {}  # and by benchmark: what a machine leaves out was not set by hand
+    panels = with_a_sandbox(chosen(args, left.append, gone), lane.default_cache(), bool(args.components), left.append, gone)
+    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), left.append, gone)
     memory_said, fits = plan_memory_lines(most, panels, model, limits, ladders) if most and kind == "metal" else ([], None)
     kept = kept_at_once(fits or most, panels, model, limits, ladders, kind, files, here) if most else None
     print("%s, tier %s, on %s, %s" % (model["label"], tier_shown(args.tier), kind, (
@@ -3932,6 +3963,8 @@ def plan(args: argparse.Namespace) -> int:
         print(line)
     if thinking_line(model):
         print(thinking_line(model))
+    for line in by_hand(args, model, panels, gone):
+        print(line)
     if getattr(args, "json", None):
         write_json_atomic(args.json, {"version": "infergrade.capability_index_plan.experimental_1", "model": model["label"], **selected, **({"reasoning": model["thinking"]} if model.get("thinking") else {})})
     on_card = card_for_sampling(args.tier, kind, model)
@@ -4210,6 +4243,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], tier_shown(args.tier), kind, at_once_words({"slots": slots, "at_once": by_memory and chosen_by_memory(kind, by_memory)}), output))
     for line in [*workload_lines(workload(args.tier, panels, limits, ladders, args.batch)), *filter(None, [thinking_line(model)])]:
         say(line)
+    for line in by_hand(args, model, panels, left, output):
+        say(line)
     agents = [COMPONENTS[name]["name"] for name in panels if COMPONENTS[name].get("agent")]
     if agents and (model.get("thinking") or {}).get("level") not in (None, ON, TEMPLATES_OWN, ALWAYS):  # the agent-tasks lane has no such setting yet
         if model["thinking"]["asked"] != HIGHEST:
@@ -4260,8 +4295,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             say("this copy of Runner's benchmark lane does not escalate reply limits yet: %s asked with the first limit alone, which the report says beside each score" % (
                 ", ".join("%s is" % COMPONENTS[name]["name"] for name in rising) if len(rising) == 1 else ", ".join(COMPONENTS[name]["name"] for name in rising) + " are"))
     version, unknown, given_before = VERSION, False, []  # type: ignore[var-annotated]
-    own_ladders = {name for name, spec in COMPONENTS.items() if spec.get("reply_ceiling") and len(definition.ladder(DEFINITION, name, args.tier)) > 1}
-    saved, earlier, by_hand = output / "index-run.json", None, bool(args.server_binary)
+    saved, earlier = output / "index-run.json", None
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
         earlier = before.get("commit")  # the version of the last call in this folder
@@ -4299,7 +4333,6 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         if changed:
             raise IndexError_("%s holds a run with another setup (%s). Choose another --output, or the same options as before%s" % (output, ", ".join(changed), ". " + other if other else ""))
         setup["runtime"] = made[0]["runtime"]  # the name that the folder has for this very server
-        by_hand = by_hand and setup["runtime"] == batches.CUSTOM_SERVER  # the pinned server that the folder began with, named by its path, sets nothing otherwise
         if moved:
             say("this folder was begun on another machine (%s; this one is %s). Scores do not depend on it; each row names its own machine" % tuple(
                 capability_index_html.machine_of(seen) for seen in (before["machine"], setup["machine"])))
@@ -4325,10 +4358,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                 setup[name] = before[name]
         given_before = before.get("overrides") or []
     if not unknown:
-        setup["overrides"] = evidence.overrides(
-            setup, tier=TIERS[args.tier], own_limits={name: spec["reply"] for name, spec in COMPONENTS.items()}, rises=list(own_ladders), agents=[name for name, spec in COMPONENTS.items() if spec.get("agent")],
-            custom_server=by_hand, listed=next((one for one in MODELS.values() if one["sha256"] == found["model_sha256"]), None), model=quoted,
-            turns=setup.get("terminal_bench_turns"), python=python_version(args.python) or "not known" if args.python else None, earlier=given_before)
+        setup["overrides"] = set_by_hand(args, setup, quoted, found["model_sha256"], given_before, pinned=saved.is_file() and setup["runtime"] != batches.CUSTOM_SERVER)
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
     notes = {name: note for name, note in notes.items() if name in setup["panels"]}  # a note of what is left out now, such as that the machine was busy, is no row's
     # A folder can be continued after an update. Then each component names the version that asked it last. A component that

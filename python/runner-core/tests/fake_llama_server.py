@@ -160,6 +160,8 @@ def opening(body):
     """How the prompt ends. A request without the thinking switch gets this stand-in's own default: "unswitched" is "off", "on" or "other"."""
     given = body.get("chat_template_kwargs", {})
     asked = given.get("enable_thinking", BEHAVIOR.get("unswitched", "off"))
+    if "off_is" in BEHAVIOR and asked is False:  # a template without an off: it asks at this level instead
+        return "<effort=%s><think>" % BEHAVIOR["off_is"]
     if "levels" in BEHAVIOR and asked is True:  # a template with levels of reasoning, the last its default. The server's own option stands where a request names none
         started = sys.argv[sys.argv.index("--reasoning-effort") + 1] if "--reasoning-effort" in sys.argv and not BEHAVIOR.get("ignores_the_option") else BEHAVIOR["levels"][-1]
         return "<effort=%s><think>" % given.get("reasoning_effort", started)
