@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 import re
 import shlex
-import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -23,7 +22,6 @@ import capability_index_definition as definition  # noqa: E402
 import make_capability_index_draft as script  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402
 from infergrade import capability_index_deliver as deliver  # noqa: E402
-from infergrade import capability_index_migrate as migrate  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 import test_capability_index_v01 as v01  # noqa: E402 - its made-up runs with the settings that the lane records
 import test_capability_index_v01_stable_ids as stable  # noqa: E402 - its stand-ins for a run, a queue and a memory

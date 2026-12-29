@@ -510,7 +510,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
 
     def test_in_what_one_queue_and_the_measured_number_print_and_write(self):
         run, together, not_now = self.with_a_queue()
-        measured, escalate, said = index.at_once_measured, index.escalate, []
+        escalate, said = index.escalate, []
         words = ("--index", self.OF, "--tier-name")
         for place, more in (("a", ("standard", "--one-queue")), ("b", ("standard",)), ("c", ("complete", "--one-queue")), ("d", ("standard", "--slots", "4")), ("e", ("standard", "--slots", "4", "--one-queue"))):
             code, text = run(place, *words, *more)

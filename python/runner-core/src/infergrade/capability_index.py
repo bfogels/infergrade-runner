@@ -1280,7 +1280,7 @@ def fastest_under(kind: str, ceiling: int, why: Mapping[str, Any], request: Mapp
     if "used" not in found:
         say("   not measured how many at once is fastest: %s. As many as memory holds" % found["not_measured"])
     else:
-        say("   %s. Tokens a second: %s (%s)" % (found["words"], at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found["kept"] else "%.0f s" % found["seconds"]))
+        say("   %s. Tokens a second %s: %s (%s)" % (found["words"], at_once_measured.RANKS_ONLY, at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found["kept"] else "%.0f s" % found["seconds"]))
     chosen = at_once_measured.settled_by(why, found)
     return chosen["used"], chosen
 
@@ -2803,7 +2803,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if closing:
         lines += ["", closing.replace(" now.", " when the run began.") + "."]
     if told_of:
-        lines += ["", "How many at once was measured on this machine, on the model's server alone. That sets up the run and is no result about the model:"]
+        lines += ["", "How many at once was measured on this machine, on the model's server alone. That sets up the run and is no result about the model. The tokens a second are "
+                  + at_once_measured.RANKS_ONLY + ":"]
         lines += ["  %s: %s" % (", ".join(names), words) for words, names in told_of.items()]
     unmeasured = {one["at_once_chosen"]["measurement"]["not_measured"]: None for one in summary["components"] if "not_measured" in ((one.get("at_once_chosen") or {}).get("measurement") or {})}
     if unmeasured:
@@ -4719,6 +4720,8 @@ def measure_at_once(args: argparse.Namespace) -> int:
     seen = at_once_measured.measured(request, ceiling, machine(kind), cache, say, afresh=True, settings={
         "counts": at_once_measured.EVERY if args.every_number else at_once_measured.POWERS, "servers": at_once_measured.ONE_EACH if args.one_server_each else at_once_measured.ONE_SERVER,
         "tokens": args.tokens, "rounds": args.rounds, "most_rounds": args.most_rounds or max(args.rounds, at_once_measured.SETTINGS["most_rounds"]), "seconds": args.seconds}, most=fits)
+    if seen.get("tried"):
+        say("tokens a second %s:" % at_once_measured.RANKS_ONLY)
     for one in seen.get("tried", []):
         say("%3d at once  %7.1f tokens a second   %s" % (one["at_once"], one["tokens_per_second"], "  ".join("%.1f" % reading for reading in one["readings"])))
     say("chosen: %d at once. %s. Numbers within %.1f%% of each other count as equal, by the spread of these readings (%.0f s)" % (seen["used"], seen["words"], 100 * seen["told_apart_from"], seen["seconds"])

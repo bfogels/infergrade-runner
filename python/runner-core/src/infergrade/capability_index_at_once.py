@@ -16,6 +16,10 @@ that one more place makes every step much slower. Where that happens depends on 
 - **What is written.** Each place has another prompt and another seed, and each round others again, as the places of a run write different texts. For
   a model with experts that matters: with one text in every place they all use the same few. In a round every number gets the same texts in
   its first places, so that the numbers are compared on the same work. All of it follows from one fixed seed (`first_seed`), so a measurement can be repeated exactly.
+- **With which sampler.** One of the measurement's own (`SAMPLER`), whatever the run's is. On the processor the places are sampled one after another while
+  the model waits, so a sampler adds the same time to each token at every number at once. It cannot change which number is fastest, full or with one place idle. But
+  one without a top_k limit can cost another amount for each text, and that hides real differences. So the readings rank the numbers, and are NOT the
+  speed that a run has with the model's sampler, which can be much lower.
 - **Which wins** (`choice`). From the smallest on, a larger number has to write more when full, by more than the repeats of this same measurement
   differ (two standard errors of a difference), and with one place idle still as much as the smaller one when full: a run is not full all the time.
 - **When it ends.** When two rounds after each other give the same number, after three rounds or more. If that does not happen the machine
@@ -42,21 +46,25 @@ from infergrade import public_harness_card_sampling as card_sampling
 from infergrade.atomic_json import write_json_atomic
 from infergrade.process_locks import file_lock
 
-VERSION = "infergrade.at_once_measurement.v2"  # v1 gave every place the same prompt and seed
+VERSION = "infergrade.at_once_measurement.v3"  # v1 gave every place the same prompt and seed, v2 used the run's sampler
 KEPT = "at-once"  # the folder in the harness cache
 NOT_FASTER, ONE_IDLE = "not_faster_when_full", "slower_with_one_place_idle"  # what was said against a larger number
+RANKS_ONLY = "with the measurement's own sampler, to rank the numbers and not as the speed of a run"  # said wherever the readings are
 MEASURED, THIS_MACHINE = "fastest_measured", "measured_on_this_machine"  # a row's `because` and `chosen_by`
 
 # PROVISIONAL, all of them: no sweep on a larger Mac has settled them yet. Each is an argument of `measured`, part of the key of a kept
 # result, and an option of `capability-index measure-at-once`, which is also the way to get the readings that would settle them.
 POWERS, EVERY = "powers_of_two_and_the_ceiling", "every_number"
 ONE_SERVER, ONE_EACH = "one_server_with_the_ceilings_places", "a_server_for_each_number"
+# top_k first leaves 40 tokens to weigh, so this costs little and the same for every text. Greedy was no cheaper (it looks at every token too) and can end in a
+# loop, with one text in every place after all. At this temperature the texts stay as different as a run's. Every setting is named, so that no model file fills one in.
+SAMPLER: Dict[str, Any] = {**lane.NEUTRAL, **lane.OPEN, "temperature": 0.8, "top_k": 40, "samplers": list(lane.SAMPLER_ORDER)}
 SETTINGS: Dict[str, Any] = {
     "counts": POWERS,        # EVERY tries each number from 1 to the ceiling
     "tokens": 128,           # that each request of a burst writes: how long a reading has to be before the order of the numbers stops changing
     "servers": ONE_SERVER,   # whether some places of a larger server read like a server with only so many places
     "rounds": 3, "most_rounds": 6,
-    "texts": "another_prompt_and_seed_for_each_place_and_round", "first_seed": 1,
+    "texts": "another_prompt_and_seed_for_each_place_and_round", "first_seed": 1, "sampler": SAMPLER,
     "seconds": 300}          # for the whole measurement, loading included. Then what is there decides, or the memory rule
 # One for each place that a run can have. Of several kinds, because a text's kind decides which experts a model with experts uses. They are ours, are part of no
 # benchmark, and nobody reads what is written to them.
@@ -147,13 +155,7 @@ def texts(first_seed: int, turn: int) -> List[Tuple[str, int]]:
     return [(PROMPTS[number], _drawn(first_seed, turn, "seed", place)) for place, number in enumerate(order)]
 
 
-def _body(request: Mapping[str, Any], tokens: int, place: int, text: Tuple[str, int]) -> Dict[str, Any]:
-    config = lane.generation_config(request)
-    return {"prompt": text[0], "n_predict": tokens, "ignore_eos": True, "id_slot": place, "cache_prompt": False, "seed": text[1],
-            "temperature": config["temperature"], **{name: value for name, value in config["extra_body"].items() if name != "chat_template_kwargs"}}
-
-
-def burst(base: str, request: Mapping[str, Any], count: int, tokens: int, timeout: float, written: Sequence[Tuple[str, int]]) -> float:
+def burst(base: str, sampler: Mapping[str, Any], count: int, tokens: int, timeout: float, written: Sequence[Tuple[str, int]]) -> float:
     """Tokens a second of `count` requests at once in the first `count` places, each with its own of the texts to be `written`: each place's own speed by the server's timings, added up."""
     found: List[Optional[float]] = [None] * count
     together = threading.Barrier(count)
@@ -161,7 +163,8 @@ def burst(base: str, request: Mapping[str, Any], count: int, tokens: int, timeou
     def ask(place: int) -> None:
         with contextlib.suppress(threading.BrokenBarrierError, OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
             together.wait(10)
-            timings = lane._http_json(base + "/completion", _body(request, tokens, place, written[place]), timeout=timeout)["timings"]
+            timings = lane._http_json(base + "/completion", {
+                "prompt": written[place][0], "n_predict": tokens, "ignore_eos": True, "id_slot": place, "cache_prompt": False, "seed": written[place][1], **sampler}, timeout=timeout)["timings"]
             if timings["predicted_n"] == tokens:
                 found[place] = 1000 * tokens / timings["predicted_ms"]
     threads = [threading.Thread(target=ask, args=(place,), daemon=True) for place in range(count)]
@@ -174,7 +177,7 @@ def burst(base: str, request: Mapping[str, Any], count: int, tokens: int, timeou
     return math.fsum(speed for speed in found if speed is not None)
 
 
-def readings_of(request: Mapping[str, Any], candidates: Sequence[int], settings: Mapping[str, Any], server: Callable[[int], Any], deadline: float,
+def readings_of(candidates: Sequence[int], settings: Mapping[str, Any], server: Callable[[int], Any], deadline: float,
                 stopped: Callable[[], Any] = lambda: None) -> Tuple[Dict[int, List[float]], bool]:
     """(tokens a second for each number in each round, whether two rounds after each other gave the same number). `server(places)` is a context
     that starts one and gives its address. The first burst of each number on a server is short and thrown away: the engine builds its code for it then."""
@@ -186,7 +189,7 @@ def readings_of(request: Mapping[str, Any], candidates: Sequence[int], settings:
         left = deadline - time.monotonic()
         if left <= 0 or stopped():
             raise _Over()
-        return burst(base, request, count, tokens, left, texts(settings["first_seed"], turn))
+        return burst(base, settings["sampler"], count, tokens, left, texts(settings["first_seed"], turn))
 
     with contextlib.ExitStack() as stack, contextlib.suppress(_Over):
         lent = stack.enter_context(server(max(counts))) if settings["servers"] == ONE_SERVER else None
@@ -212,11 +215,12 @@ def readings_of(request: Mapping[str, Any], candidates: Sequence[int], settings:
 # Kept results --------------------------------------------------------------------------------------
 
 def key_of(request: Mapping[str, Any], machine: Mapping[str, Any], settings: Mapping[str, Any]) -> Dict[str, Any]:
-    """Everything that a kept result depends on. A change in any of it asks for a new measurement."""
+    """Everything that a kept result depends on. A change in any of it asks for a new measurement. The run's sampler is not in it, since none of it is used: one
+    measurement serves every sampler of a model file. Where the server samples is, because the card does it as part of the model's step."""
     server = request["server"]
     return {"version": VERSION, "machine": {name: machine.get(name) for name in ("accelerator", "system", "machine", "os", "chip", "gpus", "cpu_count", "memory_bytes")},
             "model_sha256": request["model"]["sha256"], "server_sha256": server["binary_sha256"], "beside_server_sha256": lane._libraries_digest(Path(server["binary"])),
-            "context_tokens": server["context_tokens"], "gpu_layers": server["gpu_layers"], "sampler": lane.sampler(request), "sampled_on_card": card_sampling.asked(request),
+            "context_tokens": server["context_tokens"], "gpu_layers": server["gpu_layers"], "sampled_on_card": card_sampling.asked(request),
             "settings": dict(settings), "prompts_sha256": lane._digest(PROMPTS)}
 
 
@@ -249,8 +253,8 @@ def busy(shared: bool = False) -> Optional[str]:
 def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any], cache: Path, say: Callable[[str], None], *, afresh: bool = False,
              locked: bool = False, settings: Optional[Mapping[str, Any]] = None, most: Optional[int] = None) -> Dict[str, Any]:
     """{"used", "tried", "seconds", "kept", ...} for the most that memory allows, or {"not_measured": why}. Never raises for a machine or a server that
-    cannot be measured; a stop is the lane's own "interrupted" error. `request` is a benchmark's, for the model, the server, the context of one question and
-    the sampler: nothing that it asks is asked here. `locked`: the caller holds the lane's lock already.
+    cannot be measured; a stop is the lane's own "interrupted" error. `request` is a benchmark's, for the model, the server and the context of one
+    question: nothing that it asks is asked here, and its sampler is not used. `locked`: the caller holds the lane's lock already.
     `most`: numbers above it are left out, for a ceiling that was given by hand and that memory does not hold."""
     settings = {**SETTINGS, **(settings or {})}
     counts = [count for count in counts_to_try(ceiling, settings["counts"]) if not most or count <= most]
@@ -271,7 +275,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
             if problem:
                 return {"not_measured": problem}
             cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-            say("measuring how many at once this server writes fastest: %s. Each place writes a text of its own, with its own seed. A setup measurement, not a result about the model" % ", ".join(map(str, needed(trying))))
+            say("measuring how many at once this server writes fastest: %s. Each place writes a text of its own, with its own seed. A setup measurement, not a result about the model. Its readings are %s" % (", ".join(map(str, needed(trying))), RANKS_ONLY))
             with contextlib.ExitStack() as stack:
                 if not locked:
                     stack.enter_context(file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."))
@@ -285,23 +289,24 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
                         lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, deadline, lambda: None)
                         yield "http://127.0.0.1:%d" % port
                 try:
-                    readings, settled = readings_of(request, trying, settings, server, deadline, lambda: stop.reason)
+                    readings, settled = readings_of(trying, settings, server, deadline, lambda: stop.reason)
                 except lane.HarnessError:
                     if not stop.reason:
                         raise
                 if stop.reason:
                     raise lane.HarnessError("interrupted while the server was measured")
             if not settled:
-                return {"not_measured": "the readings did not settle on one number in %d s: %s" % (time.monotonic() - began, in_words(readings)),
-                        "tried": shown(readings), "seconds": round(time.monotonic() - began, 1)}
-            found = {"key": key, "readings": {**(found.get("readings") or {}), **readings}, "seconds": round(time.monotonic() - began, 1), "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                return {"not_measured": "the readings did not settle on one number in %d s: %s (tokens a second %s)" % (time.monotonic() - began, in_words(readings), RANKS_ONLY),
+                        "tried": shown(readings), "readings_are": RANKS_ONLY, "seconds": round(time.monotonic() - began, 1)}
+            found = {"key": key, "readings_are": RANKS_ONLY, "readings": {**(found.get("readings") or {}), **readings}, "seconds": round(time.monotonic() - began, 1), "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
             with contextlib.suppress(OSError):  # a result that cannot be kept is still a result
                 folder.mkdir(exist_ok=True, mode=0o700)
                 write_json_atomic(str(_place(folder, key)), found)
         readings = {count: found["readings"][count] for count in needed(counts)}
         used, apart, against = choice(readings, counts)
         return {"used": used, "ceiling": ceiling, "tried": shown(readings), "told_apart_from": round(apart, 4), "against": against, "words": against_words(used, against), "seconds": found["seconds"], "measured": found["measured"], "kept": not trying,
-                "context_tokens": request["server"]["context_tokens"], "texts": settings["texts"], "first_seed": settings["first_seed"]}
+                "context_tokens": request["server"]["context_tokens"], "texts": settings["texts"], "first_seed": settings["first_seed"],
+                "sampler": settings["sampler"], "readings_are": RANKS_ONLY}
     except lane.HarnessError as error:
         if str(error).startswith("interrupted"):
             raise
