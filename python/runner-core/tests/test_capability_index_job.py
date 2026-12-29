@@ -285,7 +285,10 @@ class StandInRun(Worker):
         types, offered, missing = jobs.offer_now(many)
         field = index_job.offer(types, offered)["capability_index"]
         self.assertEqual((len(field["setups"]), missing), (jobs.MOST_SETUPS, None))
-        self.assertLess(len(json.dumps(field)), 40_000)
+        # 64 setups with the longest sampler that there can be, and the listed models, of which each takes about 370 characters. The Hub takes 64 of those.
+        self.assertLess(len(json.dumps(field)) - len(json.dumps(field["options"].get("builtin_models", {}))), 40_000)
+        self.assertLess(max(len(json.dumps(one)) for one in field["options"]["builtin_models"].values()), 700)
+        self.assertLessEqual(len(field["options"]["builtin_models"]), 64)
         # One setup more and the worker offers no setup at all. The type is still named, as before, and no setup is said to allow it.
         many["one-more"] = self.setups["small-q4"]
         types, offered, missing = jobs.offer_now(many)

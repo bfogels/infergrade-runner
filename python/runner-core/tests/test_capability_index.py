@@ -503,7 +503,10 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_a_listed_models_top_k_is_the_one_its_makers_state(self):
         """Read from the cards at the pinned revisions. MiniCPM5 names none for thinking mode, so it is sent as off."""
         sent = {name: lane.sampler({"protocol": index.PROTOCOL, "sampler": model["sampler"]})["top_k"] for name, model in index.MODELS.items()}
-        self.assertEqual(sent, {"lfm3-1.7b": 50, "spark-x2.6-4b": 0, "minicpm5-15b-a2.5b": 0, "ornith-1.5-35b-a3b": 20})
+        self.assertEqual(sent, {"lfm3-1.7b": 50, "spark-x2.6-4b": 0, "minicpm5-15b-a2.5b": 0, "ornith-1.5-35b-a3b": 20,
+                                # Of the shortlist: Cascade's card has -1, which it calls disabled. Minico's and Bolt's name none. The others name the number.
+                                "minico-m2.1-1.7b": 0, "sage-a1.5-27b": 20, "llm-jp-4.2-8b-thinking": 64, "cascade-3-30b-a3b": 0, "cascade-3-30b-a3b-q4_0": 0, "muse-glimmer-1.5-30b": 64, "nanbeige4.3-3b": 20,
+                                "qwen4-35b-a3b": 20, "qwen4-35b-a3b-q3_k_m": 20, "flint-1.1": 20, "flint-1.1-ud-q3_k_xl": 20, "ternary-bonsai-2.5-27b": 20, "nemotron-3.5-bolt-e2b": 0})
         self.assertNotIn("top_k", index.MODELS["minicpm5-15b-a2.5b"]["sampler"]["settings"])
 
     def test_a_gguf_file_takes_its_sampler_from_the_command_line(self):

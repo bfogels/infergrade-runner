@@ -290,7 +290,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual([line.split(". ")[0] for line in said], [
             "step a: spark-x9 is not a listed model", "step a: there is no tier huge", "step a: there is no component chess", "step a: there is no component go",
             "step b: nobody-7b is not a listed model", "step c: nobody-7b is not a listed model", "step d: the lane has no panel chess-1"])
-        self.assertIn("Listed: lfm3-1.7b, minicpm5-15b-a2.5b, ornith-1.5-35b-a3b, spark-x2.6-4b", said[0])
+        self.assertIn("Listed: %s" % ", ".join(sorted(index.MODELS)), said[0])
         # A link cannot put another file where a listed model's own file is kept.
         own = index.MODELS["spark-x2.6-4b"]
         self.assertEqual(session.unknown_names(self.loaded([step("f", "fetch", url=Q8["url"], sha256="c" * 64, bytes=5, name=own["file"])])), [

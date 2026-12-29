@@ -479,6 +479,110 @@ MODELS: Dict[str, Dict[str, Any]] = {
                     "source": HF + "ornith-ai/Ornith-1.5-35B-A3B/blob/10fbf86fed7ecee4a061f8b499a618f46001cac1/README.md"},
         # Its card says that it thinks by default and names no levels. The switch is the one of its chat template.
         "reasoning": {"switch": True, "levels": [], "source": HF + "ornith-ai/Ornith-1.5-35B-A3B/blob/10fbf86fed7ecee4a061f8b499a618f46001cac1/chat_template.jinja"}},
+    # The shortlist of 29 December 2026. Digests and sizes are the ones that Hugging Face lists for each file at its revision, samplers are the makers' own, and the
+    # levels are those that the maker's card or template names. Each template was read as the repository publishes it and as Hugging Face reads it out of the GGUF.
+    "minico-m2.1-1.7b": {
+        "label": "minico-m2.1-1.7b-q4_k_m", "file": "Minico-M2.1-1.7B-Q4_K_M.gguf", "bytes": 1099628736,
+        "sha256": "0e6f36d8107d553932ed56c4b5f8d045e5b0981dfc3f20b07569d136f04240db", "cards": "0",
+        "url": HF + "Mincofficial/Minico-M2.1-1.7B-GGUF/resolve/6be0a2d192e956ad2137a7c339e837c1c6c14c57/Minico-M2.1-1.7B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "min_p": 0.05},
+                    "source": HF + "Mincofficial/Minico-M2.1-1.7B/blob/5da5765a1c6f0e61ff2900a25513aa1c34467612/README.md"},
+        # It cannot be asked without thinking: its template turns enable_thinking=false into the level low. The prompt says "high" for medium and "max" for high.
+        "reasoning": {"switch": True, "levels": ["low", "medium", "high"], "source": HF + "Mincofficial/Minico-M2.1-1.7B/blob/5da5765a1c6f0e61ff2900a25513aa1c34467612/chat_template.jinja"}},
+    "sage-a1.5-27b": {
+        "label": "sage-a1.5-27b-q4_k_m", "file": "InternScience_Sage-A1.5-27B-Q4_K_M.gguf", "bytes": 17376833728,
+        "sha256": "5d013bc0a4f2776321fb82e69faea9760121b3133bb4312d6f6ca9ff5f43d92c", "cards": "0",
+        "url": HF + "bartowski/InternScience_Sage-A1.5-27B-GGUF/resolve/d02ca081bfba00552d0ae693399d280b481f4816/InternScience_Sage-A1.5-27B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0},
+                    "source": HF + "InternScience/Sage-A1.5-27B/blob/9d673b308dc18ff7d645159b3e3a6102974c3666/README.md"},
+        # Its template has these three levels and no "high".
+        "reasoning": {"switch": True, "levels": ["low", "medium", "xhigh"], "source": HF + "InternScience/Sage-A1.5-27B/blob/9d673b308dc18ff7d645159b3e3a6102974c3666/chat_template.jinja"}},
+    # The card recommends no sampler. These are the settings of its own evaluation, which it ran at the level high.
+    "llm-jp-4.2-8b-thinking": {
+        "label": "llm-jp-4.2-8b-thinking-q4_k_m", "file": "llm-jp-4.2-8b-thinking-Q4_K_M.gguf", "bytes": 5499921408,
+        "sha256": "4eed346a5cea7985be814051375852179cfc7f4afbb1ebf5eb30ecea2df6a6ef", "cards": "0",
+        "url": HF + "llm-jp/llm-jp-4.2-8b-thinking-GGUF/resolve/65a67ffcb6a89e8227fde913a473d7eeb86db184/llm-jp-4.2-8b-thinking-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 0.8, "top_p": 1.0, "top_k": 64},
+                    "source": HF + "llm-jp/llm-jp-4.2-8b-thinking/blob/505077473272386be3de44eea539cb3fbda72dc3/README.md"},
+        # The template takes any word as the level. The maker names two: medium, its default, and high, in the card. It has no way to turn thinking off.
+        "reasoning": {"switch": True, "levels": ["medium", "high"], "source": HF + "llm-jp/llm-jp-4.2-8b-thinking/blob/505077473272386be3de44eea539cb3fbda72dc3/README.md"}},
+    # The card has top_k=-1, which it calls disabled. That is 0 here.
+    "cascade-3-30b-a3b": {
+        "label": "cascade-3-30b-a3b-q4_k_m", "file": "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf", "bytes": 24725747968,
+        "sha256": "03a38c83897fe361cd2f30dd0e53c86dcbe76049191f590ef5c2ab279415501a", "cards": "0,1",
+        "url": HF + "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF/resolve/c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5/Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0},
+                    "source": HF + "nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/README.md"}},
+    "cascade-3-30b-a3b-q4_0": {
+        "label": "cascade-3-30b-a3b-q4_0", "file": "Nemotron-Labs-Cascade-3-30B-A3B-Q4_0.gguf", "bytes": 18272333056,
+        "sha256": "5cbf353d79c5ce80c30d2ff8b55024e7f7f0391c7cdf233e061ec053b658c3c9", "cards": "0,1",
+        "url": HF + "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF/resolve/c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5/Nemotron-Labs-Cascade-3-30B-A3B-Q4_0.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0},
+                    "source": HF + "nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/README.md"}},
+    "muse-glimmer-1.5-30b": {
+        "label": "muse-glimmer-1.5-30b-q4_k_m", "file": "Muse-Glimmer-1.5-30B-Q4_K_M.gguf", "bytes": 17306348160,
+        "sha256": "70c3bdbb72b581b457ec7b53199b9a6411f857f9212faa4c6ae908d302cf3b32", "cards": "0,1",
+        "url": HF + "bartowski/Muse-Glimmer-1.5-30B-GGUF/resolve/3c3ccdaf7ac7a143554f67852ad2979e7ceb3733/Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                    "source": HF + "meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md"},
+        # Its template has no way to turn thinking off.
+        "reasoning": {"switch": True, "levels": ["low", "medium", "high", "xhigh"], "source": HF + "meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md"}},
+    # For agents and tools the card names temperature 1.0. The settings here are its own for everything else, with and without thinking.
+    "nanbeige4.3-3b": {
+        "label": "nanbeige4.3-3b-q4_k_m", "file": "Nanbeige4.3-3B-Q4_K_M.gguf", "bytes": 2793675360,
+        "sha256": "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8", "cards": "0",
+        "url": HF + "Nanbeige/Nanbeige4.3-3B-GGUF/resolve/fe50591c889c2beeb957f0bc39a9bec23783846f/Nanbeige4.3-3B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+                    "source": HF + "Nanbeige/Nanbeige4.3-3B-GGUF/blob/fe50591c889c2beeb957f0bc39a9bec23783846f/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "Nanbeige/Nanbeige4.3-3B-GGUF/blob/fe50591c889c2beeb957f0bc39a9bec23783846f/README.md"}},
+    "qwen4-35b-a3b": {
+        "label": "qwen4-35b-a3b-q4_k_m", "file": "Qwen4-35B-A3B-Q4_K_M.gguf", "bytes": 37308182816,
+        "sha256": "e460b427a02773d2efb8f7c267460763333991ef46fb7e6db632894f7a2da3e7", "cards": "0,1",
+        "url": HF + "bartowski/Qwen4-35B-A3B-GGUF/resolve/beca70cfdea28322e3ed11e224848936fb0ccfc6/Qwen4-35B-A3B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repeat_penalty": 1.0},
+                    "source": HF + "Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/README.md"},
+        "reasoning": {"switch": True, "levels": ["low", "high", "xhigh"], "source": HF + "Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/README.md",
+                      "off_settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0}}},
+    "qwen4-35b-a3b-q3_k_m": {
+        "label": "qwen4-35b-a3b-q3_k_m", "file": "Qwen4-35B-A3B-Q3_K_M.gguf", "bytes": 29715747104,
+        "sha256": "e36621e05ecf7f35b40ed0b774fed9a0875f7862956842c3b3cb22fe2899b713", "cards": "0,1",
+        "url": HF + "bartowski/Qwen4-35B-A3B-GGUF/resolve/beca70cfdea28322e3ed11e224848936fb0ccfc6/Qwen4-35B-A3B-Q3_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repeat_penalty": 1.0},
+                    "source": HF + "Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/README.md"},
+        "reasoning": {"switch": True, "levels": ["low", "high", "xhigh"], "source": HF + "Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/README.md",
+                      "off_settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0}}},
+    # No `reasoning`: its template has no level and no switch. It thinks by itself, and to show that a run needs `fixed`, with the prompt as the pinned server renders it, which nobody has read yet.
+    "flint-1.1": {
+        "label": "flint-1.1-q4_k_m", "file": "Flint-v1.1-Q4_K_M.gguf", "bytes": 23387911136,
+        "sha256": "fc382a81e3be5b848eb2d38e90037ee334ec3f7ffcaaffef2988f858ca09c637", "cards": "0,1",
+        "url": HF + "ggml-org/Flint-v1.1-GGUF/resolve/1b02bc87634fcb7d93250afdd9f4303f7aa118c8/Flint-v1.1-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                    "source": HF + "RecursiveSI/flint-v1.1/blob/db1fdc0fbffecf3b1df4fa2b0d44b75e5237e469/README.md"}},
+    "flint-1.1-ud-q3_k_xl": {
+        "label": "flint-1.1-ud-q3_k_xl", "file": "flint-v1.1-UD-Q3_K_XL.gguf", "bytes": 18544260864,
+        "sha256": "33a03fc567d6eacfa94445c7f2b6cdd6f08c982e5a653b494b9f72b0647381a3", "cards": "0,1",
+        "url": HF + "unsloth/flint-v1.1-GGUF/resolve/3a53d35c54c9cc25c24d535df4d262e10ab04b33/flint-v1.1-UD-Q3_K_XL.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                    "source": HF + "RecursiveSI/flint-v1.1/blob/db1fdc0fbffecf3b1df4fa2b0d44b75e5237e469/README.md"}},
+    "ternary-bonsai-2.5-27b": {
+        "label": "ternary-bonsai-2.5-27b-q2_0", "file": "Ternary-Bonsai-2.5-27B-Q2_0.gguf", "bytes": 7673194848,
+        "sha256": "84496171ca79d4d33fb45612a2afd8303ec494baf916281023b7dc9cb3b3b9fa", "cards": "0",
+        "url": HF + "prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/28a7093cc25bc151cc2b284c5570f12ce343fdcf/Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repeat_penalty": 1.0},
+                    "source": HF + "prism-ml/Ternary-Bonsai-2.5-27B-GGUF/blob/28a7093cc25bc151cc2b284c5570f12ce343fdcf/README.md"},
+        # The template also takes low. The card says that this model does not support it.
+        "reasoning": {"switch": True, "levels": ["medium", "xhigh"], "source": HF + "prism-ml/Ternary-Bonsai-2.5-27B-GGUF/blob/28a7093cc25bc151cc2b284c5570f12ce343fdcf/README.md",
+                      "off_settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0}}},
+    "nemotron-3.5-bolt-e2b": {
+        "label": "nemotron-3.5-bolt-e2b-q4_k_m", "file": "Nemotron-3.5-Bolt-E2B-Q4_K_M.gguf", "bytes": 4094252352,
+        "sha256": "ca72b685d193c997f7a118aa00d95bf82b6ca69de7b91e540b4b602ac570c014", "cards": "0",
+        "url": HF + "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/resolve/2d9e14bfc11f514814d65fd3c1f7126ded6cc524/Nemotron-3.5-Bolt-E2B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95},
+                    "source": HF + "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/blob/2d9e14bfc11f514814d65fd3c1f7126ded6cc524/README.md"},
+        # Its template does not think unless enable_thinking says so, which each request does. The sampler is the same both ways.
+        "reasoning": {"switch": True, "levels": [], "source": HF + "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/blob/2d9e14bfc11f514814d65fd3c1f7126ded6cc524/README.md"}},
 }
 
 
@@ -807,8 +911,8 @@ def load_model(name: str, sampler: Optional[str] = None, source: Optional[str] =
     if levels or levels_source:
         model["reasoning"] = reasoning_from(levels or "", levels_source)
     elif "reasoning" not in model:  # a file that Runner lists, given by its path or link
-        listed = next((one for one in MODELS.values() if one["sha256"] == model.get("sha256")), None)
-        model.update({"reasoning": listed["reasoning"]} if listed else {})
+        listed = next((one for one in MODELS.values() if one["sha256"] == model.get("sha256")), None) or {}
+        model.update({"reasoning": listed["reasoning"]} if "reasoning" in listed else {})
     if "reasoning" in model and reasoning_problem(model["reasoning"]):
         raise IndexError_("the model file's %s" % reasoning_problem(model["reasoning"]))
     return model

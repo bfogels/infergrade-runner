@@ -494,6 +494,8 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
 
     def test_every_listed_model_says_how_it_thinks(self):
         for name, one in index.MODELS.items():
+            if "reasoning" not in one:  # not declared, which a run says: test_capability_index_shortlist.py
+                continue
             self.assertIsNone(index.reasoning_problem(one["reasoning"]), name)
             for wanted in (None, "off"):
                 lane._check_sampler(index.asked_to_think(index.load_model(name), wanted)["sampler"])

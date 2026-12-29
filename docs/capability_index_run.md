@@ -1014,8 +1014,24 @@ an hour on a fast card, because each of some 400 replies reads the whole convers
 
 ## Models
 
-Four files are listed with their digest and the sampler from their card: `lfm3-1.7b`, `spark-x2.6-4b`,
-`minicpm5-15b-a2.5b` and `ornith-1.5-35b-a3b`, all Q4_K_M.
+These files are listed with their digest, the sampler from their maker's card and what the maker says of its levels of reasoning. `--model` takes the name. A run asks at the highest level.
+
+| Name | File | Size | Levels, or a switch |
+|---|---|---|---|
+| `lfm3-1.7b` | Q4_K_M | 1.1 GB | on and off |
+| `spark-x2.6-4b` | Q4_K_M | 2.6 GB | low, high |
+| `minicpm5-15b-a2.5b` | Q4_K_M | 9.1 GB | on and off |
+| `ornith-1.5-35b-a3b` | Q4_K_M | 21.7 GB | on and off |
+| `minico-m2.1-1.7b` | Q4_K_M | 1.1 GB | low, medium, high. It cannot be asked without thinking |
+| `sage-a1.5-27b` | Q4_K_M | 17.4 GB | low, medium, xhigh |
+| `llm-jp-4.2-8b-thinking` | Q4_K_M | 5.5 GB | medium, high. It cannot be asked without thinking |
+| `cascade-3-30b-a3b`, `cascade-3-30b-a3b-q4_0` | Q4_K_M, Q4_0 | 24.7 GB, 18.3 GB | on and off |
+| `muse-glimmer-1.5-30b` | Q4_K_M | 17.3 GB | low, medium, high, xhigh. It cannot be asked without thinking |
+| `nanbeige4.3-3b` | Q4_K_M | 2.8 GB | on and off |
+| `qwen4-35b-a3b`, `qwen4-35b-a3b-q3_k_m` | Q4_K_M, Q3_K_M | 37.3 GB, 29.7 GB | low, high, xhigh |
+| `flint-1.1`, `flint-1.1-ud-q3_k_xl` | Q4_K_M, UD-Q3_K_XL | 23.4 GB, 18.5 GB | neither. It thinks by itself, and until its one prompt is declared a report says that the level is not confirmed |
+| `ternary-bonsai-2.5-27b` | Q2_0 | 7.7 GB | medium, xhigh |
+| `nemotron-3.5-bolt-e2b` | Q4_K_M | 4.1 GB | on and off |
 
 Any other GGUF file on the machine takes its sampler on the command line, quoted from its model card:
 

@@ -22,6 +22,7 @@ incremental changes only — see the git history.
   has no score. A run by hand still starts, with a warning, and its report says so. The memory is looked at before every later start too: a job that has no room for its next benchmark stops there, goes back
   to the queue with what it has, and continues. A number at once that a job names is never lowered. One that the run chose by itself is held against the free memory again when its server is about to start,
   also after the measurement that chose it: a run that has not asked yet begins with as many as fit then, and its report says so. Once it has asked, it keeps that number. Where a Mac's free memory or the model's own figure cannot be read, the worker starts nothing and says that.
+- **Thirteen more files are listed for the capability index,** ten recent models of which three have a smaller file for a machine with less memory. Each has its digest, its maker's sampler and its levels of reasoning.
 - **An index report no longer says `publishable`.** It was false in every report and read as if a delivered run stayed private, which the notice before sending says it does not.
 - **An index report counts as never answered only replies that hold no answer.** One that the limit cut off in the middle of its answer was among them, though it is graded as it stands. No score, interval or
   comparison used that count. The report also says whether the number at once was measured by this run or kept from before it, and when.

@@ -212,7 +212,10 @@ class TheServersOwnWord(unittest.TestCase):
         for wrong in ({"switch": True, "levels": ["low", "high"], "marker": marker}, {"switch": True, "levels": [], "fixed": fixed}, {"switch": False, "levels": [], "marker": marker}, {"switch": True, "levels": ["high"], "marker": {"text": "x"}},
                       {"switch": False, "levels": [], "fixed": {**fixed, "mode": "maybe"}}, {"switch": True, "levels": ["high"], "marker": {**marker, "source": "a card"}}):
             self.assertRegex(index.reasoning_problem({"source": SOURCE, **wrong}) or "", r"reasoning\.(marker|fixed) is for a model")
-        for name, one in index.MODELS.items():  # two levels or a switch: none of the listed models needs either
+        for name, one in index.MODELS.items():  # two levels or a switch. Flint has neither, and says nothing until its one prompt was read from the server
+            if name.startswith("flint-"):
+                self.assertNotIn("reasoning", one)
+                continue
             self.assertFalse({"marker", "fixed"} & set(one["reasoning"]), name)
             self.assertTrue(len(one["reasoning"]["levels"]) > 1 or one["reasoning"]["switch"] and not one["reasoning"]["levels"], name)
 
