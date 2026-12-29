@@ -16,7 +16,8 @@ from infergrade.adapters import get_adapter
 from infergrade.adapters.llama_cpp import LlamaCppAdapter, native_cuda_required
 from infergrade.answer_constraints import RAW_CONSTRAINED_CHECKS
 from infergrade.atomic_json import write_json_atomic
-from infergrade.artifacts import resolve_quant_artifact
+from infergrade.artifact_address import cleaned, download_address
+from infergrade.artifacts import download_credentials, resolve_quant_artifact
 from infergrade.benchmark_catalog import (
     capability_benchmark_ids_for_request,
     normalize_request_selection,
@@ -1407,8 +1408,9 @@ def run_infergrade(
         }
     except Exception as exc:
         mark_runtime_lock_failed(runtime_lock)
-        mark_failed(output_dir, progress, current_stage, current_detail, str(exc))
-        write_failure_report(output_dir, request, progress, str(exc), stage=current_stage, detail=current_detail)
+        said = cleaned(str(exc), download_credentials(download_address(request)))
+        mark_failed(output_dir, progress, current_stage, current_detail, said)
+        write_failure_report(output_dir, request, progress, said, stage=current_stage, detail=current_detail)
         raise
     finally:
         # A compatibility probe kept for capability handover must not outlive a

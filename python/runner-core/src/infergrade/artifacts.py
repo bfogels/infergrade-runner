@@ -13,7 +13,7 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from infergrade.artifact_address import download_address, error_text, require_fetchable, without_secrets
+from infergrade.artifact_address import credentials_in, download_address, error_text, require_fetchable, without_secrets
 from infergrade.cache_control import cache_read_lease, process_lock, record_install, touch_managed
 from infergrade.cache_budget import download_budget
 from infergrade.models import RunRequest
@@ -62,6 +62,7 @@ def resolve_quant_artifact(request: RunRequest) -> Optional[ResolvedArtifact]:
     if not request.quant_artifact:
         return None
     artifact = download_address(request)
+    require_fetchable(artifact)
     expected_size_bytes = _expected_artifact_size_bytes(request.quant_artifact_download_size_bytes)
     if _is_local_artifact_reference(artifact):
         local_path = _normalize_local_path(artifact)
@@ -367,6 +368,7 @@ def compute_file_sha256(path: str) -> str:
 
 def artifact_to_download_url(uri: str, revision: Optional[str] = None) -> str:
     """Translate a supported artifact reference into a concrete download URL."""
+    require_fetchable(uri)
     if uri.startswith("hf://"):
         without_scheme = uri[len("hf://") :].strip("/")
         parts = without_scheme.split("/")
@@ -381,7 +383,6 @@ def artifact_to_download_url(uri: str, revision: Optional[str] = None) -> str:
             urllib_parse.quote(file_path, safe="/"),
         )
     if uri.startswith("http://") or uri.startswith("https://"):
-        require_fetchable(uri)
         return uri
     raise ValueError("Unsupported remote artifact reference: %s" % without_secrets(uri))
 
@@ -620,6 +621,11 @@ def _request_for_url(url: str):
 def artifact_request_headers(url: str) -> Dict[str, str]:
     """Return scoped download headers without exposing token values in receipts."""
     return dict(_auth_headers(url))
+
+
+def download_credentials(address: Optional[str]) -> List[str]:
+    """What no message about this download may hold: the secrets of its address, and the Hugging Face token of this machine."""
+    return credentials_in(address) + [value.split(" ", 1)[-1] for value in _auth_headers("https://huggingface.co/").values()]
 
 
 def _curl_header_config(headers: Dict[str, str]) -> str:

@@ -59,6 +59,7 @@ class RunRequest:
     def __post_init__(self) -> None:
         self.quant_artifact_address = self.quant_artifact
         self.quant_artifact = without_secrets(self.quant_artifact)
+        self.model = without_secrets(self.model)
 
 
 @dataclass
