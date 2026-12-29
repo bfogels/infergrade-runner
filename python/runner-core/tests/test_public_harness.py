@@ -1552,15 +1552,15 @@ class RunTests(unittest.TestCase):
             self.assertNotIn("reasoning_effort_confirmed", seen)
             return seen["level_names"], lane.level_names_words(seen["level_names"])
         known = lambda default, *others: lambda on, level: "<off>" if not on else 400 if level not in (None, default, *others) else "<%s>" % (level or default)  # noqa: E731
-        self.assertEqual(names(known("high", "low", "xhigh")), ({"unknown_name": "refused", "default_is": ["high"], "names": ["low", "high", "xhigh"]},
-                                                                "The template's default is its `high`: it renders the same prompt at that name, and refuses a name that does not exist"))
-        self.assertEqual(names(known("plain", "low", "high"))[1], "The template has `low`, `high`, and its default is none of these")
+        self.assertEqual(names(known("high", "low", "xhigh")), ({"unknown_name": "refused", "rendered_like": ["high"], "names": ["low", "high", "xhigh"]},
+                                                                "The template's default is rendered like `high`: a request that names it gets the same prompt, and a name that does not exist is refused"))
+        self.assertEqual(names(known("plain", "low", "high"))[1], "The template has `low`, `high`, and its default is rendered like none of these")
         self.assertEqual(names(known("plain"))[1], "The template takes none of the usual names of a level")
-        self.assertEqual(names(lambda on, level: "<on>" if on else "<off>"), ({"unknown_name": "the_default", "default_is": [], "names": []}, "The template renders one prompt whatever level is named"))
-        self.assertEqual(names(lambda on, level: "<%s>" % (level or "medium")), ({"unknown_name": "a_prompt_of_its_own", "default_is": [], "names": []},  # LLM-jp's kind: also no switch
+        self.assertEqual(names(lambda on, level: "<on>" if on else "<off>"), ({"unknown_name": "the_default", "rendered_like": [], "names": []}, "The template renders one prompt whatever level is named"))
+        self.assertEqual(names(lambda on, level: "<%s>" % (level or "medium")), ({"unknown_name": "a_prompt_of_its_own", "rendered_like": [], "names": []},  # LLM-jp's kind: also no switch
                                                                                  "The template renders a prompt of its own for any name of a level, also for one that does not exist, so it does not show which levels it has"))
         # An unknown name gets the default: `medium` may be one of those, so nothing says that the default is called so.
-        self.assertEqual(names(lambda on, level: "<%s>" % (level if level in ("low", "high") else "other"))[0], {"unknown_name": "the_default", "default_is": [], "names": ["low", "high"]})
+        self.assertEqual(names(lambda on, level: "<%s>" % (level if level in ("low", "high") else "other"))[0], {"unknown_name": "the_default", "rendered_like": [], "names": ["low", "high"]})
         self.assertIsNone(self.shown(lambda on, level: 500, None)["level_names"])
         self.assertNotIn("level_names", self.shown(known("high", "low")))  # a run at a declared level asks nothing more
         self.assertNotIn("level_names", self.shown(known("high", "low"), None, thinking="off"))

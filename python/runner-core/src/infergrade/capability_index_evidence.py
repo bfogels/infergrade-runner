@@ -135,7 +135,7 @@ def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompt
 
 def _template(one: Mapping[str, Any]) -> Dict[str, Any]:
     """What one start of the server showed of a chat template whose levels nobody declared: whether on and off are two prompts, and `lane._level_names`."""
-    return {"on_and_off_differ": one.get("thinking_switch"), **(one.get(lane.NAMES) or {"unknown_name": None, "default_is": [], "names": []})}
+    return {"on_and_off_differ": one.get("thinking_switch"), **(one.get(lane.NAMES) or {"unknown_name": None, "rendered_like": [], "names": []})}
 
 
 def _same(found: Sequence[Any]) -> Any:
@@ -403,9 +403,9 @@ def _apart_words(held: Mapping[str, Any], prompts: Mapping[str, Any]) -> str:
 def level_shown(setup: Mapping[str, Any]) -> str:
     """The run's level for a reader. At the template's own default with the name of it, where the template showed that."""
     level, words = batches.level_of(setup) if setup.get("reasoning") else batches.ON, "the template's default"
-    default = ((setup.get("reasoning_confirmed") or {}).get(TEMPLATE) or {}).get("default_is")
+    default = ((setup.get("reasoning_confirmed") or {}).get(TEMPLATE) or {}).get("rendered_like")
     said = batches.level_words(level)
-    return said.replace(words, "%s, which is its %s" % (words, " and ".join("`%s`" % name for name in default))) if default and level == batches.TEMPLATES_OWN else said
+    return said.replace(words, "%s, rendered like %s" % (words, " and ".join("`%s`" % name for name in default))) if default and level == batches.TEMPLATES_OWN else said
 
 
 def _confirmed_words(setup: Mapping[str, Any]) -> str:

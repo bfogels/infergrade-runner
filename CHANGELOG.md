@@ -22,7 +22,7 @@ incremental changes only — see the git history.
   question, for thinking off as for a level.
 - **`plan` takes its time from a finished run of the same setup, and says whose it is.** A run in one queue counts with its whole time and tokens. For a batch it says whether the questions are others than the earlier batches', which runs count as
   batches of this setup and what keeps the others out, and the line that selects it again has the batch.
-- **A model of which nobody declared the levels is confirmed to think** where its template renders another prompt with thinking off. It is asked at its template's default as before, and the report says which named level that is, where the template shows it.
+- **A model of which nobody declared the levels is confirmed to think** where its template renders another prompt with thinking off. It is asked at its template's default as before, and the report says which named level that default is rendered like, where the template shows it.
 - **`--model-source` says where a local model file is from,** as the person's statement (`model.source.known_from`: `stated` or `fetched`). A setup has the measured size of the model file (`size_bytes`), and the notice before a report is sent says that InferGrade may ask Hugging Face about it.
 - **`pool` no longer mixes setups where the runs asked different benchmarks.** It checked the setup only within each benchmark, so a run of one benchmark with thinking on and a run of the others with thinking off, or on another server, came out as
   one index "of one setup". Now all runs have to agree on the whole setup first. The largest set that does is pooled, whatever the order of the names, and two sets of one size are refused.

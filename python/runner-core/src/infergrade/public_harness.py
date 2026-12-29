@@ -1404,17 +1404,17 @@ def _took_the_level(rendered: Callable[..., Optional[str]], asked: Optional[str]
 
 
 def _level_names(rendered: Callable[..., Optional[str]], on: Optional[str]) -> Optional[Dict[str, Any]]:
-    """What a template makes of the usual names of a level, and which of them its default is. A fact about the template: no level is chosen by it.
+    """What a template makes of the usual names of a level, and which of them its default is rendered like. A fact about this template and one question: no level is chosen by it.
 
-    `unknown_name` is what it makes of a name that no template has. Where it refuses that one, a name that it renders is one it knows, and the default is a name with the
-    default's very prompt (`default_is`). Where that one renders the default, a usual name that does so too may be just as unknown, so only the names that render something
+    `unknown_name` is what it makes of a name that no template has. Where it refuses that one, a name that it renders is one it knows, and the default is rendered like a name with the
+    default's very prompt (`rendered_like`). Where that one renders the default, a usual name that does so too may be just as unknown, so only the names that render something
     else are known (`names`). Where that one gets a prompt of its own, the template takes any word, and nothing is known. Null where the default could not be rendered."""
     if on is None:
         return None
     prompts = {name: rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name}) for name in (*USUAL_LEVELS, NO_LEVEL)}
     control = prompts.pop(NO_LEVEL)
     unknown = "refused" if control is None else "the_default" if control == on else "a_prompt_of_its_own"
-    return {"unknown_name": unknown, "default_is": [name for name, prompt in prompts.items() if prompt == on] if unknown == "refused" else [],
+    return {"unknown_name": unknown, "rendered_like": [name for name, prompt in prompts.items() if prompt == on] if unknown == "refused" else [],
             "names": [] if control not in (None, on) else [name for name, prompt in prompts.items() if prompt is not None and (control is None or prompt != on)]}
 
 
@@ -1424,14 +1424,14 @@ def level_names_words(found: Optional[Mapping[str, Any]]) -> Optional[str]:
         return None
     if found["unknown_name"] == "a_prompt_of_its_own":
         return "The template renders a prompt of its own for any name of a level, also for one that does not exist, so it does not show which levels it has"
-    if found["default_is"]:
-        return "The template's default is its %s: it renders the same prompt at %s, and refuses a name that does not exist" % (
-            " and ".join("`%s`" % name for name in found["default_is"]), "that name" if len(found["default_is"]) == 1 else "those names")
+    if found["rendered_like"]:
+        return "The template's default is rendered like %s: a request that names %s gets the same prompt, and a name that does not exist is refused" % (
+            " and ".join("`%s`" % name for name in found["rendered_like"]), "it" if len(found["rendered_like"]) == 1 else "one of them")
     if not found["names"]:
         return "The template %s" % ("takes none of the usual names of a level" if found["unknown_name"] == "refused" else "renders one prompt whatever level is named")
     named = ", ".join("`%s`" % name for name in found["names"])
-    return "The template has %s, and its default is none of these" % named if found["unknown_name"] == "refused" else \
-        "The template renders another prompt than its default at %s. What its default is called cannot be told, because a name that does not exist renders it too" % named
+    return "The template has %s, and its default is rendered like none of these" % named if found["unknown_name"] == "refused" else \
+        "The template renders another prompt than its default at %s. What its default is rendered like is not said, because a name that does not exist gets the default's prompt too" % named
 
 
 def _has_an_off(rendered: Callable[..., Optional[str]], on: Optional[str], off: Optional[str], documented: Sequence[str]) -> Dict[str, Any]:

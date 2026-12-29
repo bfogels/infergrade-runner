@@ -385,7 +385,7 @@ class WhatARunRecords(v01.Runs):
                                                         "servers": [{"attempt": 1, "replies": 1, "ran_on": "processor", "chains": [CHAIN], "settings": [{"temperature": 0.6}]}]})
         self.assertEqual(setup["kv_cache_by_benchmark"], dict.fromkeys(SHARED, setup["kv_cache"]))
         self.assertEqual(setup["reasoning_confirmed"], {"confirmed": True, "kind": "on_against_off", "against": "off", "because": "on_and_off_render_differently", "prompts": {"questions": 160, "as_rendered": 160, "told_apart": 160},
-                                                         "template": {"on_and_off_differ": True, "unknown_name": None, "default_is": [], "names": []}})
+                                                         "template": {"on_and_off_differ": True, "unknown_name": None, "rendered_like": [], "names": []}})
         self.assertEqual(setup["server_build"]["expected"], {"runtime": index.RUNTIMES["metal"], "archive_sha256": index.runtime_pin("metal")["sha256"],
                                                              **dict(zip(("server_sha256", "beside_binary_sha256"), next(iter(evidence.BUILDS))))})
         self.assertEqual(setup["harnesses"]["ifbench"], {"name": "evalscope", "lock_sha256": v01.HARNESSES["evalscope"]["lock_sha256"], "packages": [{"name": "a_tool", "version": "1.2.3"}]})
@@ -655,16 +655,16 @@ class WhatARunRecords(v01.Runs):
 
     def test_a_model_of_which_nobody_declared_the_levels_is_asked_at_its_default_and_the_report_says_what_the_template_showed(self):
         run, _ = self.begin()
-        plain = lambda **found: {"unknown_name": "refused", "default_is": [], "names": [], **found}  # noqa: E731
+        plain = lambda **found: {"unknown_name": "refused", "rendered_like": [], "names": [], **found}  # noqa: E731
         every = " All 160 questions reached the model as it renders them, by the number of tokens. All of them would have another number with thinking off."
         for name, shown, line, setup_line in (
                 ("switch", {"thinking_switch": True, lane.NAMES: plain(unknown_name="the_default")},
                  "Reasoning thinking on at the template's default, its levels not declared, confirmed: the server's prompt is another one with thinking off." + every + " The template renders one prompt whatever level is named\n",
                  "thinking on at the template's default, its levels not declared, the makers' sampler"),
-                ("levels", {"thinking_switch": True, lane.NAMES: plain(default_is=["high"], names=["low", "high", "xhigh"])},
-                 "Reasoning thinking on at the template's default, which is its `high`, its levels not declared, confirmed: the server's prompt is another one with thinking off." + every
-                 + " The template's default is its `high`: it renders the same prompt at that name, and refuses a name that does not exist\n",
-                 "thinking on at the template's default, which is its `high`, its levels not declared, the makers' sampler"),
+                ("levels", {"thinking_switch": True, lane.NAMES: plain(rendered_like=["high"], names=["low", "high", "xhigh"])},
+                 "Reasoning thinking on at the template's default, rendered like `high`, its levels not declared, confirmed: the server's prompt is another one with thinking off." + every
+                 + " The template's default is rendered like `high`: a request that names it gets the same prompt, and a name that does not exist is refused\n",
+                 "thinking on at the template's default, rendered like `high`, its levels not declared, the makers' sampler"),
                 ("any-word", {"thinking_switch": False, lane.NAMES: plain(unknown_name="a_prompt_of_its_own")},
                  "Reasoning thinking on at the template's default, its levels not declared. NOT CONFIRMED: the server's prompt is the same with thinking on and off. "
                  "The template renders a prompt of its own for any name of a level, also for one that does not exist, so it does not show which levels it has\n",
