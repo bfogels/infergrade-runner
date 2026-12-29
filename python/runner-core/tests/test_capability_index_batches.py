@@ -565,12 +565,17 @@ class BatchRunTests(made.CandidateFiveRunTests):
         """The setup measurement on a stand-in server with these speeds."""
         self.bursts, measured = [], index.at_once_measured
 
-        def burst(_base, request, count, tokens, _timeout, _texts):
-            self.bursts.append((count, tokens, request["server"]["context_tokens"]))
+        def burst(_base, _sampler, count, tokens, _timeout, _texts):
+            self.bursts.append((count, tokens, self.context))
             return table[count] * (1 + 0.002 * (len(self.bursts) % 3))
+
+        @contextlib.contextmanager
+        def leashed(command, *_):
+            self.context = int(command[command.index("-c") + 1]) // int(command[command.index("-np") + 1])
+            yield None
         patches = contextlib.ExitStack()
         for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda: busy), (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "_free_port", lambda: 1),
-                                    (measured.lane, "leashed", lambda *_: contextlib.nullcontext()), (measured.lane, "default_cache", lambda: self.root / "cache")):
+                                    (measured.lane, "leashed", leashed), (measured.lane, "default_cache", lambda: self.root / "cache")):
             patches.enter_context(mock.patch.object(target, name, value))
         return patches
 
@@ -585,7 +590,9 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertIn("  LiveCodeBench v6: 8 of at most 10 that memory held", said)  # its context is smaller, so it has a measurement of its own
             self.assertIn("GPQA Diamond, MMLU-Pro, IFBench: 8 of at most 9 that memory held. 9 at once was 16.", said)
             self.assertIn("% slower than 8 when full, so 8 (tokens a second: 1 at once 110, ", said)
-            self.assertIn("no result about the model", said)
+            self.assertIn("no result about the model. The tokens a second are with the measurement's own sampler, to rank the numbers and not as the speed of a run:", said)
+            self.assertIn("Tokens a second with the measurement's own sampler, to rank the numbers and not as the speed of a run: 1 at once 110, ", said)
+            self.assertEqual((why["measurement"]["sampler"]["top_k"], why["measurement"]["readings_are"]), (40, index.at_once_measured.RANKS_ONLY))
             self.assertNotIn("Fewer at once than 16", said)
             # Paid once: the next run of this model uses what was kept, until a person asks for it afresh.
             before = len(self.bursts)
@@ -628,6 +635,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
                 self.STUDIO = {**self.STUDIO, 15: 443.0}
             code, said = self.by_hand(ceiling, context=context)
             self.assertEqual((code, max(count for count, _, _ in self.bursts)), (0, most), said)
+            self.assertIn("tokens a second with the measurement's own sampler, to rank the numbers and not as the speed of a run:\n  1 at once ", said)
 
     def test_with_a_server_for_each_number_only_those_that_do_not_fit_are_left_out(self):
         code, said = self.by_hand(16, "--one-server-each")

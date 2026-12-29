@@ -419,10 +419,19 @@ its first question. **This is a setup measurement of the server, not a result ab
 read, graded or kept.
 
 - **What is run.** The model's server with as many places as memory holds and the context of the run. For each number tried, a burst: that many
-  requests in the first places, 128 tokens each with the end of the text ignored, the run's own sampler. Each place writes a text of its own: another of 16
+  requests in the first places, 128 tokens each with the end of the text ignored. Each place writes a text of its own: another of 16
   neutral prompts that are part of no benchmark, with another seed, and others again in each round. The places of a run write different texts too, and
   a model with experts uses other experts for each. Within a round all numbers get the same texts, and all of it follows from one fixed seed, so that a
   measurement can be repeated exactly.
+- **With which sampler.** One of the measurement's own, the same for every model: temperature 0.8 and top_k 40, all else off. It is used for this choice only,
+  and the run's sampler stays what the model's card says. **So the readings rank the numbers and are not the speed of the run.** With the model's sampler
+  a run can be much slower: 374 against 668 tokens a second at 8 at once for one 4B model on an M5 Max.
+  - Why it may differ: on the processor the places are sampled one after another while the model waits. That adds the same time to each token at every number at
+    once, and cannot change which is fastest. Checked on an M1 Pro with LFM3 1.7B at 1, 4, 8 and 12 at once: a sampler with top_p 0.95 and no top_k added 1.7, 1.7, 1.5 and 1.5 ms
+    to each token, and that model's own 0.24, 0.26, 0.30 and 0.26. All chose 8. It is not checked for a server that samples on the card.
+  - Why it does: that 4B model's sampler has no top_k limit and costs another amount for each text, so its readings lay up to 18% apart from round to round, and
+    real differences were lost in that. With top_k 40 they lay within 0.5%. It took roughly a third to a half of each step at 8 at once on these raw prompts. Benchmark replies may cost less,
+    which is not measured.
 - **Which numbers.** The powers of two up to the ceiling, and the ceiling. Engines change their code at a batch size, commonly a power of
   two, and between two edges more at once is faster. So only an edge or the ceiling can win. Where the ceiling loses to the edge below it, every
   number between them does too: it writes less than the ceiling, full or with one place idle. For the test below each of these but the
@@ -434,13 +443,13 @@ read, graded or kept.
   "12 at once was 2.1% faster when full, but slower than 8 with one place idle, so 8".
 - **When it ends.** When two rounds after each other give the same number, after 3 to 6 rounds and at most 300 seconds.
 - **Paid once.** The result is kept in the harness cache (`at-once/`) for this machine and system version, model file, server build with its libraries,
-  context, sampler and these settings. `--measure-again` measures afresh. Each other context, such as LiveCodeBench's or that of a larger reply limit, has a
+  context and these settings. The run's sampler is not part of it, so one measurement serves every sampler of a model file. `--measure-again` measures afresh. Each other context, such as LiveCodeBench's or that of a larger reply limit, has a
   measurement of its own. Where more or less memory is free than last time, only the new ceiling is tried, beside the best number so far.
 - **When it cannot be made** (the machine is busy, memory holds only one, the server does not start, the readings do not settle), the run goes on with what memory
   holds and says so.
 
 The row then has `because: fastest_measured`, `chosen_by: measured_on_this_machine` and `measurement`: the ceiling, the numbers tried with
-tokens a second for each and every reading. It is made on Macs only so far (`MEASURED_ON`).
+tokens a second for each and every reading, the `sampler` they were taken with, and `readings_are`, which says that they are not the run's speed. It is made on Macs only so far (`MEASURED_ON`).
 
 `infergrade capability-index measure-at-once --model M --files DIR` makes the same measurement by hand. `--every-number` tries each number,
 `--one-server-each` starts a server for each, and `--tokens`, `--rounds` and `--ceiling` set the rest. It looks at the memory as a run does, also where
@@ -448,7 +457,7 @@ tokens a second for each and every reading. It is made on Macs only so far (`MEA
 `--one-server-each` only the numbers that do not fit are left out. A smaller `--context` makes room for more. The defaults above are provisional
 until sweeps on more machines say how short a burst can be.
 
-Measured on an M1 Pro with 16 GB, LFM3 1.7B Q4_K_M and b13368, tokens a second at a context of 4,096: 94 at 1, 111 at 2, 208 at 4, 356 at 8, 292 at
+Measured on an M1 Pro with 16 GB, LFM3 1.7B Q4_K_M and b13368, with that model's own sampler, tokens a second at a context of 4,096: 94 at 1, 111 at 2, 208 at 4, 356 at 8, 292 at
 9, 320 at 10, 366 at 12 and 443 at 16. From 9 to 16 every number was faster than the one before it, as from 2 to 8. The measurement took 22 to 69
 seconds, and gave the same number each time. Bursts of 16 to 512 tokens, one server or a server for each number, and a context of 40,960
 put the numbers in the same order.

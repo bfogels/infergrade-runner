@@ -124,9 +124,11 @@ class ServerTests(Machine):
         found = self.measure(request)
         self.assertEqual((found.get("used"), found.get("kept"), [one["at_once"] for one in found.get("tried", ())]), (8, False, [1, 2, 3, 4, 7, 8, 9]), found)
         sent = self.sent()
-        # Three rounds after a short one, each number in the first places of the server, with the run's sampler and one fixed prompt.
+        # Three rounds after a short one, each number in the first places of the server, with the measurement's own sampler, whatever the run's is.
         self.assertEqual(len(sent), 4 * (1 + 2 + 3 + 4 + 7 + 8 + 9))
-        self.assertEqual({(body["ignore_eos"], body["cache_prompt"], body["temperature"], body["repeat_penalty"]) for body in sent}, {(True, False, 0.0, 1.0)})
+        self.assertEqual({(body["ignore_eos"], body["cache_prompt"], body["temperature"], body["top_k"], body["top_p"], body["repeat_penalty"]) for body in sent}, {(True, False, 0.8, 40, 1.0, 1.0)})
+        self.assertEqual((lane.sampler(request)["temperature"], found["sampler"], found["readings_are"]), (0, at_once.SAMPLER, at_once.RANKS_ONLY))
+        self.assertEqual([json.loads(path.read_text())["readings_are"] for path in (self.work / "cache" / at_once.KEPT).iterdir()], [at_once.RANKS_ONLY])
         for turn in range(4):  # each place its own text and seed, others in each round, and in a round the same ones for every number
             rounds = at_once.texts(1, turn)
             got = [body for body in sent if body["seed"] in {seed for _, seed in rounds}]
@@ -144,15 +146,18 @@ class ServerTests(Machine):
         self.assertFalse(self.measure(request, 2, afresh=True)["kept"])
         self.assertGreater(len(self.sent()), len(sent))
 
-    def test_a_kept_result_is_for_this_machine_model_server_context_and_sampler_alone(self):
+    def test_a_kept_result_is_for_this_machine_model_server_and_context_and_serves_every_sampler(self):
         request = self.request()
         self.assertFalse(self.measure(request, 2)["kept"])
         binary = Path(request["server"]["binary"])
-        others = [(request, {**MACHINE, "os": "2"}), ({**request, "server": {**request["server"], "context_tokens": 8192}}, MACHINE),
-                  ({**request, "protocol": "reference_v1", "sampler": {"settings": {"temperature": 0.5}}}, MACHINE)]
+        others = [(request, {**MACHINE, "os": "2"}), ({**request, "server": {**request["server"], "context_tokens": 8192}}, MACHINE)]
         for other, machine in others:
             self.assertFalse(self.measure(other, 2, machine)["kept"])
         self.assertTrue(self.measure(request, 2, {**MACHINE, "python": "4"})["kept"])
+        self.assertTrue(self.measure({**request, "protocol": "reference_v1", "sampler": {"settings": {"temperature": 0.5}}}, 2)["kept"])
+        self.assertFalse(self.measure(request, 2, settings={"sampler": {**at_once.SAMPLER, "top_k": 20}})["kept"])  # the measurement's own is part of the key
+        on_card = {**request, "server": {**request["server"], at_once.card_sampling.FIELD: True}}
+        self.assertNotEqual(at_once.key_of(on_card, MACHINE, at_once.SETTINGS), at_once.key_of(request, MACHINE, at_once.SETTINGS))
         for part, name in (("model", "sha256"), ("server", "binary_sha256")):
             self.assertNotEqual(at_once.key_of({**request, part: {**request[part], name: "0" * 64}}, MACHINE, at_once.SETTINGS), at_once.key_of(request, MACHINE, at_once.SETTINGS))
         binary.with_name("libbeside.so").write_text("another library beside the server")
@@ -178,7 +183,9 @@ class ServerTests(Machine):
                   "settings": {name: value for name, value in at_once.SETTINGS.items() if name not in ("texts", "first_seed")}}
         kept = self.work / "cache" / at_once.KEPT
         kept.mkdir(parents=True)
-        for key, path in ((before, at_once._place(kept, before)), (before, at_once._place(kept, now))):  # in its own place, and even in the new one's
+        # v2 used the run's sampler and had it in the key.
+        second = {**now, "version": "infergrade.at_once_measurement.v2", "sampler": lane.sampler(request), "settings": {name: value for name, value in at_once.SETTINGS.items() if name != "sampler"}}
+        for key, path in ((before, at_once._place(kept, before)), (second, at_once._place(kept, second)), (second, at_once._place(kept, now))):  # in its own place, and even in the new one's
             path.write_text(json.dumps({"key": key, "readings": {"1": [1.0], "2": [9.0]}, "seconds": 1, "measured": "then"}))
         self.assertFalse(self.measure(request, 2)["kept"])
         self.assertFalse(self.measure(request, 2, settings={"first_seed": 2})["kept"])
@@ -216,7 +223,7 @@ class BoundTests(Machine):
     def test_readings_that_do_not_settle_are_not_kept_and_end_after_the_most_rounds(self):
         asked = []
 
-        def changing(_base, _request, count, tokens, _left, _texts):
+        def changing(_base, _sampler, count, tokens, _left, _texts):
             asked.append((count, tokens))
             return 100.0 + 50 * (count == [2, 4][len([one for one in asked if one[0] == count]) % 2]) * len(asked)
         picks = iter([2, 4] * 10)
