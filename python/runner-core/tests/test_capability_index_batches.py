@@ -596,6 +596,13 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertIn("  LiveCodeBench v6: 8 of at most 10 that memory held", said)  # its context is smaller, so it has a measurement of its own
             self.assertIn("GPQA Diamond, MMLU-Pro, IFBench: 8 of at most 9 that memory held. 9 at once was 16.", said)
             self.assertIn("% slower than 8 with every place busy, so 8 (tokens a second: 1 at once 110, ", said)
+            # Whose measurement it was: this run's, also for the benchmarks that found it kept a moment later, and in a second run one from before it.
+            self.assertEqual(self.on_a_mac("again", free=15200.0)[0], 0)
+            for name, by, words in (("nine", "this_run", "Measured by this run"), ("again", "an_earlier_measurement", "Kept from an earlier measurement")):
+                chosen = [one["at_once_chosen"] for one in self.read(name)["components"]]
+                self.assertEqual({(one["measured_by"], one["measured_at"] == one["measurement"]["measured"]) for one in chosen}, {(by, True)})
+                self.assertIn(". %s, %s" % (words, chosen[0]["measured_at"]), (self.root / "runs" / name / "index-report.txt").read_text())
+                self.assertIn("8 at once: %s, %s" % (words, chosen[0]["measured_at"]), (self.root / "runs" / name / "index-report.html").read_text())
             self.assertIn("no result about the model. The tokens a second are with the measurement's own sampler, to rank the numbers and not as the speed of a run:", said)
             self.assertIn("Tokens a second with the measurement's own sampler, to rank the numbers and not as the speed of a run: 1 at once 110, ", said)
             self.assertEqual((why["measurement"]["sampler"]["top_k"], why["measurement"]["readings_are"]), (40, index.at_once_measured.RANKS_ONLY))

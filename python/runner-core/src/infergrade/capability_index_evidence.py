@@ -303,6 +303,15 @@ def _cache_words(one: Optional[Mapping[str, str]]) -> str:
     return "keys %s, values %s" % (one["k"], one["v"]) if one else "types not shown by its server's log"
 
 
+def _apart_words(held: Mapping[str, Any], prompts: Mapping[str, Any]) -> str:
+    """What `told_apart` counts: the questions whose prompt would have another number of tokens the other way. The check compares numbers of tokens, so 0 is no finding against the level."""
+    if held["kind"] == MARKER or not held["against"]:
+        return ""
+    other = "with thinking %s" % held["against"] if held["against"] in (batches.ON, batches.OFF) else "at %s effort" % held["against"]
+    return ", by the number of tokens. %s" % ("That number is the same %s, so it is the prompt itself that shows the level" % other if not prompts["told_apart"] else
+                                             "%s would have another number %s" % ("All of them" if prompts["told_apart"] == prompts["questions"] else "%d of them" % prompts["told_apart"], other))
+
+
 def _confirmed_words(setup: Mapping[str, Any]) -> str:
     held, level = setup["reasoning_confirmed"], batches.level_words(batches.level_of(setup))
     if held["kind"] == FIXED:
@@ -313,7 +322,7 @@ def _confirmed_words(setup: Mapping[str, Any]) -> str:
     return "%s, confirmed: %s%s" % (
         level, "the server's prompt has the words that its template shows at this level alone" if held["kind"] == MARKER else
         "the server's prompt is another one %s" % ("with thinking %s" % held["against"] if held["against"] in (batches.ON, batches.OFF) else "at %s effort" % held["against"]),
-        ". All %d questions reached the model as it renders them" % prompts["questions"] if prompts else "")
+        ". All %d questions reached the model as it renders them%s" % (prompts["questions"], _apart_words(held, prompts)) if prompts else "")
 
 
 def setup_rows(setup: Mapping[str, Any], name_of: Callable[[str], str]) -> List[Tuple[str, str]]:
@@ -429,7 +438,8 @@ def time_rows(summary: Mapping[str, Any]) -> List[Tuple[str, List[str], str]]:
             many = one["timed"] + one["without_a_time"]
             words = ["%d %s%s" % (many, one["unit"], "" if many == 1 else "s"), "not all with the same number at once" if one["at_once"] is None else "one at a time" if one["at_once"] == 1 else "%d at once" % one["at_once"]]
             if one["waited"] and one["waited"]["longest_seconds"]:
-                words.append("before that half waited %s or less, and one %s" % tuple(seconds_words(one["waited"][part]) for part in ("median_seconds", "longest_seconds")))
+                half, one_of_them = (seconds_words(one["waited"][part]) for part in ("median_seconds", "longest_seconds"))
+                words.append("before that half %s, and one waited %s" % ("did not wait" if half == seconds_words(0.0) else "waited %s or less" % half, one_of_them))
             if one["withheld"]:
                 found.append((name, ["-"] * 3, "%s, not given: %s" % (words[0], one["withheld"].replace("_", " "))))
                 continue

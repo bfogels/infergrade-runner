@@ -3856,9 +3856,11 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertIn("of 12 tasks", said)
 
     def test_a_counted_score_with_more_than_a_quarter_of_its_replies_cut_off_is_said_beside_the_index(self):
-        # As in the three real runs behind IFBench's limit: 20 of 30 replies at the limit, the model still thinking.
+        # Both kinds of a reply that the limit cut off: 12 where the model was still thinking, and 8 in the middle of the answer, of which 5 passed as they stood.
         panel = index.TIERS["quick"]["ifbench"]
         cut = lane_report(panel, "prompt_level_loose", 15, [500] * 10 + [16384] * 20, 16384)
+        for number, item in enumerate(cut["items"]):
+            item.update(empty_answer=number >= 18, reasoning_characters=900)
         plain = self.made("plain", "quick")[1]
         folder, summary = self.made("cut", "quick", reports={"ifbench": cut})
         # No number changes: the index, its interval and every score are what they are without the warning.
@@ -3871,13 +3873,15 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         # With the index, above everything else: that it is an estimate, and that replies never reached an answer. Two lines and no more.
         self.assertEqual([line.strip()[:14] for line in lines[first:first + 4]], ["INDEX     50.0", "* Estimated: M", "Never answered", "Mean of 4 of t"])
-        self.assertEqual(lines[first + 2].strip(), "Never answered, graded wrong: IFBench 20 of 30 replies")
+        self.assertEqual(lines[first + 2].strip(), "Never answered, graded wrong: IFBench 12 of 30 replies")
+        self.assertIn("points they earned: 5)", text)
+        self.assertIn("IFBench 20 of 30 (12 still thinking, 8 answering)", text)
         self.assertEqual(([one["caveat"] for one in summary["index"]["says_first"]], summary["index"]["never_answered"], plain["index"]["never_answered"]),
-                         (["estimated", "never_answered"], [{"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 20}], []))
+                         (["estimated", "never_answered"], [{"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 12}], []))
         self.assertIn("  The index        " + said, lines)  # the standing sentence about a reply limit, in full, where the rest is
         # On the page the count stands where the score stands, on its row, before anything that is closed. It is not said again as a line under
         # the number, nor as a line of the index among the notes: IFBench's own note has the count, and what the replies that ended scored.
-        self.assertIn('<span class="mark">20 of 30 hit the reply limit</span>', page)
+        self.assertIn('<span class="mark">20 of 30 hit the reply limit, 12 still thinking</span>', page)
         self.assertLess(page.index("20 of 30 hit the reply limit"), page.index('<details class="card">'))
         for gone in ("Never answered", "REPLY LIMIT"):
             self.assertNotIn(gone, page)
@@ -4055,7 +4059,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         rows = {one["component"]: one["reply_budget"] for one in summary["components"]}
         self.assertEqual(rows["gpqa_diamond"], {
             "replies": 50, "reached_an_answer": 34, "reached_an_answer_share": 0.68, "reached_an_answer_means": "the reply ended on its own, within the reply limit, and holds an answer outside its thinking: text, or for a request with tools a call",
-            "no_reached_an_answer_because": None, "ran_out_of_tokens": 16, "ran_out_of_tokens_share": 0.32, "ran_out_before_an_answer": 16, "ran_out_while_thinking": 0, "ran_out_while_answering": 0})
+            "no_reached_an_answer_because": None, "ran_out_of_tokens": 16, "ran_out_of_tokens_share": 0.32, "no_answer": 16, "ran_out_before_an_answer": 16, "ran_out_while_thinking": 0, "ran_out_while_answering": 0})
         # The score is untouched by it: 31 of 50, as the harness graded them. Of the replies that reached an answer, 31 of 34 are right, which the report does not turn into a score.
         self.assertEqual(({one["component"]: one["score"] for one in summary["components"]}["gpqa_diamond"], summary["index"]["value"]), (0.62, 50.5))
         self.assertEqual([rows["ifbench"][key] for key in ("reached_an_answer", "ran_out_of_tokens", "ran_out_before_an_answer")], [26, 3, 0])

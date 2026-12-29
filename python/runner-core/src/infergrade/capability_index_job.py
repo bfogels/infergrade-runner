@@ -623,7 +623,7 @@ _FIELDS = frozenset("""index tier protocol version written commit runtime compon
     model_file panel panels harness benchmark unit floor_is regraded_by source repository revision provider accelerator system machine os chip python driver_version cards
     processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed
     level levels value build k v clock chains against kind""".split())
-_CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by stopped_by re_asks re_asks_why
+_CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by measured_by stopped_by re_asks re_asks_why
     re_asks_checked reason caveat says_below""".split())  # one word of a program's. More than one word is a reason
 _REASONS = frozenset(("problem", "regrade", "regrade_problem", "left_out"))
 _OWN_SENTENCES = frozenset("""why_not_counted words remarks read_before not_measured not_in_this_run beside holds unfinished diagnostics_unfinished cut_off_much thinking_much

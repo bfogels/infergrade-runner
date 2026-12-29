@@ -472,7 +472,7 @@ that list too: an option and the list have to agree, and the command says so if 
 | Time | `--hours`: at most 12 for one component, all its limits together. A run that reaches it has no score. The extension's tasks get the time their own limits allow, whatever `--hours` says |
 
 **Several questions at once** shorten a run without changing a question, a limit or a score rule. They cost one
-thing: a reply can no longer be reproduced from its seed, because the server batches differently each time.
+thing: a reply can no longer be reproduced from its seed, because the server batches differently each time. Two runs of one file with one seed and 8 at once had 96 of 160 replies in common.
 `--slots 1` gives that back and takes proportionally longer.
 
 **How a run chooses.** Each question in progress needs its own context on the cards, of the benchmark's own size. The run loads the model
@@ -531,7 +531,8 @@ If Metal or macOS does not give a figure, the run asks one at a time and says th
 the model takes may begin without that figure, and also that needs a reading of the free memory.
 
 That number is a ceiling. The setup says `at_once.chosen_by: this_macs_free_memory` with the tier's most, and each row's
-`at_once_chosen` has the figures.
+`at_once_chosen` has the figures. Where a measurement chose the number, `measured_by` is `this_run` or `an_earlier_measurement`, whose result was kept, and `measured_at` is when it was made. The text report and
+the page say the same.
 
 #### The fastest number below the ceiling
 
@@ -1219,8 +1220,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     with no answer at all (still thinking, or for programs without one). The page shows both shares under each
     benchmark's name and both counts in its table.
 - **Replies that never reached an answer are said with the index.** Where more than a tenth of a counted
-  benchmark's replies reached none, the line `Never answered, graded wrong:` stands with the number in the text report, with
-  the counts (`never_answered` in the JSON). Every row with more than a tenth of its replies cut off says so under
+  benchmark's replies hold no answer, because they were empty or cut off while the model was still thinking, the line `Never answered, graded wrong:` stands with the number in the text report, with
+  the counts (`never_answered` in the JSON, `no_answer` in a row's `reply_budget`). A reply that was cut off in the middle of its answer is not among them: it is graded as it stands. Every row with more than a tenth of its replies cut off says so under
   "Read before using a score", with what the replies that ended scored. Where more than a quarter of a counted
   benchmark's replies were cut off, a line `REPLY LIMIT:` stands among the index's lines there, and `cut_off_much`
   holds it in the JSON: such a score may say how often the model stops in time and not what its benchmark measures,
@@ -1476,7 +1477,8 @@ nothing and differs from nothing, and neither does a level that nobody documents
 - **The benchmark's own requests have to be the selected ones.** For every kind a request with every field that the benchmark's tool sends has to render the selected prompt. Where a benchmark
   asks plain questions, each question with a saved answer is checked too, as the answers come and once more when the benchmark ends, however it ends: the server renders it again, and it has to be exactly
   as many tokens as the server counted when it was really asked. So `questions` is the row's `answered`, also of a benchmark that did not finish, and of a continued one with the answers from before.
-  `prompts` has it: `questions`, `as_rendered`, and `told_apart`, how many would have another length the other way. For a switch at least one has to be told apart. Two levels can be two words of one
+  `prompts` has it: `questions`, `as_rendered`, and `told_apart`. That last one is a count of questions too: those whose prompt would have another number of tokens the other way, so that the check would have
+  noticed if they had been asked that way. It is no count of faults, and 0 does not say that the level could not be shown: the report's line says which it is. For a switch at least one has to be told apart. Two levels can be two words of one
   length, and then `told_apart` is 0 and decides nothing. A conversation or a question with tools is shown by the request's form alone: its row has `prompts` null.
   A benchmark without a saved answer has no `server` at all: there is nothing to show.
 - **No question is asked** where a model has two or more documented levels, or a declared marker, and the server does not show the level.

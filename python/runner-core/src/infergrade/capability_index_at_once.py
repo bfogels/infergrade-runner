@@ -334,6 +334,12 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
         return {"not_measured": "the measurement could not be made (%s)" % type(error).__name__}
 
 
+def when_measured(chosen: Mapping[str, Any]) -> str:
+    """For a report's reader, of a row's `at_once_chosen`: whose measurement chose the number, and when that was. A report from before this was recorded says only when."""
+    when = chosen.get("measured_at") or (chosen.get("measurement") or {}).get("measured") or "at a time that was not recorded"
+    return "%s, %s" % ({"this_run": "Measured by this run", "an_earlier_measurement": "Kept from an earlier measurement"}.get(str(chosen.get("measured_by")), "Measured"), when)
+
+
 def shown(readings: Mapping[int, Sequence[float]]) -> List[Dict[str, Any]]:
     return [{"at_once": count, "tokens_per_second": round(statistics.median(found), 1), "readings": [round(speed, 1) for speed in found]} for count, found in sorted(readings.items()) if found]
 

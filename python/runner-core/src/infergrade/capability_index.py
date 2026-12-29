@@ -1698,6 +1698,15 @@ class _NoQueue(Exception):
     """Too few at once fit for a server that several benchmarks share."""
 
 
+def say_who_measured(components: Sequence[Mapping[str, Any]]) -> None:
+    """Beside a number at once that a measurement chose: whether this run made the measurement or found it kept (`measured_by`), and when it was made. A benchmark
+    that took what an earlier one of this run had measured has it from this run."""
+    held = [one["at_once_chosen"] for one in components if ((one.get("at_once_chosen") or {}).get("measurement") or {}).get("measured")]
+    mine = {why["measurement"]["measured"] for why in held if why["measurement"].get("kept") is False}
+    for why in held:
+        why.update(measured_by="this_run" if why["measurement"]["measured"] in mine else "an_earlier_measurement", measured_at=why["measurement"]["measured"])
+
+
 def started_with_fewer(components: Iterable[Mapping[str, Any]]) -> Optional[str]:
     """For a report: which benchmarks the memory gate started with fewer at once than had been chosen."""
     held = [(one["name"], one["at_once_chosen"]["capped"]) for one in components if (one.get("at_once_chosen") or {}).get("capped")]
@@ -2089,6 +2098,8 @@ def reply_budget(rows: Sequence[Mapping[str, Any]], spec: Mapping[str, Any]) -> 
             "reached_an_answer_means": REACHED[kind] if known else None,
             "no_reached_an_answer_because": None if known else NOT_REACHED.get(kind, "the saved run does not record it for every reply" if rows else "there is no reply yet"),
             "ran_out_of_tokens": ran_out, "ran_out_of_tokens_share": ran_out / count if count else None,
+            # Replies that hold no answer at all, however they ended. Not the rest of those that reached one: a reply that the limit cut off can hold its answer already.
+            "no_answer": sum(row["nothing"] for row in rows) if known else None,
             # Cut off with no answer at all: the reply was still thinking, or for programs held none.
             "ran_out_before_an_answer": sum(row["cut_off"] and row["nothing"] for row in rows) if known else None,
             # The same replies by where the limit found them, for benchmarks whose question is one reply. None for a conversation, which is many.
@@ -3051,7 +3062,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     told_of: Dict[str, List[str]] = {}
     for one in chosen:
         why = one["at_once_chosen"]
-        told_of.setdefault("%d of at most %d that memory held. %s (tokens a second: %s)" % (why["used"], why["measurement"]["ceiling"], why["measurement"].get("words") or "Its fastest number", at_once_measured.tried_words(why["measurement"]["tried"])), []).append(one["name"])
+        told_of.setdefault("%d of at most %d that memory held. %s (tokens a second: %s). %s" % (why["used"], why["measurement"]["ceiling"], why["measurement"].get("words") or "Its fastest number",
+                                                                                              at_once_measured.tried_words(why["measurement"]["tried"]), at_once_measured.when_measured(why)), []).append(one["name"])
     if setup.get("slots_given"):
         lines += ["", GIVEN_BY_HAND % setup["slots"]]
     closing = next(filter(None, (closing_words((one["at_once_chosen"].get("measurement") or {}).get("ceiling") or one["at_once_chosen"]["used"], one["at_once_chosen"].get("memory") or {})
@@ -3204,6 +3216,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         "name": held.get("name"), "question": held.get("question"), "what": held.get("what"), "components": beyond,
         "unfinished": ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one))) for one in beyond if one["score"] is None],
         "left_out": {name: why for name, why in (setup.get("left_out") or {}).items() if name in COMPONENTS and COMPONENTS[name].get("extension")}}
+    say_who_measured(summary["components"])
     first_things(summary)
     return summary
 
@@ -3222,7 +3235,8 @@ def first_things(summary: Dict[str, Any]) -> None:
     summary["measured_on"] = {"model_file": setup["model"].get("file"), "model_sha256": setup["model"]["sha256"], "machine": where,
                               "words": "measured on this model file, on %s" % ("%d machines" % len(setup["machines"]) if setup.get("machines") else "this machine")}
     index["questions"] = sum(one["questions"] for one in results if one["counted"])
-    # A reply that never reached an answer is graded as wrong, whatever the model would have said. Where the lane's rows cannot say
+    # A reply that holds no answer is graded as wrong, whatever the model would have said. One that was cut off in its answer is graded as it stands, and is
+    # not among them. Where the lane's rows cannot say
     # whether a reply reached one (conversations), the share with a reply that ran out stands in, from a quarter on as before.
     # For every counted benchmark, with none cut off too: how many replies the limit cut off, and what they were doing.
     index["ran_out"] = [{"component": one["component"], "name": one["name"], "unit": unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "reply", "of": one["reply_budget"]["replies"],
@@ -3233,8 +3247,8 @@ def first_things(summary: Dict[str, Any]) -> None:
         budget = one.get("reply_budget") or {}
         if not one["counted"] or not budget.get("replies"):
             continue
-        if budget.get("reached_an_answer") is not None:
-            lacking = budget["replies"] - budget["reached_an_answer"]
+        if budget.get("no_answer") is not None:
+            lacking = budget["no_answer"]
             if lacking > NEVER_ANSWERED_MUCH * budget["replies"]:
                 never.append({"component": one["component"], "name": one["name"], "replies": budget["replies"], "never_answered": lacking})
         elif (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]:
