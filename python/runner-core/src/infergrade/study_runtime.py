@@ -4,7 +4,7 @@
 receipt artifact that passes the upload validator, a type-identical compact receipt on every profile result,
 a matching lock summary in progress, and a lock id that recomputes from this bundle id and the receipt's
 role files (ownership). A container study is explicitly unbound. Nothing about templates or eligibility is
-inferred. See docs/private_study_verifier.md.
+inferred. scripts/verify_private_study.py is the command.
 """
 
 from __future__ import annotations

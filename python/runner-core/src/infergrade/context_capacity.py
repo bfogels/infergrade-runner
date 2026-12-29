@@ -20,7 +20,7 @@ with a reason instead of guessing.
     python -m infergrade.context_capacity MODEL.gguf --memory-gb N [--sequences 1,2,4,8] [--json]
 
 Exit status: 0 result printed (including a refusal with reasons), 2 invalid input.
-The output is documented in docs/context_capacity.md.
+See "What fits" in docs/speed-and-capacity.md.
 """
 from __future__ import annotations
 

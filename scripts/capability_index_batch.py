@@ -6,7 +6,7 @@
 Each model is one ordinary `capability_index.py run` in its own process, with its own log beside its run
 folder. On a machine with two NVIDIA cards, two models that each fit one card run side by side, and a model
 that needs both runs alone. When all are done, the models are compared on one page. Ctrl-C stops every run in
-order, and the same command continues them. See docs/capability_index_run.md.
+order, and the same command continues them. See docs/capability-index.md.
 """
 
 from __future__ import annotations

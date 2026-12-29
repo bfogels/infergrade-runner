@@ -15,7 +15,7 @@ own reading of the lane's report (capability_index.component_result), which rung
 (public_harness_compare.unfair), and the interval of a difference is the one setup effects uses (paired_difference,
 exact_margin). This command sets the rungs side by side, works out what smaller limits would have scored from a run's
 token counts as the index report does, and says the result in words.
-See docs/reply_budget.md.
+See docs/comparing-setups.md.
 """
 
 from __future__ import annotations

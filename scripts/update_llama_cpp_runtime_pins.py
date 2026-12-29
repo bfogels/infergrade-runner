@@ -11,7 +11,7 @@ that still had it as ``--last-release-for-dropped``; that platform then stays
 on that build, and the manifest says so.
 
 This only changes pins. It does not test, promote or publish anything: follow
-``docs/llama_cpp_update_procedure.md`` for the checks that must pass first.
+``docs/contributing/runtime-updates.md`` for the checks that must pass first.
 """
 
 import argparse

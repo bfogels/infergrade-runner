@@ -8,7 +8,6 @@ Runs bounded stages with pinned files and stops at the first failure, keeping wh
 The same command again continues after an interruption or a fixed problem. The archive
 holds reports, digests and a hardware summary. Questions, replies, logs, paths, host name
 and GPU serial numbers stay in the output folder on this machine.
-See docs/server_packet_a.md.
 """
 
 from __future__ import annotations

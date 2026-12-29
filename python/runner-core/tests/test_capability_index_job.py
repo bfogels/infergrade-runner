@@ -295,7 +295,7 @@ class StandInRun(Worker):
         base = {key: value for key, value in self.setups["small-q4"].items() if key != index_job.SETUP_KEY}
         setups = {name: {**base, **({index_job.SETUP_KEY: field["setups"][name]} if name in field["setups"] else {})} for name in claim["setups"]}
 
-        def fits(job):  # the rule of docs/experimental_worker.md, as a Hub applies it to the claim
+        def fits(job):  # the rule of docs/hub-jobs.md, as a Hub applies it to the claim
             index_named, model = field["indexes"].get(job["index"]), job.get("model", {})
             allowed = field["setups"].get(job["setup"]) if "setup" in job else (options["builtin_models"].get(model["builtin"]) if "builtin" in model else {}) if options["model_fetch"] else None
             return bool(index_named and job["tier"] in index_named["tiers"] and job["protocol"] == index_named["protocol"]

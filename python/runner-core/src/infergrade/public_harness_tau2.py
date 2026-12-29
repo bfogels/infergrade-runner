@@ -3,7 +3,7 @@
 Starts the customer's server for one start of the harness, reads whole conversations from Inspect's own
 compressed log and counts what happened in them. Contains no prompt, parser or scorer: inspect_evals writes
 the instructions of both sides, runs the simulated shop and grades. A conversation is one item.
-See docs/tau2.md.
+See runtime/public_harness/tau2_retail/README.md.
 """
 
 from __future__ import annotations

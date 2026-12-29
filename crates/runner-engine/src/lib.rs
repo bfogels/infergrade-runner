@@ -221,7 +221,7 @@ pub fn load_selected_llama_cpp_runtime() -> Value {
 
 /// Every managed llama.cpp pin lives in this one file. `binary_release` names
 /// the build fresh installs get; `scripts/update_llama_cpp_runtime_pins.py`
-/// rewrites the file and `docs/llama_cpp_update_procedure.md` says when.
+/// rewrites the file and `docs/contributing/runtime-updates.md` says when.
 fn bundled_native_releases() -> Value {
     serde_json::from_str(include_str!(
         "../../../runtime/llama_cpp_native_releases.json"

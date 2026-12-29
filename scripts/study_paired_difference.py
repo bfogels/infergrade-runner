@@ -2,7 +2,7 @@
 """How often are the answers of infergrade.paired_difference wrong? SYNTHETIC data only.
 
 Development tool. Needs numpy, which Runner itself does not. Its statistics are written again
-from Tango (1998) and docs/paired_difference.md, so that the module is not checked against itself.
+from Tango (1998) and docs/comparing-setups.md, so that the module is not checked against itself.
 
     python3 scripts/study_paired_difference.py exact            # enumeration: no simulation error
     python3 scripts/study_paired_difference.py fixed            # enumeration, for a fixed set of unequal questions

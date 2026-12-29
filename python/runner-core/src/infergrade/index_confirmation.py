@@ -3,8 +3,7 @@
 The order is fixed: an owner's review of the specification, then its digest with the plan, then
 each opening of kept-back evidence, then the runs. Records and openings share one log per
 machine, so a new record cannot make evidence fresh that an earlier one has opened. This code
-cannot stop anyone from starting a model. It refuses to count a run that came too early. See
-docs/index_components.md.
+cannot stop anyone from starting a model. It refuses to count a run that came too early.
 """
 from __future__ import annotations
 

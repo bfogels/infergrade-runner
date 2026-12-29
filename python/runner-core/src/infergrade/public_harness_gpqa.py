@@ -6,7 +6,7 @@ questions are not shown in plain text online. They publish them in an archive wi
 in their README. Runner fetches that archive when it prepares, and here the same file is taken out of it and put where
 the task looks. The task finds the bytes it expects and downloads nothing.
 
-Contains no prompt, parser or scorer: inspect_evals asks and grades. See docs/public_harness_lane.md.
+Contains no prompt, parser or scorer: inspect_evals asks and grades. See runtime/public_harness/gpqa_diamond/README.md.
 """
 
 from __future__ import annotations

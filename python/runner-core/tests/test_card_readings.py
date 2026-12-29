@@ -4,7 +4,7 @@ Where the recorded text comes from (card ids replaced, columns that are not aske
 - TWO_BUSY: raw snapshot of two cards that a vLLM server fills, driver unknown.
   github.com/word-ky/TTIE pull 180, research_log/T072M/gate_raw.txt. It has no temperature or power, so those say [N/A].
 - RTX_4090: "verified live on the RTX 4090" with a desktop on it.
-  github.com/noosxe/noctalia-plugin-gpu-usage docs/DESIGN.md at 30677360.
+  github.com/noosxe/noctalia-plugin-gpu-usage DESIGN.md in its docs folder at 30677360.
 - NO_MEMORY_PER_PROCESS: a container under WSL2, driver 610.59. github.com/NVIDIA/cuda-python issue 3468.
 - NVML_FAILED: a container that lost its card, exit code 255. github.com/whatDiracIsCooking/nevpt2-gpu-demo issue 23.
 - CARD_LOST: two RTX 4090, one fell off the bus. The same report says that nvidia-smi then hangs and cannot be killed.

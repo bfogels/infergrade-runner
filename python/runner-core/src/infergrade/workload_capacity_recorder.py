@@ -24,7 +24,7 @@ Exit status: 0 session written (including failed requests and levels the reader 
 refused endpoint, plan, output file or output directory (checked before anything is sent), 75 memory pressure, 1 the
 server could not be used, did not match the model file, changed or stopped answering during the session. Nothing is
 written unless the status is 0; a write that fails part-way removes the partial file.
-The plan file and every check are documented in docs/workload_capacity_recorder.md.
+The plan file is what the checks below accept. tests/test_workload_capacity_recorder.py builds complete plans.
 """
 from __future__ import annotations
 

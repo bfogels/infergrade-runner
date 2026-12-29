@@ -12,7 +12,7 @@ measures the customer alone, with a scripted stand-in for the agent and the pinn
            task. Tasks it passes were solved by the customer itself, and an agent would get the credit.
 
 The agent's sentences here are this script's own, so the result is no benchmark score and belongs in no index. It says
-whether a customer model is fit for the part. Nothing is uploaded. See docs/tau2.md.
+whether a customer model is fit for the part. Nothing is uploaded. See runtime/public_harness/tau2_retail/README.md.
 
   python3 scripts/tau2_customer_check.py --customer customer.gguf --server /path/to/llama-server --output check-1
 """

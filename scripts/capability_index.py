@@ -8,7 +8,7 @@
 
 Only an entry point. The run is `infergrade.capability_index`, in the package, so that an installed Runner has it
 too: there the same commands are `infergrade capability-index plan` and so on. Whatever imports this file by its
-name, as the other scripts and the tests do, gets that module itself. See docs/capability_index_run.md.
+name, as the other scripts and the tests do, gets that module itself. See docs/capability-index.md.
 """
 import sys
 from pathlib import Path

@@ -4,7 +4,7 @@ These are observations, not diagnoses. Two fixed queries about once per second, 
 server starts until after it has stopped. Memory is told apart by process: what the driver counts
 for the server's own processes is ours, the rest is not. Whatever nvidia-smi does not say stays
 null and is named, never zero. Nothing is claimed for machines without it, such as a Mac.
-See docs/endpoint_performance.md.
+See docs/speed-and-capacity.md.
 """
 
 from __future__ import annotations
