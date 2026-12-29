@@ -1,6 +1,7 @@
 """The setup measurement of how many at once: with tables of readings, and with a stand-in server from start to kept result. No real model is used."""
 import contextlib
 import json
+import random
 from pathlib import Path
 import signal
 import tempfile
@@ -49,6 +50,22 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(at_once.against_words(8, self.pick(SMALL_MAC, 9)[2]), "9 at once was 18.6% slower than 8 when full, so 8")
         self.assertEqual(at_once.against_words(16, self.pick(SMALL_MAC, 16)[2]), "16 at once was the fastest, also with one place idle")
         self.assertEqual([self.pick(EDGE, ceiling)[0] for ceiling in (4, 7, 8, 9, 12, 16)], [4, 7, 8, 8, 8, 16])
+
+    def test_a_model_with_experts_whose_readings_move_gets_a_number_that_does_not_win_by_luck(self):
+        # MiniCPM5 15B on a Mac Studio, a seed of its own for each place: from 10 to 16 all within 9%, with 1 to 6% between the repeats.
+        moves = dict(enumerate((153.4, 216.8, 228.3, 262.7, 280.6, 291.4, 301.5, 308.6, 296.8, 319.1, 308.2, 334.7, 323.4, 320.2, 328.5, 320.0), 1))
+        self.assertEqual([self.pick(moves, ceiling, 0.03)[0] for ceiling in (6, 8, 12, 16)], [6, 8, 8, 8])
+        self.assertEqual(at_once.against_words(8, self.pick(moves, 12, 0.03)[2]), "12 at once was 8.5% faster when full, but slower than 8 with one place idle, so 8")
+        self.assertEqual(at_once.against_words(8, self.pick(moves, 16, 0.03)[2]), "16 at once was not faster than 8 by more than these readings differ, so 8")
+        # However the repeats fall within that spread, it is 8 or the ceiling, or where they lie apart too far to tell, a smaller one.
+        drawn = random.Random(1)
+        for ceiling in (8, 12, 16):
+            candidates, picks = at_once.counts_to_try(ceiling), []
+            for _ in range(400):
+                table = {count: [drawn.gauss(moves[count], 0.03 * moves[count]) for _ in range(3)] for count in at_once.needed(candidates)}
+                picks.append(at_once.choice(table, candidates)[0])
+            self.assertGreater(sum(pick in (8, ceiling) for pick in picks), 380)
+            self.assertLessEqual(set(picks), {4, 8, ceiling})
 
     def test_where_the_ceiling_loses_no_number_between_it_and_the_edge_would_have_won(self):
         for table in (SMALL_MAC, EDGE):
@@ -100,7 +117,13 @@ class ServerTests(Machine):
         sent = self.sent()
         # Three rounds after a short one, each number in the first places of the server, with the run's sampler and one fixed prompt.
         self.assertEqual(len(sent), 4 * (1 + 2 + 3 + 4 + 7 + 8 + 9))
-        self.assertEqual({(body["prompt"], body["ignore_eos"], body["cache_prompt"], body["temperature"], body["repeat_penalty"]) for body in sent}, {(at_once.PROMPT, True, False, 0.0, 1.0)})
+        self.assertEqual({(body["ignore_eos"], body["cache_prompt"], body["temperature"], body["repeat_penalty"]) for body in sent}, {(True, False, 0.0, 1.0)})
+        for turn in range(4):  # each place its own text and seed, others in each round, and in a round the same ones for every number
+            rounds = at_once.texts(1, turn)
+            got = [body for body in sent if body["seed"] in {seed for _, seed in rounds}]
+            self.assertEqual({(body["id_slot"], body["prompt"], body["seed"]) for body in got}, {(place, *text) for place, text in enumerate(rounds[:9])})
+            self.assertEqual(len(got), 1 + 2 + 3 + 4 + 7 + 8 + 9)
+        self.assertEqual((found["texts"], found["first_seed"]), ("another_prompt_and_seed_for_each_place_and_round", 1))
         self.assertEqual({body["n_predict"] for body in sent}, {32, 128})
         self.assertFalse((self.work / "model.gguf.requests").exists(), "nothing was asked as a benchmark asks")
         self.assertIn("A setup measurement, not a result about the model", self.said[0])
@@ -134,6 +157,23 @@ class ServerTests(Machine):
         self.assertEqual((found["used"], [len(one["readings"]) for one in found["tried"]]), (2, [2, 2]))
         self.assertFalse(self.measure(self.request(), 2)["kept"], "settings are part of the key")
 
+    def test_the_texts_follow_from_the_first_seed_alone_and_an_older_result_is_not_taken_for_one_of_them(self):
+        first, second = at_once.texts(1, 1), at_once.texts(1, 2)
+        self.assertEqual((first, len({text for text, _ in first}), len({seed for _, seed in first + second})), (at_once.texts(1, 1), 16, 32))
+        self.assertNotEqual([text for text, _ in first], [text for text, _ in second])
+        self.assertNotEqual(first, at_once.texts(2, 1))
+        self.assertTrue(all(0 <= seed <= lane.MAX_SEED for _, seed in first))
+        request = self.request()
+        now = at_once.key_of(request, MACHINE, at_once.SETTINGS)
+        before = {**{name: value for name, value in now.items() if name != "prompts_sha256"}, "version": "infergrade.at_once_measurement.v1", "prompt": "one prompt for all",
+                  "settings": {name: value for name, value in at_once.SETTINGS.items() if name not in ("texts", "first_seed")}}
+        kept = self.work / "cache" / at_once.KEPT
+        kept.mkdir(parents=True)
+        for key, path in ((before, at_once._place(kept, before)), (before, at_once._place(kept, now))):  # in its own place, and even in the new one's
+            path.write_text(json.dumps({"key": key, "readings": {"1": [1.0], "2": [9.0]}, "seconds": 1, "measured": "then"}))
+        self.assertFalse(self.measure(request, 2)["kept"])
+        self.assertFalse(self.measure(request, 2, settings={"first_seed": 2})["kept"])
+
     def test_a_busy_machine_and_a_server_that_does_not_start_leave_the_number_to_memory(self):
         request = self.request()
         with mock.patch.object(at_once, "GRACE_SECONDS", 0), mock.patch.object(lane, "competing_benchmark", return_value=True), \
@@ -166,7 +206,7 @@ class BoundTests(Machine):
     def test_readings_that_do_not_settle_are_not_kept_and_end_after_the_most_rounds(self):
         asked = []
 
-        def changing(_base, _request, count, tokens, _left):
+        def changing(_base, _request, count, tokens, _left, _texts):
             asked.append((count, tokens))
             return 100.0 + 50 * (count == [2, 4][len([one for one in asked if one[0] == count]) % 2]) * len(asked)
         picks = iter([2, 4] * 10)

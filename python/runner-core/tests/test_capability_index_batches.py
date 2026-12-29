@@ -565,7 +565,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         """The setup measurement on a stand-in server with these speeds."""
         self.bursts, measured = [], index.at_once_measured
 
-        def burst(_base, request, count, tokens, _timeout):
+        def burst(_base, request, count, tokens, _timeout, _texts):
             self.bursts.append((count, tokens, request["server"]["context_tokens"]))
             return table[count] * (1 + 0.002 * (len(self.bursts) % 3))
         patches = contextlib.ExitStack()

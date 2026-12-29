@@ -405,12 +405,15 @@ That number is a ceiling. The setup says `at_once.chosen_by: this_macs_free_memo
 #### The fastest number below the ceiling
 
 One more question at once can make a server slower. With llama.cpp b13368 a step takes much longer from 9 together than for 8, on
-an M1 Pro and on an M5 Max. Where such an edge lies depends on the engine, the quantization and the machine, so the run measures it, before
+an M1 Pro and on an M5 Max, for some model files and not for others. Where such an edge lies depends on the engine, the quantization and the machine, so the run measures it, before
 its first question. **This is a setup measurement of the server, not a result about the model.** No benchmark question is used and no reply is
 read, graded or kept.
 
 - **What is run.** The model's server with as many places as memory holds and the context of the run. For each number tried, a burst: that many
-  requests in the first places, one fixed neutral prompt, 128 tokens each with the end of the text ignored, the run's own sampler.
+  requests in the first places, 128 tokens each with the end of the text ignored, the run's own sampler. Each place writes a text of its own: another of 16
+  neutral prompts that are part of no benchmark, with another seed, and others again in each round. The places of a run write different texts too, and
+  a model with experts uses other experts for each. Within a round all numbers get the same texts, and all of it follows from one fixed seed, so that a
+  measurement can be repeated exactly.
 - **Which numbers.** The powers of two up to the ceiling, and the ceiling. Engines change their code at a batch size, commonly a power of
   two, and between two edges more at once is faster. So only an edge or the ceiling can win. Where the ceiling loses to the edge below it, every
   number between them does too: it writes less than the ceiling, full or with one place idle. For the test below each of these but the
