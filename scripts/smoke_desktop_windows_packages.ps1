@@ -105,6 +105,8 @@ try {
         Where-Object { $_.Name -in @("InferGrade Runner.exe", "infergrade_desktop_runner.exe") } |
         Select-Object -First 1
     if ($null -eq $msiExecutable) { throw "MSI install is missing the desktop executable." }
+    python "$PSScriptRoot/prepare_desktop_python_runtime.py" --check-packaged-ca $MsiInstallDir
+    if ($LASTEXITCODE -ne 0) { throw "Packaged CA verification failed." }
     Use-PythonFreePath {
         Assert-PackagedSidecar $msiExecutable.Directory.FullName "MSI"
         Assert-DesktopLaunch $msiExecutable.FullName "MSI desktop app"
@@ -123,6 +125,8 @@ $nsisExecutable = Get-ChildItem -Path $NsisInstallDir -Recurse -File |
     Where-Object { $_.Name -in @("InferGrade Runner.exe", "infergrade_desktop_runner.exe") } |
     Select-Object -First 1
 if ($null -eq $nsisExecutable) { throw "NSIS install is missing the desktop executable." }
+python "$PSScriptRoot/prepare_desktop_python_runtime.py" --check-packaged-ca $NsisInstallDir
+if ($LASTEXITCODE -ne 0) { throw "Packaged CA verification failed." }
 Use-PythonFreePath {
     Assert-PackagedSidecar $NsisInstallDir "NSIS"
     Assert-DesktopLaunch $nsisExecutable.FullName "NSIS desktop app"
