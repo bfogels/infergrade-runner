@@ -1,0 +1,45 @@
+name: Scheduled Check Alarm
+
+# The catalog expiry monitor failed every day from August to December and nobody noticed. When a scheduled workflow
+# has not passed on its last three scheduled runs, keep one issue open for it, and close that issue when it passes.
+# The issue holds the workflow's name, run links and conclusions only, never log text: this repository is public.
+#
+# A workflow_run workflow fires only from the default branch. List every scheduled workflow by name here;
+# test_scheduled_check_alarm.py fails when one is missing.
+on:
+  workflow_run:
+    workflows:
+      - Benchmark Citations
+      - llama.cpp Runtime Intake
+      - Runtime Catalog Expiry Monitor
+      - Runtime Catalog Served Check
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: scheduled-check-alarm-${{ github.event.workflow_run.workflow_id }}
+  cancel-in-progress: false
+
+jobs:
+  alarm:
+    name: Keep one issue per failing check
+    if: github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 -I -B scripts/scheduled_check_alarm.py
