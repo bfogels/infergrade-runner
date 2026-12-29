@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Make a draft of index v0.1 from the definition of candidate.16. There are two, which ask and count the same.
+"""Make the definition of index v0.2, and the two drafts before it, from the definition of candidate.16.
 
-  python3 scripts/make_capability_index_draft.py                 # writes runtime/capability_index/capability-index-v0.1.json
+  python3 scripts/make_capability_index_draft.py --v0.2          # writes runtime/capability_index/capability-index-v0.2.json
+  python3 scripts/make_capability_index_draft.py                 # writes capability-index-v0.1.json
   python3 scripts/make_capability_index_draft.py --stable-ids    # writes capability-index-v0.1-stable-ids.json
   python3 scripts/make_capability_index_draft.py --check         # exit 1 if the file is not what this script writes
 
 The first stores its tiers as `standard` and `complete`. The second keeps candidate.16's stored ids, `quick` and `standard`, and
-gives each the name that a person reads, and types after --tier-name: Standard and Complete. One of them is to be chosen, and the other deleted.
+gives each the name that a person reads, and types after --tier-name: Standard and Complete. Runs exist under it, so it stays as it is.
 
-To change the draft, change this script and run it: a test holds the file against it. It also reads the harness locks and
-scoring versions of this checkout, so run it again when one of those changes. Once v0.1 is published its file stays as it
-is. The next version then gets a new file and this script is no longer run.
+v0.2 is the second draft with one reply limit for both tiers, every question asked once. It is frozen: its name never points to another file.
+capability-index-v0.2.json.sha256 beside it holds its digest, and a test holds the file to it. This script stays as the record of how
+the file was made. A change, also one of a harness lock or a scoring version, is a new name (v0.2.1) with a file of its own.
 """
 from __future__ import annotations
 
@@ -69,6 +70,140 @@ def with_stable_ids(d):
     r = d['reply_limits']
     r['by_tier'] = {ids[tier]: one for tier, one in r['by_tier'].items()}
     r['minutes']['quick'] = r['minutes'].pop('standard')
+    return d
+
+
+SINGLE_LIMIT = 32768
+ESCALATED = ("The reply limit is the first one: a reply that ran out is asked again with the next limit of the run's tier, at most "
+             "reply_limit_escalates_to. See reply_limits.")
+ONCE = "Every question is asked once, with a reply limit of 32,768 tokens. See reply_limits."
+OF_THE_GROUP = "of the local reference group"
+
+
+def frozen(d):
+    """v0.2, from the draft with stable ids. One reply limit in place of several, the sentences that go with it, and no figure of other people.
+
+    No panel, batch, weight, category, floor, grader or pin is touched."""
+    def sub(at, key, a, b):
+        assert at[key].count(a) == 1, (key, a)
+        at[key] = at[key].replace(a, b)
+
+    d['index'], d['state'] = 'capability-index-v0.2', 'released'
+    d = {key: value for pair in d.items() for key, value in ([pair, ('name', 'Capability index v0.2')] if pair[0] == 'index' else [pair])}
+    d['changes'] = {'v0.2': (
+        'Against the draft capability-index-v0.1-stable-ids, single-reply questions are asked once, with one reply limit of 32,768 tokens in both tiers, where the draft asked again with a larger limit what '
+        'ran out, and a model is asked at the highest reasoning effort that its maker documents, where the draft left that to the chat template. Conversations keep their own limit: tau2 retail, which '
+        'Complete counts, is 36 conversations at 8,192 tokens a reply. Against capability-index-v1.0-candidate.16 all that is new too, and its tiers quick and standard, which keep those ids, are called '
+        'Standard and Complete, Complete no longer asks OpenAI MRCR, which was never counted, and there is no full tier: its further questions are later batches, and what it only showed is among the extras.')}
+
+    # How a model is asked to think. The code does exactly this (`capability_index.asked_to_think`).
+    d = {key: value for pair in d.items() for key, value in ([pair, ('reasoning', {
+        'asked_at': 'highest',
+        'what': 'A model is asked at the highest reasoning effort that it supports, as its maker documents it. The setup of a run records the level, the levels there are and the link to the page that names '
+                'them. A model that has only thinking on and off is asked with thinking on, and a model that does not think as it is. Where nobody has declared the levels of a model, it is asked with thinking '
+                "on at the default of its chat template, and the setup says so.",
+        'set_by': "The level is an option of the model's server that Runner starts (--reasoning-effort). Before the first question that server has to show, in a prompt that it renders, that the chat template took "
+                  'the level. Each request says whether thinking is on (enable_thinking), and names no level.',
+        'off': 'Thinking off (--thinking off) is another way of asking, with a name of its own, and so is a lower level. Where the maker names other sampler settings for it, those are used. Runs at different levels are never pooled. A run from before levels were recorded was '
+               "asked at the template's default, at a level that is not recorded, and is pooled with none that records one.",
+        'cut_off': 'A reply that runs out at the reply limit is graded by the harness as it stands. How many did is reported beside the score of every benchmark, and for single-reply questions how many of them '
+                   'were still thinking and how many were answering.',
+        'not_for': "The extension's agent tasks are asked at the default of the chat template: no level can be set there."})] if pair[0] == 'protocol' else [pair])}
+
+    # One limit for every benchmark whose limit went up. The others are many replies for one item, and keep the limit of one reply that they had.
+    c = d['components']
+    for one in c.values():
+        if one.pop('reply_limit_escalates_to', None):
+            one['reply_limit_tokens'] = SINGLE_LIMIT
+            sub(one, 'note', ESCALATED, ONCE)
+    sub(c['ifbench'], 'note', 'is not what the benchmark measures, which is why the limit escalates.', 'is not what the benchmark measures, which is why the limit is not a small one.')
+    sub(c['mrcr'], 'note', 'Its ceiling is 32,768 and not 65,536: a conversation already takes', 'A conversation alone takes')
+    sub(c['bbeh_mini'], 'note', 'Its ceiling is 32,768: at a fixed 16,384 one small model had 32 of 46 replies cut off, and a reply that never ends costs every limit on the way.',
+        'At a fixed 16,384 one small model had 32 of 46 replies cut off.')
+    sub(next(one for one in d['extras']['choose'] if one['component'] == 'bbeh_mini'), 'seen', "half of today's last limit", "half of today's limit")
+    # The limit named there cannot be the one that this median came from: it is longer than the limit. candidate.5 said it without a number.
+    sub(c['ifbench'], 'tokens_guess_is_a_guess', 'at a fixed limit of 8,192 that cut off', 'at a limit that cut off')
+    # MRCR has been an extra since the drafts, whose name this file does not use.
+    sub(c['mrcr'], 'why_diagnostic', 'an extra since v0.1', 'an extra since v0.2')
+    sub(c['mrcr'], 'note', 'No tier asks it since v0.1', 'No tier asks it since v0.2')
+
+    # Figures of other people, which the drafts still had.
+    sub(c['mmlu_pro'], 'note', "The larger open models' cards report 85 to 86%, so it has less room at the top than GPQA Diamond",
+        "By their cards the larger open models are nearer its top, so it has less room there than GPQA Diamond")
+    sub(c['tau2_retail'], 'note', "found this benchmark's grader disagreeing with experts on 11 of 112 conversations. Google reports 86% for a 31B model on retail alone, so the largest open models are near its top.",
+        "found this benchmark's grader disagreeing with experts on some conversations. By their makers' reports the largest open models are near its top.")
+    sub(c['tau2_retail'], 'shown_below_that_because', 'a 1.7B model passed 10 of 12 where a 35B model passed 6, and a published item-response fit gives it about a tenth of the information of the Standard tier.',
+        'a 1.7B model passed 10 of 12 where a 35B model passed 6.')
+    sub(c['bfcl_single'], 'why_diagnostic', "On the benchmark's own list a 1.7B model has 83% of the classic single requests and the best model 91%",
+        "On the benchmark's own list a very small model is close to the best one on the classic single requests")
+
+    sub(d['batches'], 'pooled', 'every reply limit it was asked with, in order, and the context at the last one', 'the reply limit, the context of a question')
+    sub(d['batches'], 'pooled', 'the sampler, what the sampling counts as', 'the level of reasoning, the sampler, what the sampling counts as')
+    sub(d['batches'], 'pooled', 'got its own earlier reasoning back, ', 'got its own earlier reasoning back, for LiveCodeBench the kind of sandbox, ')
+    sub(d['batches'], 'pooled', 'A run asked once with the last limit and one that reached it by smaller limits are two setups.',
+        'How many questions were asked at once, how much memory the machine had, and whether the benchmarks shared one queue (--one-queue) decide only when '
+        'a question is asked, so runs that differ in them are one setup. A run of an earlier definition that asked again what ran out is another setup.')
+
+    r, before = {}, d['reply_limits']
+    r['asked_once'] = (
+        'Every single-reply question is asked once, with 32,768 tokens for its reply, in both tiers. Nothing is asked again because it ran out. One counted benchmark is another case: tau2 retail in '
+        'Complete is 36 conversations, and each reply in them has 8,192 tokens. A conversation is many replies. So are the other extras of that kind, which keep the limits they had: BFCL multi-turn, AutomationBench and '
+        "the agent tasks 8,192 tokens a reply, and SciCode 16,384 a step. OpenAI MRCR and BBEH mini, whose last limit was 32,768 already, are asked with it from the start. "
+        '`--reply-limit COMPONENT=TOKENS` asks one benchmark with another limit, which is another measurement.')
+    r['why'] = (
+        "A reply limit decides a thinking model's score. One 4B model on the first 50 GPQA Diamond questions scored 48.0% at 8,192 tokens, 56.0% at 16,384 and 62.0% at 32,768, "
+        'with 24, 19 and 12 replies running out, and every reply that had ended at a smaller limit was the same under the larger one.')
+    r['why_one_limit'] = (
+        'Two runs of one model have to be asked alike, whatever machine they ran on. Asking again what ran out draws a second reply for those questions alone, which can favour shorter replies, and how '
+        'much is not measured. So a run that asks again and one that asks once are two measurements, and which of the two a run was hung on the free memory of the machine that day. '
+        'Asking again also saves no tokens. A reply that ends costs the same under any limit, and one that ran out is written again from its first token. On one real run '
+        '(50 GPQA Diamond questions, 24 replies ran out at 8,192 and 19 at 16,384) about 508,000 tokens were written twice, and in the run under `observed` 16,384 tokens ended 4 of the 22 replies that '
+        '8,192 had not, and cost 31 minutes. On the questions under `observed`, 8,192 then 32,768 writes about 880,000 tokens and one asking at 32,768 about 700,000: worked out from that run\'s counts '
+        "and the fixed limits' before it, taking 4,000 tokens for a reply that ended under 8,192 and the midpoint for one that ended between two limits. Neither was run. What a small first limit "
+        'did buy is more questions at once where memory is short.')
+    r['seconds_a_question'], r['time'] = before['seconds_a_question'], before['time']
+    r['cost'] = '`plan` prints the most that each tier can write, which is every reply running to its limit, beside what earlier runs of the model wrote.'
+    sub(before, 'at_once', "The context is each benchmark's own.", 'The context is the same for every benchmark that is asked several at once: 40,960 tokens, which is the reply limit and room for the question.')
+    r['at_once'] = before['at_once'][:before['at_once'].index(' The first limit asks as many')] + (
+        ' On a Mac two steps decide. Its free memory gives a ceiling, the most places that fit. Below that ceiling Runner takes the number at which this server wrote fastest in a short timing of texts of its own, '
+        'which are part of no benchmark, are not graded and enter no score. Each place has the context for a reply of full length from the start. A machine that holds few such places asks fewer at once, and still '
+        'every question once with the same limit.')
+    r['report'] = before['report']
+    r['by_tier'] = {tier: {'limits': [SINGLE_LIMIT], **{key: one[key] for key in ('most_at_once', 'sampling_on_card')}} for tier, one in before['by_tier'].items()}
+    r['observed'], r['tokens_a_second'], r['minutes'] = before['observed'], before['tokens_a_second'], before['minutes']
+    sub(r['observed'], 'what', 'The first real run of candidate.6:', 'What asking again cost, a historical measurement: the first real run of candidate.6, which still did,')
+    sub(r['minutes'], 'how', 'The benchmarks of the first run under `runs`.', 'Historical measurements, all on one RTX 4090 with 24 GB: whole runs of the same questions under candidate.8 and candidate.9, with two '
+        'small models at the default of their chat templates. The minutes of each benchmark are of the first run under `runs`.')
+    sub(d['extras'], 'what', 'Without a size the smallest is asked.', 'Without a size the smallest is asked. The times under `seen` are historical measurements of single runs under earlier candidates, with the model and card named there.')
+    d['reply_limits'] = r
+
+    d['retirement'] = (
+        'A component stops being counted when it no longer tells models apart (the strongest models ' + OF_THE_GROUP + ' above 90%, or its small and large models within a few points), when it is no longer cited '
+        '(citation_count holds the last count and its date), or when its questions are known to be in training data. The local reference group is a documented list of models that a person can run on their own '
+        'machine. Each review writes down that list, the scores that it rests on and where they come from. A decision to retire a component takes effect only in a new version of the index, never inside this one. '
+        'The component then stays as a diagnostic for one version, so old and new numbers can be set side by side.')
+    sub(d['admission'], 1, 'the best models clearly below the top', 'the best models ' + OF_THE_GROUP + ' (see retirement) clearly below the top')
+    limits = d['known_limits']
+    sub(limits, 4, 'No run of this definition exists yet. Its times for the Standard tier come from eight quick runs of candidate.8 and candidate.9, two small models on one RTX 4090.',
+        'The times in this file for the Standard tier come from eight runs of the same questions under candidate.8 and candidate.9, two small models on one RTX 4090.')
+    assert limits[5].startswith('Standard and Complete stop at other last reply limits')
+    sub(limits, 1, 'Pooling batches narrows it, and not to nothing: see batches.limit.', 'Pooling batches usually narrows it, does not have to, and never to nothing: see batches.limit.')
+    sub(d['batches'], 'limit', 'New questions do not remove that, so more batches narrow an interval and never to nothing.',
+        'New questions do not remove that. More batches usually make an interval narrower, but one that scores far from the others can make it wider, and none brings it to nothing.')
+    limits[5] = (
+        'The questions of a Standard run are batch 1 of what Complete asks of the four benchmarks that both have, under the same reply limit. So only what is missing has to be asked for a Complete index: '
+        '`migrate RUN --tier-name complete` names the later batches and tau2 retail, and `pool` reports them with the Standard run as one index. The folder of the Standard run itself is not continued as a Complete run.')
+    limits.append(
+        "LiveCodeBench's own test runner executes a program inside the process that holds the expected outputs and records the result, so a program could in principle pass its problem without solving it, and no "
+        'independent regrade has checked the grades. The score counts, and this stands beside it.')
+
+    # What each tier is for. The intervals are the report's own arithmetic, and are examples.
+    d['tiers']['quick']['for'] = (
+        'Batch 1 of GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench: 160 questions, in hours. An estimate for broad comparisons, because it asks no tool use. Examples of its 95% interval, for a model that scores 50% '
+        'on each of the four: 41.5 to 58.5 with one batch, 43.8 to 56.2 with two, 44.9 to 55.1 with three. So models that lie far apart can be told apart by it, and close ones often cannot.')
+    d['tiers']['standard']['for'] = (
+        'Every counted benchmark: the first two or three batches of the four that Standard asks, and tau2 retail, 36 conversations at 8,192 tokens a reply. It covers tool use, which Standard does not, so the two indexes are of '
+        'different things and are not compared as one number.')
     return d
 
 
@@ -270,11 +405,15 @@ def main(argv=None) -> int:
     parser.add_argument("--source", type=Path, default=DEFINITIONS / "capability-index-v1.0-candidate.16.json", help="the definition it goes on from")
     parser.add_argument("--harnesses", type=Path, default=ROOT / "runtime/public_harness/harnesses.json", help="the harness locks")
     parser.add_argument("--stable-ids", action="store_true", help="make the draft whose tiers keep candidate.16's ids and carry new names")
+    parser.add_argument("--v0.2", dest="v02", action="store_true", help="make v0.2, which is frozen: for --check and --output")
     parser.add_argument("--output", type=Path, help="the file to write, or to check. Default: the draft's own file")
     parser.add_argument("--check", action="store_true", help="write nothing, and exit 1 if the file differs")
     args = parser.parse_args(argv)
-    args.output = args.output or DEFINITIONS / ("capability-index-v0.1%s.json" % ("-stable-ids" if args.stable_ids else ""))
-    found = build(json.loads(args.source.read_text(encoding="utf-8")), json.loads(args.harnesses.read_text(encoding="utf-8"))["harnesses"], args.stable_ids)
+    args.output = args.output or DEFINITIONS / ("capability-index-v0.%s.json" % ("2" if args.v02 else "1-stable-ids" if args.stable_ids else "1"))
+    if args.v02:  # from the draft as its file is, so that a later change of a harness lock makes no other file under this name
+        found = frozen(json.loads((DEFINITIONS / "capability-index-v0.1-stable-ids.json").read_text(encoding="utf-8")))
+    else:
+        found = build(json.loads(args.source.read_text(encoding="utf-8")), json.loads(args.harnesses.read_text(encoding="utf-8"))["harnesses"], args.stable_ids)
     made = (json.dumps(found, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
     if args.check:
         same = args.output.is_file() and args.output.read_bytes() == made

@@ -31,6 +31,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[3] / "scripts")]
 import capability_index as index  # noqa: E402 - the real run, for the last classes
 from infergrade import capability_index_deliver as delivery, transport  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
+from candidate_16_is_current import setUpModule, tearDownModule  # noqa: E402, F401 - these tests are of that index
 from test_capability_index import left_by_the_lane, regraded, report_of  # noqa: E402 - a report and its regrade as the lane writes them, for any component of the index
 
 REAL_RUN, REAL_FETCH, REAL_REQUEST = index_job.index_run, index.fetch, transport._json_request
@@ -38,7 +39,7 @@ OFFER = json.loads((Path(__file__).parent / "experimental_offer_v1.examples.json
 JOB = next(job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE)
 OPTIONED = [job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE and {"batch", "slots", "model"} & set(job)]
 LINK = next(job["model"] for job in OPTIONED if set(job.get("model", {})) == {"label", "url", "sha256", "size_bytes"})
-CURRENT = index.definition.CURRENT  # the index this Runner runs: whatever its current definition is
+CURRENT = index.definition.LAST_CANDIDATE  # the index this Runner runs in these tests
 CARD = SimpleNamespace
 
 
@@ -318,7 +319,7 @@ class StandInRun(Worker):
         free.start()
         self.addCleanup(free.stop)
         self.assertRegex(field["report_format"], r"^infergrade\.capability_index_run\.[a-z0-9_]+$")  # as the run names its formats
-        with mock.patch.object(index_job.definition, "CURRENT", named):  # the example's index is the current one for as long as the test runs
+        with mock.patch.multiple(index_job.definition, CURRENT=named, LAST_CANDIDATE=named):  # the example's index is the current one for as long as the test runs
             hub = FakeHub(dict(JOB, setup="nobody"))
             self.once(hub, machine=machine)
             self.assertEqual(list(hub.offer["capability_index"].pop("definitions")), [named])  # said since then, and the rest is the claim as it was
@@ -776,9 +777,9 @@ class StandInRun(Worker):
         self.assertFalse(cleanup_hold.present(self.work / "other-state", self.work / "cache"))
 
     def test_the_line_for_an_index_job_names_its_tier_batch_and_model(self):
-        for job, words in ((dict(JOB), "capability-index, tier %s, setup small-q4" % JOB["tier"]),
-                           (self.by_model(self.linked(), tier="quick", batch=2), "capability-index, tier quick, batch 2, model %s" % LINK["label"]),
-                           (self.by_model({"builtin": "spark-x2.6-4b"}), "capability-index, tier %s, model spark-x2.6-4b" % JOB["tier"])):
+        for job, words in ((dict(JOB), "capability-index, %s, tier %s, setup small-q4" % (JOB["index"], JOB["tier"])), (dict(JOB, index=CURRENT), "capability-index, tier %s, setup small-q4" % JOB["tier"]),
+                           (self.by_model(self.linked(), tier="quick", batch=2), "capability-index, " + JOB["index"] + ", tier quick, batch 2, model %s" % LINK["label"]),
+                           (self.by_model({"builtin": "spark-x2.6-4b"}), "capability-index, %s, tier %s, model spark-x2.6-4b" % (JOB["index"], JOB["tier"]))):
             self.assertEqual(jobs.asked_for(job), ": " + words)
 
     def test_heartbeats_say_how_far_the_run_is_by_the_lines_it_prints(self):

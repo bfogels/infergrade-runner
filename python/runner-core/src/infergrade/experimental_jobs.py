@@ -438,7 +438,7 @@ def asked_for(job: Any) -> str:
         return ""
     what = [job["type"]]
     if job["type"] == index_job.JOB_TYPE:
-        what += ([job["index"]] if job["index"] in index_job.definition.DRAFTS else []) + ["tier %s" % index_job.tier_words(job)] + (["batch %d" % job["batch"]] if "batch" in job else [])
+        what += ([job["index"]] if job["index"] != index_job.definition.CURRENT else []) + ["tier %s" % index_job.tier_words(job)] + (["batch %d" % job["batch"]] if "batch" in job else [])
     else:
         what.append(job["panel"] if job["type"] == "public-benchmark" else job["workload"])
     model = job.get("model")

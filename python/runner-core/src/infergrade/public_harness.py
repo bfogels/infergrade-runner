@@ -83,6 +83,11 @@ SAMPLER_ORDER = ["penalties", "dry", "top_n_sigma", "top_k", "typ_p", "top_p", "
 PROTOCOLS = {"paired_v1": {"thinking": False, "sampler": {"temperature": 0.0, **NEUTRAL}},
              "reference_v1": {"thinking": True, "sampler": None},
              "default_v1": {"thinking": None, "sampler": None}}
+# Two fields of a request say more, for a managed server under reference_v1. `thinking`: "off" sends the switch as false, with the quoted
+# sampler. `server.reasoning_effort` starts the server with that level for the model's chat template: the harness sends no level.
+THINKING, OFF, EFFORT = "thinking", "off", "reasoning_effort"
+EFFORT_CONFIRMED = "reasoning_effort_confirmed"  # what the server's own rendering of a prompt says about the level, only in a report of a run that asked for one
+_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")  # tried to see whether a template reacts to a level at all
 THINKING_REQUESTED = {True: "on", False: "off", None: "no_switch_sent"}  # what a report says was asked for
 # How the prompt of a request without the switch compares with the prompts of "on" and "off", as the server rendered them.
 PROMPT_WITHOUT_SWITCH = ("same_as_on", "same_as_off", "differs_from_both", "template_has_no_switch")
@@ -227,7 +232,7 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
     """
     request = _exact(payload, "request", {
         "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict},
-        {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool, lcb.FIELD: str, "customer": dict, ESCALATION: dict})
+        {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool, lcb.FIELD: str, "customer": dict, ESCALATION: dict, THINKING: str})
     if "customer" in request:  # the second model of a tau2 conversation. Whether the panel takes one is checked when it is loaded
         request["customer"] = tau2.checked_customer(request["customer"])
     if request["request_version"] != REQUEST_VERSION:
@@ -254,13 +259,17 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
         if not low <= limits[name] <= high:
             raise HarnessError("limits.%s must be between %d and %d" % (name, low, high))
     mode = request["server"].get("mode")
+    if THINKING in request and (request[THINKING] != OFF or request["protocol"] != "reference_v1" or mode != "managed"):  # on is what the protocol says already
+        raise HarnessError("thinking can only be %s, under reference_v1 and on a server that Runner starts" % OFF)
     if mode == "managed":
         server = _exact(request["server"], "server", {
-            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, **({kv_cache.FIELD: dict} if cache_types else {})})
+            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, EFFORT: str, **({kv_cache.FIELD: dict} if cache_types else {})})
         if server.get(card_sampling.FIELD) is False:  # one way to say it, or two requests for the same run would have two identities
             raise HarnessError("server.%s is true or left out" % card_sampling.FIELD)
         if kv_cache.FIELD in server and kv_cache.request_problem(server[kv_cache.FIELD]):
             raise HarnessError(kv_cache.request_problem(server[kv_cache.FIELD]))
+        if EFFORT in server and (not re.fullmatch(r"[a-z]{1,16}", server[EFFORT]) or server[EFFORT] in ("default", OFF, "none") or THINKING in request or request["protocol"] != "reference_v1"):
+            raise HarnessError("server.%s is one level of the model's chat template, under reference_v1 and with thinking on" % EFFORT)
         model = _exact(request["model"], "model", {"label": str, "path": str, "sha256": str})
         if not 512 <= server["context_tokens"] <= 1_048_576 or not 0 <= server["gpu_layers"] <= 999:
             raise HarnessError("server.context_tokens or server.gpu_layers is out of range")
@@ -1131,8 +1140,9 @@ def _free_port() -> int:
 
 
 def server_command(request: Mapping[str, Any], port: int, slots: int = 1) -> List[str]:
-    """`context_tokens` is per slot. llama-server takes the total. Named KV cache types and sampling on the card come last."""
-    return _plain_command(request, port, slots) + kv_cache.arguments(request["server"]) + card_sampling.arguments(request["server"])
+    """`context_tokens` is per slot. llama-server takes the total. Named KV cache types, sampling on the card and a level of reasoning come last."""
+    return _plain_command(request, port, slots) + kv_cache.arguments(request["server"]) + card_sampling.arguments(request["server"]) + (
+        ["--reasoning-effort", request["server"][EFFORT]] if EFFORT in request["server"] else [])
 
 
 def _plain_command(request: Mapping[str, Any], port: int, slots: int) -> List[str]:
@@ -1179,6 +1189,8 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         plain = rendered()
         seen["prompt_without_switch"] = ("template_has_no_switch" if off == on else "same_as_on") if plain == on \
             else "same_as_off" if plain == off else "differs_from_both"
+        if EFFORT in request["server"]:
+            seen[EFFORT_CONFIRMED] = _took_the_level(rendered, on, request["server"][EFFORT])
     if log is not None:
         logged = log.read_bytes()[log_start:]
         found = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", logged.decode("utf-8", errors="replace"))
@@ -1187,6 +1199,17 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         if kv_cache.FIELD in request["server"]:  # only where it was asked for: other reports keep their exact fields
             seen[kv_cache.FIELD] = kv_cache.read(logged)
     return seen
+
+
+def _took_the_level(rendered: Callable[..., Any], asked: str, level: str) -> bool:
+    """Whether this server, as it was started, renders a question with the requested level of reasoning: the prompt of a request that names no
+    level is the one of a request that names this level, and the template makes another prompt of some other level, or refuses it."""
+    def at(name: str) -> Optional[str]:
+        try:
+            return rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name})
+        except urllib.error.HTTPError:  # a template can refuse a level that it does not know
+            return None
+    return at(level) == asked and any(at(other) != asked for other in _LEVELS if other != level)
 
 
 def longest_conversation(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], rows: List[Mapping[str, Any]], renders: bool) -> Optional[int]:
@@ -1248,6 +1271,10 @@ def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any], slots: 
         return "the server did not confirm that any layer runs on the GPU"
     if server["gpu_layers"] > 0 and seen["gpu_layers_offloaded"] < min(server["gpu_layers"], seen["gpu_layers_total"]):
         return "the server put fewer layers on the GPU than requested"
+    if EFFORT in server and seen.get(EFFORT_CONFIRMED) is not True:
+        return "the server did not show that the model's chat template takes the reasoning effort %s" % server[EFFORT]
+    if request.get(THINKING) == OFF and seen["thinking_switch"] is not True:
+        return "the model's chat template has no switch that turns thinking off"
     return kv_cache.problem(server, seen) if kv_cache.FIELD in server else None
 
 
@@ -1259,10 +1286,15 @@ def sampler(request: Mapping[str, Any]) -> Dict[str, Any]:
     return dict(fixed) if fixed else {**NEUTRAL, **OPEN, **request["sampler"]["settings"]}
 
 
+def thinking_switch(request: Mapping[str, Any]) -> Optional[bool]:
+    """The switch that goes with each request: the protocol's, or off where the request (or a run's identity) says so."""
+    return False if request.get(THINKING) == OFF else PROTOCOLS[request["protocol"]]["thinking"]
+
+
 def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
     limits, chosen = request["limits"], sampler(request)
     greedy, temperature = chosen["temperature"] == 0, chosen.pop("temperature")
-    switch = PROTOCOLS[request["protocol"]]["thinking"]
+    switch = thinking_switch(request)
     return {"temperature": temperature, "seed": request.get("seed", SEED), "max_tokens": limits["output_tokens_per_item"],
             "timeout": limits["request_timeout_seconds"],
             # Without a switch there is no chat_template_kwargs either: an empty one is still a field the server reads.
@@ -1758,7 +1790,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
         from infergrade import public_harness_escalate as escalate  # here, because it builds on this module
         code.append(escalate.__file__)
         steps = {**({ESCALATION: escalate.named(request, panel)} if ESCALATION in request else {}), **({"rung": dict(rung)} if rung else {})}
-    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), **lcb.where(request), "generation": generation_config(request),
+    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **({THINKING: OFF} if request.get(THINKING) == OFF else {}), **documents.load_of(request), **lcb.where(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             **({"customer": tau2.identity(request, second)} if second else {}), **steps, **shares,
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
@@ -2214,7 +2246,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "requested_server": None if not managed else {
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
                                          "server": {**request["server"], "binary": "<llama-server>"}}, lent.queue.port if lent else port, slots)},
-        "reported_server": seen, "thinking": {"requested": THINKING_REQUESTED[PROTOCOLS[request["protocol"]]["thinking"]], "verdict": reasoning_verdict(seen, summary)},
+        "reported_server": seen, "thinking": {"requested": THINKING_REQUESTED[thinking_switch(request)], "verdict": reasoning_verdict(seen, summary)},
         "summary": summary, **({"load": load} if load else {}), "items": items, "attempts": reported_attempts,
         # Worked out from the items alone, and only when every one of them was graded.
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
@@ -2554,7 +2586,7 @@ def _replay(replies: Mapping[str, Any], key: Callable[[List[Mapping[str, Any]]],
 
 def _asked(identity: Mapping[str, Any]) -> Dict[str, Any]:
     """The finished run's request, as far as its settings depend on it."""
-    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity), **lcb.where(identity),
+    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **({THINKING: OFF} if identity.get(THINKING) == OFF else {}), **documents.load_of(identity), **lcb.where(identity),
             **({ESCALATION: {"ceiling_tokens": identity[ESCALATION]["ceiling_tokens"], **({"limits": identity[ESCALATION]["ladder"]} if "ladder" in identity[ESCALATION]
                                                                                              else {"factor": identity[ESCALATION]["factor"]})}} if ESCALATION in identity else {})}
 

@@ -25,6 +25,7 @@ from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_scicode as scicode  # noqa: E402
 from infergrade import public_harness_scoring as scoring  # noqa: E402
 from infergrade import public_harness_tau2 as tau2  # noqa: E402
+from candidate_16_is_current import setUpModule, tearDownModule  # noqa: E402, F401 - these tests are of that index
 import test_capability_index as made  # noqa: E402 - its made-up machine and run folders
 
 CANDIDATE_16 = "capability-index-v1.0-candidate.16"
@@ -118,12 +119,14 @@ class Runs(made.MadeUpRuns):
         """A finished run of a tier of an index, asked with these reply limits. `change` alters one benchmark's report."""
         with index.working_by(asked):
             panels = {one: panel for one, panel in index.TIERS[tier].items() if components is None or one in components}
-            reports = {one: self.report(one, panel, limits if definition.load()["components"][one].get("reply_limit_escalates_to") else [8192]) for one, panel in panels.items()}
+            spec = index.DEFINITION["components"]  # an index that asks once names its one limit, and what is many replies keeps its own
+            reports = {one: self.report(one, panel, limits if spec[one].get("reply_limit_escalates_to") else [spec[one]["reply_limit_tokens"]]) for one, panel in panels.items()}
             for one, alter in (change or {}).items():
                 alter(reports[one])
             return self.made(name, tier, components=components, reports=reports, runtime=RUNTIME, **more)[0]
 
     def told(self, *words):
+        words = words if "--to" in words else (*words, "--to", "v0.1")
         code, said = self.said("migrate", *words, "--json", self.root / "found.json")
         self.assertEqual(code, 0, said)
         return said, json.loads((self.root / "found.json").read_text())
@@ -347,7 +350,7 @@ class OneRun(Runs):
 
     def test_what_it_refuses(self):
         folder = self.run_of("quick", CANDIDATE_16, "quick")
-        for words, sentence in (((folder, "--tier", "full"), "has no tier full. It has: standard, complete"), (("--tier", "standard"), "--tier goes with a run folder"),
+        for words, sentence in (((folder, "--to", "v0.1", "--tier", "full"), "has no tier full. It has: standard, complete"), (("--tier", "standard"), "--tier goes with a run folder"),
                                 (("--to", "v7"), "there is no definition of capability-index-v7"), ((self.root / "nothing",), "there is no index run in")):
             code, said = self.said("migrate", *words)
             self.assertEqual((code, sentence in said, index.INDEX), (2, True, CANDIDATE_16), said)

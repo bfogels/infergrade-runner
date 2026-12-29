@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the capability index for several models, one after another or one on each NVIDIA card, then compare them.
 
-  python3 scripts/capability_index_batch.py --models spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b --tier standard
+  python3 scripts/capability_index_batch.py --models spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b --tier-name standard
 
 Each model is one ordinary `capability_index.py run` in its own process, with its own log beside its run
 folder. On a machine with two NVIDIA cards, two models that each fit one card run side by side, and a model
@@ -106,6 +106,11 @@ def left_out_because(one: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def tier_word(tier: str) -> str:
+    """The tier in the names of folders and pages: as in an ordinary run's folder, "v0.2-standard", and under a candidate the id alone."""
+    return "%s-%s" % (index.migrate.short(index.INDEX), index.tier_shown(tier).lower()) if index.DEFINITION.get("succeeds") else tier
+
+
 def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str], shared: bool, output: Path) -> List[str]:
     words = RUN + ["run", "--model", model["given"], *index.definition.tier_arguments(index.DEFINITION, args.tier), "--output", str(output), "--files", str(Path(args.folder).resolve() / "files")]
     words += ["--index", index.INDEX] if index.DEFINITION.get("succeeds") else []  # its own --tier was read and settled here
@@ -183,7 +188,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
         signal.signal(number, stop)
     if cards:  # a run that was begun before goes on with the cards it had
         for model in queue:
-            saved = folder / ("%s-%s" % (model["label"], args.tier)) / "index-run.json"
+            saved = folder / ("%s-%s" % (model["label"], tier_word(args.tier))) / "index-run.json"
             if saved.is_file():
                 had = (json.loads(saved.read_text(encoding="utf-8")).get("setup") or {}).get("cards")
                 if had and all(card in cards for card in had.split(",")):
@@ -202,7 +207,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
             take = cards_for(model, free, cards) if cards else ["-"]
             for card in take:
                 free.remove(card)
-            output, log = folder / ("%s-%s" % (model["label"], args.tier)), folder / ("%s-%s.log" % (model["label"], args.tier))
+            output, log = folder / ("%s-%s" % (model["label"], tier_word(args.tier))), folder / ("%s-%s.log" % (model["label"], tier_word(args.tier)))
             given = ",".join(take) if cards else (model.get("cards") if kind == "cuda" else None)
             handle, before = log.open("ab"), report_mark(output)
             # Only a run that leaves a card to another one shares the machine, and then keeps its harnesses in a folder of its own.
@@ -239,8 +244,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
     if left_out:
         print("not in the comparison: %s. See their logs in %s" % ("; ".join(left_out), folder), flush=True)
     if len(reports) > 1:
-        page = folder / ("compare-%s.html" % args.tier)
-        code = subprocess.run(RUN + ["compare", *reports, "--html", str(page), "--json", str(folder / ("compare-%s.json" % args.tier))]).returncode
+        page = folder / ("compare-%s.html" % tier_word(args.tier))
+        code = subprocess.run(RUN + ["compare", *reports, "--html", str(page), "--json", str(folder / ("compare-%s.json" % tier_word(args.tier)))]).returncode
         return code if code else (0 if all(one["code"] == 0 for one in done) else 2)
     for one in done:  # never an earlier call's report as if it were this one's
         fresh = (one["output"] / "index-report.txt").is_file() and report_mark(one["output"]) != one["report_before"]

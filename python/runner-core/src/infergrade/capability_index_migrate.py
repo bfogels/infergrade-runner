@@ -1,7 +1,7 @@
 """Experimental: what two definitions of the capability index differ in, and what a saved run is worth under another one.
 
-  infergrade capability-index migrate --from candidate.16 --to v0.1
-  infergrade capability-index migrate RUN --to v0.1 --tier complete
+  infergrade capability-index migrate --from candidate.16 --to v0.2
+  infergrade capability-index migrate RUN --to v0.2 --tier-name complete
 
 The first compares two definition files benchmark by benchmark: the same measurement, changed and in what, added, removed, moved
 between tiers, or counted where it was only shown. The second says of each benchmark of a run whether a run made now under the other
@@ -52,7 +52,7 @@ def settings(found: Mapping[str, Any], name: str, panel: str, tier: Optional[str
     limits = definition.ladder(found, name, tier or "")
     rule = (((found.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("sampling_on_card")
     customer = found.get("customer") or {}
-    return {"questions": panel, "reply limits": limits,
+    return {"questions": panel, "reply limits": limits, "reasoning effort": (found.get("reasoning") or {}).get("asked_at") or "the template's default",
             "asked once with the last limit where the cards hold it": bool(tier and len(limits) > 1 and not one.get("one_at_a_time") and definition.one_limit(found, tier)),
             "context": one.get("context_tokens"), "harness": one["harness"], "metric": one.get("metric"), "programs of the model": one.get("model_code"),
             "samples on the card with any sampler": rule == definition.WHERE_IT_WORKS,
@@ -197,8 +197,15 @@ def not_the_same(index: Any, name: str, row: Mapping[str, Any], identity: Mappin
 
     asked, now = batches.limits_path(identity), limits_now(found, name, tier)
     check("reply limits", asked, now[0], asked in now)
+    if definition.asks_once(found, tier) and asked in now:  # otherwise the limits already say that it is another measurement
+        # As `pool` reads it: a run of an earlier index that shared one queue, or had another context for a question.
+        check("asked", batches.way_asked(identity.get("one_queue"), setup), "by itself")
+        check("context", (identity.get("server") or {}).get("context_tokens"), index.place_context(name, now[0][-1], lane.load_panel(panel)))
+    if found.get("reasoning"):
+        wanted = index.level_of(setup) or index.asked_to_think(next((one for one in index.MODELS.values() if one["sha256"] == setup["model"].get("sha256")), {"label": "", "sampler": {}}), None)["thinking"]["level"]
+        check("reasoning", index.level_of(setup), wanted)
     check("mode", identity.get("protocol") or setup.get("protocol"), found["protocol"])
-    if spec.get("context_tokens"):
+    if spec.get("context_tokens") and not definition.asks_once(found, tier):
         check("context", (identity.get("server") or {}).get("context_tokens"), spec["context_tokens"])
     held = {**(spec.get(RECORDED) or {})}  # what the definition says, and otherwise what this Runner would do
     lock = lane._load(definition.ROOT / "runtime/public_harness/harnesses.json")["harnesses"][spec["harness"]]["lock_sha256"]
@@ -352,8 +359,8 @@ def worth_text(found: Mapping[str, Any], index_name: str) -> str:
 def add_arguments(commands: Any) -> None:
     sub = commands.add_parser("migrate", help="What two versions of the index differ in, and what a finished run is worth under another one. Reads only.")
     sub.add_argument("run", nargs="?", metavar="RUN", help="A run folder. Without one, only the two versions are compared.")
-    sub.add_argument("--from", dest="old", metavar="INDEX", help="Such as candidate.16. Default: the index that RUN was asked under, or the current one.")
-    sub.add_argument("--to", dest="new", metavar="INDEX", default=definition.DRAFT, help="Default %s." % definition.DRAFT)
+    sub.add_argument("--from", dest="old", metavar="INDEX", help="Such as candidate.16. Default: the index that RUN was asked under, or the last candidate.")
+    sub.add_argument("--to", dest="new", metavar="INDEX", default=definition.CURRENT, help="Default %s." % definition.CURRENT)
     one_of = sub.add_mutually_exclusive_group()
     one_of.add_argument("--tier", help="The tier of the newer index that RUN is held against, by its stored id. Default: the one that asks what RUN asked.")
     one_of.add_argument("--tier-name", help="The same by the name that reports show, where the newer index gives its tiers names.")
@@ -365,7 +372,7 @@ def command(args: argparse.Namespace, index: Any) -> int:
         raise index.IndexError_("--tier goes with a run folder")
     folder = Path(args.run).resolve() if args.run else None
     new = definition.load(full_name(args.new))
-    old = definition.load(full_name(args.old) if args.old else (folder and definition.of_folders([folder])) or definition.CURRENT)
+    old = definition.load(full_name(args.old) if args.old else (folder and definition.of_folders([folder])) or definition.LAST_CANDIDATE)
     tier = definition.tier_by_name(new, args.tier_name) if args.tier_name else None
     if args.tier:  # by the newer index's ids, as on the other commands
         tier, note = definition.tier_by_id(new, args.tier)

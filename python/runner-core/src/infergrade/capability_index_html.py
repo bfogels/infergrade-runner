@@ -26,6 +26,7 @@ from .paths import runner_root
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
 _, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
 STATE = definition.state_words(definition.load())
+NAME = definition.index_words(definition.load())  # "capability index v0.2"
 ESTIMATED = "An estimated index: not everything that the index counts was measured, and the mean of what was measured stands in for the whole."
 # A score is measured when the harness graded it. Verified is more, and is said where it holds. A number that is not verified is shown
 # as any other, with one line of what lacks it and why: it carries no mark, because nothing about the number is less than it says.
@@ -162,7 +163,8 @@ def _ran_out(one: Mapping[str, Any]) -> Tuple[str, bool]:
         count = climbed["not_ended_at_the_ceiling"]
     if one.get("score") is None or not count or not whole:
         return "", False
-    return "%d of %d hit the %sreply limit" % (count, whole, "last " if climbed.get("rungs") else ""), count > MUCH_RAN_OUT * whole
+    thinking = "" if climbed.get("rungs") or not budget.get("ran_out_while_thinking") else ", %d still thinking" % budget["ran_out_while_thinking"]
+    return "%d of %d hit the %sreply limit%s" % (count, whole, "last " if climbed.get("rungs") else "", thinking), count > MUCH_RAN_OUT * whole
 
 
 def _beside(one: Mapping[str, Any]) -> Tuple[str, bool]:
@@ -361,7 +363,7 @@ def _setup(summary: Mapping[str, Any]) -> str:
             ("Machines", escape("; ".join(machine_words(seen, setup["machines"]) for seen in setup["machines"]))) if setup.get("machines") else
             ("Machine", escape(machine_of(setup["machine"]) + (" · %s" % setup["machine"]["os"] if setup["machine"].get("os") else ""))),
             ("Tier", escape(TIER_NAMES.get(setup["tier"], str(setup["tier"])))),
-            ("How it was asked", "Thinking on, the makers' sampler%s" % (escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
+            ("How it was asked", "%s, the makers' sampler%s" % (escape(sentence(batches.level_words(batches.level_of(setup)) if setup.get("reasoning") else "thinking on")), escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
                                                                       if sampler.get("settings") else "")),
             ("Seed", escape(str(setup["seed"]))), ("Questions asked at once", escape((("at most %s, by this Mac's memory" if setup["at_once"].get("chosen_by") == "this_macs_free_memory" else "at most %s, by the cards' memory") if setup.get("at_once") else
                                                                                                           "%s, given for this run. Memory was not looked at" if setup.get("slots_given") else "%s") % setup["slots"]))]
@@ -415,13 +417,13 @@ def other_providers(models: Sequence[Optional[Mapping[str, Any]]]) -> str:
 
 
 LONG = 30  # words: a note longer than this is cut at the end of its first sentence, with a mark that it goes on in the report's JSON
-NOT_PROTECTED = "Grades are not protected: a program can read its tests' expected outputs. Not a trusted public score"
+NOT_PROTECTED = "Programs run beside the expected outputs, so one could pass unsolved. No independent regrade: rest no decision on this alone"
 
 
 def clip(line: str) -> str:
     """A note of a page: the standing sentence about grades that nothing protects in a short one, and the reason a definition gives for a
     diagnostic or against published scores cut after its first part where it runs long, with … for what the JSON and the text report hold in full."""
-    line = re.sub(r"A program can pass its own problem without solving it:.*$", NOT_PROTECTED, line, flags=re.S)
+    line = re.sub(r"(?:The benchmark's own test runner executes a program inside|A program can pass its own problem without solving it:).*$", NOT_PROTECTED, line, flags=re.S)
     if not line.startswith(("a diagnostic, shown and never counted: ", "not comparable with published scores: ")) or len(line.split()) <= LONG:
         return line  # only what a definition says of a benchmark is cut: a caveat of this run is said whole
     first = re.split(r"(?<=[a-z0-9)%])[.;] (?=[A-Za-z])", line, maxsplit=1)
@@ -449,7 +451,7 @@ def _read_before(summary: Mapping[str, Any]) -> List[Tuple[str, List[str]]]:
 def page(summary: Mapping[str, Any]) -> str:
     index, setup, components = summary["index"], summary["setup"], summary["components"]
     label, maker = setup["model"]["label"], provider_of(setup["model"])
-    out: List[str] = [head("Capability index: %s" % label, "InferGrade capability index · %s" % STATE, label,
+    out: List[str] = [head("Capability index: %s" % label, "InferGrade %s · %s" % (NAME, STATE), label,
                            "Measured on this model file, on %s · %s · %s tier%s" % (
                                "%d machines: see each row under All figures" % len(setup["machines"]) if setup.get("machines") else "this machine: %s" % machine_of(setup["machine"]), day(summary["written"]), TIER_NAMES.get(setup["tier"], setup["tier"]), " · quant by %s" % maker if maker else ""))]
     # One block: the headline number, and beside it the categories it is the mean of, each with its interval and its number of questions.
@@ -562,7 +564,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     parts = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
     between = [(names[a], names[b]) for a, b in sides] if sides else [(pair["first"], pair["second"]) for pair in pairs]
     title = "Capability index: %d runs of %s" % (len(summaries), labels[0]) if one_model else "Capability index: %d models" % len(summaries)
-    out: List[str] = [head(title, "InferGrade capability index · %s · comparison" % STATE, title, "%s tier · %s · in the order given, not ranked" % (
+    out: List[str] = [head(title, "InferGrade %s · %s · comparison" % (NAME, STATE), title, "%s tier · %s · in the order given, not ranked" % (
         tier, "the same mode for every run" if said else "the same questions, limits and mode for every run"))]
     out.append('<section class="card"><h2>Index</h2>')
     estimated = any(one["index"].get("estimated") for one in summaries)

@@ -1,0 +1,374 @@
+"""capability-index-v0.2: the frozen file, and that its tiers alone decide how a question is asked.
+
+What can go wrong with it: the file changes under its name; it differs from the draft in more than was decided; or two runs of one model
+are kept apart, or taken together, for the wrong reason. No model, server or harness runs here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / "scripts"), str(Path(__file__).resolve().parent)]
+import capability_index as index  # noqa: E402
+import capability_index_definition as definition  # noqa: E402
+import make_capability_index_draft as script  # noqa: E402
+from infergrade import capability_index_batches as batches  # noqa: E402
+from infergrade import capability_index_deliver as deliver  # noqa: E402
+from infergrade import capability_index_migrate as migrate  # noqa: E402
+from infergrade import public_harness as lane  # noqa: E402
+import test_capability_index_v01 as v01  # noqa: E402 - its made-up runs with the settings that the lane records
+import test_capability_index_v01_stable_ids as stable  # noqa: E402 - its stand-ins for a run, a queue and a memory
+
+V02, DRAFT, CANDIDATE_16 = definition.V02, definition.DRAFT_STABLE_IDS, definition.LAST_CANDIDATE
+FILE = definition.FOLDER / (V02 + ".json")
+ONCE = [32768]
+SHARED = v01.FIRST  # the four benchmarks of Standard, which Complete asks too
+ESCALATED = [*SHARED, "mrcr", "bbeh_mini", "bfcl_single"]
+# Every place in which v0.2 differs from the draft that it was made from. Nothing else may.
+TEXTS = {"/admission/1", "/batches/pooled", "/changes/v0.1-stable-ids", "/changes/v0.2", "/extras/choose/1/seen", "/retirement",
+         "/tiers/quick/for", "/tiers/standard/for", "/batches/limit", "/extras/what", "/known_limits", "/reasoning", "/components/bfcl_single/why_diagnostic", "/components/ifbench/tokens_guess_is_a_guess", "/components/mrcr/why_diagnostic",
+         "/components/tau2_retail/note", "/components/tau2_retail/shown_below_that_because",
+         *("/reply_limits/" + key for key in ("asked_once", "at_once", "cost", "escalating", "minutes/how", "observed/what", "tiers", "why", "why_not_every_doubling", "why_one_limit"))}
+SETTINGS = {"/index", "/name", "/state", "/reply_limits/factor", "/reply_limits/by_tier/quick/limits", "/reply_limits/by_tier/quick/one_limit_where_it_fits", "/reply_limits/by_tier/standard/limits",
+            *("/components/%s/%s" % (name, key) for name in ESCALATED for key in ("reply_limit_tokens", "reply_limit_escalates_to"))}
+
+
+def differing(one, other, at=""):
+    if isinstance(one, dict) and isinstance(other, dict):
+        return {place for key in {*one, *other} for place in (differing(one[key], other[key], at + "/" + key) if key in one and key in other else {at + "/" + key})}
+    if isinstance(one, list) and isinstance(other, list) and len(one) == len(other):
+        return {place for number, pair in enumerate(zip(one, other)) for place in differing(*pair, "%s/%d" % (at, number))}
+    return set() if one == other else {at}
+
+
+class TheFile(unittest.TestCase):
+    def setUp(self):
+        self.new, self.draft, self.old = (json.loads((definition.FOLDER / (name + ".json")).read_text(encoding="utf-8")) for name in (V02, DRAFT, CANDIDATE_16))
+
+    def test_its_name_never_points_to_another_file(self):
+        """When this fails, somebody changed a frozen file. Put it back. A change is a new name, v0.2.1, with a file of its own."""
+        digest, name = (FILE.parent / (FILE.name + ".sha256")).read_text(encoding="utf-8").split()
+        self.assertEqual((name, hashlib.sha256(FILE.read_bytes()).hexdigest()), (FILE.name, digest))
+        self.assertEqual(digest, "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5")
+        self.assertEqual(definition.load(DRAFT)["sha256"], "194986dc768697736d1fbe57ff9bfd234b3b07711e1a4338f01494f15986d77e")
+        self.assertEqual(definition.load(CANDIDATE_16)["sha256"], "fd498df6e31e565ad6250a588e3582af77cb88ebe3ca98d32b9d87fe4c4cba22")
+
+    def test_it_is_the_draft_but_for_the_places_that_were_decided(self):
+        self.assertEqual(differing(self.draft, self.new), TEXTS | SETTINGS | {"/components/%s/note" % name for name in ESCALATED})
+        self.assertEqual((json.dumps(script.frozen(self.draft), indent=1, ensure_ascii=False) + "\n").encode("utf-8"), FILE.read_bytes())  # and the script says how it was made
+
+    def test_its_tiers_ask_the_same_questions(self):
+        def asked(found, tier):
+            return {name: lane.load_panel(panel)["item_ids"] for name, panel in found["tiers"][tier]["panels"].items()}
+
+        for tier in ("quick", "standard"):
+            self.assertEqual(asked(self.new, tier), asked(self.draft, tier))
+        self.assertEqual(asked(self.new, "quick"), asked(self.old, "quick"))
+        self.assertEqual([definition.questions(definition.load(), tier) for tier in ("quick", "standard")], [160, 416])
+
+    def test_both_tiers_have_one_limit_and_what_is_many_replies_keeps_its_own(self):
+        found = definition.load()
+        for tier in found["tiers"]:
+            self.assertTrue(definition.asks_once(found, tier))
+            self.assertFalse(definition.one_limit(found, tier))
+            self.assertEqual({name: definition.ladder(found, name, tier) for name in found["components"]}, {name: ONCE if name in ESCALATED else [16384] if name == "scicode" else [8192] for name in found["components"]})
+        self.assertFalse(any(definition.asks_once(definition.load(name), tier) for name in (DRAFT, CANDIDATE_16) for tier in ("quick", "standard")))
+
+    def test_a_file_that_asks_once_and_goes_on_to_a_larger_limit_is_refused(self):
+        for change in (lambda found: found["components"]["ifbench"].update(reply_limit_escalates_to=65536), lambda found: found["reply_limits"]["by_tier"]["quick"].update(one_limit_where_it_fits=True),
+                       lambda found: found["reply_limits"]["by_tier"]["quick"].update(limits=[20000]), lambda found: found["reply_limits"]["by_tier"]["quick"].update(limits=[])):
+            broken = json.loads(json.dumps(self.new))
+            change(broken)
+            self.assertIn("reply limits of the tier quick", definition.problem_in(broken, V02))
+
+    def test_its_text_promises_no_second_asking_and_holds_no_figure_of_other_people(self):
+        text = FILE.read_text(encoding="utf-8")
+        for words in ("escalat", "is asked again with", "batch narrows it", "next limit", "last limit alone", "one_limit_where_it_fits", "ladder", "v0.1\\b(?!-stable)", "[Aa]rtificial ?[Aa]nalysis"):
+            self.assertIsNone(re.search(words, text), words)
+        for figure in ("86%", "85 to 86", "89%", "83%", "91%", "11 of 112", "a tenth of the information"):
+            self.assertNotIn(figure, text)
+
+    def test_what_a_tiers_index_can_show_is_the_reports_own_arithmetic(self):
+        def reach(batch):
+            rows = [(100 / 6, 50 * batch)] * 2 + [(100 / 3, 30 * batch)] * 2  # three categories, the first with two benchmarks
+            value, low, high = index.together([(weight, 0.5, index.wilson(count / 2, count)) for weight, count in rows])
+            return "%.1f to %.1f" % (low, high)
+
+        self.assertIn("Examples of its 95%% interval, for a model that scores 50%% on each of the four: %s with one batch, %s with two, %s with three." % tuple(map(reach, (1, 2, 3))), self.new["tiers"]["quick"]["for"])
+        # And no more than examples: a second batch that scores far from the first makes an interval wider.
+        width = lambda right, asked: index.wilson(right, asked)[1] - index.wilson(right, asked)[0]  # noqa: E731
+        self.assertGreater(width(50, 100), width(0, 50))
+
+    def test_it_says_which_counted_benchmark_is_asked_otherwise(self):
+        for text in (self.new["reply_limits"]["asked_once"], self.new["changes"]["v0.2"], self.new["tiers"]["standard"]["for"]):
+            self.assertIn("36 conversations", text)
+            self.assertIn("8,192 tokens", text)
+        self.assertIn("ingle-reply question", self.new["reply_limits"]["asked_once"])
+
+    def test_it_is_the_default_and_the_words_for_it_are_plain(self):
+        self.assertEqual((definition.CURRENT, index.INDEX, definition.frozen(), definition.offered()), (V02, V02, (V02, CANDIDATE_16), (V02, definition.DRAFT, DRAFT, CANDIDATE_16)))
+        self.assertEqual((definition.index_words(definition.load()), definition.state_words(definition.load())), ("capability index v0.2", "experimental"))
+        self.assertEqual(definition.index_words(definition.load(DRAFT)), "capability index")
+
+
+class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
+    """The stray-id guard over all that v0.2 prints and writes, with the draft's own tests, and what a run records and pools."""
+    OF, SHORT, LONG = V02, ONCE, ONCE
+    TOGETHER = [(4, 8), (4, 8), (4, 4)]  # Complete too
+    APART = "not in one queue: tau2 retail, because it is asked one at a time"
+
+    def ran(self, name):
+        return json.loads((self.root / name / "index-run.json").read_text())["setup"], json.loads((self.root / name / "index-report.json").read_text())
+
+    def pooled(self, *names):
+        code, said = self.said("pool", *(self.root / name for name in names), "--json", self.root / "pool.json")
+        self.assertEqual(code, 0, said)
+        return said, json.loads((self.root / "pool.json").read_text())
+
+    def test_one_setup_with_and_without_a_queue_at_four_and_at_eight(self):
+        run, together, _ = self.with_a_queue()
+        ways = {"queue-8": ("--one-queue",), "queue-4": ("--one-queue", "--slots", "4"), "alone-8": (), "alone-4": ("--slots", "4"), "alone-1": ("--slots", "1")}
+        for name, words in ways.items():
+            code, said = run(name, *words)
+            self.assertEqual(code, 0, said)
+            setup, report = self.ran(name)
+            self.assertEqual((setup["asked_once"], setup["reply_limits"], [key for key in ("reply_ceilings", "reply_ladders", "escalation") if key in setup]), (True, dict.fromkeys(SHARED, 32768), []))
+            self.assertEqual({tuple(row["reply_limits_asked"]) for row in report["components"]}, {(32768,)})
+            contexts = {json.loads((self.root / name / "runs" / one / "report.json").read_text())["identity"]["server"]["context_tokens"] for one in SHARED}
+            self.assertEqual(contexts, {40960}, name)  # LiveCodeBench alone would do with less, and would then be another setup than in a queue
+        self.assertEqual(together, [(4, 8), (4, 4)])
+        self.assertEqual({name: self.ran(name)[1]["components"][0]["slots"] for name in ways}, {"queue-8": 8, "queue-4": 4, "alone-8": 8, "alone-4": 4, "alone-1": 1})
+        said, found = self.pooled(*ways)
+        self.assertEqual((found["separated"], [len(one["runs"]) for one in found["components"]]), ([], [5] * 4), said)
+        self.assertEqual(set(found["pooled_all_the_same"]["one queue"]), {"in one queue", "one after another"})
+        self.assertIn("InferGrade capability index v0.2, pooled over 5 runs of one setup (experimental, %s)" % V02, said)
+        self.said("compare", self.root / "queue-8", self.root / "alone-4", "--json", self.root / "compare.json")
+        self.assertEqual(json.loads((self.root / "compare.json").read_text())["components_used"], SHARED)
+        self.assertTrue(batches.same_run_setup(self.ran("queue-8")[0], self.ran("alone-4")[0]))  # by which `--batch next` finds what is held
+
+    def test_what_was_asked_otherwise_is_not_pooled(self):
+        self.with_a_queue()[0]("now")
+        run = stable.WhatIsStoredAndShown.run_with_stand_ins(self)[0]
+        self.assertEqual(run("smaller", "--reply-limit", "gpqa_diamond=8192")[0], 0)
+        self.assertEqual(run("again", "--index", CANDIDATE_16, "--tier", "quick", "--slots", "1")[0], 0)  # one at a time candidate.16 asks again what ran out
+        self.assertEqual(run("draft", "--index", DRAFT, "--slots", "1")[0], 0)
+        _, found = self.pooled("now", "smaller", "again", "draft")
+        apart = {(one["run"], one["component"]): one["differs_in"] for one in found["separated"]}
+        self.assertEqual(set(apart), {("smaller", "gpqa_diamond"), *((name, one) for name in ("again", "draft") for one in SHARED)})
+        self.assertTrue(all(any(part.startswith("reply limits") for part in parts) for parts in apart.values()), apart)
+        row = next(one for one in self.ran("smaller")[1]["components"] if one["component"] == "gpqa_diamond")
+        self.assertIn("asked with a reply limit of 8,192 tokens, where the definition asks once with 32,768: another measurement than the definition's", [one["words"] for one in row["caveats"]])
+
+    def test_a_candidates_queue_is_still_kept_apart(self):
+        one, setup = {"one_queue": {"replies": 1}}, {"asked_once": True}
+        self.assertFalse(batches.queued_alike(one, {}))
+        self.assertTrue(batches.queued_alike(one, {}, (setup, setup)))
+        self.assertTrue(batches.queued_alike(one, {}, (setup, {})))  # a queue of v0.2 and a candidate that asked by itself: asked alike
+        self.assertFalse(batches.queued_alike({}, one, (setup, {})))
+
+    def test_memory_for_two_places_asks_two_at_once_and_each_once(self):
+        run, together, _ = self.with_a_queue()
+        with mock.patch.object(index.escalate, "free_mac_mib", lambda _seen: 7000.0):
+            self.assertEqual(run("queue", "--one-queue")[0], 0)
+            self.assertEqual(run("alone")[0], 0)
+            self.assertEqual(run("older", "--index", CANDIDATE_16, "--tier", "quick")[0], 0)
+        self.assertEqual(together, [(4, 2)])
+        for name in ("queue", "alone"):
+            self.assertEqual({(tuple(row["reply_limits_asked"]), row["slots"]) for row in self.ran(name)[1]["components"]}, {((32768,), 2)})
+        self.assertEqual({tuple(row["reply_limits_asked"]) for row in self.ran("older")[1]["components"]}, {(8192, 32768)})  # what the free memory of that day decided there
+        self.assertEqual(self.pooled("queue", "alone")[1]["separated"], [])
+
+    def test_complete_shares_a_queue_and_a_standard_run_grows_into_it(self):
+        run, together, _ = self.with_a_queue()
+        self.assertEqual(run("complete", "--tier-name", "complete", "--one-queue")[0], 0)
+        self.assertEqual(together, [(4, 8)])
+        rows = {row["component"]: row for row in self.ran("complete")[1]["components"]}
+        self.assertEqual({name: bool(row.get("one_queue")) for name, row in rows.items()}, {**dict.fromkeys(SHARED, True), "tau2_retail": False})
+        self.assertEqual(rows["tau2_retail"]["reply_limits_asked"], [8192])
+        # A Standard run and what `migrate` says is missing are, pooled, the whole of Complete.
+        self.assertEqual(run("standard")[0], 0)
+        found = self.told(self.root / "standard", "--to", "v0.2", "--tier-name", "complete")[1]["run"]
+        self.assertEqual([(one["state"], one["to_ask"]) for one in found["benchmarks"]],
+                         [("carries over, 50 of 100 questions", 50)] * 2 + [("carries over, 30 of 90 questions", 60)] * 2 + [("not asked in this run", 36)])
+        names = []
+        for line in found["top_up"]["commands"]:
+            words = shlex.split(line)[2:]
+            if words[0] == "run":
+                names.append(words[words.index("--output") + 1])
+                self.assertEqual(run(names[-1], *words[words.index("--model") + 2:words.index("--output")])[0], 0, line)
+        whole = self.pooled("standard", *names)[1]
+        self.assertEqual((whole["separated"], whole["index"]["estimated"], {one["component"]: one["questions"] for one in whole["components"]}),
+                         ([], False, {"gpqa_diamond": 100, "mmlu_pro": 100, "ifbench": 90, "livecodebench": 90, "tau2_retail": 36}))
+
+    def model_given(self, name, *words):
+        """`run` with a model that Runner does not list, with what the line says of its thinking."""
+        source = "https://huggingface.co/some/model/blob/%s/README.md" % ("a" * 40)
+        return stable.WhatIsStoredAndShown.run_with_stand_ins(self)[0](name, "--slots", "4", *words, *(("--thinking-source", source) if "--thinking-levels" in words else ()))
+
+    def test_the_level_is_the_highest_unless_another_is_named_and_is_recorded_and_shown(self):
+        sent, plain = [], index.request_for
+        with mock.patch.object(index, "request_for", side_effect=lambda *given, **named: sent.append(plain(*given, **named)) or sent[-1]):
+            for name, words, level, told, server, asked in (
+                    ("high", ("--thinking-levels", "low,medium,high"), "high", "thinking at high effort", "high", None), ("low", ("--thinking-levels", "low,medium,high", "--thinking", "low"), "low", "thinking at low effort", "low", None),
+                    ("off", ("--thinking-levels", "low,medium,high", "--thinking", "off"), "off", "thinking off", None, "off"), ("on", ("--thinking-levels", "on"), "on", "thinking on", None, None),
+                    ("none", ("--thinking-levels", "none"), "does_not_think", "a model that does not think", None, None),
+                    ("undeclared", (), "the_templates_default", "thinking on at the template's default, its levels not declared", None, None)):
+                sent.clear()
+                code, said = self.model_given(name, *words)
+                self.assertEqual(code, 0, said)
+                self.assertEqual({(one["server"].get("reasoning_effort"), one.get("thinking")) for one in sent}, {(server, asked)}, name)
+                setup, report = self.ran(name)
+                self.assertEqual((setup["reasoning"]["level"], report["setup"]["reasoning"], setup["reasoning"]["levels"]), (level, setup["reasoning"], {"on": [], "none": [], "undeclared": None}.get(name, ["low", "medium", "high"])))
+                self.assertIn("tier Standard · %s, the makers' sampler" % told, (self.root / name / "index-report.txt").read_text())
+                self.assertIn(told[0].upper() + told[1:].replace("'", "&#x27;"), (self.root / name / "index-report.html").read_text())
+                self.assertIn("Reasoning %s" % told, said)
+        said, found = self.pooled("high", "low", "off", "on", "none", "undeclared")
+        self.assertEqual({(one["run"], tuple(part.split(" (")[0] for part in one["differs_in"])) for one in found["separated"]}, {(name, ("reasoning",)) for name in ("low", "off", "on", "none", "undeclared")}, said)
+        self.assertFalse(batches.same_run_setup(self.ran("high")[0], self.ran("off")[0]))
+        code, said = self.said("compare", self.root / "high", self.root / "off")
+        self.assertIn("were asked with other reasoning (thinking at high effort; thinking off)", said)
+        self.assertNotIn("left out", said)
+
+    def test_a_level_that_the_model_does_not_have_is_refused_before_anything_is_asked(self):
+        for words, sentence in ((("--thinking-levels", "low,high", "--thinking", "xhigh"), "has no level xhigh. --thinking takes highest, low, high, off"), (("--thinking", "high"), "nothing says which levels it has"),
+                                (("--thinking-levels", "none", "--thinking", "off"), "does not think, so there is nothing to turn off"), (("--thinking-levels", "low,low"), "each once")):
+            code, said = self.model_given("refused", *words)
+            self.assertEqual((code, sentence in said, (self.root / "refused").exists()), (2, True, False), said)
+        self.assertEqual(stable.WhatIsStoredAndShown.run_with_stand_ins(self)[0]("refused", "--thinking-levels", "low,high")[0], 2)  # without the page that says so
+        self.assertIsNone(stable.parsed("run", "--index", CANDIDATE_16, "--model", "m", "--thinking", "off")[0])  # an index that says nothing of it
+
+    def test_every_listed_model_says_how_it_thinks(self):
+        for name, one in index.MODELS.items():
+            self.assertIsNone(index.reasoning_problem(one["reasoning"]), name)
+            for wanted in (None, "off"):
+                lane._check_sampler(index.asked_to_think(index.load_model(name), wanted)["sampler"])
+        self.assertEqual({name: index.asked_to_think(index.load_model(name), None)["thinking"]["level"] for name in ("lfm3-1.7b", "spark-x2.6-4b")}, {"lfm3-1.7b": "on", "spark-x2.6-4b": "high"})
+        self.assertEqual(index.batch_folder(index.argparse.Namespace(tier="quick"), index.asked_to_think(index.load_model("lfm3-1.7b"), "off")), "index-runs/lfm3-1.7b-q4_k_m-v0.2-standard-thinking-off")
+        listed = self.root / "listed.json"  # as a job of the worker writes one: the file is known by its digest
+        listed.write_text(json.dumps({"label": "any", "path": "/m.gguf", "sha256": index.MODELS["spark-x2.6-4b"]["sha256"], "sampler": index.MODELS["spark-x2.6-4b"]["sampler"]}))
+        self.assertEqual(index.load_model(str(listed))["reasoning"]["levels"], ["low", "high"])
+
+    def test_replies_that_ran_out_are_counted_for_every_benchmark_by_where_the_limit_found_them(self):
+        run = stable.WhatIsStoredAndShown.run_with_stand_ins(self)[0]
+        plain = lane.run
+
+        def cut(request, folder, cache, **named):
+            report = plain(request, folder, cache, **named)
+            for number, item in enumerate(report["items"][:3]):
+                item.update(hit_token_cap=True, empty_answer=number < 2, reasoning_characters=900)
+            for item in report["items"][3:]:
+                item.update(hit_token_cap=False, empty_answer=False, reasoning_characters=900)
+            stable.made.left_by_the_lane(folder, report, regrade=None)
+            return report
+
+        with mock.patch.object(lane, "run", cut):
+            self.assertEqual(run("one", "--slots", "4")[0], 0)
+        report = self.ran("one")[1]
+        self.assertEqual({row["component"]: tuple(row["reply_budget"][key] for key in ("ran_out_of_tokens", "ran_out_while_thinking", "ran_out_while_answering")) for row in report["components"]}, dict.fromkeys(SHARED, (3, 2, 1)))
+        self.assertEqual([(one["component"], one["ran_out"], one["of"], one["still_thinking"], one["answering"]) for one in report["index"]["ran_out"]], [(name, 3, 30 if name in ("ifbench", "livecodebench") else 50, 2, 1) for name in SHARED])
+        self.assertIn("Cut off at the reply limit and graded as they stood: GPQA Diamond 3 of 50 (2 still thinking, 1 answering), MMLU-Pro 3 of 50", (self.root / "one/index-report.txt").read_text())
+        self.assertIn("3 of 50 hit the reply limit, 2 still thinking", (self.root / "one/index-report.html").read_text())
+
+    def test_the_context_is_the_same_in_a_queue_and_by_itself_also_with_a_limit_set_by_hand(self):
+        run, together, _ = self.with_a_queue()
+        words = ("--slots", "4", "--reply-limit", "gpqa_diamond=8192")
+        self.assertEqual([run(name, *words, *more)[0] for name, more in (("queue", ("--one-queue",)), ("alone", ()))], [0, 0])
+        contexts = [{one: json.loads((self.root / name / "runs" / one / "report.json").read_text())["identity"]["server"]["context_tokens"] for one in SHARED} for name in ("queue", "alone")]
+        self.assertEqual(contexts, [dict.fromkeys(SHARED, 40960)] * 2)
+        self.assertEqual((together, self.pooled("queue", "alone")[1]["separated"]), ([(4, 4)], []))
+        code, said = run("larger", "--one-queue", "--slots", "4", "--reply-limit", "gpqa_diamond=65536")
+        self.assertIn("not in one queue: GPQA Diamond, because its reply limit was set by hand and needs a larger context than the others have", said)
+        self.assertEqual(together[1:], [(3, 4)])
+
+    def test_the_first_lines_of_a_report_and_of_the_page(self):
+        run = stable.WhatIsStoredAndShown.run_with_stand_ins(self)[0]
+        code, said = run("one", "--slots", "4")
+        text, page = ((self.root / "one" / name).read_text() for name in ("index-report.txt", "index-report.html"))
+        self.assertEqual((code, text.splitlines()[0]), (0, "InferGrade capability index v0.2, experimental (%s): measured on this model file, on this machine" % V02), said)
+        self.assertIn('<p class="eyebrow">InferGrade capability index v0.2 · experimental</p>', page)
+        self.assertIn("\nExperimental. An interval covers", text)
+        for word in ("candidate", "draft", "asked again", "escalat"):
+            self.assertNotIn(word, (text + re.sub(r"<style>.*?</style>", "", page, flags=re.DOTALL)).lower())
+        self.assertEqual(index.batch_folder(index.argparse.Namespace(tier="quick"), {"label": "m"}), "index-runs/m-v0.2-standard")
+        self.assertEqual({key: value for key, value in deliver.described(index.read_run(self.root / "one"), index).items() if key in ("index", "tier", "reply_limits")}, {"index": V02, "tier": "quick"})
+
+    def test_runs_of_candidate_16_are_read_as_they_were(self):
+        run = stable.WhatIsStoredAndShown.run_with_stand_ins(self)[0]
+        self.assertEqual(run("older", "--index", CANDIDATE_16, "--tier", "full", "--components", "gpqa_diamond,mmlu_pro")[0], 0)
+        code, said = self.said("report", "--output", self.root / "older")
+        self.assertEqual((said.splitlines()[0], "tier full" in said, "is read here with" in said), (
+            "InferGrade capability index, experimental candidate (%s): measured on this model file, on this machine" % CANDIDATE_16, True, False), said)
+        self.assertEqual(index.INDEX, V02)
+
+    def test_plan_says_one_limit_and_no_second_asking(self):
+        for kind in ("metal", "cuda", "cpu"):
+            with mock.patch.object(index, "accelerator", lambda: kind):  # noqa: B023
+                for tier in ("standard", "complete"):
+                    code, said = self.said("plan", "--model", "spark-x2.6-4b", "--tier-name", tier)
+                    self.assertEqual(code, 0, said)
+                    self.assertIn("Every question is asked once, with the reply limit above.", said)
+                    for words in ("escalate", "asked again", "re-ask", "last limit,", "65,536"):
+                        self.assertNotIn(words, said)
+
+    def test_the_word_standard_alone_is_refused_after_tier(self):
+        args, said = stable.parsed("plan", "--model", "m", "--tier", "standard")
+        self.assertEqual((args, "says two tiers of %s" % V02 in said, "asks 416" in said), (None, True, True), said)
+        self.assertEqual([stable.parsed("run", "--model", "m", *words)[0].tier for words in ((), ("--tier-name", "standard"), ("--tier-name", "complete"), ("--tier", "quick"))], ["quick", "quick", "standard", "quick"])
+
+
+class Migrating(v01.Runs):
+    def at_level(self, folder, level):
+        """This run's record with a level of reasoning, as a run under v0.2 writes one."""
+        saved = json.loads((folder / "index-run.json").read_text())
+        saved["setup"]["reasoning"] = {"asked": "highest", "level": level}
+        (folder / "index-run.json").write_text(json.dumps(saved))
+        return folder
+
+    def test_nothing_of_an_earlier_index_carries_over_because_it_records_no_level(self):
+        now = self.at_level(self.run_of("now", V02, "quick", ONCE, label="m"), index.TEMPLATES_OWN)
+        older = self.run_of("older", CANDIDATE_16, "quick", ONCE, label="m")
+        said, found = self.told(older, "--to", "v0.2")
+        self.assertEqual([one["state"] for one in found["run"]["benchmarks"]], ["another measurement"] * 4)
+        self.assertIn("reasoning: not recorded, now the_templates_default", said)
+        self.said("pool", now, older, "--json", self.root / "pool.json")
+        self.assertEqual([len(one["runs"]) for one in json.loads((self.root / "pool.json").read_text())["components"]], [1] * 4)
+        code, said = self.said("compare", now, older)
+        self.assertIn("left out of the differences", said)
+        self.assertIn("reasoning that is not known to be the same", said)
+
+    def test_what_carries_over_is_what_pool_takes_together(self):
+        """Beside the level, a run of an earlier index is the same measurement where it asked once with 32,768 tokens, by itself and with the same context. Not where it asked again."""
+        now = self.at_level(self.run_of("now", V02, "quick", ONCE, label="m"), index.TEMPLATES_OWN)
+        for name, asked, limits, change, same in (("again", CANDIDATE_16, v01.SHORT, None, False), ("draft", DRAFT, v01.SHORT, None, False), ("once", CANDIDATE_16, ONCE, None, True), ("once-draft", DRAFT, ONCE, None, True),
+                                                  ("queue", CANDIDATE_16, ONCE, lambda report: report["identity"].update(one_queue=True), False),
+                                                  ("context", CANDIDATE_16, ONCE, lambda report: report["identity"]["server"].update(context_tokens=34816), False)):
+            older = self.run_of(name, asked, "quick", limits, label="m", change={"gpqa_diamond": change} if change else None)
+            self.at_level(older, index.TEMPLATES_OWN)
+            state = self.told(older, "--to", "v0.2")[1]["run"]["benchmarks"][0]["state"]
+            self.said("pool", now, older, "--json", self.root / "pool.json")
+            together = len(json.loads((self.root / "pool.json").read_text())["components"][0]["runs"]) == 2
+            self.assertEqual((state == "carries over", together), (same, same), (name, state))
+
+    def test_the_two_definitions_side_by_side(self):
+        for older in ("candidate.16", "v0.1-stable-ids"):
+            said, found = self.told("--from", older, "--to", "v0.2")
+            self.assertEqual([one["same_number"] for one in found["indexes"]], [False, False])
+            self.assertIn("reply limits: 8,192 then 32,768, now 32,768", said)
+            rows = {row["component"]: row for row in found["benchmarks"]}
+            self.assertEqual([rows[name]["status"] for name in (*SHARED, "tau2_retail", "scicode")], ["changed"] * 6)
+            self.assertEqual({part["tier"]: [one["what"] for one in part["changed"]] for part in rows["gpqa_diamond"]["tiers"]}, {
+                "quick": ["reply limits", "reasoning effort", "asked once with the last limit where the cards hold it"], "standard": ["reply limits", "reasoning effort"]})
+            self.assertEqual([one["what"] for one in rows["tau2_retail"]["tiers"][-1]["changed"]], ["reasoning effort"])
+
+
+if __name__ == "__main__":
+    unittest.main()

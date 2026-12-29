@@ -31,6 +31,10 @@ and which tier asks several batches (`batches.first_tier`, `batches.larger_tier`
 that a person can add to a tier; and for each benchmark `asked_with`, what of the harness decides its replies and grades; and
 `succeeds`, the index that it goes on from. capability-index-v0.1-stable-ids is a second draft with the same content. Its tiers keep
 the ids of the candidates, which are stored and sent, and each has a `name`, which a person reads and types after --tier-name.
+
+capability-index-v0.2 is the current index, made from the second draft. Its state is `released`: its name never points to another file, and any
+worker offers it. A file can say since: a `name` of the index for people; and one limit alone in a tier's `limits`. Then every question is asked
+once (`asks_once`), and nothing about how it is asked is left to the machine. And `reasoning`: at which level of its thinking a model is asked.
 """
 
 from __future__ import annotations
@@ -47,11 +51,13 @@ from .public_harness_documents import MAX_CONCURRENCY
 
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
-CURRENT = "capability-index-v1.0-candidate.16"
+V02 = "capability-index-v0.2"
+CURRENT = V02
 LAST_CANDIDATE = "capability-index-v1.0-candidate.16"  # what a run folder that names no index was asked under, or an earlier candidate: they name their tiers alike
 DRAFT = "capability-index-v0.1"  # asked only by name, with --index: nothing uses it by itself
-DRAFT_STABLE_IDS = "capability-index-v0.1-stable-ids"  # the other way to name the same tiers. One of the two is to be chosen
+DRAFT_STABLE_IDS = "capability-index-v0.1-stable-ids"  # the other way to name the same tiers, from which v0.2 was made
 DRAFTS = (DRAFT, DRAFT_STABLE_IDS)
+RELEASED = "released"  # a state: the file is frozen, and a worker offers it without being told to. The others are `candidate` and `draft`
 # The values of a tier's `sampling_on_card`: for every model, or only for one with a plain sampler. A wish, never a condition of the run.
 WHERE_IT_WORKS, WHERE_PLAIN = "where_it_works", "where_the_sampler_is_plain"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
@@ -72,7 +78,8 @@ class DefinitionError(ValueError):
     pass
 
 
-def load(index: str = CURRENT) -> Dict[str, Any]:
+def load(index: Optional[str] = None) -> Dict[str, Any]:
+    index = index or CURRENT
     path = FOLDER / (index + ".json")
     if not path.is_file():
         raise DefinitionError("there is no definition of %s in %s" % (index, FOLDER))
@@ -94,6 +101,15 @@ def of_folders(folders: Sequence[Path]) -> Optional[str]:
         except (OSError, ValueError, KeyError, TypeError):
             return None
     return found.pop() if len(found) == 1 else None
+
+
+def reader_of(folders: Sequence[Path]) -> Optional[str]:
+    """The index to read these run folders with where the line names none: their own where all were asked under one that `--index` takes, the
+    last candidate where all are runs of candidates, as it was while that was the current index, and otherwise None, the current one."""
+    asked = [of_folders([folder]) for folder in folders]
+    if len(set(asked)) == 1 and asked[0] in offered():
+        return asked[0]
+    return LAST_CANDIDATE if asked and all(one is None or one.startswith("capability-index-v1.0-candidate.") for one in asked) else None
 
 
 def problem_in(definition: Mapping[str, Any], index: str) -> str:
@@ -169,15 +185,20 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
     for tier, one in ((definition.get("reply_limits") or {}).get("by_tier") or {}).items():
         # A tier without a list doubles its limit each time, and can still say how many at once and where to sample.
         steps = one.get("limits", [1, 2]) if isinstance(one, dict) and one else None
-        if tier not in definition["tiers"] or not isinstance(steps, list) or len(steps) < 2 or not all(type(step) is int for step in steps) or steps != sorted(set(steps)) \
+        if tier not in definition["tiers"] or not isinstance(steps, list) or not steps or not all(type(step) is int for step in steps) or steps != sorted(set(steps)) \
                 or type(one.get("one_limit_where_it_fits", False)) is not bool or set(one) - {"limits", "one_limit_where_it_fits", "most_at_once", "sampling_on_card"} \
                 or one.get("sampling_on_card", WHERE_IT_WORKS) not in (WHERE_IT_WORKS, WHERE_PLAIN) \
                 or type(one.get("most_at_once", 2)) is not int or not 2 <= one.get("most_at_once", 2) <= MAX_CONCURRENCY:
-            return "the reply limits of the tier %s have to be a tier's, two or more, and rising; one_limit_where_it_fits is true or false, most_at_once 2 to %d, sampling_on_card %s or %s" % (
+            return "the reply limits of the tier %s have to be a tier's, one or more, and rising; one_limit_where_it_fits is true or false, most_at_once 2 to %d, sampling_on_card %s or %s" % (
                 tier, MAX_CONCURRENCY, WHERE_IT_WORKS, WHERE_PLAIN)
+        if len(steps) == 1 and ("one_limit_where_it_fits" in one or any("reply_limit_escalates_to" in part for part in components.values()) or not any(
+                part["reply_limit_tokens"] == steps[0] for part in components.values())):
+            return "the reply limits of the tier %s are one alone, with which it asks once: so no benchmark can go on to a larger one, and the benchmarks have to name it" % tier
     for one in (definition.get("extras") or {}).get("choose", ()):
         if one.get("component") not in definition["on_request"] or not one.get("answers") or not one.get("seen"):
             return "the extra %s has to run on request, and to say what it answers and how long it was seen to take" % one.get("component")
+    if "reasoning" in definition and (definition["reasoning"].get("asked_at") != "highest" or not all(definition["reasoning"].get(key) for key in ("what", "set_by", "off", "cut_off"))):
+        return "reasoning says that a model is asked at its highest level, what that is, how it is set, what thinking off is and what becomes of replies that are cut off"
     flags = [one.get("flag") for one in definition["on_request"].values()]
     for name, one in definition["on_request"].items():
         shape = r"--[a-z]+(-[a-z]+)*" if "panel" in one else r"--[a-z]+(-[a-z]+)* [A-Z]+" if "panels" in one else None  # a switch, or an option that takes the choice
@@ -205,8 +226,15 @@ def first_tier(definition: Mapping[str, Any]) -> str:
 
 
 def state_words(definition: Mapping[str, Any]) -> str:
-    """What a report says the index is, from the definition's own `state`: "experimental candidate", "experimental draft"."""
-    return "experimental %s" % definition["state"]
+    """What a report says the index is, from the definition's own `state`: "experimental candidate", "experimental draft". Every index is
+    experimental today, and of a released one there is no more to say."""
+    return "experimental" if definition["state"] == RELEASED else "experimental %s" % definition["state"]
+
+
+def index_words(definition: Mapping[str, Any]) -> str:
+    """How the first line of a report names the index: "capability index v0.2", or "capability index" where the definition has no name for people."""
+    named = definition.get("name") or "Capability index"
+    return named[0].lower() + named[1:]
 
 
 def tier_name(definition: Mapping[str, Any], tier: str) -> str:
@@ -217,6 +245,11 @@ def tier_name(definition: Mapping[str, Any], tier: str) -> str:
 def offered() -> Tuple[str, ...]:
     """The indexes that `--index` takes: the current one, the drafts, and the last candidate, also once it is no longer the current one."""
     return tuple(dict.fromkeys((CURRENT, *DRAFTS, LAST_CANDIDATE)))
+
+
+def frozen() -> Tuple[str, ...]:
+    """The indexes that every worker offers, the current one first: their files never change. A draft is offered only where it was named."""
+    return tuple(dict.fromkeys((CURRENT, LAST_CANDIDATE)))
 
 
 def questions(definition: Mapping[str, Any], tier: str) -> int:
@@ -335,7 +368,7 @@ def tables(definition: Mapping[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], Di
 
 def described(definition: Mapping[str, Any]) -> str:
     """The index as a tree: categories, their components, and the panel each tier asks."""
-    lines = ["%s (%s)" % (definition["index"], definition["state"]), "  " + definition["what_it_answers"], "  " + definition["aggregation"], ""]
+    lines = ["%s%s (%s)" % (definition["name"] + ", " if definition.get("name") else "", definition["index"], definition["state"]), "  " + definition["what_it_answers"], "  " + definition["aggregation"], ""]
     for category in definition["categories"]:
         lines.append("%s: %s" % (category["name"], category["question"]))
         for name, one in definition["components"].items():
@@ -386,7 +419,8 @@ def described(definition: Mapping[str, Any]) -> str:
     if limits:
         rising = ["%s %s to %s" % (one["name"], format(one["reply_limit_tokens"], ","), format(one["reply_limit_escalates_to"], ","))
                   for one in definition["components"].values() if "reply_limit_escalates_to" in one]
-        lines += ["Reply limits: " + limits["escalating"], "  " + limits["why"], "  Escalating: %s" % "; ".join(rising)]
+        lines += ["Reply limits: " + limits["escalating"], "  " + limits["why"], "  Escalating: %s" % "; ".join(rising)] if "escalating" in limits else [
+            "Reply limits: " + limits["asked_once"], "  " + limits["why"], "  " + limits["why_one_limit"]]
         for tier in definition["tiers"]:
             one = (limits.get("by_tier") or {}).get(tier) or {}
             if limits.get("by_tier"):
@@ -396,6 +430,8 @@ def described(definition: Mapping[str, Any]) -> str:
                     "" if not one.get("sampling_on_card") else "; sampling on the card where that works" + (
                         ", for a model whose sampler has no top-k and no penalty" if one["sampling_on_card"] == WHERE_PLAIN else ""))))
         lines.append("")
+    if definition.get("reasoning"):
+        lines += ["Reasoning: " + definition["reasoning"]["what"], *("  " + definition["reasoning"][key] for key in ("set_by", "off", "cut_off")), ""]
     customer = definition.get("customer")
     if customer:
         needs = ", ".join(one["name"] for one in definition["components"].values() if one.get("needs_customer"))
@@ -428,6 +464,12 @@ def ladder(definition: Mapping[str, Any], name: str, tier: str) -> List[int]:
 def one_limit(definition: Mapping[str, Any], tier: str) -> bool:
     """Whether a run of this tier may ask every question once with its last limit, where the machine holds that."""
     return bool((((definition.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("one_limit_where_it_fits"))
+
+
+def asks_once(definition: Mapping[str, Any], tier: Optional[str]) -> bool:
+    """Whether this tier names one reply limit alone. Then every question is asked once on every machine, and how many are asked at once, and
+    whether benchmarks share one queue, decide only when each is asked."""
+    return len((((definition.get("reply_limits") or {}).get("by_tier") or {}).get(tier) or {}).get("limits") or ()) == 1
 
 
 def most_at_once(definition: Mapping[str, Any], tier: str) -> Optional[int]:

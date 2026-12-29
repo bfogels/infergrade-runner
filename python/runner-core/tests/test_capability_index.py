@@ -26,6 +26,7 @@ from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
 from infergrade import public_harness_documents as documents  # noqa: E402
 from infergrade import public_harness_tau2 as tau2  # noqa: E402
+from candidate_16_is_current import setUpModule, tearDownModule  # noqa: E402, F401 - these tests are of that index
 import test_public_harness_tau2 as conversations  # noqa: E402 - the lane's own way to make a conversation without a model
 
 PREPARE = index.prepare  # the run's own preparation, for the classes below that put a stand-in in its place
@@ -3553,8 +3554,8 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(one["programs"], {"no_code_found": 2, "programs_out_of_time": 3, "programs_without_result": 1})
         self.assertEqual(one["interval"], index.wilson(12, 30))
         self.assertEqual(one["remarks"], [
-            "A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the "
-            "result. Nobody independent has checked this arrangement. Do not use these grades as a trusted public score",
+            "The benchmark's own test runner executes a program inside the process that holds the expected outputs and records the result, so a program could in principle pass its "
+            "problem without solving it. The grades have not been checked by an independent regrade: do not rest a decision on them alone",
             "programs tested in Linux's own sandbox. Compare only with runs that used the same kind of sandbox",
             "2 replies held no program and fail",
             "3 programs hit the time limit of the tests, which depends on this machine's speed",
@@ -4039,7 +4040,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         rows = {one["component"]: one["reply_budget"] for one in summary["components"]}
         self.assertEqual(rows["gpqa_diamond"], {
             "replies": 50, "reached_an_answer": 34, "reached_an_answer_share": 0.68, "reached_an_answer_means": "the reply ended on its own, within the reply limit, and holds an answer outside its thinking: text, or for a request with tools a call",
-            "no_reached_an_answer_because": None, "ran_out_of_tokens": 16, "ran_out_of_tokens_share": 0.32, "ran_out_before_an_answer": 16})
+            "no_reached_an_answer_because": None, "ran_out_of_tokens": 16, "ran_out_of_tokens_share": 0.32, "ran_out_before_an_answer": 16, "ran_out_while_thinking": 0, "ran_out_while_answering": 0})
         # The score is untouched by it: 31 of 50, as the harness graded them. Of the replies that reached an answer, 31 of 34 are right, which the report does not turn into a score.
         self.assertEqual(({one["component"]: one["score"] for one in summary["components"]}["gpqa_diamond"], summary["index"]["value"]), (0.62, 50.5))
         self.assertEqual([rows["ifbench"][key] for key in ("reached_an_answer", "ran_out_of_tokens", "ran_out_before_an_answer")], [26, 3, 0])
@@ -4284,7 +4285,7 @@ class CaveatTests(WithCandidateFive, MadeUpRuns):
                          ([("ifbench", "items_without_a_grade", 2), ("livecodebench", "grades_not_protected", 90), ("livecodebench", "grades_not_protected", 90)]))
         # What holds for the benchmark in every run is said once, and not once for each model.
         for text in (said, __import__("html").unescape((self.root / "pairs.html").read_text())):
-            self.assertEqual(text.count("LiveCodeBench v6: A program can pass its own problem without solving it") + text.count("LiveCodeBench v6: " + index.capability_index_html.NOT_PROTECTED), 1)
+            self.assertEqual(text.count("LiveCodeBench v6: The benchmark's own test runner executes a program inside") + text.count("LiveCodeBench v6: " + index.capability_index_html.NOT_PROTECTED), 1)
         self.assertIn("<li>LiveCodeBench v6: %s.</li>" % index.capability_index_html.NOT_PROTECTED.replace("'", "&#x27;"), (self.root / "pairs.html").read_text())  # on the page, in a short sentence
         self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", said)
         self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", (self.root / "pairs.html").read_text())
@@ -5553,7 +5554,7 @@ class DefinitionTests(MadeUpRuns):
 class ExtensionRunTests(CandidateFiveRunTests):
     """`run` with the extension asked beside a tier, for the current definition: the agent-task lane replaced by a stand-in, on a made-up Linux machine with Docker."""
 
-    DEFINITION = definition.CURRENT
+    DEFINITION = definition.LAST_CANDIDATE
 
     def setUp(self):
         super().setUp()
@@ -5631,7 +5632,7 @@ for name in dir(CandidateFiveRunTests):  # only this class's own tests
 class TodaysStopTests(CandidateFiveRunTests):
     """What ends a whole run, for the current definition."""
 
-    DEFINITION = definition.CURRENT
+    DEFINITION = definition.LAST_CANDIDATE
     test_after_a_stop_in_a_regrade = CandidateFiveRunTests.test_after_a_stop_in_a_regrade_a_later_call_counts_the_score_again_and_it_is_verified_only_if_the_regrade_ran
 
     def test_nothing_is_started_after_programs_that_may_still_run(self):
@@ -5755,7 +5756,7 @@ class TodaysIndexTests(MadeUpRuns):
         panels, never = re.search(r"for panel in ([^;]+); do", step).group(1).split(), re.findall(r'if grep -q "([^"$]+)"', step)
         always = re.findall(r'^ *grep -q "([^"$]+)"', step, re.MULTILINE)
         self.assertEqual((len(panels), len(never), len(always)), (4, 1, 1), step)
-        with mock.patch.object(index, "accelerator", lambda: "cpu"):
+        with mock.patch.object(index, "accelerator", lambda: "cpu"), index.working_by(definition.V02), mock.patch.object(definition, "CURRENT", definition.V02):  # the workflow asks the current index
             code, said = self.said(*command.split())
         self.assertEqual((code, [words for words in (*panels, *always) if words not in said], [words for words in never if words in said]), (0, [], []), said)
 
@@ -5764,16 +5765,18 @@ class TodaysIndexTests(MadeUpRuns):
         workflow = (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text()
         runs = re.findall(r"capability_index\.py run ((?:[^\n]*\\\n)*[^\n]*)", workflow)
         self.assertEqual(len(runs), 5)
+        self.addCleanup(index.use, index.DEFINITION)
+        index.use(definition.load(definition.V02))  # the workflow asks the current index
         for words in runs:  # a run without --components would ask the whole tier: tau2 retail, MRCR and LiveCodeBench with it
-            named, tier = re.search(r"--components (\S+)", words), re.search(r"--tier (\S+)", words).group(1)
+            named, tier = re.search(r"--components (\S+)", words), (re.search(r"--tier-name (\S+)", words) or [None, "standard"])[1]
             self.assertIsNotNone(named, words)
             asked = set(named.group(1).split(","))
             self.assertFalse({"tau2_retail", "mrcr", "livecodebench"} & asked, words)
             # Every name is one this tier has, or one whose own option is on the same command line.
             on_request = {name for name, one in index.DEFINITION["on_request"].items() if one["flag"].split()[0] in words}
-            self.assertLessEqual(asked, set(index.TIERS[tier]) | on_request, words)
+            self.assertLessEqual(asked, set(index.TIERS[definition.tier_by_name(index.DEFINITION, tier)]) | on_request, words)
             self.assertLessEqual({name for name in asked if name in index.COMPONENTS and "--reply-limit %s=" % name not in words}, set(), words)
-        self.assertIn("plan --model lfm3-1.7b --tier standard", workflow)
+        self.assertIn("plan --model lfm3-1.7b --tier-name complete", workflow)
 
     def broke_off(self, component, panel):
         """What the lane leaves of a benchmark whose harness ended before any reply came."""

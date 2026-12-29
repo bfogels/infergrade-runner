@@ -352,7 +352,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(default, reference, "the switch is the only difference")
         self.assertEqual(lane.generation_config(self.request)["extra_body"]["chat_template_kwargs"], {"enable_thinking": False})
         asked = dict(self.request, protocol="default_v1", sampler=quoted)
-        for change, message in (({"sampler": None}, "sampler"), ({"thinking": True}, "unknown fields"), ({"chat_template_kwargs": {}}, "unknown fields"),
+        for change, message in (({"sampler": None}, "sampler"), ({"thinking": True}, "thinking must be str"), ({"thinking": "on"}, "thinking can only be off"), ({"thinking": "off", "protocol": "default_v1"}, "thinking can only be off"), ({"chat_template_kwargs": {}}, "unknown fields"),
                                 ({"sampler": dict(quoted, settings={"temperature": 0.0}), "seed": 2}, "seed is only for"),
                                 ({"sampler": dict(quoted, source="https://example.com/card")}, "fixed revision")):
             with self.subTest(change), self.assertRaisesRegex(lane.HarnessError, message):
@@ -1305,6 +1305,37 @@ class RunTests(unittest.TestCase):
                     time.sleep(0.05)
                 seen = lane.observe_server("http://127.0.0.1:%d/v1" % port, request, None)
                 self.assertEqual((seen["thinking_switch"], seen["prompt_without_switch"]), found)
+
+    def test_a_level_of_reasoning_is_set_on_the_server_and_shown_by_it_and_no_request_names_it(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        for level, behavior, found in (("high", {"levels": ["low", "high"]}, True), ("low", {"levels": ["low", "high"]}, True), ("low", {"levels": ["low", "high"], "ignores_the_option": True}, False), ("high", {}, False)):
+            with self.subTest(level=level, behavior=behavior):
+                request = dict(make_request(self.work, thinks=True, **behavior), protocol="reference_v1", sampler=quoted)
+                request["server"] = {**request["server"], "reasoning_effort": level}
+                if not found:  # the template takes no level, or the server did not pass it on
+                    with self.assertRaisesRegex(lane.HarnessError, "did not show that the model's chat template takes the reasoning effort %s" % level):
+                        self.run_lane(request)
+                    shutil.rmtree(self.out)
+                    continue
+                report = self.run_lane(request)
+                arguments = report["requested_server"]["arguments"]
+                self.assertEqual((report["state"], arguments[arguments.index("--reasoning-effort") + 1], report["identity"]["server"]["reasoning_effort"], report["reported_server"]["reasoning_effort_confirmed"]), ("complete", level, level, True))
+                sent = [json.loads(line) for line in Path(request["model"]["path"] + ".requests").read_text().splitlines()]
+                self.assertEqual({json.dumps(body["chat_template_kwargs"]) for body in sent}, {'{"enable_thinking": true}'})
+                Path(request["model"]["path"] + ".requests").unlink()
+                shutil.rmtree(self.out)
+
+    def test_thinking_off_under_the_makers_sampler_is_sent_recorded_and_used_again_for_the_regrade(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        request = dict(make_request(self.work, thinks="if_asked"), protocol="reference_v1", sampler=quoted, thinking="off")
+        report = self.run_lane(request)
+        sent = [json.loads(line) for line in Path(request["model"]["path"] + ".requests").read_text().splitlines()]
+        self.assertEqual({body["chat_template_kwargs"]["enable_thinking"] for body in sent}, {False})
+        self.assertEqual((report["state"], report["thinking"], report["identity"]["thinking"]), ("complete", {"requested": "off", "verdict": "none_observed_switch_present"}, "off"))
+        self.assertEqual(lane.generation_config(lane._asked(report["identity"])), report["identity"]["generation"])
+        shutil.rmtree(self.out)
+        with self.assertRaisesRegex(lane.HarnessError, "has no switch that turns thinking off"):
+            self.run_lane(dict(make_request(self.work, switch=False), protocol="reference_v1", sampler=quoted, thinking="off"))
 
     def test_a_chosen_seed_is_sent_recorded_and_used_again_for_the_regrade(self):
         source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)

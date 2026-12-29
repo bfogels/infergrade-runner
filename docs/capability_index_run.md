@@ -7,12 +7,12 @@ run it as a job from a Hub and send the report there: `docs/experimental_worker.
 same command as `infergrade capability-index`; see [From an installed Runner](#from-an-installed-runner).
 
 ```bash
-python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier standard
-python3 scripts/capability_index.py run --model spark-x2.6-4b --tier quick
-python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-q4_k_m-quick
-python3 scripts/capability_index.py compare index-runs/model-a-quick index-runs/model-b-quick
+python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier-name complete
+python3 scripts/capability_index.py run --model spark-x2.6-4b --tier-name standard
+python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard
+python3 scripts/capability_index.py compare index-runs/model-a-v0.2-standard index-runs/model-b-v0.2-standard
 python3 scripts/capability_index.py run --model spark-x2.6-4b --batch next
-python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick index-runs/spark-x2.6-4b-q4_k_m-quick-batch-2
+python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard-batch-2
 ```
 
 `plan` shows what would be asked and changes nothing. `run` begins, or continues a run that was stopped.
@@ -35,10 +35,10 @@ An installed Runner has the same commands with the same options under `infergrad
 ```bash
 infergrade capability-index plan --model /models/my-model-Q4_K_M.gguf --sampler temperature=0.6,top_p=0.95,top_k=20 \
   --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
-infergrade capability-index run --model spark-x2.6-4b --tier quick
-infergrade capability-index report --output index-runs/spark-x2.6-4b-q4_k_m-quick
-infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-quick
-infergrade capability-index compare index-runs/model-a-quick index-runs/model-b-quick
+infergrade capability-index run --model spark-x2.6-4b --tier-name standard
+infergrade capability-index report --output index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard
+infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard
+infergrade capability-index compare index-runs/model-a-v0.2-standard index-runs/model-b-v0.2-standard
 infergrade capability-index describe
 ```
 
@@ -73,7 +73,7 @@ native program and a C compiler for one of its parts:
 cargo build --locked --release -p infergrade-runner-cli
 python3 scripts/package_headless_runner.py --cli target/release/infergrade-runner --output output/headless
 INFERGRADE_INSTALL_DIR=/somewhere/share INFERGRADE_BIN_DIR=/somewhere/bin bash scripts/install_built_headless.sh output/headless
-cd /tmp && /somewhere/bin/infergrade capability-index run --model lfm3-1.7b --tier quick --output /somewhere/run --python /usr/bin/python3.12
+cd /tmp && /somewhere/bin/infergrade capability-index run --model lfm3-1.7b --tier-name standard --output /somewhere/run --python /usr/bin/python3.12
 ```
 
 The installed command reads nothing of the checkout: its launcher names the installed folder as Runner's root, and
@@ -91,7 +91,7 @@ the pinned server work there.
   mkdir -p "$HOME/infergrade-4090" && cd "$HOME/infergrade-4090"
   if [ -d runner-index ]; then git -C runner-index pull --ff-only; else
     git clone --branch develop-claude https://github.com/bfogels/infergrade-runner.git runner-index; fi
-  python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier quick
+  python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier-name standard
 )
 ```
 
@@ -111,7 +111,7 @@ Terminal-Bench). The command looks for one: the Python it runs under, then `pyth
 not become the system's `python3`, and name it:
 
 ```bash
-python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier quick --python /usr/bin/python3.12
+python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier-name standard --python /usr/bin/python3.12
 ```
 
 Where `uv` is not installed, that Python also has to be able to make a virtual environment, which Debian and
@@ -126,7 +126,7 @@ signature on that copy's interpreter with an ad hoc one, because macOS does not 
 signature load packages that others built. The app itself is not changed. A Python installation you select
 outside the app with `--python` stays in place.
 
-Start with `--tier quick`. Its report gives the hours that `standard` and `full` would take for this model
+Start with `--tier-name standard`. Its report gives the hours that Complete would take for this model
 on this machine, from the time per question it just measured. That figure covers the components that ran, and
 the report names what it lacks: the quick tier asks no MRCR and neither of the two benchmarks that only the full
 tier shows, so their time is in no figure.
@@ -137,8 +137,8 @@ A model that fits one card leaves the other idle. Two runs can share the machine
 says so. In two tmux windows:
 
 ```bash
-python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier standard --cards 0 --share-machine
-python3 runner-index/scripts/capability_index.py run --model minicpm5-15b-a2.5b --tier standard --cards 1 --share-machine
+python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier-name complete --cards 0 --share-machine
+python3 runner-index/scripts/capability_index.py run --model minicpm5-15b-a2.5b --tier-name complete --cards 1 --share-machine
 ```
 
 Each such run keeps its harnesses in its own folder, about 1.2 GB more, because one folder serves one run at a
@@ -161,7 +161,73 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.16`. Against `candidate.15` it asks and counts the same. Two
+### The current index, v0.2
+
+`capability-index-v0.2` is what `plan`, `run`, `describe` and the worker use when nothing else is named. It has two tiers, and four things
+decide how it asks:
+
+- **A model is asked at the highest reasoning effort that its maker documents.** See [Reasoning effort](#reasoning-effort).
+- **Every single-reply question is asked once,** with one reply limit of 32,768 tokens, in both tiers. `candidate.16` asked again, with a larger limit, what ran
+  out, except where a machine's free memory held enough questions at once. So whether two runs of one model were one setup hung on the memory of that day.
+  Now the tier says how a question is asked, and no machine does. Benchmarks whose question is many replies keep the limit of one reply that they had:
+  tau2 retail, BFCL multi-turn, AutomationBench and the agent tasks 8,192 tokens, SciCode 16,384 a step.
+- **A machine decides only how many are asked at once.** Each place has 40,960 tokens of context from the start, for every benchmark that is asked several at
+  once. A machine that holds two such places asks two at once, and one that holds one asks one at a time: still every question once, with the same limit.
+- **`--one-queue` decides only when a question reaches the server.** Runs with and without it, and with other numbers at once, are one setup: `pool`,
+  `compare` and `--batch next` take them together. It works for both tiers. tau2 retail is asked by itself after the queue. See [One queue](#one-queue).
+
+| Tier, as shown and typed after `--tier-name` | Stored as | GPQA Diamond | MMLU-Pro | IFBench | LiveCodeBench v6 | tau2 retail |
+|---|---|---|---|---|---|---|
+| Standard | `quick` | 50 | 50 | 30 | 30 | not asked |
+| Complete | `standard` | 100 | 100 | 90 | 90 | 36 conversations |
+
+Standard is an estimate for broad comparisons, because it asks no tool use. For example, a model that scores 50% on each of its four benchmarks has a 95% interval of 41.5 to
+58.5 with one batch, 43.8 to 56.2 with two and 44.9 to 55.1 with three. More batches usually narrow an interval and do not have to. A Standard run becomes a Complete index by asking what is missing: `migrate RUN --tier-name complete` names the
+commands, and `pool` reports the runs together.
+
+**A name is never used twice.** Once a definition is frozen its name never points to another file. Any change, however small, is a new name with a file of
+its own: v0.2.1 after v0.2. `capability-index-v0.2.json.sha256` beside the file holds its digest, and a test fails if the file is another. A change of a harness lock
+or a scoring version is such a change too, because the definition records both.
+
+About the name: an earlier scoring system of the product counts as v0.1 in hindsight, the files named `v1.0-candidate.N` had working names, and 1.0 is kept for later.
+
+`candidate.16` stays, unchanged: `--index capability-index-v1.0-candidate.16` asks it, a job that names it runs it, and saved runs of candidates are read with it. It
+still asks again what ran out, or once where memory holds enough. The rest of this guide was written for it, and where it speaks of the quick, standard and full
+tiers or of limits that escalate, it is about the candidates.
+
+**Nothing carries over from a run of `candidate.16` or of a draft.** They asked with thinking on at the default of the chat template, and recorded no level. v0.2 records one, and a run
+without a level is never pooled with a run that has one. `migrate RUN` says for each benchmark "reasoning: not recorded", and what else differs: most of those runs also asked again what ran out, and
+a queue of theirs or a LiveCodeBench context of 34,816 tokens is another setup too. `compare` leaves such a pair of one model file out of the differences, and says why. Between two models it compares them and
+notes that one level is not recorded.
+
+#### Reasoning effort
+
+`--thinking highest` is the default: the highest effort that the model's maker documents. `--thinking off` turns thinking off, and `--thinking low`, or another level that the model has, is for experiments.
+
+| What is known of the model | Asked with | Recorded as `setup.reasoning.level` |
+|---|---|---|
+| Levels, such as low and high | the highest: the server is started with `--reasoning-effort high` | `high` |
+| Thinking on and off, no levels | thinking on | `on` |
+| It does not think | as it is | `does_not_think` |
+| Nothing | thinking on at the default of its chat template | `the_templates_default` |
+| any that thinks, with `--thinking off` | thinking off | `off` |
+
+- **What reaches the server.** llama-server gets the level as an option when Runner starts it. Before the first question it has to render a prompt that shows that the model's template took the level, or the
+  benchmark is not asked. Every request says `enable_thinking` true or false, as before, and no request names a level: the harnesses are unchanged. With `--thinking off` it says false, and a template without that switch is refused.
+- **Where the levels come from.** Each listed model has them in its entry with the link to its maker's page: LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have on and off, Spark X2.6 4B has low and high. For another file say
+  `--thinking-levels low,high` (the lowest first), `on` or `none`, with `--thinking-source` and the link at a fixed revision. A model file in JSON has the same in `reasoning`. A line that says nothing is not refused: the model is asked
+  at its template's default, and `plan`, `run` and the report say that its levels are not declared. A job of a Hub that links a model is such a case today, because a job has no field for it.
+- **Sampler without thinking.** Where the maker names other settings for it, as for MiniCPM5 15B, `--thinking off` uses those.
+- **Setups.** Runs at two levels are never pooled. `compare` sets two levels of one file side by side and says that the difference is also that of the levels. The default folder of a run that is not at the highest ends in `-thinking-off` or its level.
+- **Not for the extension.** Agent tasks are asked at the template's default. With `--thinking off` or a named level they are refused.
+
+**Replies that are cut off** are graded by the harness as they stand and counted for every benchmark. In the report's JSON each row's `reply_budget` has `ran_out_of_tokens` of `replies`, and for single-reply
+questions `ran_out_while_thinking` (no text outside the thinking yet) and `ran_out_while_answering`. llama-server returns thinking and answer apart, so the two can be told. `index.ran_out` has the same for every counted benchmark in
+one list. The text report has it under the table and the page beside each score. For tau2 retail it is the number of conversations with such a reply, and what the reply was doing is not known.
+
+### The last candidate
+
+`capability-index-v1.0-candidate.16` is the last candidate. Against `candidate.15` it asks and counts the same. Two
 runs are now matched by every reply limit that a benchmark was asked with, in order, and not by the last one alone
 ([Matched by every limit](#matched-by-every-limit)). Since `candidate.15` tau2
 retail is asked with the benchmark tool's own default, which sends every model its own earlier reasoning back
@@ -252,14 +318,14 @@ that was begun under one of them is still reported, compared and pooled, by toda
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
 `candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that had
-the same ones. Start a run of `candidate.16` in a new folder: a folder keeps the setup it began with.
+the same ones. Start a run of another index in a new folder: a folder keeps the setup it began with.
 
 Such a report is no run of today's definition, and says so: `asked_under` names the definition the run was asked under,
 and one sentence stands in the text, on the page, in `compare` and in `pool`. A run records its definition since
 `candidate.11`. For an older folder the report that lies there tells the latest one it can be, and without that the
 report says that it is not recorded.
 
-### The draft v0.1, and moving between versions
+### The drafts of v0.1, and moving between versions
 
 `capability-index-v0.1` is a draft beside the candidates. It counts what `candidate.16` counts, with the tiers `standard`
 (there `quick`) and `complete` (there `standard`) and a list of extras. Nothing uses it unless it is named:
@@ -279,13 +345,12 @@ candidates, `quick` and `standard`, and shows them as Standard and Complete. The
   the other: the refusal gives both ways to say it and what each asks. A name such as `complete` is no id and is refused too.
 
 
-What happens to a script that says `--tier standard`, which is 416 questions in `candidate.16` and 160 in either draft:
+What happens to a script that says `--tier standard`, which is 416 questions in `candidate.16` and 160 in v0.2 and either draft:
 
 | The script | What it gets |
 |---|---|
-| names no index, today | 416, as before |
-| names no index, once a draft is the default | refused before anything runs, with the words that say either one |
-| names `candidate.16` | 416, also once a draft is the default |
+| names no index | refused before anything runs, with the words that say either one |
+| names `candidate.16` | 416, as ever |
 | names `capability-index-v0.1` | 160: it asked for that index's own `standard` |
 | names `capability-index-v0.1-stable-ids` | refused, with both ways to say it |
 | continues a folder of the other index | refused. A folder is filled with one workload only |
@@ -300,8 +365,8 @@ a finished run is worth under another one: which results are the same measuremen
 set of benchmarks to run so that nothing is missing, with a time from that run's own times.
 
 ```bash
-infergrade capability-index migrate --from candidate.16 --to v0.1
-infergrade capability-index migrate index-runs/my-run --to v0.1 --tier complete
+infergrade capability-index migrate --from candidate.16 --to v0.2
+infergrade capability-index migrate index-runs/my-run --to v0.2 --tier-name complete
 ```
 
 The reasons, and what is not decided, are in [the proposal](capability_index_v0.1_proposal.md).
@@ -734,8 +799,8 @@ run. The extension is harder and is for models that clear the index: agent tasks
 each task in its own container, its Terminus 2 agent works there with the model, and the task's own tests decide.
 
 ```bash
-python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier standard --extension terminal-bench-2.1:sample_12
-python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier standard --extension terminal-bench-4.1:sample_6
+python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier-name complete --extension terminal-bench-2.1:sample_12
+python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier-name complete --extension terminal-bench-4.1:sample_6
 ```
 
 | | [Terminal-Bench 2.1](agent_tasks.md) | [Terminal-Bench 4.1](agent_tasks.md#terminal-bench-41) |
@@ -864,7 +929,7 @@ its part across many tasks.
 ### AutomationBench, shown on request
 
 ```bash
-python3 scripts/capability_index.py run --model spark-x2.6-4b --tier quick --automation-bench 12
+python3 scripts/capability_index.py run --model spark-x2.6-4b --tier-name standard --automation-bench 12
 ```
 
 `--automation-bench 12`, `30` or `102` adds [AutomationBench](automation_bench.md): business tasks in simulated
@@ -932,7 +997,7 @@ Four files are listed with their digest and the sampler from their card: `lfm3-1
 Any other GGUF file on the machine takes its sampler on the command line, quoted from its model card:
 
 ```bash
-python3 scripts/capability_index.py run --model /models/my-model-Q4_K_M.gguf --tier quick \
+python3 scripts/capability_index.py run --model /models/my-model-Q4_K_M.gguf --tier-name standard \
   --sampler temperature=0.6,top_p=0.95,top_k=20 \
   --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
 ```
@@ -993,7 +1058,7 @@ Read before using a score:
   The index        Shown beside the index and never counted: OpenAI MRCR 50.0%
   The index        Compare only with an index of the same tier and components. Overlapping intervals decide nothing: `compare` pairs the answers.
   IFBench          12 of 90 replies cut off at 65,536 tokens, the last limit, so the limit may decide this score; 45 of the 78 that ended passed
-  LiveCodeBench v6 A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the result. Nobody independent has checked this arrangement. Do not use these grades as a trusted public score
+  LiveCodeBench v6 The benchmark's own test runner executes a program inside the process that holds the expected outputs and records the result, so a program could in principle pass its problem without solving it. The grades have not been checked by an independent regrade: do not rest a decision on them alone
   LiveCodeBench v6 programs tested in Linux's own sandbox. Compare only with runs that used the same kind of sandbox
   tau2 retail      customer played by spark-x2.6-4b-q4_k_m on the processor. Compare only with runs that had the same customer, not with published numbersodel
 
@@ -1515,7 +1580,7 @@ own log has such a line for the last attempt. Its `outcome` stays the lane's wor
 ## Send a finished run to the Hub
 
 ```bash
-infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-quick
+infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard
 ```
 
 `deliver` sends the report of a run made by hand to the Hub that this machine is paired with. The pairing's token goes to
@@ -1545,7 +1610,7 @@ It exits with 0 when the Hub has the report and with 2 when it was not sent or n
 ## Several models in one go
 
 ```bash
-python3 scripts/capability_index_batch.py --models spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b --tier standard
+python3 scripts/capability_index_batch.py --models spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b --tier-name complete
 ```
 
 Runs the listed models in that order, each as an ordinary `capability_index.py run` in its own process with its
@@ -1568,7 +1633,7 @@ panel. The tiers are numbers of batches, and a short run can ask the next batch 
 ```bash
 python3 scripts/capability_index.py run  --model spark-x2.6-4b --batch next   # the lowest batch this setup still lacks here
 python3 scripts/capability_index.py run  --model spark-x2.6-4b --batch 2      # that batch
-python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick index-runs/spark-x2.6-4b-q4_k_m-quick-batch-2
+python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard-batch-2
 ```
 
 | Benchmark | Batches | Standard tier | Order |
@@ -1580,7 +1645,7 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
 | tau2 retail, 114 | 12 × 9 and 6 | batches 1 to 3 | the panel's hash order |
 | OpenAI MRCR, 98, shown | 24, 24, 24, 26 | batches 1 and 2 | the bin's hash order |
 
-- **`--batch N`** goes with `--tier quick` and asks batch N of each benchmark of the quick tier. A benchmark whose
+- **`--batch N`** goes with `--tier-name standard` and asks batch N of each benchmark of the quick tier. A benchmark whose
   questions are all in earlier batches is left out with a line, so later batches are shorter. OpenAI MRCR, which the
   quick tier does not ask, is asked when it is named: `--batch 2 --components mrcr`.
 - **`--batch next`** looks at the run folders beside this run's own for finished runs of the same model label,

@@ -161,8 +161,9 @@ class Command(unittest.TestCase):
     def test_describe_and_plan_say_what_the_script_says(self):
         with mock.patch.object(index, "accelerator", return_value="metal"), mock.patch.object(index, "docker_ready", return_value=True), \
                 mock.patch.object(index, "memory_gb", return_value=64.0), mock.patch.object(index, "sandbox_problem", return_value=None), \
+                mock.patch.object(index.escalate, "mac_look", return_value=None), \
                 mock.patch.dict("os.environ", {"INFERGRADE_HARNESS_CACHE_DIR": tempfile.gettempdir() + "/no-such-harness-cache"}):
-            for words in (("describe",), ("plan", "--model", "lfm3-1.7b", "--tier", "standard"), ("plan", "--model", "spark-x2.6-4b", "--tier", "full", "--tool-use-diagnostic")):
+            for words in (("describe",), ("plan", "--model", "lfm3-1.7b", "--tier-name", "complete"), ("plan", "--model", "spark-x2.6-4b", "--index", files.definition.LAST_CANDIDATE, "--tier", "full", "--tool-use-diagnostic")):
                 with self.subTest(words=words):
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -191,6 +192,9 @@ class Command(unittest.TestCase):
             self.assertEqual(index.commit(), "v" + __version__)
 
 
+OLDER = files.definition.load(files.definition.LAST_CANDIDATE)  # which every worker offers beside the current index
+
+
 class Files(unittest.TestCase):
     """What the run reads beside the package, and that every way of installing Runner carries it."""
 
@@ -215,7 +219,7 @@ class Files(unittest.TestCase):
         for folder, names in (*files.FOLDERS.values(), files.AGENT_TASKS):
             self.assertEqual(sorted(names), sorted(path.name for path in (ROOT / files.LANE / folder).iterdir() if path.is_file()), folder)
             self.assertEqual({name for name in needed if name.startswith(files.LANE + folder + "/")}, {files.LANE + "%s/%s" % (folder, name) for name in names})
-        self.assertTrue({name for name in tiers if "/livecodebench/" in name} and {name for name in tiers if "/scicode/" in name})
+        self.assertTrue({name for name in tiers if "/livecodebench/" in name} and {name for name in needed if "/scicode/" in name})
         # The task lists of the extension are carried for a run by hand and not for a job, which asks a tier, and so are the batch panels that only `run --batch` asks.
         self.assertEqual(any("/agent_tasks/" in name for name in needed), any(spec.get("agent") for spec in index.DEFINITION["components"].values()))
         self.assertEqual(any("/agent_tasks/" in name for name in tiers), any(index.COMPONENTS[name].get("agent") for tier in index.TIERS.values() for name in tier))
@@ -229,6 +233,9 @@ class Files(unittest.TestCase):
             self.assertEqual(files.missing(root=root), [files.current(), files.SERVERS, files.PINS, files.STYLE])
             install(root)
             self.assertEqual(files.missing(root=root), [])
+            beside = files.of(files.definition.LAST_CANDIDATE)  # a person can still name it, and a worker offers it where it is there
+            self.assertIn(beside, files.needed(root=root))
+            self.assertNotIn(beside, files.needed(on_request=False, root=root))
             panel = sorted(index.TIERS["quick"].values())[0]
             (root / files.LANE / "panels" / (panel + ".json")).unlink()
             self.assertEqual(files.missing(on_request=False, root=root), [files.LANE + "panels/%s.json" % panel])
@@ -362,7 +369,7 @@ class Installed(unittest.TestCase):
         self.assertEqual((said["missing"], said["not_carried"]), ([], None))
         # The command: describe, plan, run and report, with the tier's benchmarks asked in the index's order.
         self.assertEqual((said["describe"], said["plan"], said["run"], said["report"]), (0, 0, 0, 0))
-        self.assertIn("%s (candidate)" % index.INDEX, done.stdout)
+        self.assertIn("%s (released)" % index.INDEX, done.stdout)
         left = [name for name in said["tiers"]["quick"] if said["components"][name].get("needs_customer")]  # the stand-in machine has no room for a second model
         expected = [said["tiers"]["quick"][name] for name in said["order"] if name in said["tiers"]["quick"] and name not in left]
         self.assertEqual((said["by_hand"], said["as_a_job"]), (expected, expected))
@@ -383,9 +390,9 @@ class Installed(unittest.TestCase):
         machine = ("free_disk_bytes", "memory_bytes", "model_memory_bytes", "machine")  # `offer` alone was given no folder, and the probe replaced the memory after it
         self.assertEqual({key: value for key, value in said["offer"]["capability_index"].pop("options").items() if key not in machine},
                          {key: value for key, value in options.items() if key not in machine})
-        self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},
+        self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}, OLDER["index"]: {"protocol": "reference_v1", "tiers": list(OLDER["tiers"])}},
                                                              "setups": {"small-q4": {}}, "definitions": said["claim"]["capability_index"]["definitions"]})
-        self.assertEqual({name: one["sha256"] for name, one in said["claim"]["capability_index"]["definitions"].items()}, {index.INDEX: index.DEFINITION["sha256"]})
+        self.assertEqual({name: one["sha256"] for name, one in said["claim"]["capability_index"]["definitions"].items()}, {index.INDEX: index.DEFINITION["sha256"], OLDER["index"]: OLDER["sha256"]})
         self.assertEqual(said["sent"]["version"], said["claim"]["capability_index"]["report_format"])  # the report is in the format the claim named
         self.assertEqual(said["offer"], {"capability_index": said["claim"]["capability_index"]})
         self.assertNotIn(str(self.resources), json.dumps(said["sent"]))  # no folder of the installed Runner in what is sent

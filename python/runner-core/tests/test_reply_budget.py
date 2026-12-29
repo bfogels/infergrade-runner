@@ -352,10 +352,12 @@ class RefusalTests(Made):
         self.assertEqual([budget.ladder(name, None) for name in ("gpqa_diamond", "mmlu_pro")], [[8192, 16384, 32768], [4096, 8192, 16384]])
         self.assertEqual(budget.ladder("gpqa_diamond", "32768, 8192,8192"), [8192, 32768])
         # Under a definition that escalates a benchmark's limit, the ladder is the lane's own limits for it, each as a run with that one fixed limit.
-        index.use(index.definition.load())
+        index.use(index.definition.load(index.definition.LAST_CANDIDATE))
         try:
             self.assertEqual([budget.ladder(name, None) for name in ("gpqa_diamond", "mrcr", "tau2_retail")], [[8192, 16384, 32768, 65536], [8192, 16384, 32768], [4096, 8192, 16384]])
             self.assertEqual(budget.ladder("gpqa_diamond", "8192,16384"), [8192, 16384])
+            index.use(index.definition.load("capability-index-v0.2"))  # one limit of 32,768: half and double of it, as for any fixed one
+            self.assertEqual(budget.ladder("gpqa_diamond", None), [16384, 32768, 65536])
         finally:
             index.use(index.definition.load("capability-index-v1.0-candidate.5"))
         for bad in ("", "many", "32", "131072", "8192,x"):

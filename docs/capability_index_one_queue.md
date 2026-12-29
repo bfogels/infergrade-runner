@@ -18,6 +18,13 @@ lane, which starts a llama-server, starts the benchmark's harness with its own o
 checks the replies against the server's log and stops the server. A second reply limit is another such round over the
 replies that ran out. Then the saved replies are graded again offline. A stopped run continues from each folder's saved replies.
 
+## In index v0.2
+
+Every question of v0.2 is asked once, so there is nothing that a queue could change: it decides when a question reaches the server, and nothing about what is asked,
+with which limit and context, or how it is graded. Runs with and without `--one-queue` are one setup there, for `pool`, `compare` and `--batch next`. The queue serves both tiers, from two
+questions at once on, and asks tau2 retail by itself afterwards. What is said below of keeping the two apart, and of tiers that a queue does not serve, holds for `candidate.16` and the drafts.
+Sampling on an NVIDIA card is the one thing that still keeps a benchmark out of a queue: it is then asked by itself, which is the same setup.
+
 ## How one queue works
 
 1. **Which benchmarks.** Those with one reply for each question that are asked several at once: in the quick tier GPQA Diamond,

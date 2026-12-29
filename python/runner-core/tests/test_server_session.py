@@ -91,7 +91,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(quick[1:], [str(ROOT / "scripts/capability_index.py"), "run", "--model", "spark-x2.6-4b", "--tier", "quick", "--cards", "0",
                                      "--output", "/session/steps/" + queue["steps"][0]["key"], "--files", "/session/files"])
         # The 4B model is listed first and gets card 0 from the batch, the 15B model card 1: the batch gives out the lowest free card.
-        self.assertEqual(pair[1:], [str(ROOT / "scripts/capability_index_batch.py"), "--models", "spark-x2.6-4b,minicpm5-15b-a2.5b", "--tier", "standard",
+        self.assertEqual(pair[1:], [str(ROOT / "scripts/capability_index_batch.py"), "--models", "spark-x2.6-4b,minicpm5-15b-a2.5b", "--tier-name", "complete",
                                     "--folder", "/session/steps/" + queue["steps"][1]["key"]])
         self.assertEqual(speed[1:6], [str(ROOT / "scripts/speed_grid.py"), "run", "--model", "spark-x2.6-4b", "--cards"])
         # Only the comparison waits for another step. A quick run that ends without a full index does not keep the standard runs from starting.
@@ -267,7 +267,7 @@ class QueueTests(unittest.TestCase):
                 step("grid", "speed-grid", model={"file": "Mine-Q4_K_M.gguf"}, contexts=[8192, "limit"], parallel=[1, 4], cards="0,1", memory_gb=47.5, try_all=True)]))
             own, many, speed = (session.commands_for(one, where, queue, "/opt/python3.12")[-1] for one in queue["steps"])
             self.assertEqual(own[2:], ["run", "--model", str(where.files / "Mine-Q4_K_M.gguf"), "--sampler", "temperature=0.6,top_p=0.95,top_k=20", "--sampler-source", SOURCE,
-                                       "--label", "mine-q4_k_m", "--tier", "standard", "--components", "ifbench,gpqa_diamond", "--slots", "2", "--seed", "3", "--hours", "1.5",
+                                       "--label", "mine-q4_k_m", "--tier-name", "complete", "--components", "ifbench,gpqa_diamond", "--slots", "2", "--seed", "3", "--hours", "1.5",
                                        "--reply-limit", "ifbench=32768", "--reply-limit", "gpqa_diamond=4096", "--share-machine",
                                        "--output", str(where.step(queue["steps"][0])), "--files", str(where.files), "--python", "/opt/python3.12"])
             self.assertEqual(many[2:], ["--models", "lfm3-1.7b,spark-x2.6-4b", "--tier", "quick", "--tool-use-diagnostic", "--one-at-a-time",
@@ -351,7 +351,7 @@ output.mkdir(parents=True, exist_ok=True)
 if role == "batch":
     note(what="files", step=name, files=str((output / "files").resolve()))
     for model in option("--models").split(","):
-        run = output / ("%s-%s" % (model, option("--tier")))
+        run = output / ("%s-%s" % (model, option("--tier") or "standard"))
         run.mkdir(exist_ok=True)
         (run / "index-run.json").write_text("{}")
         (run / "index-report.txt").write_text("Model     %s\n\nINDEX     50.0\n" % model)

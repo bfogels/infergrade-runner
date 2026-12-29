@@ -436,11 +436,26 @@ def run_folders(step: Mapping[str, Any], where: Where) -> List[Path]:
     return sorted(child for child in folder.iterdir() if child.is_dir() and not child.is_symlink() and (child / "index-run.json").is_file())
 
 
+def _tier_words(tier: str) -> List[str]:
+    """--tier and the id, or --tier-name where the id alone could mean another tier of the current index."""
+    from infergrade import capability_index as index
+
+    definition, found = index.definition, index.DEFINITION
+    try:
+        definition.tier_by_id(found, tier)
+    except definition.DefinitionError:
+        return definition.tier_arguments(found, tier) if tier in found["tiers"] else ["--tier", tier]
+    return ["--tier", tier]
+
+
 def options_of(args: Mapping[str, Any], names: Sequence[str]) -> List[str]:
     """Checked arguments as the scripts' own options: `reply_limits` becomes `--reply-limit a=1 --reply-limit b=2`."""
     words: List[str] = []
     for name in names:
         value, option = args.get(name), "--" + name.replace("_", "-")
+        if name == "tier" and value is not None:  # a queue names a tier by its stored id, which can be the name of another tier
+            words += _tier_words(value)
+            continue
         if value is True:
             words.append(option)
         elif isinstance(value, dict):

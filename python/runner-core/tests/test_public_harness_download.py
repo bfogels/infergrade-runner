@@ -295,10 +295,12 @@ class PrepareTests(unittest.TestCase):
 
     def test_each_tier_fetches_what_it_asks_and_nothing_else(self):
         quick = {"GPQA", "IFBench", "NLTK", "LiveCodeBench"}
-        for tier, places, datasets in (("quick", quick, ["TIGER-Lab/MMLU-Pro"]), ("standard", quick | {"MRCR", "tiktoken"}, ["TIGER-Lab/MMLU-Pro"]),
-                                       ("full", quick | {"MRCR", "tiktoken"}, ["TIGER-Lab/MMLU-Pro", "BBEH/bbeh"])):
-            with self.subTest(tier):
-                self.cache, self.datasets = self.cache.with_name(tier), []
+        older = index.definition.LAST_CANDIDATE
+        for asked, tier, places, datasets in ((index.INDEX, "quick", quick, ["TIGER-Lab/MMLU-Pro"]), (index.INDEX, "standard", quick, ["TIGER-Lab/MMLU-Pro"]),
+                                              (older, "quick", quick, ["TIGER-Lab/MMLU-Pro"]), (older, "standard", quick | {"MRCR", "tiktoken"}, ["TIGER-Lab/MMLU-Pro"]),
+                                              (older, "full", quick | {"MRCR", "tiktoken"}, ["TIGER-Lab/MMLU-Pro", "BBEH/bbeh"])):
+            with self.subTest(index=asked, tier=tier), index.working_by(asked):
+                self.cache, self.datasets = self.cache.with_name("%s-%s" % (asked, tier)), []
                 self.assertEqual(self.prepared(index.TIERS[tier]), ({}, places))
                 self.assertEqual(self.datasets, datasets)
                 self.assertEqual(self.prepared(index.TIERS[tier]), ({}, set()))  # it is all there

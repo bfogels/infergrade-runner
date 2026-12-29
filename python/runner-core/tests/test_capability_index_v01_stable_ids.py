@@ -30,6 +30,7 @@ from infergrade import capability_index_migrate as migrate  # noqa: E402
 from infergrade import cli  # noqa: E402
 from infergrade import experimental_jobs as jobs  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
+from candidate_16_is_current import setUpModule, tearDownModule  # noqa: E402, F401 - these tests are of that index
 import test_capability_index as made  # noqa: E402
 import test_capability_index_v01 as v01  # noqa: E402 - its made-up runs with the settings that the lane records
 
@@ -223,15 +224,19 @@ class AScriptOfToday(v01.Runs):
         self.by_default(STABLE)
         self.assertEqual(self.asks("--tier", "quick")[:2], (0, 160))  # the old word that still means what it did
 
-    def test_the_rehearsals_own_line_is_what_it_was_and_then_refused_with_what_to_type(self):
-        """capability-index-rehearsal.yml plans the standard tier and names no index. Its workload may change only where somebody reads it."""
-        line = re.search(r"scripts/capability_index\.py (plan --model \S+ --tier standard)\n", (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text()).group(1)
+    def test_the_rehearsals_line_of_before_is_refused_with_what_to_type_and_its_line_of_now_asks_as_many(self):
+        """capability-index-rehearsal.yml plans the longer tier and names no index. Its workload may change only where somebody reads it."""
+        now = re.search(r"scripts/capability_index\.py (plan --model \S+ --tier-name complete)\n", (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text()).group(1)
+        line = now.replace("--tier-name complete", "--tier standard")  # as it was while candidate.16 was the default
         with mock.patch.object(index, "accelerator", lambda: "cpu"):
             code, said = self.said(*shlex.split(line))
             self.assertEqual((code, "tau2 retail 36: 416 questions that count" in said), (0, True), said)
             self.by_default(STABLE)
             code, said = self.said(*shlex.split(line))
-        self.assertEqual((code, "Write --tier-name standard or --tier-name complete" in said, "Asks " in said), (2, True, False), said)
+            self.assertEqual((code, "Write --tier-name standard or --tier-name complete" in said, "Asks " in said), (2, True, False), said)
+            self.by_default(definition.V02)
+            code, said = self.said(*shlex.split(now))
+        self.assertEqual((code, "tau2 retail 36: 416 questions that count" in said), (0, True), said)
 
     def test_with_an_index_it_asks_that_indexs_own_standard_or_is_refused(self):
         for default in (CANDIDATE_16, STABLE, V01):
@@ -345,7 +350,8 @@ class WhatIsStoredAndShown(v01.Runs):
             component = next(name for panels in index.TIERS.values() for name, panel in panels.items() if lane.load_panel(panel)["benchmark"] == benchmark)
             asked.append(request["panel"])
             folder.mkdir(parents=True)
-            report = self.report(component, request["panel"], (request.get("escalation") or {}).get("limits") or [8192], model={"sha256": "2" * 64})
+            report = self.report(component, request["panel"], (request.get("escalation") or {}).get("limits") or [request["limits"]["output_tokens_per_item"]], model={"sha256": "2" * 64},
+                                 server={"context_tokens": request["server"]["context_tokens"]}, concurrency=request.get("concurrency", 1))
             (folder / "run.json").write_text(json.dumps({"state": "complete", "identity": {}, "attempts": [{"asked": True}]}))
             made.left_by_the_lane(folder, report, regrade=None)
             return report
@@ -423,6 +429,9 @@ class WhatIsStoredAndShown(v01.Runs):
 class NoStoredIdWhereAPersonReads(v01.Runs):
     """Under this draft every sentence names a tier as Standard or Complete. An id stands only where it is said to be one, or where a sentence
     names the candidate that it is a tier of."""
+    OF, SHORT, LONG = STABLE, v01.SHORT, v01.LONG  # the index that is looked at, and the reply limits of its two tiers
+    TOGETHER = [(4, 8), (4, 4)]  # Standard in a queue, with the measured number and with one by hand. Complete asks again, so not in one
+    APART = "not in one queue: GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6, because the Complete tier asks again what ran out, with a larger limit"
     ID = re.compile(r"\b(quick|standard|full)\b")
     # `standard` as a name after --tier-name is what a person types, and "in full" and "standard errors" are no tiers.
     MEANT = re.compile(r"--tier-name standard|stored as (quick|standard)|\(`standard` below, the id that Complete is stored under\)|\bin full\b|standard errors?\b")
@@ -442,33 +451,35 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
 
     def test_in_everything_that_is_printed_and_written(self):
         run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
-        said = [self.said("describe", "--index", STABLE)[1]]
+        said = [self.said("describe", "--index", self.OF)[1]]
         with mock.patch.object(index, "accelerator", lambda: "metal"):
             for words in ((), ("--tier-name", "complete"), ("--batch", "2"), ("--components", "ifbench"), ("--extras", "mrcr,scicode")):
-                code, text = self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", *words)
+                code, text = self.said("plan", "--index", self.OF, "--model", "spark-x2.6-4b", *words)
                 self.assertEqual(code, 0, text)
                 said.append(text)
-            said.append(self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", "--tier-name", "complete", "--batch", "2")[1])
+            said.append(self.said("plan", "--index", self.OF, "--model", "spark-x2.6-4b", "--tier-name", "complete", "--batch", "2")[1])
         with mock.patch.object(index, "accelerator", lambda: "cuda"):
-            said.append(self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b")[1])
+            said.append(self.said("plan", "--index", self.OF, "--model", "spark-x2.6-4b")[1])
         for name, words in (("standard", ()), ("complete", ()), ("standard", ("--batch", "2")), ("standard", ("--components", "ifbench"))):
             place = "%s%d" % ("a", len(said))
-            said.append(run(place, "--index", STABLE, "--tier-name", name, *words)[1])
+            said.append(run(place, "--index", self.OF, "--tier-name", name, *words)[1])
             folder = self.root / place
             self.assertTrue((folder / "index-report.json").is_file(), said[-1])
             said += [(folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text(), *self.words_of(json.loads((folder / "index-report.json").read_text()))]
-        both = [self.run_of(name, STABLE, tier, limits, label="m", seed=seed) for name, tier, limits, seed in (("one", "quick", v01.SHORT, 1), ("two", "quick", v01.SHORT, 2), ("three", "standard", v01.LONG, 3))]
+        both = [self.run_of(name, self.OF, tier, limits, label="m", seed=seed) for name, tier, limits, seed in (("one", "quick", self.SHORT, 1), ("two", "quick", self.SHORT, 2), ("three", "standard", self.LONG, 3))]
         said += [self.said("compare", *both, "--html", self.root / "page.html")[1], (self.root / "page.html").read_text(), self.said("pool", *both)[1]]
-        said += [self.told(both[0], "--from", "v0.1-stable-ids", "--to", "v0.1-stable-ids", *words)[0] for words in ((), ("--tier-name", "complete"))]
+        said += [self.told(both[0], "--from", migrate.short(self.OF), "--to", migrate.short(self.OF), *words)[0] for words in ((), ("--tier-name", "complete"))]
         # And what the worker prints of a job, and sends as its reason.
-        job = {"job_version": 1, "type": "capability-index", "setup": "s", "index": STABLE, "tier": "standard", "protocol": index_job.PROTOCOL, "sampler": index.MODELS["spark-x2.6-4b"]["sampler"],
+        job = {"job_version": 1, "type": "capability-index", "setup": "s", "index": self.OF, "tier": "standard", "protocol": index_job.PROTOCOL, "sampler": index.MODELS["spark-x2.6-4b"]["sampler"],
                "limits": {"component_wall_seconds": 3600}}
         said += [jobs.asked_for(job), index_job.job_problem({**job, "batch": 2})]
         self.assertIn("tier Complete", said[-2])
         self.assertGreater(sum("Standard" in text for text in said), 15)
         self.assertEqual([line for text in said for line in self.ids_in(text)], [])
 
-    def test_in_what_one_queue_and_the_measured_number_print_and_write(self):
+    def with_a_queue(self):
+        """`run` with a stand-in for one queue too, and a memory that holds nine at once, of which eight are fastest. Returns the command, what was
+        asked together with how many at once, and a place to say that the machine is busy."""
         run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
         measured, escalate, plain, together = index.at_once_measured, index.escalate, lane.run, []
         seen = {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0, "settled_mib": 15200.0, "settled_lowest": 14000.0, "settled_middle": 15200.0,
@@ -487,28 +498,33 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
             (folder / index.queue.SPEED).write_text(json.dumps({"places": 8, "whole": part, "full": part, "draining": part}))
             return ended
 
-        said, not_now = [], {"found": None}
+        not_now = {"found": None}
         for target, name, value in ((index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say: seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
-                                    (measured, "burst", lambda _base, _request, count, *_: 100.0 * min(count, 8) - count), (measured, "busy", lambda: not_now["found"]), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()),
+                                    (measured, "burst", lambda _base, _request, count, *_: 100.0 * min(count, 8) - count), (measured, "busy", lambda: not_now["found"]), (measured.lane, "_free_port", lambda: 18080), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()),
                                     (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "default_cache", lambda: self.root / "cache"), (index.queue, "run", queued),
                                     (lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named))):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        words = ("--index", STABLE, "--tier-name")
+        return run, together, not_now
+
+    def test_in_what_one_queue_and_the_measured_number_print_and_write(self):
+        run, together, not_now = self.with_a_queue()
+        measured, escalate, said = index.at_once_measured, index.escalate, []
+        words = ("--index", self.OF, "--tier-name")
         for place, more in (("a", ("standard", "--one-queue")), ("b", ("standard",)), ("c", ("complete", "--one-queue")), ("d", ("standard", "--slots", "4")), ("e", ("standard", "--slots", "4", "--one-queue"))):
             code, text = run(place, *words, *more)
             self.assertTrue((self.root / place / "index-report.txt").is_file(), text)
             said += [text, (self.root / place / "index-report.txt").read_text(), (self.root / place / "index-report.html").read_text(), *self.words_of(json.loads((self.root / place / "index-report.json").read_text()))]
-        self.assertEqual(together, [(4, 8), (4, 4)])  # Standard in a queue, with the measured number and with one by hand. Complete asks again, so not in one
-        self.assertIn("not in one queue: GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6, because the Complete tier asks again what ran out, with a larger limit", "\n".join(said))
+        self.assertEqual(together, self.TOGETHER)
+        self.assertIn(self.APART, "\n".join(said))
         not_now["found"] = "another local model server or benchmark is running"
         said.append(run("f", *words, "standard", "--measure-again")[1])
         for more in ((), ("--ceiling", "16"), ("--ceiling", "9")):
             not_now["found"] = None
             said.append(self.said("measure-at-once", "--model", self.root / "model.gguf", "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE, "--files", self.root / "files", *more)[1])
         with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(escalate, "mac_look", lambda: {"free": 5000.0, "others": 20000.0}):
-            said += [self.said("plan", "--index", STABLE, "--tier-name", tier, "--model", "spark-x2.6-4b")[1] for tier in ("standard", "complete")]
+            said += [self.said("plan", "--index", self.OF, "--tier-name", tier, "--model", "spark-x2.6-4b")[1] for tier in ("standard", "complete")]
         for sentence in ("With them closed about 16 would fit", "GB can be used now, and other programs hold", "slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "was not measured (another local", "How many at once was given for this run", "does not fit in memory now"):
             self.assertTrue(any(sentence in text for text in said), sentence)
         self.assertEqual([line for text in said for line in self.ids_in(text)], [])

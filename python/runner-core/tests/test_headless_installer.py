@@ -164,7 +164,7 @@ print(json.dumps({'selection':selection}))
 
         described = run('capability-index', 'describe')
         self.assertEqual(described.returncode, 0, described.stderr)
-        self.assertRegex(described.stdout.splitlines()[0], r'^capability-index-v[0-9.]+-candidate\.[0-9]+ \(candidate\)$')
+        self.assertRegex(described.stdout.splitlines()[0], r'^Capability index v[0-9.]+, capability-index-v[0-9.]+ \(released\)$')
         self.assertIn('usage: infergrade capability-index run', run('capability-index', 'run', '--help').stdout)
         # What a report of this install would say of itself, asked of the install's own Python as its launcher starts it.
         probe = ('import sys, infergrade\nfrom infergrade import capability_index as index, capability_index_files as files\n'

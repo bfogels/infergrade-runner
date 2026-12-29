@@ -50,8 +50,11 @@ class OrderTests(unittest.TestCase):
                                   reply_limit=["ifbench=32768"])
         words = batch.command(SMALL, args, "1", True, Path("/runs/spark-standard"))
         self.assertEqual(words[:2], batch.RUN)
-        self.assertEqual(words[2:], ["run", "--model", "spark-x2.6-4b", "--tier", "standard", "--output", "/runs/spark-standard", "--files", "/runs/files",
-                                     "--cards", "1", "--share-machine", "--components", "ifbench,gpqa_diamond", "--tool-use-diagnostic", "--reply-limit", "ifbench=32768"])
+        self.assertEqual(words[2:], ["run", "--model", "spark-x2.6-4b", "--tier-name", "complete", "--output", "/runs/spark-standard", "--files", "/runs/files",
+                                     "--index", index.INDEX, "--cards", "1", "--share-machine", "--components", "ifbench,gpqa_diamond", "--tool-use-diagnostic", "--reply-limit", "ifbench=32768"])
+        with index.working_by(index.definition.LAST_CANDIDATE):  # a candidate's folders and words are what they were
+            self.assertEqual((batch.tier_word("standard"), batch.command(SMALL, args, "1", True, Path("/runs/spark-standard"))[2:6]), ("standard", ["run", "--model", "spark-x2.6-4b", "--tier"]))
+        self.assertEqual([batch.tier_word(tier) for tier in ("quick", "standard")], ["v0.2-standard", "v0.2-complete"])
         parsed = index.main  # the ordinary command accepts exactly these words
         self.assertTrue(callable(parsed))
         alone = batch.command(LARGE, argparse.Namespace(tier="quick", folder="/runs", components=None, slots=2, terminal_bench="sample_12", tool_use_diagnostic=False,
@@ -129,9 +132,9 @@ class LoopTests(unittest.TestCase):
         code, events = self.run_batch(["0", "1"])
         self.assertEqual(code, 0)
         starts = {event["run"]: event for event in events if event["what"] == "start"}
-        self.assertEqual([starts[name]["cards"] for name in ("spark-x2.6-4b-q4_k_m-quick", "minicpm5-15b-a2.5b-q4_k_m-quick")], ["0", "1"])
-        self.assertTrue(all(starts[name]["shared"] for name in ("spark-x2.6-4b-q4_k_m-quick", "minicpm5-15b-a2.5b-q4_k_m-quick", "lfm3-1.7b-q4_k_m-quick")))
-        large = starts["ornith-1.5-35b-a3b-q4_k_m-quick"]
+        self.assertEqual([starts[name]["cards"] for name in ("spark-x2.6-4b-q4_k_m-v0.2-standard", "minicpm5-15b-a2.5b-q4_k_m-v0.2-standard")], ["0", "1"])
+        self.assertTrue(all(starts[name]["shared"] for name in ("spark-x2.6-4b-q4_k_m-v0.2-standard", "minicpm5-15b-a2.5b-q4_k_m-v0.2-standard", "lfm3-1.7b-q4_k_m-v0.2-standard")))
+        large = starts["ornith-1.5-35b-a3b-q4_k_m-v0.2-standard"]
         self.assertEqual((sorted(large["cards"].split(",")), large["shared"]), (["0", "1"], False))
         self.assertEqual(self.at_once(events), 2)
         # While the large model ran, nothing else did, and the last small one came after it, as listed.
@@ -148,7 +151,7 @@ class LoopTests(unittest.TestCase):
 
     def test_a_refused_run_is_not_compared_by_the_report_an_earlier_call_left(self):
         # MiniCPM's folder holds a report from an earlier call with another setup. This call's run is refused and writes nothing.
-        code, events = self.run_batch([], marker="refuse-minicpm5", earlier=("minicpm5-15b-a2.5b-q4_k_m-quick", "spark-x2.6-4b-q4_k_m-quick"))
+        code, events = self.run_batch([], marker="refuse-minicpm5", earlier=("minicpm5-15b-a2.5b-q4_k_m-v0.2-standard", "spark-x2.6-4b-q4_k_m-v0.2-standard"))
         self.assertEqual(code, 2)
         self.assertEqual(sorted(name.split("-")[0] for name in events[-1]["runs"]), ["lfm3", "ornith", "spark"])  # Spark's folder was written anew
         said = "\n".join(self.said)

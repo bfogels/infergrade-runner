@@ -242,7 +242,7 @@ report that the run wrote.
 
 ```json
 {"job_version": 1, "type": "capability-index", "setup": "small-q4",
- "index": "capability-index-v1.0-candidate.16", "tier": "quick", "protocol": "reference_v1",
+ "index": "capability-index-v0.2", "tier": "quick", "protocol": "reference_v1",
  "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
              "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"},
  "limits": {"component_wall_seconds": 43200}}
@@ -285,9 +285,9 @@ before it fetches or starts anything:
 
 | The job names | Then |
 |---|---|
-| the current index, without a version | It runs, as before the field. |
-| the current index or an offered draft, with the version that this Runner has | It runs. |
-| the same name with another version | Refused: "this Runner's capability-index-v1.0-candidate.16 is another version than the job names". |
+| the current index or `capability-index-v1.0-candidate.16`, without a version | It runs, as before the field. Their files never change. |
+| one of these or an offered draft, with the version that this Runner has | It runs. |
+| the same name with another version | Refused: "this Runner's capability-index-v0.2 is another version than the job names". |
 | a draft without a version | Refused: "a job for a draft of the index must name its version, and this one does not". A draft changes under one name. |
 | a draft that the worker was not started with | Given back, not failed, and no attempt is used: "not started: this worker was not started with --offer-draft ...". What it asked before is kept. |
 | an index or a tier that this Runner does not have | Refused: "this Runner does not know that index or tier". |
@@ -367,8 +367,8 @@ where Docker is running ([what each sandbox does](livecodebench.md#in-a-sandbox)
 tests them in a closed container. Allowing the index for a setup allows both. A job asks a tier and nothing that
 runs only on request, so it never asks the extension, whose agent tasks run in containers of their own.
 
-**Which index.** The run asks the index that this copy of Runner defines as its current one, today
-`capability-index-v1.0-candidate.16`. A job that names another index is accepted as a job if Runner still has
+**Which index.** A job can name the index that this copy of Runner defines as its current one, today
+`capability-index-v0.2`, or the last candidate, `capability-index-v1.0-candidate.16`. A job that names an older index is accepted as a job if Runner still has
 that index's definition file, and then fails with the reason that the run asks no other index. A job for an
 index or a tier without a definition here is refused like any job outside the vocabulary. A batch that no benchmark
 of the quick tier has fails with the number of batches there are. Some benchmarks have fewer than others: the
@@ -414,7 +414,8 @@ asks for work and names `capability-index`, its request also carries `capability
  "ready": ["big-q8", "other-q4", "small-q4"],
  "capability_index": {
    "report_format": "infergrade.capability_index_run.candidate_7",
-   "indexes": {"capability-index-v1.0-candidate.16": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
+   "indexes": {"capability-index-v0.2": {"protocol": "reference_v1", "tiers": ["quick", "standard"]},
+               "capability-index-v1.0-candidate.16": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
    "setups": {"big-q8": {},
               "small-q4": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
                                        "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}},
@@ -428,20 +429,23 @@ asks for work and names `capability-index`, its request also carries `capability
 - `report_format` is the name of the format this Runner's run writes its report in, the report's own `version`.
   A Hub that cannot read that format can keep the job. Without this, the run would take its hours and the report
   would be refused when it is sent.
-- `indexes` is this Runner's current index and no other, with the one protocol a job may name and the
+- `indexes` is this Runner's current index and the last candidate, each with the one protocol a job may name and the
   tiers in the definition's order. It never names a draft, so a Hub from before `definitions` never hears of one.
-- `definitions` holds every index that a job can name here, the current one and each draft that the worker was started with:
+- `definitions` holds every index that a job can name here, those two and each draft that the worker was started with:
 
   ```json
-  "definitions": {"capability-index-v1.0-candidate.16":
-                    {"sha256": "<sha256>", "protocol": "reference_v1", "state": "candidate", "default": true, "draft": false,
+  "definitions": {"capability-index-v0.2":
+                    {"sha256": "<sha256>", "protocol": "reference_v1", "state": "released", "default": true, "draft": false,
+                     "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10},
+                  "capability-index-v1.0-candidate.16":
+                    {"sha256": "<sha256>", "protocol": "reference_v1", "state": "candidate", "default": false, "draft": false,
                      "tiers": [{"id": "quick"}, {"id": "standard"}, {"id": "full"}], "first_tier": "quick", "batches": 10},
                   "capability-index-v0.1-stable-ids":
                     {"sha256": "<sha256>", "protocol": "reference_v1", "state": "draft", "default": false, "draft": true,
                      "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10}}
   ```
 
-  `default` marks the one that a job without a version is held to. A tier's `id` is what a job names, and `name`, where the definition gives one, what a person reads.
+  `default` marks the current one. A tier's `id` is what a job names, and `name`, where the definition gives one, what a person reads.
   A batch goes with `first_tier`, up to `batches`. A claim with this field takes a job with `index_sha256`. A Runner from before it refuses every
   job that has one, so a Hub sends it only to a worker whose claim has `definitions` with that very SHA-256.
 - `setups` holds the offered setups that allow the index, each with its `capability_index` entry as the setup file

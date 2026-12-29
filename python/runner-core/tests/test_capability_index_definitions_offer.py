@@ -14,11 +14,12 @@ import unittest
 from unittest import mock
 
 import test_capability_index_job as worker  # its stand-in machine, worker and Hub
-from test_capability_index_job import CURRENT, FakeHub, JOB, OFFER, index, index_job
+from test_capability_index_job import FakeHub, JOB, OFFER, index, index_job
 from infergrade import capability_index_definition as definition, cli, experimental_jobs as jobs
 
+CURRENT, OLDER = definition.V02, definition.LAST_CANDIDATE  # both are offered by every worker: their files never change
 DRAFT, OTHER_DRAFT = definition.DRAFT_STABLE_IDS, definition.DRAFT
-SHA = {name: definition.load(name)["sha256"] for name in (CURRENT, DRAFT, OTHER_DRAFT)}
+SHA = {name: definition.load(name)["sha256"] for name in (CURRENT, OLDER, DRAFT, OTHER_DRAFT)}
 ANOTHER = "this Runner's %s is another version than the job names"
 WITH = index_job.Machine(drafts=(DRAFT,))  # a worker that was started with --offer-draft
 NEW = OFFER["with_definitions"]
@@ -57,14 +58,16 @@ class Offered(worker.RealRunHere):
 
     def test_every_definition_is_offered_by_its_version_with_its_tiers_and_a_draft_only_when_it_was_named(self):
         plain, drafts = self.claim(), self.claim(WITH)
-        self.assertEqual(list(plain["definitions"]), [CURRENT])
-        self.assertEqual(plain["definitions"][CURRENT], {"sha256": SHA[CURRENT], "protocol": "reference_v1", "state": "candidate", "default": True, "draft": False,
-                                                         "tiers": [{"id": "quick"}, {"id": "standard"}, {"id": "full"}], "first_tier": "quick", "batches": 10})
+        self.assertEqual(list(plain["definitions"]), [CURRENT, OLDER])
+        self.assertEqual(plain["definitions"][CURRENT], {"sha256": SHA[CURRENT], "protocol": "reference_v1", "state": "released", "default": True, "draft": False,
+                                                         "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10})
+        self.assertEqual(plain["definitions"][OLDER], {"sha256": SHA[OLDER], "protocol": "reference_v1", "state": "candidate", "default": False, "draft": False,
+                                                       "tiers": [{"id": "quick"}, {"id": "standard"}, {"id": "full"}], "first_tier": "quick", "batches": 10})
         self.assertEqual(drafts["definitions"], {**plain["definitions"], DRAFT: {
             "sha256": SHA[DRAFT], "protocol": "reference_v1", "state": "draft", "default": False, "draft": True,
             "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10}})
         both = self.claim(index_job.Machine(drafts=(DRAFT, OTHER_DRAFT)))["definitions"]
-        self.assertEqual((list(both), both[OTHER_DRAFT]["first_tier"], both[OTHER_DRAFT]["tiers"]), ([CURRENT, DRAFT, OTHER_DRAFT], "standard", [{"id": "standard"}, {"id": "complete"}]))
+        self.assertEqual((list(both), both[OTHER_DRAFT]["first_tier"], both[OTHER_DRAFT]["tiers"]), ([CURRENT, OLDER, DRAFT, OTHER_DRAFT], "standard", [{"id": "standard"}, {"id": "complete"}]))
         # What is said is what the definition says, and nothing of it is written by hand.
         for name, one in both.items():
             found = definition.load(name)
@@ -72,7 +75,7 @@ class Offered(worker.RealRunHere):
                              (list(found["tiers"]), [tier.get("name") for tier in found["tiers"].values()], definition.first_tier(found), found["state"]))
         # The field that every Hub reads is the same to the last byte, with and without a draft.
         self.assertEqual(json.dumps(plain["indexes"]), json.dumps(drafts["indexes"]))
-        self.assertEqual(plain["indexes"], {CURRENT: {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}})
+        self.assertEqual(plain["indexes"], {CURRENT: {"protocol": "reference_v1", "tiers": ["quick", "standard"]}, OLDER: {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}})
 
     def test_the_command_offers_a_draft_only_by_its_full_name_on_the_line(self):
         started = []
@@ -139,7 +142,10 @@ class Pairings(worker.RealRunHere):
 
     def test_a_new_hub_and_a_new_worker_run_the_very_definition_that_the_job_names(self):
         claim = Offered.claim(self, WITH)
-        for name, tier, first, limits, words in ((CURRENT, "quick", "gpqa-diamond-50-v1", [8192, 32768], ["--tier", "quick"]),
+        for name, tier, first, limits, words in ((CURRENT, "quick", "gpqa-diamond-50-v1", None, ["--tier-name", "standard"]),
+                                                 (CURRENT, "standard", "gpqa-diamond-100-v1", None, ["--tier-name", "complete"]),
+                                                 (OLDER, "quick", "gpqa-diamond-50-v1", [8192, 32768], ["--tier", "quick"]),
+                                                 (OLDER, "standard", "gpqa-diamond-100-v1", [8192, 32768, 65536], ["--tier", "standard"]),
                                                  (DRAFT, "quick", "gpqa-diamond-50-v1", [8192, 32768], ["--tier-name", "standard"]),
                                                  (DRAFT, "standard", "gpqa-diamond-100-v1", [8192, 32768, 65536], ["--tier-name", "complete"])):
             given, seen, main = job(name, SHA[name], tier=tier), [], index.main
@@ -147,7 +153,7 @@ class Pairings(worker.RealRunHere):
             with self.subTest(name=name, tier=tier), mock.patch.object(index, "main", side_effect=lambda line: seen.append(line) or main(line)):  # noqa: B023
                 outcome, hub, report = self.hand_out(given, WITH)
                 self.assertEqual((outcome["status"], hub.status), ("completed", "completed"), self.said[-5:])
-                self.assertEqual((self.asked[0][2]["panel"], self.asked[0][2]["escalation"]["limits"], seen[0][3:5]), (first, limits, words))
+                self.assertEqual((self.asked[0][2]["panel"], (self.asked[0][2].get("escalation") or {}).get("limits"), seen[0][3:5]), (first, limits, words))
                 # What goes back names the definition twice, by name and SHA-256: the one it was asked under, and the one it is read with.
                 self.assertEqual(report["setup"]["definition"], {"index": name, "sha256": SHA[name]})
                 self.assertEqual((report["index"]["index"], report["index"]["definition_sha256"], report["asked_under"]["index"], report["setup"]["tier"]), (name, SHA[name], name, tier))
@@ -171,7 +177,8 @@ class Pairings(worker.RealRunHere):
             return 100.0 * min(count, 8) - count
         patches = [mock.patch.object(target, name, value) for target, name, value in (
             (index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say: say("looking at the free memory for 45 seconds") or seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
-            (measured, "burst", burst), (measured, "busy", lambda: None), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()), (measured.lane, "_wait_ready", lambda *_: None),
+            (measured, "burst", burst), (measured, "busy", lambda: None), (measured.lane, "_free_port", lambda: 18080),  # no socket is opened
+             (measured.lane, "leashed", lambda *_: contextlib.nullcontext()), (measured.lane, "_wait_ready", lambda *_: None),
             (index_job, "Progress", Heard), (lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named)))]
         with contextlib.ExitStack() as stack:
             for patch in patches:
@@ -194,6 +201,7 @@ class Pairings(worker.RealRunHere):
         with_model = {**{key: value for key, value in job(DRAFT, wrong).items() if key != "setup"}, "model": linked}
         for given, machine, status, reason in (
                 (job(CURRENT, wrong), WITH, "failed", "this Runner's %s is another version than the job names" % CURRENT),
+                (job(OLDER, wrong), WITH, "failed", "this Runner's %s is another version than the job names" % OLDER),
                 (job(DRAFT, wrong), WITH, "failed", "this Runner's %s is another version than the job names" % DRAFT),
                 (with_model, on, "failed", "this Runner's %s is another version than the job names" % DRAFT),
                 (job(DRAFT), WITH, "failed", "a job for a draft of the index must name its version, and this one does not"),
@@ -201,7 +209,7 @@ class Pairings(worker.RealRunHere):
                 (job(OTHER_DRAFT, SHA[OTHER_DRAFT], tier="standard"), WITH, "released", "not started: this worker was not started with --offer-draft %s" % OTHER_DRAFT),
                 (job(DRAFT, SHA[DRAFT], tier="full"), WITH, "failed", "this Runner does not know that index or tier"),
                 (job(DRAFT, SHA[DRAFT], tier="standard", batch=2), WITH, "failed", "a batch goes with the Standard tier only"),
-                (job("capability-index-v0.2", wrong), WITH, "failed", "this Runner does not know that index or tier"),
+                (job("capability-index-v0.3", wrong), WITH, "failed", "this Runner does not know that index or tier"),
                 (job("capability-index-v1.0-candidate.15", definition.load("capability-index-v1.0-candidate.15")["sha256"]), WITH, "failed",
                  "this Runner's index run asks %s under reference_v1, and no other index" % CURRENT)):
             with self.subTest(reason), mock.patch.object(index_job, "fetched_setup", side_effect=AssertionError("nothing may be fetched")), \
@@ -249,7 +257,7 @@ class ReadOnce(Pairings):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.definitions = Path(folder.name)
-        for name in (CURRENT, DRAFT):
+        for name in (CURRENT, OLDER, DRAFT):
             (self.definitions / (name + ".json")).write_bytes((definition.FOLDER / (name + ".json")).read_bytes())
         patch = mock.patch.object(definition, "FOLDER", self.definitions)
         patch.start()
@@ -264,7 +272,7 @@ class ReadOnce(Pairings):
 
     def restored(self):
         """The next ordinary job runs under the released index exactly as before any draft was looked at."""
-        self.assertEqual((definition.CURRENT, index.INDEX, index.DEFINITION["sha256"], list(index.TIERS), index_job.most_batches(index)), (CURRENT, CURRENT, SHA[CURRENT], ["quick", "standard", "full"], 10))
+        self.assertEqual((definition.CURRENT, index.INDEX, index.DEFINITION["sha256"], list(index.TIERS), index_job.most_batches(index)), (CURRENT, CURRENT, SHA[CURRENT], ["quick", "standard"], 10))
         outcome, _, report = self.hand_out(job(CURRENT, SHA[CURRENT]), WITH)
         self.assertEqual((outcome["status"], report["setup"]["definition"], report["index"]["index"], report["setup"]["tier"], self.asked[0][2]["panel"]),
                          ("completed", {"index": CURRENT, "sha256": SHA[CURRENT]}, CURRENT, "quick", "gpqa-diamond-50-v1"))

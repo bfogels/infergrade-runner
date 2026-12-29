@@ -23,6 +23,7 @@ from infergrade import capability_index_batches as batches  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_card_sampling as card_sampling  # noqa: E402
 from infergrade import public_harness_escalate as escalate  # noqa: E402
+from candidate_16_is_current import setUpModule, tearDownModule  # noqa: E402, F401 - these tests are of that index
 import test_capability_index as made  # noqa: E402 - its made-up machine and run folders
 
 # Sampler settings as they are sent: one that the card follows like the processor, and LFM3 1.7B's.
@@ -136,7 +137,7 @@ class EarlierDefinitionTests(made.WithCandidateFive, unittest.TestCase):
 class BatchRunTests(made.CandidateFiveRunTests):
     """`run --batch` for the current definition from start to report, with the lane, the downloads and the machine replaced as for the run's own tests."""
 
-    DEFINITION = definition.CURRENT
+    DEFINITION = definition.LAST_CANDIDATE
     SHARES = {**made.MadeUpRuns.SHARES, "mmlu_pro": 0.5}
 
     def setUp(self):

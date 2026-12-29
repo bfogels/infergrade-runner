@@ -37,7 +37,7 @@ FAR = 3.0  # a run this many standard errors from the other runs of its setup is
 NOT_MADE = ("its panel for batch %d is not made yet: it needs figures from the benchmark's own data, which only a machine with "
             "this benchmark's harness prepared can take (scripts/capability_index_panels.py)")
 # What two runs may differ in and still be pooled: none of it changes what a model is asked or how its replies are drawn.
-POOLED_ALL_THE_SAME = ("machine", "seed", "at once", "where sampling ran", "Runner", "lane code")
+POOLED_ALL_THE_SAME = ("machine", "seed", "at once", "one queue", "where sampling ran", "Runner", "lane code")
 # What a run's setup calls its server where it is no pinned build. Every such server has this name, so its files say which it is.
 CUSTOM_SERVER = "given by --server-binary"
 # What a row's sampling counts as when two runs are matched (`sampling.counts_as`). None, for partly on the card or unknown, matches nothing.
@@ -45,7 +45,7 @@ AS_THE_PROCESSOR, CARD_NOT_PLAIN = "as_the_processor", "card_sampler_not_plain"
 # How a definition can order a benchmark's questions for its batches.
 OWN_ORDER, FIRST_THEN_HASH, WITHIN_STRATA = "the_panels_own", "first_then_by_hash", "within_strata"
 # What every pooled report says in one line: the band narrows with batches, and not to nothing.
-NOT_TO_NOTHING = ("More batches narrow an interval, and never to nothing: one setup asked the same questions twice changed 14 to 23% of its grades, "
+NOT_TO_NOTHING = ("More batches usually narrow an interval, and never to nothing: one setup asked the same questions twice changed 14 to 23% of its grades, "
                   "and new questions do not remove that.")
 
 
@@ -198,13 +198,36 @@ def sampled_alike(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     return first == second and first is not None
 
 
-def queued_alike(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
-    """Whether two rows of a benchmark were both asked in one queue with other benchmarks, or both by themselves.
+# The levels at which a model is asked to think that are no word of its maker's: the setup's `reasoning.level` holds one of these or a maker's.
+OFF, ON, NO_THINKING, TEMPLATES_OWN = "off", "on", "does_not_think", "the_templates_default"
+LEVEL_NOT_RECORDED = "the template's default, level not recorded"  # of every run before capability-index-v0.2, and of the indexes before it
 
-    The questions, limits, sampler and grading are the same either way, and a reply is another draw as with another number at once, which
-    leaves nothing out. But that scores do not move has not been measured on enough runs, so until then the two kinds are kept apart, in a pool and
-    in a comparison. This is the place to change that."""
-    return bool(one.get("one_queue")) == bool(other.get("one_queue"))
+
+def level_of(setup: Mapping[str, Any]) -> Optional[str]:
+    return (setup.get("reasoning") or {}).get("level")
+
+
+def level_words(level: Optional[str]) -> str:
+    """A run's level for a reader. None is a run from before levels were recorded."""
+    return {ON: "thinking on", OFF: "thinking off", NO_THINKING: "a model that does not think", TEMPLATES_OWN: "thinking on at the template's default, its levels not declared",
+            None: "thinking on at %s" % LEVEL_NOT_RECORDED}.get(level, "thinking at %s effort" % level)
+
+
+def way_asked(queued: Any, setup: Mapping[str, Any]) -> str:
+    """How a benchmark was asked, as far as that keeps two runs apart: in one queue with others, or by itself.
+
+    In an index whose tier asks every question once (`asked_once` in the setup) a queue is no other way. The harness, the request, the context, the
+    limit and the grading are then the same with it and without it. Only when the server gets a question, and beside which others, is not, as with
+    another number at once, which keeps no runs apart either."""
+    return "in one queue" if queued and not setup.get("asked_once") else "by itself"
+
+
+def queued_alike(one: Mapping[str, Any], other: Mapping[str, Any], setups: Sequence[Mapping[str, Any]] = ({}, {})) -> bool:
+    """Whether two rows of a benchmark were both asked in one queue with other benchmarks, or both by themselves. `setups` are their runs'.
+
+    Up to the drafts of v0.2 the two kinds are kept apart, in a pool and in a comparison: there a queue also decided whether a question was asked
+    again, and with which context. `way_asked` says what holds since."""
+    return way_asked(one.get("one_queue"), setups[0]) == way_asked(other.get("one_queue"), setups[1])
 
 
 def place_words(row: Mapping[str, Any]) -> str:
@@ -269,7 +292,7 @@ def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     limits = [name for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {})]
     def held(setup: Mapping[str, Any]) -> Tuple[Any, ...]:
         place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
-        return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")), bool(setup.get("one_queue")))
+        return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")), way_asked(setup.get("one_queue"), setup), level_of(setup))
     return held(one) == held(other) and all(
         planned_limits(one, name) == planned_limits(other, name) for name in limits)
 
@@ -382,7 +405,8 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
             "request settings": generation or None,
             "sampling counts": sampling,
             "reply limits": limits_path(identity),
-            **({"asked": "in one queue"} if identity.get("one_queue") else {"asked": "by itself"}),
+            "asked": way_asked(identity.get("one_queue"), setup),
+            "reasoning": level_of(setup) or LEVEL_NOT_RECORDED,
             "context": context + last - first if context and last and first else context,
             "benchmark tools": harness or None,
             "where the model's programs ran": identity.get("model_code"),
@@ -583,6 +607,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     other_place = any(len({each["sampling_ran_on"] for each in one["runs"]}) > 1 for one in components)
     varies = {"machine": [", ".join(gpu["name"] for gpu in setup["machine"].get("gpus") or []) or setup["machine"].get("chip") or setup["machine"].get("system") for _, setup in used],
               "seed": [setup.get("seed") for _, setup in used], "at once": [int(words) if words.isdigit() else words for words in (at_once_words(at_once[name]) for name, _ in used)] if other_number else [],
+              "one queue": ["in one queue" if setup.get("one_queue") else "one after another" for _, setup in used],
               "where sampling ran": [by_benchmark(places[name]) for name, _ in used] if other_place else [],
               "Runner": [setup.get("commit") for _, setup in used],
               # For an audit: runs with one scoring version are pooled whatever the digest of the lane's code that asked them.
@@ -591,7 +616,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     return {"version": POOL_VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
             "asked_under": {name: {**summary["asked_under"], "words": index.asked_under_words(summary["asked_under"])} for name, (_, summary) in zip(names, summaries)},
-            "pooled_runs": [name for name, _ in used], **index.tiers_of_drafts(names, [summary for _, summary in summaries]), "state": index.DEFINITION["state"], "index": found, "components": components, "separated": separated,
+            "pooled_runs": [name for name, _ in used], **index.tiers_of_drafts(names, [summary for _, summary in summaries]), "state": index.DEFINITION["state"], "index_words": index.definition.index_words(index.DEFINITION), "index": found, "components": components, "separated": separated,
             "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
             "pooled_all_the_same": {name: values for name, values in varies.items() if len({json.dumps(value, sort_keys=True) for value in values}) > 1},
             "many_empty_replies": hollow, "many_empty_replies_words": {counted: index.empty_words([
@@ -614,7 +639,8 @@ def by_benchmark(words: Mapping[str, str]) -> str:
 
 def pooled_text(found: Mapping[str, Any]) -> str:
     index = found["index"]
-    lines = ["InferGrade capability index, pooled over %d run%s of one setup (%s, %s): measured on this model file, on the machines of these runs" % (
+    lines = ["InferGrade %s, pooled over %d run%s of one setup (%s, %s): measured on this model file, on the machines of these runs" % (
+                 found.get("index_words") or "capability index",
                  len(found["pooled_runs"]), "" if len(found["pooled_runs"]) == 1 else "s", "experimental draft" if found.get("state") == "draft" else "experimental", index["index"]), "",
              "Model     %s  (sha256 %s...)" % (found["model"]["label"], str(found["model"]["sha256"])[:16]),
              "Runs      %s" % ", ".join(found["pooled_runs"]),

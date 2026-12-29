@@ -190,17 +190,26 @@ def offer_problem(setups: Mapping[str, Mapping[str, Any]], machine: Machine = Ma
 
 
 def runnable() -> Dict[str, Dict[str, Any]]:
-    """The indexes a job can name here, each with its protocol and its tiers in the definition's order.
+    """The indexes a job can name here without being a draft, each with its protocol and its tiers in the definition's order.
 
-    That is the current index and no other: the run asks the index that this copy of Runner defines as its current one,
-    also where the definition file of an older index is still there.
+    That is the current index and the last candidate, whose files never change. No other, also where the definition file of an older index is
+    still there. Without the current one there is none: the run could not be loaded.
     """
-    try:
-        found = lane._load(runner_root() / files.current())
-        tiers = [str(tier) for tier in found["tiers"]]
-        return {definition.CURRENT: {"protocol": PROTOCOL, "tiers": tiers}} if tiers and (found["index"], found["protocol"]) == (definition.CURRENT, PROTOCOL) else {}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+    told: Dict[str, Dict[str, Any]] = {}
+    for name in definition.frozen():
+        try:
+            found = lane._load(runner_root() / files.of(name))
+            tiers = [str(tier) for tier in found["tiers"]]
+            if tiers and (found["index"], found["protocol"]) == (name, PROTOCOL) and not _lacks(found):
+                told[name] = {"protocol": PROTOCOL, "tiers": tiers}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return told if definition.CURRENT in told else {}
+
+
+def _lacks(found: Mapping[str, Any]) -> List[str]:
+    """The panels of an index's tiers that this copy of Runner does not have. What an agent works on is no panel."""
+    return sorted({panel for tier in found["tiers"].values() for name, panel in tier["panels"].items() if not found["components"][name].get("agent") and not batches.is_made(panel)})
 
 
 def draft_problem(name: str) -> Optional[str]:
@@ -211,7 +220,7 @@ def draft_problem(name: str) -> Optional[str]:
         found = definition.load(name)
     except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
         return "this copy of Runner does not carry %s" % name
-    lacks = sorted({panel for tier in found["tiers"].values() for panel in tier["panels"].values() if not batches.is_made(panel)})
+    lacks = _lacks(found)
     return "this copy of Runner lacks questions of %s: %s" % (name, ", ".join(lacks)) if lacks or found["protocol"] != PROTOCOL else None
 
 
@@ -219,9 +228,9 @@ def definitions(run: Any, machine: Machine) -> Dict[str, Dict[str, Any]]:
     """Every index that a job can name here, by name, as a claim says it: its version, whether it is the default or a draft, its tiers by the
     ids that a job names and the names that a person reads, and the tier that has batches. All of it is read from the definition.
 
-    A sibling of `indexes` and no change to it: a Hub from before this reads `indexes` alone, and so never hears of a draft."""
+    A sibling of `indexes`: a Hub from before this reads `indexes` alone, and so never hears of a draft."""
     told: Dict[str, Dict[str, Any]] = {}
-    for name in (definition.CURRENT, *machine.drafts):
+    for name in (*(name for name in definition.frozen() if name == run.INDEX or name in runnable()), *machine.drafts):
         try:
             found = run.DEFINITION if run.DEFINITION["index"] == name else definition.load(name)  # what the run has in memory is what it would ask
         except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
@@ -237,9 +246,9 @@ def definition_for(job: Mapping[str, Any], run: Any, machine: Machine) -> Mappin
     """The definition that a job names, read once and checked, or a refusal. Fixed words, as for a built-in model that is another file.
     What is returned is what the run has to work by: a draft's file can change, so nothing after this may read it again.
 
-    A job without `index_sha256`, from a Hub that does not send it, is held to the rule from before: the current index, by its name."""
+    A job without `index_sha256`, from a Hub that does not send it, is held to the rule from before: an index whose file never changes, by its name."""
     named, wanted = job["index"], job.get("index_sha256")
-    if named != run.INDEX:
+    if named != run.INDEX and named not in definition.frozen():
         if named not in definition.DRAFTS:
             raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (run.INDEX, run.PROTOCOL))
         if named not in machine.drafts:  # given back, not failed: its owner can start the worker with it, and what was asked is kept
@@ -349,7 +358,7 @@ def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine
     that cannot be loaded writes no report: then no index is named, and no job fits.
 
     `definitions` names every index with its version, drafts too where the worker was started with one. A claim that has it takes a job
-    with `index_sha256`, and refuses one whose version is another. `indexes` stays what it was: the current index alone.
+    with `index_sha256`, and refuses one whose version is another. `indexes` has those of them that are no draft.
 
     `options` says which of the newer fields of a job this worker takes. A Runner from before them sends none, and a Hub
     must hand it no job that has one: it would refuse the job as one outside its vocabulary.
@@ -569,7 +578,8 @@ def _fixed(sentence: str, otherwise: str, known: Iterable[Tuple[str, str]] = ())
 LEFT_OUT = "a local detail was left out here, and the sentence with it"
 _FIELDS = frozenset("""index tier protocol version written commit runtime component components components_counted components_missing diagnostics category name label file
     model_file panel panels harness benchmark unit floor_is regraded_by source repository revision provider accelerator system machine os chip python driver_version cards
-    processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed""".split())
+    processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed
+    level levels""".split())
 _CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by stopped_by re_asks re_asks_why
     re_asks_checked reason caveat says_below""".split())  # one word of a program's. More than one word is a reason
 _REASONS = frozenset(("problem", "regrade", "regrade_problem", "left_out"))

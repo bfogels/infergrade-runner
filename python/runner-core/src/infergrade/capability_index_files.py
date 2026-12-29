@@ -25,9 +25,14 @@ FOLDERS = {"live_code_bench": ("livecodebench", ("Dockerfile", "macos.sb", "pins
 AGENT_TASKS = ("agent_tasks", ("model-relay.yaml", "network-guard.yaml", "terminal-bench-2.1.json", "terminal-bench-4.1.json"))  # for a component that an agent works on
 
 
+def of(index: str) -> str:
+    """An index's definition file."""
+    return "runtime/capability_index/%s.json" % index
+
+
 def current() -> str:
     """The current index's definition file."""
-    return "runtime/capability_index/%s.json" % definition.CURRENT
+    return of(definition.CURRENT)
 
 
 def _read(root: Path, name: str) -> Optional[Dict[str, Any]]:
@@ -63,9 +68,10 @@ def asked(found: Mapping[str, Any], on_request: bool, root: Optional[Path] = Non
 
 
 def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
-    """Every file the current index's run reads, as a path below Runner's root.
+    """Every file that a run reads, as a path below Runner's root: of the current index, and with `on_request` also of the last candidate,
+    which a job or a person can still name.
 
-    With `on_request` False, only what the tiers ask, which a copy of Runner must have to offer the index as a job. A file that
+    With `on_request` False, only what the current index's tiers ask, which a copy of Runner must have to offer the index as a job. A file that
     cannot be read ends its part of the list: a definition that is not there names no panels, and it is in the list itself.
     """
     root = root or runner_root()
@@ -74,6 +80,15 @@ def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
     if found is None or pins is None:
         return files + [STYLE]
     files.append(STYLE)
+    beside = [name for name in definition.frozen() if name != definition.CURRENT] if on_request else []
+    files += [of(name) for name in beside]
+    for one in (found, *filter(None, (_read(root, of(name)) for name in beside))):
+        _add(files, one, pins, on_request, root)
+    return list(dict.fromkeys(files))
+
+
+def _add(files: List[str], found: Mapping[str, Any], pins: Mapping[str, Any], on_request: bool, root: Path) -> None:
+    """Put into `files` what the benchmarks of this definition read."""
     try:
         for component, panels in asked(found, on_request, root).items():
             spec = found["components"][component]
@@ -90,7 +105,6 @@ def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
                     panel = whole.get("first_of")
     except (KeyError, TypeError, AttributeError, OSError, ValueError):
         pass  # a definition or a pin file of another shape, or a panel that is not there: the run says what is wrong with it
-    return list(dict.fromkeys(files))
 
 
 def missing(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
