@@ -140,7 +140,9 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.infergrade.ex
 tail -f "$HOME/Library/Logs/infergrade-worker.log"
 ```
 
-The first job may make macOS ask whether the Runner may use an external drive. Be there for it.
+The first job may make macOS ask whether the Runner may use an external drive. Be there for it. macOS asks the same about Desktop, Documents and
+Downloads. If Runner itself is installed from a checkout in one of those, the worker stands still at its start, with nothing in the log,
+until the question is answered.
 
 ```bash
 launchctl kickstart "gui/$(id -u)/com.infergrade.experimental-worker"   # start it again after it stayed down
