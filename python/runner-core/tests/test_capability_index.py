@@ -5302,8 +5302,8 @@ class DefinitionTests(MadeUpRuns):
         code, said = self.said("compare", recorded, today, "--json", self.root / "compare.json")
         self.assertIn("recorded: This run was asked under %s and is read here" % earlier, said)
         self.assertEqual([one["asked_under"]["index"] for one in json.loads((self.root / "compare.json").read_text())["runs"]], [earlier, index.INDEX])
-        code, said = self.said("pool", recorded, "--json", self.root / "pool.json")
-        self.assertIn("recorded: This run was asked under %s" % earlier, said)
+        code, said = self.said("pool", recorded, recorded, "--json", self.root / "pool.json")
+        self.assertEqual((code, said), (2, "capability index: nothing was pooled: a pool takes two runs of one setup or more, and one was named\n"))  # one folder named twice is one run
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["asked_under"]["recorded"]["index"], earlier)
 
     def test_the_definition_asks_and_counts_what_the_one_before_it_did(self):

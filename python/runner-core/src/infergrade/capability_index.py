@@ -5218,10 +5218,13 @@ def extension_differences(folders: Sequence[Path], summaries: Sequence[Mapping[s
 
 def pool(args: argparse.Namespace) -> int:
     """Several run folders of one setup as one report (capability_index_batches). Reads the folders and writes nothing into them."""
-    found = batches.pooled([Path(name).resolve() for name in args.runs], sys.modules[__name__])
+    found = batches.pooled(list(dict.fromkeys(Path(name).resolve() for name in args.runs)), sys.modules[__name__])
+    refused = batches.not_pooled(found)
+    if args.json:  # with the reasons in `separated`, each benchmark with the runs that it has, and no index that could be read as a pool's
+        write_json_atomic(args.json, {**found, "not_pooled": refused, "index": None} if refused else found)
+    if refused:
+        raise IndexError_(refused)
     print(batches.pooled_text(found), end="")
-    if args.json:
-        write_json_atomic(args.json, found)
     return 0 if found["index"]["value"] is not None else 2
 
 

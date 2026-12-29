@@ -193,7 +193,8 @@ that holds `--output`). A folder counts for this setup when its model label, sam
 this run's. For each benchmark it notes the batches that such folders hold with a score, a standard run's
 included. The batch asked is the lowest of which something is still to be asked, and what is held already is
 left out with the folder's name. A run that was stopped is continued by the same command. When nothing is left,
-the command says so and names `pool`. This first check is by label; `pool` then checks the whole setup from
+the command says so and names `pool`. `pool` begins with the runs that it left out, and where fewer than two runs of one setup remain it prints no index, says why and ends with
+exit code 2. This first check is by label; `pool` then checks the whole setup from
 what the lane recorded.
 
 **Through a Hub (described only, nothing built).** The Hub would keep, for each setup digest and benchmark, a

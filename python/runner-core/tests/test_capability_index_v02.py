@@ -129,9 +129,9 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
     def ran(self, name):
         return json.loads((self.root / name / "index-run.json").read_text())["setup"], json.loads((self.root / name / "index-report.json").read_text())
 
-    def pooled(self, *names):
+    def pooled(self, *names, code_is=0):
         code, said = self.said("pool", *(self.root / name for name in names), "--json", self.root / "pool.json")
-        self.assertEqual(code, 0, said)
+        self.assertEqual(code, code_is, said)
         return said, json.loads((self.root / "pool.json").read_text())
 
     def test_one_setup_with_and_without_a_queue_at_four_and_at_eight(self):
@@ -291,7 +291,7 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
                 self.assertIn("tier Standard · %s, the makers' sampler" % told, (self.root / name / "index-report.txt").read_text())
                 self.assertIn(told[0].upper() + told[1:].replace("'", "&#x27;"), (self.root / name / "index-report.html").read_text())
                 self.assertIn("Reasoning %s" % told, said)
-        said, found = self.pooled("high", "low", "off", "on", "none", "undeclared")
+        said, found = self.pooled("high", "low", "off", "on", "none", "undeclared", code_is=2)
         self.assertEqual({(one["run"], tuple(part.split(" (")[0] for part in one["differs_in"])) for one in found["separated"]}, {(name, ("reasoning",)) for name in ("low", "off", "on", "none", "undeclared")}, said)
         self.assertFalse(batches.same_run_setup(self.ran("high")[0], self.ran("off")[0]))
         code, said = self.said("compare", self.root / "high", self.root / "off")

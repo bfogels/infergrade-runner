@@ -318,7 +318,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said = self.said("pool", self.root / "runs/short", self.root / "runs/every", "--json", self.root / "pool.json")
         pooled = json.loads((self.root / "pool.json").read_text())
         self.assertEqual((pooled["pooled_runs"], [(one["run"], one["component"]) for one in pooled["separated"]]), (["short"], [("every", name) for name in QUICK]))
-        self.assertIn("  every, IFBench: another setup than short: reply limits (8,192 then 32,768; 8,192 then 16,384 then 32,768 tokens)", said)
+        self.assertIn("  every, GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6: another setup than short: reply limits (8,192 then 32,768; 8,192 then 16,384 then 32,768 tokens)", said)
         self.assertFalse(batches.same_run_setup(*(self.read(name, "index-run.json")["setup"] for name in ("short", "every"))))
         # And a folder keeps the limits it began with: the same folder is not continued with others.
         with mock.patch.object(index, "reply_ladders", lambda args: {name: [8192, 16384, 32768] for name in QUICK[:4]}):
@@ -1333,7 +1333,7 @@ class PoolTests(made.MadeUpRuns):
             made.regraded(folders[0] / "runs" / component, identical=False)
             self.assertEqual(index.read_run(folders[0])["components"][0]["counted"], kept)
             code, said, found = self.pool(*folders)
-            self.assertEqual((code, len(found["components"][0]["runs"]), found["components"][0]["verified"], len(found["separated"])), (0, 1 + kept, not kept, 1 - kept), said)
+            self.assertEqual((code, len(found["components"][0]["runs"]), found["components"][0]["verified"], len(found["separated"])), (0 if kept else 2, 1 + kept, not kept, 1 - kept), said)
 
     def test_a_standard_run_counts_as_the_batches_it_holds(self):
         standard = self.made("standard", "standard", components=("gpqa_diamond",), label="m")[0]
@@ -1385,7 +1385,10 @@ class PoolTests(made.MadeUpRuns):
                                reports={"gpqa_diamond": made.report_of("gpqa_diamond", GPQA[1], state="incomplete", outcome="wall_time_limit")})[0]
         code, said, found = self.pool(first, longer, other_server, unfinished)
         self.assertEqual((code, found["pooled_runs"], found["components"][0]["questions"], [one["run"] for one in found["separated"]]),
-                         (0, ["first"], 50, ["longer", "other-server", "unfinished"]))
+                         (2, ["first"], 50, ["longer", "other-server", "unfinished"]))
+        self.assertIsNone(found["index"])
+        self.assertTrue(said.startswith("capability index: nothing was pooled: of the 4 runs named, no two are of one setup.\n  longer, GPQA Diamond: "), said)
+        self.assertNotIn("INDEX", said)
         for words in ("  longer, GPQA Diamond: another setup than first: reply limits (8,192; 32,768 tokens)",
                       "  other-server, GPQA Diamond: another setup than first: server build (llama and b14000)", "  unfinished, GPQA Diamond: it has no counted score there: "):
             self.assertIn(words, said)
@@ -1397,6 +1400,18 @@ class PoolTests(made.MadeUpRuns):
                          (0, [], 100, {"machine": ["RTX 4090", "RTX 3090"], "seed": [1, 7], "at once": [4, 1]}))
         self.assertIn("These runs differ in machine (RTX 4090; RTX 3090), seed (1; 7), at once (4; 1), and are pooled all the same", said)
         self.assertEqual(self.said("pool", unfinished)[0], 2)
+        code, said, found = self.pool(same_build, longer, elsewhere)  # and where two are left, what is not among them comes first
+        self.assertEqual((code, found["pooled_runs"], found["index"]["value"] is not None), (0, ["first-again", "elsewhere"], True), said)
+        self.assertTrue(said.startswith("LEFT OUT: longer. This is a pool of the other 2 runs. The reasons are below.\n\nInferGrade "), said)
+
+    def test_two_values_that_differ_never_read_as_two_equal_texts(self):
+        def request(thinking, top_k, digest="a" * 64):
+            return {"request settings": {"extra_body": {"chat_template_kwargs": {"enable_thinking": thinking}, "samplers": ["penalties", "dry", "top_n_sigma"], "top_k": top_k}, "seed": 1}, "lane code": digest}
+        self.assertEqual(batches.differs_in(request(True, 0), request(False, 20)),
+                         ["request settings (extra_body.chat_template_kwargs.enable_thinking: true and false; extra_body.top_k: 0 and 20)"])
+        self.assertEqual(batches.differs_in(request(True, 0), request(True, 0, "a" * 30 + "b" * 34)), ["lane code (...%s... and ...%s...)" % ("a" * 32, "a" * 8 + "b" * 24)])
+        only = {"request settings": {"extra_body": {"seed": 1}}}
+        self.assertEqual(batches.differs_in({"request settings": {}}, only), ['request settings (extra_body: none and {"seed": 1})'])
 
     def served(self, name, number, binary, runtime=batches.CUSTOM_SERVER, libraries="a" * 64, setup_names=None):
         """A batch whose records say which server file it was asked with, and which libraries lay beside that."""
@@ -1417,7 +1432,7 @@ class PoolTests(made.MadeUpRuns):
             with self.subTest(name):
                 code, said, found = self.pool(ours, self.served(name, 2, **{"binary": seven, **more}))
                 self.assertEqual((code, found["pooled_runs"], found["components"][0]["questions"], [one["run"] for one in found["separated"]]),
-                                 (0, ["ours", name], 100, []) if why is None else (0, ["ours"], 50, [name]), said)
+                                 (0, ["ours", name], 100, []) if why is None else (2, ["ours"], 50, [name]), said)
                 self.assertIn(why or "", said)
         # A run whose own records disagree is no setup for others either, wherever it is named.
         code, said, found = self.pool(self.root / "two-names", ours)
@@ -1485,7 +1500,7 @@ class PoolTests(made.MadeUpRuns):
             for order in (folders, folders[::-1]):
                 code, said, found = self.pool(*order)
                 gpqa, apart = found["components"][0], alike and first[0] != second[0]
-                self.assertEqual((code, gpqa["questions"], len(found["separated"])), (0, 100, 0) if alike else (0, 50, 1), (name, said))
+                self.assertEqual((code, gpqa["questions"], len(found["separated"])), (0, 100, 0) if alike else (2, 50, 1), (name, said))
                 # Two places that count as one are named, and each run keeps its own.
                 self.assertEqual(("where sampling ran" in found["pooled_all_the_same"], "where sampling ran (" in said), (apart, apart), name)
                 self.assertEqual([one["sampling_ran_on"] for one in gpqa["runs"]] if alike else None, [how[0] for how in (first, second)][::1 if order == folders else -1] if alike else None, name)
@@ -1575,7 +1590,7 @@ class PoolTests(made.MadeUpRuns):
         code, said = self.said("compare", old, other)
         self.assertEqual((code, "n is higher" in said or "m is higher" in said or "no clear difference" in said), (0, True), said)
         code, said, found = self.pool(old)
-        self.assertEqual((code, [one["component"] for one in found["components"]], found["index"]["value"]), (0, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"], report["index"]["value"]))
+        self.assertEqual((code, [one["component"] for one in found["components"]], found["index"]), (2, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"], None))  # one run is no pool
         # It is no setup with a run of today, whose first limit is another: the pool says which part differs.
         code, said, found = self.pool(old, self.batch("today", 2))
         self.assertIn("  today, GPQA Diamond: another setup than old: reply limits (16,384; 8,192 tokens)", said)

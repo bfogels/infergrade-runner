@@ -723,7 +723,7 @@ class WhatARunRecords(v01.Runs):
             text = (self.root / "one/index-report.txt").read_text()
             self.assertIn("By hand   not recorded\n", text)
             self.assertIn("not recorded whether it is the build that Runner pins", text)
-        self.assertEqual(self.said("compare", self.root / "one", self.root / "one")[0], self.said("pool", self.root / "one")[0])
+        self.assertEqual((self.said("compare", self.root / "one", self.root / "one")[0], self.said("pool", self.root / "one")[0]), (0, 2))  # one run is no pool
 
     def test_nothing_of_it_is_changed_or_left_out_on_its_way_to_the_hub(self):
         run, _ = self.begin()
