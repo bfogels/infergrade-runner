@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from infergrade.artifact_address import without_secrets
+
 
 @dataclass
 class RunRequest:
@@ -51,6 +53,12 @@ class RunRequest:
     run_config_name: Optional[str] = None
     run_config_source: Optional[str] = None
     simulate: bool = True
+    # The whole address of the model file, for the download alone: it can carry a key. `quant_artifact` has none, and is what is kept and sent.
+    quant_artifact_address: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.quant_artifact_address = self.quant_artifact
+        self.quant_artifact = without_secrets(self.quant_artifact)
 
 
 @dataclass

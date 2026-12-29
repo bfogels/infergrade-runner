@@ -17,6 +17,7 @@ from urllib.error import URLError
 from infergrade import __version__, agent_tasks, capability_index_job, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, one_benchmark, public_harness, public_harness_helmet
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
+from infergrade.artifact_address import download_address
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
 from infergrade.benchmark_catalog import load_capability_catalog
 from infergrade.doctor import run_doctor
@@ -1371,6 +1372,8 @@ def main(argv: Optional[list] = None) -> int:
         if request.deployment_measured_runs is not None:
             request_payload["run"]["deployment_measured_runs"] = request.deployment_measured_runs
         if request.quant_artifact:
+            if download_address(request) != request.quant_artifact:  # a run config is stored on the Hub, and others can read it
+                print("Only the scheme, host and path of the model's address go into the run config. If the download needs the rest of it, that config cannot fetch the model.", file=sys.stderr)
             request_payload["run"]["quant_artifact"] = request.quant_artifact
             quantized_weights = {"uri": request.quant_artifact}
             if request.quant_artifact_sha256:

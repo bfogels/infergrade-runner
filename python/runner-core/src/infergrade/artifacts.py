@@ -13,6 +13,7 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
+from infergrade.artifact_address import download_address, error_text, require_fetchable, without_secrets
 from infergrade.cache_control import cache_read_lease, process_lock, record_install, touch_managed
 from infergrade.cache_budget import download_budget
 from infergrade.models import RunRequest
@@ -43,14 +44,14 @@ class ResolvedArtifact:
     def to_dict(self) -> Dict[str, object]:
         """Return a JSON-friendly receipt for bundle provenance."""
         return {
-            "original_uri": self.original_uri,
+            "original_uri": without_secrets(self.original_uri),
             "resolved_path": self.resolved_path,
             "sha256": self.sha256,
             "filename": self.filename,
             "cache_hit": self.cache_hit,
             "source_kind": self.source_kind,
             "cache_dir": self.cache_dir,
-            "download_url": self.download_url,
+            "download_url": without_secrets(self.download_url),
             "size_bytes": self.size_bytes,
         }
 
@@ -60,12 +61,12 @@ def resolve_quant_artifact(request: RunRequest) -> Optional[ResolvedArtifact]:
     """Resolve the quantized weights for a run, downloading them when needed."""
     if not request.quant_artifact:
         return None
-    artifact = request.quant_artifact
+    artifact = download_address(request)
     expected_size_bytes = _expected_artifact_size_bytes(request.quant_artifact_download_size_bytes)
     if _is_local_artifact_reference(artifact):
         local_path = _normalize_local_path(artifact)
         if not os.path.isfile(local_path):
-            raise ValueError("Quant artifact does not exist: %s" % artifact)
+            raise ValueError("Quant artifact does not exist: %s" % request.quant_artifact)
         _verify_expected_size(local_path, os.path.getsize(local_path), expected_size_bytes)
         sha256 = compute_file_sha256(local_path)
         _verify_expected_sha256(local_path, sha256, request.quant_artifact_sha256)
@@ -380,8 +381,9 @@ def artifact_to_download_url(uri: str, revision: Optional[str] = None) -> str:
             urllib_parse.quote(file_path, safe="/"),
         )
     if uri.startswith("http://") or uri.startswith("https://"):
+        require_fetchable(uri)
         return uri
-    raise ValueError("Unsupported remote artifact reference: %s" % uri)
+    raise ValueError("Unsupported remote artifact reference: %s" % without_secrets(uri))
 
 
 def canonicalize_hf_artifact_reference(uri: str) -> str:
@@ -432,6 +434,8 @@ def _download_remote_artifact(
         return
     except Exception as exc:
         if not _should_fallback_to_curl(exc):
+            if error_text(exc) != str(exc):
+                raise RuntimeError(error_text(exc)) from None  # the error itself quotes an address, which can carry a key
             raise
     _download_with_curl(download_url, destination_path, expected_size_bytes=expected_size_bytes)
 
@@ -474,7 +478,7 @@ def _download_with_curl(
     if completed.returncode != 0:
         message = (completed.stderr or completed.stdout or "").strip()
         raise RuntimeError(
-            "curl failed while downloading %s: %s" % (download_url, message or "unknown error")
+            "curl failed while downloading %s: %s" % (without_secrets(download_url), error_text(message) or "unknown error")
         )
 
 
@@ -516,7 +520,7 @@ def _download_with_bounded_curl(download_url: str, destination_path: str, expect
         if returncode != 0:
             raise RuntimeError(
                 "curl failed while downloading %s: %s"
-                % (download_url, stderr or "unknown error")
+                % (without_secrets(download_url), error_text(stderr) or "unknown error")
             )
         _verify_expected_size(destination_path, copied, expected_size_bytes)
     finally:
@@ -841,7 +845,7 @@ def _require_secure_remote_artifact(uri: str, expected_sha256: Optional[str]) ->
         if not expected_sha256:
             raise ValueError(
                 "Refusing to download artifact over cleartext http:// without a "
-                "pinned quant_artifact_sha256: %s" % uri
+                "pinned quant_artifact_sha256: %s" % without_secrets(uri)
             )
         return
     # Any other scheme is rejected upstream by ``artifact_to_download_url``.

@@ -1,8 +1,13 @@
+import contextlib
 import hashlib
+import http.client
 import io
+import json
 import os
+import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from urllib import error as urllib_error
 from unittest import mock
@@ -25,7 +30,11 @@ from infergrade.artifacts import (
     prune_partial_artifacts,
     resolve_quant_artifact,
 )
+from infergrade import artifacts, cli, doctor, progress, runner, transport
+from infergrade.adapters.base import BaseAdapter, DeploymentExecution
+from infergrade.artifact_address import download_address
 from infergrade.models import RunRequest
+from infergrade.request import request_from_dict
 
 
 class ArtifactResolutionTests(unittest.TestCase):
@@ -872,6 +881,145 @@ class ArtifactSecurityHardeningTests(unittest.TestCase):
             os.unlink(handle.name)
         self.assertEqual(resolved.sha256, expected_sha)
         self.assertTrue(resolved.resolved_path.startswith(self.cache_dir))
+
+
+class AddressStandIn(BaseAdapter):
+    """Stands in for the engine: canned numbers, no model."""
+
+    backend_name = "llama.cpp"
+
+    def resolve_version(self, simulate=True, request=None):
+        return "stand-in"
+
+    def run_deployment_profile(self, request, profile_id, progress_callback=None):
+        return DeploymentExecution(profile_id=profile_id, metrics=self._simulate_metrics(request, profile_id), status="completed", artifacts={})
+
+
+class ArtifactAddressTests(unittest.TestCase):
+    """An address of a model file can carry a key, in its query or as a password. It is for the download alone."""
+
+    KEY = "MADE-UP-KEY"
+    PAYLOAD = b"gguf-test-payload"
+    SIGNED = "https://bucket.example.com/models/m.gguf?X-Amz-Signature=MADE-UP-KEY#MADE-UP-KEY"
+    CLEAN = "https://bucket.example.com/models/m.gguf"
+
+    def setUp(self):
+        held = tempfile.TemporaryDirectory(prefix="infergrade-address-")
+        self.addCleanup(held.cleanup)
+        self.root = os.path.realpath(held.name)
+        away = mock.patch.dict(os.environ, {"HF_TOKEN_PATH": os.path.join(self.root, "none"), "INFERGRADE_MIN_ARTIFACT_CACHE_FREE_GB": "0", "INFERGRADE_CONFIG_DIR": os.path.join(self.root, "config")})
+        away.start()
+        self.addCleanup(away.stop)
+        self.asked = []
+
+    def opened(self, request, context=None, timeout=None):
+        self.asked.append(request if isinstance(request, str) else request.full_url)
+        answer = io.BytesIO(self.PAYLOAD)
+        answer.headers, answer.status = {}, 200
+        return answer
+
+    def request(self, address, **more):
+        given = dict({"model": "org/model", "backend": "llama.cpp", "execution_mode": "local_container"}, **more.pop("run", {}))
+        weights = dict({"uri": address, "sha256": hashlib.sha256(self.PAYLOAD).hexdigest()}, **more.pop("weights", {}))
+        return request_from_dict({"run": dict({"capability": "none", "deployment_profiles": ["interactive_chat_v1"], "output_dir": os.path.join(self.root, "run")}, **given),
+                                  "artifacts": {"quantized_weights": weights}, "runtime": {"artifact_cache_dir": os.path.join(self.root, "cache"), "backend_image": "example/image:1"}}, simulate=False)
+
+    def run_whole(self, address, opened=None, **more):
+        """A whole run with stand-ins for the engine and the network. What it returned or raised, and what it said."""
+        said = []
+        with mock.patch.object(runner, "get_adapter", return_value=AddressStandIn()), mock.patch.object(runner, "resolve_runtime_lock", return_value=None), \
+                mock.patch.object(artifacts, "open_artifact_request", opened or self.opened):
+            try:
+                result = runner.run_infergrade(self.request(address, **more), emit_progress=said.append)
+            except Exception as error:
+                result = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+        return result, "\n".join(said)
+
+    def places_of_the_key(self):
+        found = []
+        for folder, _, names in os.walk(self.root):
+            for name in names:
+                with open(os.path.join(folder, name), "rb") as handle:
+                    if self.KEY in name or self.KEY.encode() in handle.read():
+                        found.append(os.path.relpath(os.path.join(folder, name), self.root))
+        return sorted(found)
+
+    def test_a_key_in_the_address_is_used_for_the_download_and_kept_and_said_nowhere(self):
+        result, said = self.run_whole(self.SIGNED)
+        self.assertIsInstance(result, dict, result)
+        self.assertEqual(self.asked, [self.SIGNED])  # the download itself has the whole address
+        self.assertEqual((self.places_of_the_key(), self.KEY in json.dumps(result), self.KEY in said), ([], False, False))
+        with open(os.path.join(self.root, "run", "summary.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["artifact_uri"], self.CLEAN)
+        with open(os.path.join(self.root, "run", "artifacts", "receipts", "artifact_resolution.json"), encoding="utf-8") as handle:
+            receipt = json.load(handle)
+        self.assertEqual((receipt["original_uri"], receipt["download_url"]), (self.CLEAN, self.CLEAN))
+
+    def test_a_bundle_of_an_earlier_version_is_sent_without_the_key(self):
+        self.run_whole(self.SIGNED)
+        self.assertNotIn(self.KEY, json.dumps(transport.bundle_payload(os.path.join(self.root, "run"))))
+        for name in ("summary.json", "results/interactive_chat_v1.json"):  # as 0.4.3 wrote them
+            path = os.path.join(self.root, "run", name)
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertIn(self.CLEAN, text)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text.replace(self.CLEAN, self.SIGNED))
+        sent = json.dumps(transport.bundle_payload(os.path.join(self.root, "run")))
+        self.assertEqual((self.KEY in sent, sent.count(self.CLEAN)), (False, 2))
+
+    def test_an_address_with_a_password_or_that_is_none_is_refused_and_not_repeated(self):
+        for number, address in enumerate(("https://user:%s@example.com:443/m.gguf", "https://%s@example.com/m.gguf", "https://example.com:%s/m.gguf", "https://user:a/%s@example.com/m.gguf", "https://example.com/m.gguf?token=%s x")):
+            with self.subTest(address):
+                result, said = self.run_whole(address % self.KEY, run={"output_dir": os.path.join(self.root, "run-%d" % number)})
+                self.assertIn("The model file's address", result)
+                self.assertEqual((self.asked, self.KEY in result, self.KEY in said, self.places_of_the_key()), ([], False, False, []))
+
+    def test_a_failed_download_quotes_no_address(self):
+        away = "https://cdn.example.com/m.gguf?Signature=%s" % self.KEY  # where a server sends the download on to
+        errors = (http.client.InvalidURL("nonnumeric port: '%s@example.com'" % self.KEY), urllib_error.URLError("no route to %s" % away),
+                  urllib_error.HTTPError(away, 302, "Found - Redirection to url '%s' is not allowed" % away, {}, None))
+        for number, error in enumerate(errors):
+            for curl in (None, "curl"):
+                for size in (None, len(self.PAYLOAD)):
+                    with self.subTest(error=str(error), curl=curl, size=size):
+                        done = subprocess.CompletedProcess([], 22, "", "curl: (22) no answer from %s" % away)
+                        process = mock.Mock(stdout=io.BytesIO(b""), stderr=io.BytesIO(done.stderr.encode()), **{"wait.return_value": 22, "poll.return_value": 22})
+                        folder = os.path.join(self.root, "run-%d-%s-%s" % (number, curl, size))
+                        with mock.patch.object(artifacts.shutil, "which", return_value=curl), mock.patch.object(artifacts, "subprocess", mock.Mock(PIPE=-1, DEVNULL=-3, **{"run.return_value": done, "Popen.return_value": process})):
+                            result, said = self.run_whole(self.SIGNED, mock.Mock(side_effect=error), run={"output_dir": folder}, weights={"download_size_bytes": size})
+                        self.assertIsInstance(result, str)
+                        self.assertEqual((self.KEY in result, self.KEY in said, self.places_of_the_key()), (False, False, []), result)
+
+    def test_doctor_asks_the_whole_address_and_shows_none_of_the_key(self):
+        for answer in (self.opened, mock.Mock(side_effect=urllib_error.URLError("no route to %s" % self.SIGNED)), mock.Mock(side_effect=urllib_error.HTTPError(self.SIGNED, 302, "to url '%s'" % self.SIGNED, {}, None))):
+            with mock.patch.object(doctor, "open_artifact_request", answer):
+                self.assertNotIn(self.KEY, json.dumps(doctor._artifact_reference_check(self.request(self.SIGNED))))
+        self.assertEqual(self.asked, [self.SIGNED])
+        self.assertNotIn(self.KEY, json.dumps(doctor._artifact_reference_check(self.request("https://user:%s@example.com/m.gguf" % self.KEY))))
+
+    def test_two_files_that_differ_only_behind_the_question_mark_are_two_files(self):
+        for name in ("a", "b", "a"):
+            with mock.patch.object(artifacts, "open_artifact_request", self.opened):
+                artifacts.resolve_quant_artifact(self.request("https://example.com/download?file=%s" % name, weights={"sha256": None}))
+        self.assertEqual(self.asked, ["https://example.com/download?file=a", "https://example.com/download?file=b"])
+        one, other = (progress.request_fingerprint(self.request("https://example.com/download?file=%s" % name)) for name in "ab")
+        self.assertNotEqual(one, other)
+
+    def test_any_other_reference_stays_as_it_is(self):
+        for reference in ("hf://org/repo/m.gguf", "/models/a#1?.gguf", "file:///models/m.gguf", "https://huggingface.co/org/repo/resolve/main/m@1.gguf", None):
+            request = RunRequest(model="org/model", backend="llama.cpp", tier="canary", quant_artifact=reference)
+            self.assertEqual((request.quant_artifact, download_address(request)), (reference, reference))
+        request.quant_artifact = "/models/m.gguf"  # set later
+        self.assertEqual(download_address(request), "/models/m.gguf")
+
+    def test_a_published_run_config_has_no_key(self):
+        said, sent = io.StringIO(), mock.Mock(return_value={})
+        with mock.patch.object(cli, "publish_run_config", sent), contextlib.redirect_stderr(said), contextlib.redirect_stdout(said):
+            cli.main(["publish-run-config", "--api-url", "https://hub.example.com", "--name", "n", "--model", "org/model", "--backend", "llama.cpp", "--tier", "canary", "--quant-artifact", self.SIGNED])
+        self.assertIn(self.CLEAN, str(sent.call_args))
+        self.assertNotIn(self.KEY, str(sent.call_args) + said.getvalue())
+        self.assertIn("Only the scheme, host and path", said.getvalue())
 
 
 if __name__ == "__main__":

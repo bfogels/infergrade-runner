@@ -13,6 +13,7 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
+from infergrade.artifact_address import without_secrets
 from infergrade.pairing import TokenIdentity, load_runner_profile
 from infergrade.run_configs import build_run_config_document
 from infergrade.tls import verified_https_context
@@ -258,6 +259,10 @@ def bundle_payload(bundle_dir: str) -> Dict[str, Any]:
     results = []
     for relative_path in _manifest_result_paths(manifest, summary):
         results.append(read_json(os.path.join(bundle_dir, relative_path)))
+    # A bundle that an earlier version wrote can hold the whole address of its model file, and a key with it.
+    for named in [summary or {}] + [(result.get("ontology") or {}).get("artifact") or {} for result in results]:
+        if named.get("artifact_uri"):
+            named["artifact_uri"] = without_secrets(named["artifact_uri"])
     payload = {
         "manifest": manifest,
         "results": results,

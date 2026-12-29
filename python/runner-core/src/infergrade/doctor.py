@@ -10,6 +10,7 @@ from urllib import request as urllib_request
 
 from infergrade import __version__
 from infergrade.adapters.llama_cpp import LlamaCppAdapter
+from infergrade.artifact_address import download_address, error_text
 from infergrade.artifacts import (
     artifact_cache_status,
     artifact_request_headers,
@@ -676,7 +677,7 @@ def _cache_dir_check(request: RunRequest) -> Dict[str, Any]:
 
 def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
     try:
-        download_url = artifact_to_download_url(request.quant_artifact, revision=request.quant_artifact_revision)
+        download_url = artifact_to_download_url(download_address(request), revision=request.quant_artifact_revision)
     except Exception as exc:
         return _check(
             "quant_artifact",
@@ -724,7 +725,7 @@ def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
                 "artifact": request.quant_artifact,
                 "probe_url": probe_url,
                 "http_status": exc.code,
-                "error": str(exc.reason or exc),
+                "error": error_text(exc.reason or exc),
             },
         )
     except Exception as exc:
@@ -735,7 +736,7 @@ def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
             {
                 "artifact": request.quant_artifact,
                 "probe_url": probe_url,
-                "error": str(exc),
+                "error": error_text(exc),
             },
         )
     declared_size = _remote_probe_size(content_range, content_length, status)
