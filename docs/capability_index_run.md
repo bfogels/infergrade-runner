@@ -1778,7 +1778,7 @@ the Hub must have its capability index queue switched on for the owner's account
   machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown. For public runs, InferGrade may ask Hugging Face about the repository and revision in your report and check the file's digest and size to show its name. It cannot be deleted there, only retracted. To keep it to yourself, stop here:
   nothing was sent, and a run that is not delivered sends nothing."
 - **A run that an earlier version began is sent without its model's file name and label.** An earlier version could take a part of a download address, and a key in it, for the file's name, and a
-  name does not show that. So both are sent as `withheld`, and `deliver` says so. The model's digest and every result are sent as they are, and nothing in the folder changes. A run of a file that Runner
+  name does not show that. So both are sent as `withheld`, and `deliver` says so. The link to the sampler's model card stays, because it is public by itself. The model's digest and every result are sent as they are, and nothing in the folder changes. A run of a file that Runner
   lists keeps its names.
 - **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and
   nothing is written into the folder. Only its time of writing is kept, if everything else in it is what the records say.

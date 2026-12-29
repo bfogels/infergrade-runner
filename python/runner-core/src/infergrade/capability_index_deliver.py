@@ -30,6 +30,7 @@ SECONDS = 120  # for one report of at most 4 MB
 NOT_PAIRED = "this machine is not paired with a Hub. Open https://infergrade.com/?tab=setup and pair it with `infergrade pair`, then deliver again"
 NOT_TAKEN = "this Hub does not take delivered reports yet. The run stays as it is in its folder"
 WITHHELD = "withheld"  # the word that the Hub has for a name that is not told
+NAMES = ("report.setup.model.file", "report.setup.model.label", "report.measured_on.model_file")
 NAMES_WITHHELD = ("the model's file name and label are sent as `withheld`. An earlier version of Runner began this folder, and it could take a part of a download address, and a key in it, for a name. "
                   "The model's digest and all results are sent as they are")
 AGAIN = "Nothing is lost: the same command sends it again"
@@ -102,7 +103,7 @@ def described(report: Mapping[str, Any], index: Any) -> Dict[str, Any]:
         fixed = {name: limit for name, limit in setup["reply_limits"].items() if name in setup["panels"] and name not in rising
                  and (limit != index.COMPONENTS[name]["reply"] or index.COMPONENTS[name].get("reply_ceiling"))}
         return {"index": report["index"]["index"], "tier": setup["tier"], "protocol": setup["protocol"], "sampler": setup["model"]["sampler"], "slots": setup["slots"],
-                "limits": {"component_wall_seconds": int(setup["hours"] * 3600)}, "model": {"label": setup["model"]["label"], "sha256": setup["model"]["sha256"], **({"size_bytes": setup["model"]["size_bytes"]} if "size_bytes" in setup["model"] else {})},
+                "limits": {"component_wall_seconds": int(setup["hours"] * 3600)}, "model": {"label": setup["model"]["label"], "sha256": setup["model"]["sha256"]},
                 **({"batch": setup["batch"]} if setup.get("batch") else {}), **({"round": setup["round"]} if setup.get("round", 1) > 1 else {}), **({"reply_limits": fixed} if fixed else {})}
     except KeyError as error:
         raise index.IndexError_("the saved run has no %s, which the Hub needs. An earlier version made it; ask that model again in a new folder" % error) from None
@@ -142,23 +143,32 @@ def send(api_url: str, body: Mapping[str, Any], index: Any) -> Dict[str, Any]:
     return answer
 
 
-def without_model_names(report: Mapping[str, Any], saved: Mapping[str, Any]) -> Dict[str, Any]:
+def without_model_names(report: Mapping[str, Any], saved: Mapping[str, Any], index: Any) -> Dict[str, Any]:
     """The report without its model's file name and label, for a folder of which nothing shows that they are no part of an address (`names_known`). The model's digest and size stay, and they
-    say which file it was."""
+    say which file it was.
+
+    A sentence that has one of the two in it goes whole. A link to a model card stays also where its repository is called like the model: a Hugging Face file at a full commit is public by
+    itself, and the run refused every other link for a sampler. So does the repository that the file is from, which is recorded only with a full commit. Any other field of a fixed kind is refused, because a word in its place would say something else, or nothing that the Hub reads."""
     names = {name for name in (*(saved["model"].get(key) for key in ("file", "label")), report["setup"]["model"].get("file"), report["setup"]["model"].get("label")) if isinstance(name, str)}
     told = {name for name in names if len(name) >= 6 and not name.isalpha()}  # a plain word can stand in any sentence and mean nothing of the model
+    ours = {one[key] for one in index.MODELS.values() for key in ("label", "file")}  # Runner's own words for the files that it lists
 
-    def walk(value: Any, key: str = "") -> Any:
+    def walk(value: Any, key: str, at: str) -> Any:
         if isinstance(value, dict):
-            return {name: walk(one, name) for name, one in value.items()}
+            return {name: walk(one, name, "%s.%s" % (at, name)) for name, one in value.items()}
         if isinstance(value, list):
-            return [walk(one, key) for one in value]
-        return WITHHELD if isinstance(value, str) and key != "repository" and any(name in value for name in told) else value
-    sent = walk(report)
-    sent["setup"]["model"].update({key: WITHHELD for key in ("file", "label") if sent["setup"]["model"].get(key) is not None})
-    if (sent.get("measured_on") or {}).get("model_file") is not None:
-        sent["measured_on"]["model_file"] = WITHHELD
-    return sent
+            return [walk(one, key, at) for one in value]
+        if at in NAMES and value is not None:
+            return WITHHELD
+        if not isinstance(value, str) or not any(name in value for name in told) or value in ours and at.startswith("report.setup.customer."):
+            return value
+        if key == "source" and index_job.is_a_pinned_link(value) or at == "report.setup.model.source.repository" and index_job.is_a_repository(value):
+            return value
+        if index_job.is_a_field(key):
+            _refuse(index, "%s of this report has the model's file name or label in it. An earlier version of Runner began this folder, and it could take a part of a download address, and a key in it, for a name. "
+                           "So the report is not sent. Ask that model again in a new folder" % at)
+        return WITHHELD
+    return walk(report, "", "report")
 
 
 def refuse_an_address(body: Mapping[str, Any], index: Any) -> None:
@@ -178,7 +188,7 @@ def prepared(output: Path, index: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     The folder itself is not changed."""
     report = finished(output, index)
     saved = json.loads((output / "index-run.json").read_text(encoding="utf-8"))["setup"]
-    report = report if index.names_known(saved) else without_model_names(report, saved)
+    report = report if index.names_known(saved) else without_model_names(report, saved, index)
     sent = index_job.for_the_hub(without_this_machine(report, output))
     body = {"run": described(sent, index), "report": sent, "report_sha256": lane._digest(sent)}
     refuse_an_address(body, index)
