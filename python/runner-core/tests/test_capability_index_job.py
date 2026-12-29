@@ -1059,6 +1059,68 @@ class StandInRun(Worker):
         self.assertEqual(index_job.without_local_folders("cannot map %s and %s" % ((hub / "blobs" / "9f2c").resolve(), hub / "snapshots" / "abc" / "model.gguf"), folders),
                          index_job.LEFT_OUT)
 
+    # No index report leaves a worker that has not said that index results are public, wherever the report comes from. Each `command` is one process.
+
+    def started(self, hub):
+        """`experimental-worker --once` with the setups of now. Returns its exit code and the lines that it said."""
+        args = SimpleNamespace(state=str(self.work / "state"), setups="setups.json", once=True, capability_index=False, poll_seconds=0.0, api_url=None)
+        out = io.StringIO()
+        with mock.patch.object(jobs, "load_setups", return_value=self.setups), mock.patch.object(jobs.Queue, "call", side_effect=hub.call), \
+                mock.patch.object(lane, "default_cache", return_value=self.work / "cache"), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(out):
+            code = jobs.command(args, "http://127.0.0.1:1")
+        return code, out.getvalue().splitlines()
+
+    def lossy(self, action):
+        """A Hub that `action` does not reach until `hub.lost` is cleared."""
+        hub = FakeHub(JOB)
+        act, hub.lost = hub.act, True
+
+        def answer(asked, claim, payload):
+            if asked == action and hub.lost:
+                raise jobs.Unreachable("no answer")
+            return act(asked, claim, payload)
+        hub.act = answer
+        return hub
+
+    def test_a_saved_report_is_sent_again_only_after_the_notice_where_the_index_is_no_longer_offered(self):
+        hub = self.lossy("result")
+        self.assertEqual((self.started(hub)[0], hub.status, len(self.calls)), (3, "claimed", 1))
+        hub.lost = False
+        del self.setups["small-q4"][index_job.SETUP_KEY]
+        before = hub.calls.count("result")
+        code, said = self.started(hub)
+        self.assertEqual((code, hub.status, len(self.calls), hub.calls.count("result") - before), (0, "completed", 1, 1), said)  # computed once, and one more try was enough
+        self.assertEqual(said.count(index_job.WORKER_NOTICE), 1, said)
+        self.assertLess(said.index(index_job.WORKER_NOTICE), next(at for at, line in enumerate(said) if line.startswith("delivered the report of job")))
+
+    def test_it_is_said_once_however_often_a_report_is_tried(self):
+        hub = self.lossy("result")
+        for number in range(3):
+            if number == 1:
+                del self.setups["small-q4"][index_job.SETUP_KEY]
+            before = hub.calls.count("result")
+            code, said = self.started(hub)
+            self.assertEqual((code, said.count(index_job.WORKER_NOTICE), hub.calls.count("result") - before, len(self.calls)), (3, 1, 5, 1), said)
+
+    def test_a_run_that_is_continued_there_says_it_before_its_report_is_sent(self):
+        hub = FakeHub(JOB)
+        hub.act("claim", "a" * 32, {"ready": ["small-q4"]})
+        (self.work / "state").mkdir()
+        (self.work / "state" / "claim.json").write_text(json.dumps({"claim_id": "a" * 32, "devices": None}))
+        seen, act = [], hub.act
+        with mock.patch.object(jobs, "offer_now", lambda setups, usable, machine: (["public-benchmark"], setups, None)):
+            hub.act = lambda action, claim, payload: seen.append(action) or act(action, claim, payload)
+            code, said = self.started(hub)
+        self.assertEqual((code, hub.status, seen.count("result"), said.count(index_job.WORKER_NOTICE)), (0, "completed", 1, 1), said)
+
+    def test_a_worker_with_nothing_to_send_and_no_index_to_offer_says_nothing_of_it(self):
+        del self.setups["small-q4"][index_job.SETUP_KEY]
+        hub = FakeHub(JOB)
+        hub.status = "completed"  # there is no job for it
+        code, said = self.started(hub)
+        self.assertEqual((code, index_job.WORKER_NOTICE in said, "result" in hub.calls), (0, False, False), said)
+        self.assertTrue(said)
+
 
 class VocabularyTests(unittest.TestCase):
     """The Hub's rules for this job, which both sides must hold. The shared examples are checked in test_experimental_jobs."""
@@ -1213,7 +1275,7 @@ class SetupFileTests(Worker):
 
 def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished"):
     """`lane.run` for the real index run: every panel of a tier answered by a made-up model, half of it right."""
-    def run(request, folder, cache, resume=False, say=None, beside_others=False):
+    def run(request, folder, cache, resume=False, say=None, beside_others=False, no_room=None):
         made = index.batches.plan(index.TIERS, index.DEFINITION["batches"])
         component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in index.TIERS.values())
                          or (name in made and request["panel"] in [index.batches.panel_of(made[name], number) for number in range(1, len(made[name]["batches"]) + 1)]))
@@ -1287,7 +1349,7 @@ class RealRun(RealRunHere):
         sha256 = lane._sha256_file(self.model)
         kept = self.work / "cache" / index.at_once_measured.KEPT
         with mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index, "bytes_of", lambda model: 30 * 2 ** 30):
-            for known, room, refused in ((None, 20000.0, True), (self.TAKES, 7000.0, True), (self.TAKES, 9000.0, False)):
+            for known, room, refused in ((None, 20000.0, True), (self.TAKES, 7000.0, True), (self.TAKES, 9000.0, True), (self.TAKES, 16000.0, False)):  # 9,000 MiB hold one question, and not the four that the job names
                 with self.subTest((known, room)):
                     shutil.rmtree(self.work / "state", ignore_errors=True)
                     if known:  # what this very model took when it was loaded here before
@@ -1329,7 +1391,7 @@ class RealRun(RealRunHere):
         nothing.assert_not_called()
 
     def test_and_before_the_first_question_where_only_the_loaded_model_shows_it(self):
-        for room, refused in ((7000.0, True), (9000.0, False)):
+        for room, refused in ((7000.0, True), (9000.0, True), (16000.0, False)):
             with self.subTest(room), self.usable(room), mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index.escalate, "MAC_SETTLES_SECONDS", 0), \
                     mock.patch.object(index.escalate, "memory_of", lambda request, cache, say: dict(self.TAKES)):
                 shutil.rmtree(self.work / "state", ignore_errors=True)

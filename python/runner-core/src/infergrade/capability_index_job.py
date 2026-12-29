@@ -517,6 +517,43 @@ class _Lines(io.TextIOBase):
         self.rest = ""
 
 
+class OutOfRoom(lane.HarnessError):
+    """The run has answers, and stopped where the memory estimate had no room for the next start. The same job continues in its folder.
+    `asked`: whether this attempt asked anything, or only found that there is still no room."""
+
+    def __init__(self, words: str, asked: bool) -> None:
+        super().__init__(words)
+        self.asked = asked
+
+
+def _attempts(runs: Path) -> int:
+    """How often a benchmark was asked in this folder. A record that cannot be read counts as none."""
+    count = 0
+    for path in runs.glob("**/run.json"):
+        with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+            count += len(lane._load(path).get("attempts") or [])
+    return count
+
+
+STOPPED = "stopped.json"  # in the job's folder: why its last attempt here started nothing more, for whoever takes the job up again
+
+
+def earlier_ending(folder: Path) -> Optional[str]:
+    """For the line that says that a job is taken up again: what memory had to do with how it ended here before. One of three, which are three events: it was
+    not attempted; it had begun and nothing more was started; or the memory guard ended a benchmark while it was being asked. None where it was none of them."""
+    for name in ("failed.json", STOPPED):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):
+            reason = lane._load(folder / name)["reason"]
+            if reason.startswith((index_run().OVER_BUDGET, index_run().STOPPED_OVER_BUDGET)):
+                return reason
+    for path in sorted((folder / "index" / "runs").glob("*/report.json")):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):
+            index, guard = index_run(), "memory_pressure_critical"
+            if index.last_outcome(lane._load(path)) == guard:
+                return "%s %s" % (index.COMPONENTS[path.parent.name]["name"], index.ENDINGS[guard])
+    return None
+
+
 class Progress:
     """How far an index run is, taken from the lines it prints and passed on as they are. `now` goes with the heartbeats.
 
@@ -778,6 +815,7 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
                  ("%s is not the pinned file" % setup["model"]["file"], "the fetched model file is not the one its sha256 names")]
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
+    asked = _attempts(folder / "index" / "runs")
     out, err = _Lines(say, listen_for=index.NOTHING_ELSE), _Lines(say, refusals=True, listen_for=index.NOTHING_ELSE)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), index.watched(getattr(say, "fetching", lambda stage, there, whole: None)):
@@ -804,7 +842,9 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
     if err.refusal is not None and err.refusal.startswith(getattr(index, "STAYED_BUSY", "\0")):  # it could not even prepare beside another run
         raise lane.HarnessError("not started: this machine stayed busy with another benchmark or model server")
     if err.refusal is not None and err.refusal.startswith(getattr(index, "OVER_BUDGET", "\0")):  # what this machine could give at that moment, and no word on the model
-        raise lane.HarnessError(index.OVER_BUDGET)
+        raise lane.HarnessError(err.refusal)  # the Hub gets what stands before the colon
+    if err.refusal is not None and err.refusal.startswith(getattr(index, "STOPPED_OVER_BUDGET", "\0")):
+        raise OutOfRoom(err.refusal, _attempts(folder / "index" / "runs") != asked)
     if err.refusal is not None:
         raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start", known), err.refusal))
     try:

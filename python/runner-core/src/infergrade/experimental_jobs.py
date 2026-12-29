@@ -288,6 +288,13 @@ class Queue:
 
     def __init__(self, api_url: str, api_token: Optional[str] = None) -> None:
         self.api_url, self.api_token = api_url, api_token
+        self.said_public = False  # whether this worker has said that index results are public
+
+    def say_public(self, say: Callable[[str], None]) -> None:
+        """Before the first index report that this worker sends, wherever the report comes from. One that offers the index has said it when it started."""
+        if not self.said_public:
+            say(index_job.WORKER_NOTICE)
+            self.said_public = True
 
     def call(self, path: str, payload: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:
         try:
@@ -514,6 +521,12 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
         say("job %s%s" % (job_id, asked_for(claimed.get("job"))))
+        if isinstance(claimed.get("job"), dict) and claimed["job"].get("type") == index_job.JOB_TYPE:
+            before = index_job.earlier_ending(state / job_id)
+            if before:
+                say("this machine had this job before: %s" % before)
+            with contextlib.suppress(OSError):  # said. What this attempt comes to is another matter
+                (state / job_id / index_job.STOPPED).unlink()
         status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable, machine)
         if reason != cleanup_hold.REASON:  # that ending is said where it happens, and the way out of the hold stays the last line
             say(how_it_ended(job_id, status, reason))
@@ -561,6 +574,8 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             return "unconfirmed", "worker access refused"
         if stop.reason == "lost":
             return "lost", None
+        if job["type"] == index_job.JOB_TYPE:
+            queue.say_public(say)
         if queue.complete(job_id, claim_id, report):
             return "completed", None
         say("the Hub did not confirm the result; it is saved and will be sent again")
@@ -591,6 +606,10 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             return ("interrupted" if queue.settle(job_id, claim_id, "release", "interrupted") else "unconfirmed"), None
         reason = reason_text(error)
         say(str(error))
+        if isinstance(error, index_job.OutOfRoom):  # as after Ctrl-C it can go on, so it is given back and not failed. An attempt that asked nothing is none
+            with contextlib.suppress(OSError):
+                write_json_atomic(str(folder / index_job.STOPPED), {"reason": reason}, durable=True)
+            return ("released" if queue.settle(job_id, claim_id, "release", reason, started=error.asked) else "unconfirmed"), reason
         if reason.startswith("not started: "):
             return ("released" if queue.settle(job_id, claim_id, "release", reason, started=False) else "unconfirmed"), reason
         with contextlib.suppress(OSError):
@@ -660,6 +679,8 @@ def command(args: argparse.Namespace, api_url: str) -> int:
             raise JobError(problem)
         for line in beginning(api_url, machine, types, offered, state):
             say(line)
+            if line == index_job.WORKER_NOTICE:
+                queue.said_public = True
         seldom = Seldom(say)
         while True:
             try:

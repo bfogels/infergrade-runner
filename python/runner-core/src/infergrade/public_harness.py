@@ -1987,10 +1987,10 @@ def _trim_partial_line(path: Path) -> None:
 
 def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False,
         say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0, beside_others: bool = False,
-        by_this_macs_memory: bool = False, settle: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
+        by_this_macs_memory: bool = False, settle: Optional[Callable[..., Any]] = None, no_room: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
     """`beside_others` starts although another benchmark or model server is running. Only a caller that has given this run
     cards of its own may say so. The other run needs its own cache folder, and times measured beside it are no timing evidence.
-    `by_this_macs_memory` and `settle` are for limits that escalate: see public_harness_escalate.run_locked."""
+    `by_this_macs_memory`, `settle` and `no_room` are for limits that escalate: see public_harness_escalate.run_locked."""
     if os.name != "posix":
         raise HarnessError("this experimental command supports macOS and Linux only")
     request = validate_request(request_payload, cache_types=True, vllm=True)
@@ -2010,7 +2010,7 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
             raise HarnessError(lcb.saved_problem(saved))
         if ESCALATION in request:
             from infergrade import public_harness_escalate  # here, because it builds on this module
-            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others, by_this_macs_memory, settle)
+            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others, by_this_macs_memory, settle, no_room)
         return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
 
 

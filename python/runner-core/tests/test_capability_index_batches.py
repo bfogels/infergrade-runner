@@ -686,11 +686,11 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertNotIn("Memory:", plan("--slots", "4"))
 
     def test_a_number_given_for_the_run_is_said_to_be_that(self):
-        words = "How many at once was given for this run (--slots 6). Whether memory holds that many was not looked at, and which number is fastest was not measured."
+        words = "How many at once was given for this run (--slots 6). It was not chosen by memory, and which number is fastest was not measured."
         code, said, looks, asked = self.on_a_mac("given", "--slots", "6")
         self.assertEqual((code, looks, {count for count, _ in asked}, self.read("given", "index-run.json")["setup"]["slots_given"]), (0, [], {6}, True))
         self.assertIn(words, said)
-        self.assertIn("6, given for this run. Memory was not looked at", (self.root / "runs/given/index-report.html").read_text())
+        self.assertIn("6, given for this run and not chosen by memory", (self.root / "runs/given/index-report.html").read_text())
         code, said, _, _ = self.on_a_mac("chosen")
         self.assertEqual(("given for this run" in said, "slots_given" in self.read("chosen", "index-run.json")["setup"]), (False, False))
 
