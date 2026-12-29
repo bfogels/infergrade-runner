@@ -1238,7 +1238,7 @@ esac
         self.assertIn("does not\nreplace Developer ID signing", script)
 
     def test_desktop_release_docs_match_protected_signing_and_notarization_gate(self):
-        docs = (ROOT / "docs" / "release_process.md").read_text(encoding="utf-8")
+        docs = (ROOT / "docs" / "contributing" / "releasing.md").read_text(encoding="utf-8")
         workflow = (ROOT / ".github" / "workflows" / "desktop-runner-release.yml").read_text(encoding="utf-8")
 
         self.assertIn("Verify signing and notarization inputs", workflow)
@@ -1289,7 +1289,7 @@ esac
         self.assertIn("base64 -i ~/Desktop/infergrade-developer-id-application.p12 | tr -d '\\n'", docs)
         self.assertIn("update the certificate and password secrets together", docs)
         self.assertIn("does not fall back to older capability images", docs)
-        distribution_docs = (ROOT / "docs" / "desktop_runner_distribution.md").read_text(encoding="utf-8")
+        distribution_docs = (ROOT / "docs" / "contributing" / "desktop-distribution.md").read_text(encoding="utf-8")
         app_readme = (ROOT / "apps" / "desktop-runner" / "README.md").read_text(encoding="utf-8")
         self.assertIn("could not be opened with `APPLE_CERTIFICATE_PASSWORD`", app_readme)
         self.assertIn("verify it locally with `openssl pkcs12 -passin env:APPLE_CERTIFICATE_PASSWORD`", app_readme)

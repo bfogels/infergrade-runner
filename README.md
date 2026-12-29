@@ -135,7 +135,14 @@ infergrade doctor
 
 ## Documentation
 
-- [Documentation index](docs/README.md): guides for the app, servers, benchmarks, GPUs and recovery
+- [Install](docs/install.md): the desktop app, a Linux server, a source checkout
+- [Runtimes and GPUs](docs/runtimes.md): systems, cards and llama.cpp builds
+- [Benchmarks](docs/benchmarks.md): what can be asked, and how to choose
+- [Capability index](docs/capability-index.md): one number for a model file
+- [Runner and the Hub](docs/hub-jobs.md): pair a machine, take jobs, and what is sent
+- [Troubleshooting](docs/troubleshooting.md): failed installs, pairings, runs and uploads
+- [Third-party licenses](docs/contributing/third-party-licenses.md): code and data from others
+- [Documentation index](docs/README.md): all guides and the reference
 - [Architecture](ARCHITECTURE.md): how the parts fit together
 - [Changelog](CHANGELOG.md): what changed in each release
 

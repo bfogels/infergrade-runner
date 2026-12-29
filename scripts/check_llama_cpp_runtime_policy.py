@@ -240,7 +240,7 @@ def render_issue(report: Dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "Follow `docs/llama_cpp_update_procedure.md`. The daily runtime intake updates this issue "
+            "Follow `docs/contributing/runtime-updates.md`. The daily runtime intake updates this issue "
             "and closes it once nothing is due. It never changes a pin by itself.",
             "",
         ]

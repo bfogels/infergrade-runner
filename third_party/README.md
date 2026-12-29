@@ -18,6 +18,6 @@ This directory holds small vendored benchmark assets that improve reproducibilit
   - License: Apache-2.0 (upstream `LICENSE` is vendored); the prompts are fetched by digest while packaging
   - Purpose: unmodified official IFStruct validator. Upstream's API client and command line are not included
 
-Neither project may be installed by package name; see [docs/public_instruction_benchmarks.md](../docs/public_instruction_benchmarks.md).
+Neither project may be installed by package name; see [runtime/public_harness/ifbench/README.md](../runtime/public_harness/ifbench/README.md).
 
-The code in these directories remains subject to the upstream project licenses and notices. See [docs/third_party_license_audit.md](../docs/third_party_license_audit.md) for the audit trail.
+The code in these directories remains subject to the upstream project licenses and notices. See [docs/contributing/third-party-licenses.md](../docs/contributing/third-party-licenses.md) for the audit trail.
