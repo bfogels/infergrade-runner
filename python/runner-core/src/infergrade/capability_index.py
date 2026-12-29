@@ -480,7 +480,8 @@ MODELS: Dict[str, Dict[str, Any]] = {
         # Its card says that it thinks by default and names no levels. The switch is the one of its chat template.
         "reasoning": {"switch": True, "levels": [], "source": HF + "ornith-ai/Ornith-1.5-35B-A3B/blob/10fbf86fed7ecee4a061f8b499a618f46001cac1/chat_template.jinja"}},
     # The shortlist of 29 December 2026. Digests and sizes are the ones that Hugging Face lists for each file at its revision, samplers are the makers' own, and the
-    # levels are those that the maker's card or template names. Each template was read as the repository publishes it and as Hugging Face reads it out of the GGUF.
+    # levels are those that the maker's card or template names. What was read of each template is the maker's published one at the pinned revision and what Hugging Face shows of one
+    # GGUF in the repository, which need not be the file named here. Nobody has read it out of the file that a run uses. What counts is the proof that each run asks of the pinned server.
     "minico-m2.1-1.7b": {
         "label": "minico-m2.1-1.7b-q4_k_m", "file": "Minico-M2.1-1.7B-Q4_K_M.gguf", "bytes": 1099628736,
         "sha256": "0e6f36d8107d553932ed56c4b5f8d045e5b0981dfc3f20b07569d136f04240db", "cards": "0",
@@ -497,8 +498,9 @@ MODELS: Dict[str, Dict[str, Any]] = {
                     "source": HF + "InternScience/Sage-A1.5-27B/blob/9d673b308dc18ff7d645159b3e3a6102974c3666/README.md"},
         # Its template has these three levels and no "high".
         "reasoning": {"switch": True, "levels": ["low", "medium", "xhigh"], "source": HF + "InternScience/Sage-A1.5-27B/blob/9d673b308dc18ff7d645159b3e3a6102974c3666/chat_template.jinja"}},
-    # The card recommends no sampler. These are the settings of its own evaluation, which it ran at the level high.
+    # The card recommends no sampler. These are the settings of its own evaluation, which it ran at the level high, and `sampler_is` says so where a run shows its sampler.
     "llm-jp-4.2-8b-thinking": {
+        "sampler_is": "the maker's evaluation settings, because its card recommends no sampler",
         "label": "llm-jp-4.2-8b-thinking-q4_k_m", "file": "llm-jp-4.2-8b-thinking-Q4_K_M.gguf", "bytes": 5499921408,
         "sha256": "4eed346a5cea7985be814051375852179cfc7f4afbb1ebf5eb30ecea2df6a6ef", "cards": "0",
         "url": HF + "llm-jp/llm-jp-4.2-8b-thinking-GGUF/resolve/65a67ffcb6a89e8227fde913a473d7eeb86db184/llm-jp-4.2-8b-thinking-Q4_K_M.gguf",
@@ -553,14 +555,17 @@ MODELS: Dict[str, Dict[str, Any]] = {
                     "source": HF + "Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/README.md"},
         "reasoning": {"switch": True, "levels": ["low", "high", "xhigh"], "source": HF + "Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/README.md",
                       "off_settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0}}},
-    # No `reasoning`: its template has no level and no switch. It thinks by itself, and to show that a run needs `fixed`, with the prompt as the pinned server renders it, which nobody has read yet.
+    # No `reasoning`: its published template has no level and no switch. It thinks by itself. To confirm that, both files need `fixed`: the prompt of one user message `x`, rendered by the
+    # pinned server from the very file, and that file's template digest. Nobody has read them yet, so `one_prompt` says what a run of them is until then. With `fixed` it goes.
     "flint-1.1": {
+        "one_prompt": "not_read",
         "label": "flint-1.1-q4_k_m", "file": "Flint-v1.1-Q4_K_M.gguf", "bytes": 23387911136,
         "sha256": "fc382a81e3be5b848eb2d38e90037ee334ec3f7ffcaaffef2988f858ca09c637", "cards": "0,1",
         "url": HF + "ggml-org/Flint-v1.1-GGUF/resolve/1b02bc87634fcb7d93250afdd9f4303f7aa118c8/Flint-v1.1-Q4_K_M.gguf",
         "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
                     "source": HF + "RecursiveSI/flint-v1.1/blob/db1fdc0fbffecf3b1df4fa2b0d44b75e5237e469/README.md"}},
     "flint-1.1-ud-q3_k_xl": {
+        "one_prompt": "not_read",
         "label": "flint-1.1-ud-q3_k_xl", "file": "flint-v1.1-UD-Q3_K_XL.gguf", "bytes": 18544260864,
         "sha256": "33a03fc567d6eacfa94445c7f2b6cdd6f08c982e5a653b494b9f72b0647381a3", "cards": "0,1",
         "url": HF + "unsloth/flint-v1.1-GGUF/resolve/3a53d35c54c9cc25c24d535df4d262e10ab04b33/flint-v1.1-UD-Q3_K_XL.gguf",
@@ -584,6 +589,9 @@ MODELS: Dict[str, Dict[str, Any]] = {
         # Its template does not think unless enable_thinking says so, which each request does. The sampler is the same both ways.
         "reasoning": {"switch": True, "levels": [], "source": HF + "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/blob/2d9e14bfc11f514814d65fd3c1f7126ded6cc524/README.md"}},
 }
+
+
+evidence.SAMPLER_IS.update({one["sha256"]: (one["sampler"]["settings"], one["sampler_is"]) for one in MODELS.values() if "sampler_is" in one})
 
 
 class IndexError_(RuntimeError):
@@ -866,6 +874,11 @@ def reasoning_from(words: str, source: Optional[str]) -> Dict[str, Any]:
     return found
 
 
+def listed_as(model: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Runner's own entry of this very file, by its digest, whatever it was named by. Empty where it lists none."""
+    return next((one for one in MODELS.values() if one["sha256"] == model.get("sha256")), {})
+
+
 def asked_to_think(model: Mapping[str, Any], wanted: Optional[str]) -> Dict[str, Any]:
     """The model as a run asks it: with `thinking`, what is recorded and what the server is started with. As it is under an index that says nothing of it."""
     if not DEFINITION.get("reasoning"):
@@ -874,9 +887,9 @@ def asked_to_think(model: Mapping[str, Any], wanted: Optional[str]) -> Dict[str,
         return dict(model)
     known, wanted = model.get("reasoning"), wanted or HIGHEST
     levels = (known or {}).get("levels") or []
-    listed = next((one.get("reasoning") or {} for one in MODELS.values() if model.get("sha256") == one["sha256"]), {})  # also where the command line names the levels of a listed file
-    no_off = (known or {}).get("no_off") or listed.get("no_off")
-    if wanted == OFF and no_off:
+    listed = listed_as(model)  # also where the command line names the levels of a listed file
+    no_off = (known or {}).get("no_off") or (listed.get("reasoning") or {}).get("no_off")
+    if wanted == OFF and (no_off or listed.get("one_prompt")):
         raise IndexError_("%s. --thinking takes %s" % (lane.no_off(no_off), ", ".join([HIGHEST, *levels])))
     if wanted == HIGHEST:
         level = TEMPLATES_OWN if known is None else ALWAYS if (known.get("fixed") or {}).get("mode") == "thinks" else NO_THINKING if not known["switch"] else levels[-1] if levels else ON
@@ -887,7 +900,7 @@ def asked_to_think(model: Mapping[str, Any], wanted: Optional[str]) -> Dict[str,
     elif wanted in levels:
         level = wanted
     else:
-        raise IndexError_("%s has no level %s. --thinking takes %s" % (model["label"], wanted, ", ".join([HIGHEST, *levels, *([] if no_off else [OFF])]) if known else
+        raise IndexError_("%s has no level %s. --thinking takes %s" % (model["label"], wanted, ", ".join([HIGHEST, *levels, *([] if no_off or listed.get("one_prompt") else [OFF])]) if known else
                                                                        "%s or %s here, because nothing says which levels it has: say it with --thinking-levels and --thinking-source" % (HIGHEST, OFF)))
     sampler = {**model["sampler"], "settings": dict(known["off_settings"])} if level == OFF and (known or {}).get("off_settings") else model["sampler"]
     declared = {} if known is None or level == OFF else {"marker": known["marker"]["text"], "template_sha256": known["marker"]["template_sha256"]} if known.get("marker") else {
@@ -900,11 +913,20 @@ def asked_to_think(model: Mapping[str, Any], wanted: Optional[str]) -> Dict[str,
 level_words, level_of = batches.level_words, batches.level_of
 
 
+def sampler_lines(model: Mapping[str, Any]) -> List[str]:
+    """For `plan` and `run`: what a sampler is that its maker recommends to nobody."""
+    said = evidence.sampler_is({"sha256": model.get("sha256"), "sampler": model["sampler"]})
+    return ["Sampler   %s: %s" % (said, evidence._settings(model["sampler"]["settings"]))] if said else []
+
+
 def thinking_line(model: Mapping[str, Any]) -> Optional[str]:
     """For `plan` and `run`: how the model is asked to think, by what, and what the server is given."""
     held = model.get("thinking")
     if not held:
         return None
+    if held["level"] == TEMPLATES_OWN and listed_as(model).get("one_prompt"):
+        return ("Reasoning the model thinks by itself: its published template has one prompt, with nothing to select. That is NOT CONFIRMED for this file, so a run of it cannot count as a reference run. "
+                "It is confirmed once the prompt that the pinned server renders from this very file is in Runner's entry")
     why = "the highest of %s" % ", ".join(held["levels"]) if held["asked"] == HIGHEST and held["levels"] else "it has on and off, and no levels" if held["level"] == ON else None
     return "Reasoning %s%s. %s" % (level_words(held["level"]), " (%s)" % why if why else "", "The server is started with %s" % " ".join(held["server"]) if held["server"] else
                                    "Each request says enable_thinking %s" % str(held["sent"]["enable_thinking"]).lower()) + (
@@ -4166,7 +4188,7 @@ def plan(args: argparse.Namespace) -> int:
         print(line)
     if thinking_line(model):
         print(thinking_line(model))
-    for line in [*by_hand(args, model, panels, gone), *batch_lines(args, model, limits, panels, output)]:
+    for line in [*sampler_lines(model), *by_hand(args, model, panels, gone), *batch_lines(args, model, limits, panels, output)]:
         print(line)
     if getattr(args, "json", None):
         write_json_atomic(args.json, {"version": "infergrade.capability_index_plan.experimental_1", "model": model["label"], **selected, **({"reasoning": model["thinking"]} if model.get("thinking") else {})})
@@ -4447,7 +4469,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], tier_shown(args.tier), kind, at_once_words({"slots": slots, "at_once": by_memory and chosen_by_memory(kind, by_memory)}), output))
     for line in [*workload_lines(workload(args.tier, panels, limits, ladders, args.batch)), *filter(None, [thinking_line(model)])]:
         say(line)
-    for line in by_hand(args, model, panels, left, output):
+    for line in [*sampler_lines(model), *by_hand(args, model, panels, left, output)]:
         say(line)
     agents = [COMPONENTS[name]["name"] for name in panels if COMPONENTS[name].get("agent")]
     if agents and (model.get("thinking") or {}).get("level") not in (None, ON, TEMPLATES_OWN, ALWAYS):  # the agent-tasks lane has no such setting yet

@@ -289,6 +289,10 @@ class StandInRun(Worker):
         self.assertLess(len(json.dumps(field)) - len(json.dumps(field["options"].get("builtin_models", {}))), 40_000)
         self.assertLess(max(len(json.dumps(one)) for one in field["options"]["builtin_models"].values()), 700)
         self.assertLessEqual(len(field["options"]["builtin_models"]), 64)
+        # The whole claim, as it is sent. The Hub names no size of its own, only 64 setups and 64 models, so this is Runner's: with as many models as the Hub takes, each as long as the longest here, it stays under 96 kB.
+        whole = {"claim_id": "0" * 32, "types": types, "setups": sorted(offered), "ready": sorted(offered), "capability_index": field}
+        models = [len(json.dumps({name: one})) for name, one in field["options"]["builtin_models"].items()]
+        self.assertLess(len(json.dumps(whole)) + (64 - len(models)) * max(models), 96_000)
         # One setup more and the worker offers no setup at all. The type is still named, as before, and no setup is said to allow it.
         many["one-more"] = self.setups["small-q4"]
         types, offered, missing = jobs.offer_now(many)

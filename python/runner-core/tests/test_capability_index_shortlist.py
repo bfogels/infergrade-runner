@@ -72,16 +72,37 @@ class Shortlist(unittest.TestCase):
 
     # What the templates of these three make of thinking off: the level whose prompt it is. The other templates render another prompt than any level.
     NO_OFF = {"minico-m2.1-1.7b": "low", "llm-jp-4.2-8b-thinking": "medium", "muse-glimmer-1.5-30b": "xhigh"}
+    ONE_PROMPT = ("flint-1.1", "flint-1.1-ud-q3_k_xl")
 
     def test_a_model_without_an_off_is_refused_before_anything_is_prepared(self):
         self.assertEqual({name: one["reasoning"]["no_off"] for name, one in index.MODELS.items() if "no_off" in one.get("reasoning", {})}, self.NO_OFF)
+        self.assertEqual({name for name, one in index.MODELS.items() if "one_prompt" in one}, set(self.ONE_PROMPT))
         nothing = mock.Mock(side_effect=AssertionError("nothing is prepared"))
         with tempfile.TemporaryDirectory() as folder:
+            source = "https://huggingface.co/some/model/blob/%s/README.md" % ("a" * 40)
+            for name, level in [*self.NO_OFF.items(), *((name, None) for name in self.ONE_PROMPT)]:
+                # By its name, by its digest in a model file, and as a local copy with another name. The copy is a stand-in as long as the file, whose digest is given for it.
+                copy, digest = Path(folder) / (name + "-alias.gguf"), Path(folder) / (name + "-model.json")
+                with copy.open("wb") as handle:
+                    handle.truncate(index.MODELS[name]["bytes"])
+                digest.write_text(json.dumps({"label": "mine", "path": str(copy), "sha256": index.MODELS[name]["sha256"], "sampler": index.MODELS[name]["sampler"]}))
+                does = "it asks at %s" % level if level else "its prompt is the same with thinking on and off"
+                for way, words in (("name", ("--model", name)), ("digest", ("--model", str(digest))), ("alias", ("--model", str(copy), "--sampler", "temperature=0.6", "--sampler-source", source))):
+                    for command in ("plan", "run"):
+                        out, place = io.StringIO(), Path(folder) / "output"
+                        with self.subTest((name, way, command)), mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(index, "prepare", nothing), mock.patch.object(index, "server_files", nothing), \
+                                mock.patch.object(index, "model_file", nothing), mock.patch.object(index, "sha256_of", lambda path: index.MODELS[name]["sha256"]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):  # noqa: B023
+                            self.assertEqual(index.main([command, *words, "--thinking", "off", "--output", str(place)]), 2)
+                        self.assertIn("this model's template has no off: %s. --thinking takes highest" % does, out.getvalue())
+                        self.assertNotIn("thinking off", out.getvalue())
+                        self.assertFalse(place.exists())
+                    with mock.patch.object(index, "sha256_of", lambda path: index.MODELS[name]["sha256"]):  # noqa: B023
+                        model = index.load_model(words[1], *(words[3], words[5]) if way == "alias" else ())
+                    self.assertEqual(index.asked_to_think(model, None)["thinking"]["level"], SHORTLIST[name][3])  # the highest is what it was
             for name, level in self.NO_OFF.items():
                 takes = ", ".join(["highest", *SHORTLIST[name][2]])
-                source = "https://huggingface.co/some/model/blob/%s/README.md" % ("a" * 40)
                 for command in ("plan", "run"):
-                    for more in ((), ("--thinking-levels", ",".join(SHORTLIST[name][2]), "--thinking-source", source)):  # naming the levels by hand gives the file no off
+                    for more in (("--thinking-levels", ",".join(SHORTLIST[name][2]), "--thinking-source", source),):  # naming the levels by hand gives the file no off
                         out, place = io.StringIO(), Path(folder) / name
                         with self.subTest((name, command, more)), mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(index, "prepare", nothing), mock.patch.object(index, "server_files", nothing), \
                                 mock.patch.object(index, "model_file", nothing), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -90,6 +111,30 @@ class Shortlist(unittest.TestCase):
                         self.assertFalse(place.exists())
                 with self.assertRaisesRegex(index.IndexError_, r"has no level max. --thinking takes %s$" % takes):
                     index.asked_to_think(index.load_model(name), "max")
+
+    def test_the_others_keep_their_off_with_the_makers_sampler_for_it(self):
+        for name, one in index.MODELS.items():
+            if name in self.NO_OFF or name in self.ONE_PROMPT:
+                continue
+            with self.subTest(name):
+                asked = index.asked_to_think(index.load_model(name), "off")
+                self.assertEqual((asked["thinking"]["level"], asked["thinking"]["sent"], asked["sampler"]["settings"]), ("off", {"enable_thinking": False}, one["reasoning"].get("off_settings") or one["sampler"]["settings"]))
+
+    def test_plan_and_the_report_say_what_flint_and_llm_jp_are(self):
+        def planned(name):
+            out = io.StringIO()
+            with mock.patch.object(index, "accelerator", lambda: "metal"), contextlib.redirect_stdout(out):
+                self.assertEqual(index.main(["plan", "--model", name]), 0)
+            return out.getvalue()
+        for name in self.ONE_PROMPT:
+            self.assertIn("NOT CONFIRMED for this file, so a run of it cannot count as a reference run. It is confirmed once the prompt that the pinned server renders from this very file is in Runner's entry\n", planned(name))
+        words, model = "the maker's evaluation settings, because its card recommends no sampler", index.MODELS["llm-jp-4.2-8b-thinking"]
+        self.assertIn("Sampler   %s: temperature 0.8, top p 1.0, top k 64\n" % words, planned("llm-jp-4.2-8b-thinking"))
+        setup = {"model": {"sha256": model["sha256"], "sampler": model["sampler"]}, "reasoning": {"level": "high"}}
+        self.assertEqual(index.evidence.way_words(setup), "thinking at high effort, " + words)
+        setup["model"]["sampler"] = {"settings": {"temperature": 0.1}}
+        self.assertEqual(index.evidence.way_words(setup), "thinking at high effort, the makers' sampler")
+        self.assertNotIn("evaluation settings", planned("sage-a1.5-27b"))
 
     def test_the_entry_can_say_it_only_with_one_of_its_levels(self):
         held = index.MODELS["minico-m2.1-1.7b"]["reasoning"]
@@ -103,9 +148,12 @@ class Shortlist(unittest.TestCase):
         experimental_jobs.validate_job(job)
         with self.assertRaises(experimental_jobs.JobError):
             experimental_jobs.validate_job({**job, "thinking": "off"})
-        words, model = index_job.arguments(job, {"model": index.MODELS["minico-m2.1-1.7b"]}, Path("/jobs/one"), None)
-        self.assertNotIn("--thinking", words)
-        self.assertEqual(index.asked_to_think(model, None)["thinking"]["level"], "high")
+        for name in (*self.NO_OFF, *self.ONE_PROMPT):
+            words, model = index_job.arguments(job, {"model": index.MODELS[name]}, Path("/jobs/one"), None)
+            self.assertNotIn("--thinking", words)
+            self.assertEqual(index.asked_to_think(model, None)["thinking"]["level"], SHORTLIST[name][3])
+            with self.assertRaisesRegex(index.IndexError_, "has no off"):  # and what the job runs would refuse it
+                index.asked_to_think(model, "off")
 
     def test_the_run_finds_out_by_the_prompts_where_an_entry_does_not_say_it(self):
         """The templates, as far as a level goes: (what off asks at, what no level asks at)."""

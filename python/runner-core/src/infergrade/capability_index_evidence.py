@@ -276,6 +276,15 @@ def overrides(setup: Mapping[str, Any], *, tier: Mapping[str, str], own_limits: 
     return found + [dict(one) for one in earlier if one["name"] == "python" and not python]
 
 
+SAMPLER_IS: Dict[str, Tuple[Mapping[str, Any], str]] = {}  # by the digest of a listed file: its sampler's settings and what they are, where they are no recommendation of its maker
+
+
+def sampler_is(model: Mapping[str, Any]) -> Optional[str]:
+    """What the sampler of a run's model is, where it is not the one that the maker recommends. None where it is, or where another one was given by hand."""
+    settings, words = SAMPLER_IS.get(str(model.get("sha256")), (None, None))
+    return words if settings is not None and (model.get("sampler") or {}).get("settings") == settings else None
+
+
 FOLLOWS = "follows"  # on an entry of `overrides`: what else changed with it, which nobody gave by hand
 
 
@@ -294,7 +303,7 @@ def sampler_that_followed(setup: Mapping[str, Any]) -> Sequence[Mapping[str, Any
 def way_words(setup: Mapping[str, Any]) -> str:
     """The same for the setup's line, by the setup's own record."""
     level, follows = batches.level_of(setup) if setup.get("reasoning") else batches.ON, sampler_that_followed(setup)
-    return thinking_words(str(level), follows) if follows else "%s, the makers' sampler" % batches.level_words(level)
+    return thinking_words(str(level), follows) if follows else "%s, %s" % (batches.level_words(level), sampler_is(setup["model"]) or "the makers' sampler")
 
 
 def sampler_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> Optional[Dict[str, List[Any]]]:
