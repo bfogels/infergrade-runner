@@ -249,6 +249,8 @@ def _json_request(
             text = exc.read().decode("utf-8")
         except InterruptedError:
             raise
+        except socket.timeout:  # the status is an answer, also where the rest of it never comes
+            text = ""
         except (OSError, HTTPException, UnicodeDecodeError):
             if follow_redirects:
                 raise

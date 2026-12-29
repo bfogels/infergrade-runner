@@ -89,6 +89,49 @@ class SilentHubTest(unittest.TestCase):
             transport.upload_run_bundle("bundle", self.url, "run-1")
         self.assertNotIn("stored", str(refused.exception))
 
+    def refuse_and_stall(self, status):
+        """Answer the next request with a status and the start of a body, and then nothing more."""
+        def answer():
+            connection, _ = self.server.accept()
+            self.addCleanup(connection.close)
+            received = b""
+            while b"\r\n\r\n" not in received:
+                received += connection.recv(65536)
+            connection.sendall(b"HTTP/1.1 %d Refused\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n"
+                               b'{"error": {"code": "runner_token_revoked", "message": "half an answ' % status)
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+
+    def test_a_refusal_whose_body_stalls_keeps_its_status(self):
+        with mock.patch.object(transport, "UPLOAD_TIMEOUT_SECONDS", 0.3), \
+                mock.patch.object(transport, "bundle_payload", return_value={}):
+            for status in (401, 403, 413, 500):
+                with self.subTest(status=status, upload="run"):
+                    self.refuse_and_stall(status)
+                    with self.assertRaises(transport.RunBundleUploadError) as refused:
+                        transport.upload_run_bundle("bundle", self.url, "run-1")
+                    failure = classify_worker_failure(refused.exception)
+                    self.assertEqual((failure["error_code"], failure["details"]), ("bundle_upload_failed", {"http_status": status}))
+                    self.assertNotIn("stored", failure["message"])
+                with self.subTest(status=status, upload="command"):
+                    self.refuse_and_stall(status)
+                    with mock.patch("infergrade.cli.runner_api_credential_source", return_value="none"), \
+                            contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as command:
+                        cli.main(["--all", "upload-bundle", "bundle", "--api-url", self.url])
+                    self.assertIn("bundle upload failed (HTTP %d): no detail" % status, str(command.exception))
+                    for words in ("stored", "revoked", "half an answ"):
+                        self.assertNotIn(words, str(command.exception))
+
+    def test_an_interruption_while_a_refusal_is_read_still_interrupts(self):
+        for interruption in (KeyboardInterrupt, InterruptedError):
+            with self.subTest(interruption), mock.patch.object(transport, "bundle_payload", return_value={}), \
+                    mock.patch("urllib.error.HTTPError.read", side_effect=interruption, create=True):
+                self.refuse_and_stall(403)
+                with self.assertRaises(interruption):
+                    transport.upload_run_bundle("bundle", self.url, "run-1")
+
 
 class EveryCallHasALimitTest(unittest.TestCase):
     def test_urlopen_is_always_given_a_timeout(self):
