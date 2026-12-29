@@ -3531,25 +3531,37 @@ def earlier_runs(folders: Path, label: str) -> List[Tuple[str, Dict[str, Any]]]:
     return found
 
 
-def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
-    """For `plan`: the most that each tier can write, benchmark by benchmark, and what the earlier runs of this model beside this one wrote."""
+def ran_here(seen: Optional[Mapping[str, Any]], here: Mapping[str, Any]) -> bool:
+    """Whether a row's machine, as its server's log named it, is this one (`machine`). False where it cannot be told."""
+    if not seen or seen.get("system") not in (None, here["system"]):
+        return False
+    cards, mine = [card["name"] for card in seen["cards"]], [gpu["name"] for gpu in here["gpus"]]
+    return bool(cards) and set(cards) <= set(mine) if mine else bool(here.get("chip")) and here["chip"] in (seen.get("processor"), *cards)
+
+
+def cost_lines(slots: int, folders: Path, label: str, here: Mapping[str, Any]) -> List[str]:
+    """For `plan`: the most that each tier can write, benchmark by benchmark, and what the earlier runs of this model beside this one wrote. The tokens are a ceiling.
+    The hours are not: they are those tokens at a speed, and the line says whose. `here` is this machine, whose own speed goes first."""
     rule = DEFINITION.get("reply_limits") or {}
     speed = rule.get("tokens_a_second") or {}
     alone, several = speed.get("one_at_a_time") or 500, speed.get("several_at_once") or 500
     earlier = earlier_runs(folders, label)
-    # This model's own speed where an earlier run measured it, for each benchmark: every token of every limit over all the time.
-    own: Dict[str, Dict[Any, List[float]]] = {}  # and for each machine: speeds of two machines are never averaged
+    # This model's own speed where an earlier run on this machine measured it, for each benchmark: every token of every limit over all the time.
+    # Benchmarks that shared one queue have the queue's. Another machine's speed is not this one's, whichever model it was.
+    own: Dict[str, List[float]] = {}
     for _, summary in earlier:
         for one in summary["components"]:
-            if one.get("tokens_per_second") and one.get("state") == "complete":
-                own.setdefault(one["component"], {}).setdefault(capability_index_html.machine_key(one["machine"]), []).append(one["tokens_per_second"])
-    slowest = {component: min(sum(speeds) / len(speeds) for speeds in found.values()) for component, found in own.items()}  # the hours are a ceiling
-    lines = ["", "The most a tier can write, which is a ceiling and not the time to expect: every reply running to its limit%s." % (
+            speed_of = one.get("tokens_per_second") or one.get(queue.FIELD) and ((summary.get(queue.FIELD) or {}).get("whole") or {}).get("tokens_per_second")
+            its = summary["setup"].get("machine")
+            mine = ran_here(one["machine"], here) if one["machine"] else bool(its) and not summary["setup"].get("machines") and not another_machine(its, here)  # no log names it: the run's own word
+            if speed_of and one.get("state") == "complete" and mine:
+                own.setdefault(one["component"], []).append(speed_of)
+    lines = ["", "The most a tier can write, which is a ceiling and not what to expect: every reply running to its limit%s." % (
                  "" if all(definition.asks_once(DEFINITION, tier) for tier in TIERS) else ", on every limit that the tier asks with"),
-             "Hours are at %d tokens a second one at a time and %d with several at once%s, or at this model's own speed where an earlier run beside this one measured it (*)." % (
-                 alone, several, " (%s)" % speed["measured_on"] if speed.get("measured_on") else ""),
-             *(["Earlier runs were on several machines: the slowest one's speed is used."] if any(len(found) > 1 for found in own.values()) else []),
-             "%-9s %-18s %9s %-30s %13s %6s" % ("tier", "component", "questions", "reply limits", "tokens", "hours, at most")]
+             "The hours are what so many tokens take at a speed, and no upper bound. With * it is this model's own speed on this machine (%s), from an earlier run beside this one." % capability_index_html.machine_of(here),
+             "Without * it is %d tokens a second one at a time and %d with several at once: %s. This machine may be slower or faster." % (
+                 alone, several, "the speed of %s" % speed["measured_on"] if speed.get("measured_on") else "a round figure of no machine"),
+             "%-9s %-18s %9s %-30s %13s %6s" % ("tier", "component", "questions", "reply limits", "tokens", "hours, about")]
     for tier, panels in TIERS.items():
         tokens_in_all, hours_in_all, once_tokens, once_hours = 0, 0.0, 0, 0.0
         for component in sorted(panels, key=RUN_ORDER.index):
@@ -3561,7 +3573,7 @@ def cost_lines(slots: int, folders: Path, label: str) -> List[str]:
             if most is None:
                 continue
             steps = definition.ladder(DEFINITION, component, tier)
-            rate = slowest[component] if component in slowest else alone if slots < 2 or spec.get("one_at_a_time") else several
+            rate = sum(own[component]) / len(own[component]) if component in own else alone if slots < 2 or spec.get("one_at_a_time") else several
             once = most * steps[-1] // sum(steps) if len(steps) > 1 and asks_once_first(component, tier, "cuda", slots) else most
             if not spec.get("conversations"):  # a conversation's figure is its run's budget of replies, which no conversation comes near: shown, and not added
                 tokens_in_all, hours_in_all = tokens_in_all + most, hours_in_all + most / rate / 3600
@@ -3629,12 +3641,60 @@ def workload_lines(found: Mapping[str, Any]) -> List[str]:
             "To select this tier again: %s" % " ".join(found["tier"]["arguments"])]
 
 
-def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]]) -> List[str]:
-    """For `plan` on a Mac: how many questions at once fit now, by one look, and how many with other programs closed. A model that was never loaded here has no figures yet."""
+def kept_at_once(fits: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]], kind: str, files: Path, here: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """For `plan`: the number at once that `run` would take from its kept measurement for this model file, server build and machine, where memory holds `fits`. None where
+    nothing is kept, or the server is not there yet by which it is kept."""
+    several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
+    if kind not in MEASURED_ON or not several or not model.get("sha256"):
+        return None
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+        note = lane._load(files / RUNTIMES[kind] / ".infergrade-unpacked.json")
+        found = {"server": str(files / RUNTIMES[kind] / note["server"]), "server_sha256": note["server_sha256"], "model": str(model.get("path") or files / model["file"]), "model_sha256": model["sha256"]}
+        return at_once_measured.kept(request_for(several[0], panels[several[0]], model, found, kind, 1, 1, (ladders.get(several[0]) or [limits[several[0]]])[-1], 1.0), fits, here, lane.default_cache())
+    return None
+
+
+def kept_number_words(kept: Mapping[str, Any]) -> str:
+    return "%d at once is the number that this server wrote fastest with on this machine (kept, measured %s)%s" % (
+        kept["used"], kept["measured"][:10], ". Memory holds more now, so a run first measures %s as well" % " and ".join(map(str, kept["untried"])) if kept["untried"] else "")
+
+
+def to_download(panels: Mapping[str, str], model: Mapping[str, Any], customer: Optional[Mapping[str, Any]], kind: str, files: Path, cache: Path) -> Tuple[List[str], List[str]]:
+    """For `plan`: what `run` would still have to fetch, and the benchmark data among it, by what is on this machine now. The files are known by name and size. `run` checks their digests."""
+    def there(one: Mapping[str, Any]) -> bool:
+        return any(path.is_file() and path.stat().st_size == one["bytes"] for path in (files / name for name in pinned_files._names(one["file"], one["sha256"])))
+
+    missing = ["the model (%.1f GB)" % (model["bytes"] / 1e9)] if not model.get("path") and not there(model) else []
+    missing += ["the customer model (%.1f GB)" % (customer["bytes"] / 1e9)] if customer and not there(customer) else []
+    pin = runtime_pin(kind)
+    missing += [] if there({"file": RUNTIMES[kind] + ".tar.gz", "sha256": pin["sha256"], "bytes": pin["size_bytes"]}) else ["the pinned llama-server"]
+    homes, without = {}, []  # type: ignore[var-annotated]
+    for harness in sorted({COMPONENTS[name]["harness"] for name in panels}):
+        spec = lane.harness_pins(lane.load_pins(), harness)
+        homes[harness] = lane.harness_home(spec, cache)
+        try:
+            lane.verify_prepared(homes[harness], spec, ())
+        except (lane.HarnessError, OSError):
+            without.append(TOOLS.get(harness, harness))
+    missing += ["about 1.2 GB of benchmark tools"] if len(without) == len(homes) else ["the benchmark tools of %s" % " and ".join(without)] if without else []
+    data = []
+    for name, panel in panels.items():
+        pinned = {} if COMPONENTS[name].get("agent") else lane.load_panel(panel)
+        size = pinned.get("dataset", {}).get("size_bytes") if "sha256" in pinned.get("dataset", {}) else None
+        path = homes[COMPONENTS[name]["harness"]] / "scorers" / pinned["benchmark"] / pinned["dataset"]["file"] if size else None
+        if path and not (path.is_file() and path.stat().st_size == size):
+            data.append("%s (%s)" % (COMPONENTS[name]["name"], "%d MB" % round(size / 1e6) if size < 1e9 else "%.1f GB" % (size / 1e9)))
+    return missing, data
+
+
+def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]]) -> Tuple[List[str], Optional[int]]:
+    """For `plan` on a Mac: how many questions at once fit now, by one look, and how many with other programs closed. A model that was never loaded here has no figures yet.
+    With the number that fits, where it is known."""
     look, seen = escalate.mac_look(), None
     several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
     if look is None or not several:
-        return []
+        return [], None
+    fits: Optional[int] = None
     with contextlib.suppress(OSError, ValueError, TypeError):
         seen = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % str(model.get("sha256"))[:32]))
     known = isinstance(seen, dict) and all(type(seen.get(name)) in (int, float) for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib"))
@@ -3648,7 +3708,7 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
         words = closing_words(fits, {**why.get("memory", {}), "others_hold_mib": look["others"], "fit_with_others_closed": closed}) or (
             "Memory: this model does not fit this machine now at this tier: %s" % over_budget(why) if over_budget(why) else "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else ""))
         words += ", with %s tokens of context each" % format(context, ",")
-    return [words + ".", *(["The largest now: %s" % largest_programs()] if at_a_terminal() else [])]
+    return [words + ".", *(["The largest now: %s" % largest_programs()] if at_a_terminal() else [])], fits
 
 
 def model_of(args: argparse.Namespace) -> Dict[str, Any]:
@@ -3662,13 +3722,19 @@ def plan(args: argparse.Namespace) -> int:
     most = memory_decides(args, kind)
     usual = args.slots or default_slots(kind, model)
     slots = most or usual
-    print("%s, tier %s, on %s, %s" % (model["label"], tier_shown(args.tier), kind, "at most %d questions at once: as many as %s free memory holds when the run starts" % (
-        most, "this Mac's" if kind == "metal" else "the cards'") if most else
-                                      "%d question%s at once" % (slots, "" if slots == 1 else "s")))
+    output, here = Path(args.output).resolve() if getattr(args, "output", None) else Path(batch_folder(args, model)).resolve(), machine(kind)
+    files = Path(args.files).expanduser().resolve() if getattr(args, "files", None) else output.parent / "files"
     # What `run` would ask on this machine. Nothing is built or fetched here, so a container that `run` would build is taken as there.
     left: List[str] = []  # what this machine cannot ask is said further down
     panels = with_a_sandbox(chosen(args, left.append), lane.default_cache(), bool(args.components), left.append)
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), left.append)
+    memory_said, fits = plan_memory_lines(most, panels, model, limits, ladders) if most and kind == "metal" else ([], None)
+    kept = kept_at_once(fits or most, panels, model, limits, ladders, kind, files, here) if most else None
+    print("%s, tier %s, on %s, %s" % (model["label"], tier_shown(args.tier), kind, (
+        "%s. Fewer where memory holds fewer when the run starts" % kept_number_words(kept) if kept else
+        "at most %d questions at once: as many as %s free memory holds when the run starts%s" % (
+            most, "this Mac's" if kind == "metal" else "the cards'", ", and of those the number that a short measurement then finds fastest" if kind in MEASURED_ON else "")) if most else
+                                      "%d question%s at once" % (slots, "" if slots == 1 else "s")))
     selected = workload(args.tier, panels, limits, ladders, getattr(args, "batch", None))
     for line in workload_lines(selected):
         print(line)
@@ -3687,7 +3753,7 @@ def plan(args: argparse.Namespace) -> int:
     if expected:
         print(expected)
     if most and kind == "metal":
-        for line in plan_memory_lines(most, panels, model, limits, ladders):
+        for line in memory_said:
             print(line)
     print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limits", "tokens, rough guess"))
     total, guessed = 0, []
@@ -3731,7 +3797,7 @@ def plan(args: argparse.Namespace) -> int:
             print("This copy of Runner's benchmark lane does not escalate reply limits yet: a run here asks with the first limit alone, and its report says so beside each score.")
     elif definition.asks_once(DEFINITION, args.tier):
         print("Every question is asked once, with the reply limit above. Where memory holds few places of that size, fewer questions are asked at once, and each is still asked once.")
-    for line in cost_lines(slots, Path(args.output).resolve().parent if getattr(args, "output", None) else Path("index-runs").resolve(), model["label"]):
+    for line in cost_lines(slots, output.parent, model["label"], here):
         print(line)
     left = [COMPONENTS[name]["name"] for name in definition.left_out_by(DEFINITION, args.tier)]
     if left and not args.components:
@@ -3772,14 +3838,13 @@ def plan(args: argparse.Namespace) -> int:
         if about.get("not_comparable"):
             print("%s: %s." % (spec["name"], about["not_comparable"][0].upper() + about["not_comparable"][1:]))
     fetched_too = customer and any(COMPONENTS[component].get("needs_customer") for component in panels) and customer["file"] != model.get("file")
-    if not model.get("path") or fetched_too:
-        files = (["the model (%.1f GB)" % (model["bytes"] / 1e9)] if not model.get("path") else []) + (["the customer model (%.1f GB)" % (customer["bytes"] / 1e9)] if fetched_too else [])
-        print("Downloads: %s, the pinned llama-server, and about 1.2 GB of benchmark tools on first use." % ", ".join(files))
-    data = ["%s (%s)" % (COMPONENTS[component]["name"], "%d MB" % round(size / 1e6) if size < 1e9 else "%.1f GB" % (size / 1e9)) for component, size in (
-        (component, lane.load_panel(panel).get("dataset", {}).get("size_bytes") if "sha256" in lane.load_panel(panel).get("dataset", {}) else None)
-        for component, panel in panels.items() if not COMPONENTS[component].get("agent")) if size]
+    missing, data = to_download(panels, model, customer if fetched_too else None, kind, files, lane.default_cache())
+    if missing:
+        print("Downloads that a run here still needs: %s." % ", ".join(missing))
     if data:
         print("Benchmark data that is fetched once, on first use: %s." % ", ".join(data))
+    if not missing and not data:
+        print("Nothing needs downloading: the model, the server, the benchmark tools and their data are here.")
     return 0
 
 
@@ -4977,8 +5042,8 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
                          "The folder that `run` would use. `plan` reads what the finished runs of this model beside it cost. Default: index-runs/<model>-<tier>")
         if name == "plan":
             sub.add_argument("--json", help="Also write what would be asked to this file: the index, the tier's id and name, and each benchmark's panel, questions and reply limits.")
+        sub.add_argument("--files", help="Folder for the model and the server. Default: beside the run folder.%s" % ("" if name == "run" else " `plan` looks there for what need not be downloaded, and fetches nothing."))
         if name == "run":
-            sub.add_argument("--files", help="Folder for the model and the server. Default: beside the run folder.")
             sub.add_argument("--cards", help="NVIDIA cards to use, as nvidia-smi numbers them, such as 0 or 0,1. Default: the model's own.")
             sub.add_argument("--seed", type=int, default=1)
             sub.add_argument("--hours", type=float, default=evidence.HOURS, help="Most hours for one component. Default 12.")

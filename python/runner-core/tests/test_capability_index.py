@@ -477,7 +477,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertIn("tau2 retail        tau2-retail-12-v1                      12            8,192 120,000\n", text)  # 12 conversations of about 10,000 tokens, not 12 replies
         self.assertIn("tau2 retail is whole conversations with a customer, one at a time. A second model plays the customer: spark-x2.6-4b-q4_k_m, on the processor with 4 threads,\n"
                       "in about 5 GB of memory beside the model.", text)
-        self.assertIn("Downloads: the model (9.1 GB), the customer model (2.6 GB), the pinned llama-server", text)
+        self.assertIn("Downloads that a run here still needs: the model (9.1 GB), the customer model (2.6 GB), the pinned llama-server, about 1.2 GB of benchmark tools.", text)
         code, text = planned(64.0, "--tool-use-diagnostic", kind="cuda")
         self.assertIn("BFCL multi-turn    bfcl-multi-turn-40-v1                  40            8,192 600,000\n", text)
         self.assertIn("BFCL multi-turn is a diagnostic: shown beside the index, never counted. Each of its replies reads the whole conversation again.", text)
@@ -486,7 +486,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True), mock.patch.object(index, "accelerator", return_value="cuda"), \
                 mock.patch.object(index, "memory_gb", return_value=64.0):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b"]), 0)
-        self.assertIn("Downloads: the model (2.6 GB), the pinned llama-server", out.getvalue())
+        self.assertIn("Downloads that a run here still needs: the model (2.6 GB), the pinned llama-server, about 1.2 GB of benchmark tools.", out.getvalue())
 
     def test_a_large_file_is_asked_fewer_questions_at_once(self):
         self.assertEqual(index.default_slots("cuda", index.MODELS["spark-x2.6-4b"]), 4)
@@ -2383,18 +2383,26 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             code, words = self.call()
         self.assertEqual((code, words.count(said)), (0, 1))
 
-    def test_a_plan_never_averages_the_speeds_of_two_machines(self):
-        def row(speed, card):
-            return {"component": "ifbench", "name": "IFBench", "state": "complete", "tokens_per_second": speed, "machine": card and {"cards": [{"name": card}], "processor": "p", "system": "Linux"}}
+    def test_a_plan_takes_only_this_machines_own_speed_and_says_whose_it_is(self):
+        def row(speed, chip, **more):
+            return {"component": "ifbench", "name": "IFBench", "state": "complete", "tokens_per_second": speed, "machine": chip and {"cards": [{"name": chip}], "processor": chip, "system": "Darwin"}, **more}
 
-        def hours(*rows):
-            with mock.patch.object(index, "earlier_runs", lambda folders, label: [("run", {"setup": {"tier": "quick"}, "components": [one]}) for one in rows]):
-                return index.cost_lines(4, self.root, "m")
-        note = "Earlier runs were on several machines: the slowest one's speed is used."
-        self.assertEqual(hours(row(100, "A"), row(300, "A"))[:12], hours(row(200, "A"))[:12])  # one machine: its mean
-        several = hours(row(100, "A"), row(300, "B"))
-        self.assertIn(note, several)
-        self.assertEqual([line for line in several if line != note], hours(row(100, "A")))
+        def lines(*rows, here={"gpus": [], "chip": "Apple A", "system": "Darwin"}, **summary):
+            with mock.patch.object(index, "earlier_runs", lambda folders, label: [("run", {"setup": {"tier": "quick"}, "components": [one], **summary}) for one in rows]):
+                return [line for line in index.cost_lines(4, self.root, "m", here) if line.startswith(("quick     IFBench", "The hours", "Without"))]
+        plain, own = lines(), lines(row(200, "Apple A"))
+        self.assertIn("With * it is this model's own speed on this machine (Apple A)", own[0])
+        self.assertIn("tokens a second one at a time", plain[1])
+        self.assertFalse(any("at most" in line for line in (*plain, *own)))
+        self.assertEqual((plain[2].endswith("*"), own[2].endswith("*"), plain[2] == own[2]), (False, True, False))
+        self.assertEqual(lines(row(100, "Apple A"), row(300, "Apple A")), own)  # its mean
+        self.assertEqual(lines(row(200, "Apple A"), row(9, "Apple B")), own)  # another machine's speed is not averaged in
+        for other in (row(200, "Apple B"), row(200, None), row(200, "Apple A", state="incomplete")):
+            self.assertEqual(lines(other), plain)
+        cards = {"gpus": [{"name": "Apple A"}, {"name": "other"}], "chip": None, "system": "Darwin"}
+        self.assertEqual(lines(row(200, "Apple A"), here=cards)[2], own[2])
+        together = {"one_queue": {"whole": {"tokens_per_second": 200}}}  # benchmarks of one queue have no speed of their own
+        self.assertEqual(lines(row(None, "Apple A", one_queue={"replies": 1}), **together), own)
 
     def test_where_a_model_file_came_from_is_kept_when_its_address_says_so_and_is_no_part_of_the_setup(self):
         """Who made the quantization: the owner of the Hugging Face repository that the file was fetched from. Known only from such an address."""

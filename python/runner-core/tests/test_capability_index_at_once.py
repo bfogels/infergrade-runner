@@ -139,6 +139,11 @@ class ServerTests(Machine):
         self.assertEqual({body["n_predict"] for body in sent}, {32, 128})
         self.assertFalse((self.work / "model.gguf.requests").exists(), "nothing was asked as a benchmark asks")
         self.assertIn("A setup measurement, not a result about the model", self.said[0])
+        # `plan` finds the same without starting anything, and says what a run would still measure.
+        told = [at_once.kept(request, ceiling, MACHINE, self.work / "cache") for ceiling in (9, 8, 4, 12, 1)]
+        self.assertEqual([one and (one["used"], one["untried"]) for one in told], [(8, []), (8, []), (4, []), (8, [12]), None])
+        self.assertEqual((told[0]["measured"], len(self.sent())), (found["measured"], len(sent)))
+        self.assertIsNone(at_once.kept(request, 9, {**MACHINE, "os": "2"}, self.work / "cache"))
         # Used again, also under a lower ceiling whose numbers were all tried, and measured again when a person asks.
         self.assertEqual((self.measure(request)["kept"], self.measure(request, 8)["used"], self.measure(request, 4)["used"], len(self.sent())), (True, 8, 4, len(sent)))
         # More memory is free today: only the new ceiling is tried, beside the best so far.

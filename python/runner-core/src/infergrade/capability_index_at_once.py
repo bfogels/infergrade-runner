@@ -252,6 +252,20 @@ def busy(shared: bool = False) -> Optional[str]:
         time.sleep(2)
 
 
+def kept(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any], cache: Path, settings: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """For `plan`, which starts no server: {"used", "measured", "untried"} from the readings that `measured` would find kept, or None where it would find none that
+    choose. `untried`: the numbers up to `ceiling` that a run would still measure first."""
+    settings = {**SETTINGS, **(settings or {})}
+    counts, found = counts_to_try(ceiling, settings["counts"]), {}  # type: ignore[var-annotated]
+    with contextlib.suppress(lane.HarnessError, OSError, ValueError):
+        found = _kept(cache / KEPT, key_of(request, machine, settings))
+    readings = found.get("readings") or {}
+    known = [count for count in counts if count in readings and (count == counts[0] or count - 1 in readings)]
+    if len(known) < 2 or known[0] != counts[0]:
+        return None
+    return {"used": choice(readings, known)[0], "measured": found["measured"], "untried": [count for count in counts if count not in known]}
+
+
 def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any], cache: Path, say: Callable[[str], None], *, afresh: bool = False,
              locked: bool = False, settings: Optional[Mapping[str, Any]] = None, most: Optional[int] = None, gate: Optional[Callable[[int, int], lane.Go]] = None) -> Dict[str, Any]:
     """{"used", "tried", "seconds", "kept", ...} for the most that memory allows, or {"not_measured": why}. Never raises for a machine or a server that

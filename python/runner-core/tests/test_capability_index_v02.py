@@ -313,6 +313,63 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
                 self.assertEqual((code, together), (0, [(1, at_once), (3, at_once)]), said)
                 self.assertNotIn("WARNING", said)
 
+    def test_plan_names_the_kept_number_and_only_what_is_missing(self):
+        here = {"accelerator": "metal", "system": "Darwin", "machine": "arm64", "os": "1", "chip": "Apple A", "gpus": [], "cpu_count": 8, "python": "3", "memory_bytes": 1 << 35}
+        files, cache, model, pin = self.root / "files", self.root / "cache", index.MODELS["spark-x2.6-4b"], index.runtime_pin("metal")
+        seen, free = {"cache_mib_per_token": 0.05, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0}, [28000.0]
+        prepared = [False]
+
+        def verify(_home, spec, benchmarks=None, unfinished=False):
+            if not prepared[0]:
+                raise lane.HarnessError("the harness is not prepared")
+
+        def plan(*words):
+            code, said = self.said("plan", "--model", "spark-x2.6-4b", "--output", self.root / "runs/next", "--files", files, *words)
+            self.assertEqual(code, 0, said)
+            return said.splitlines()
+
+        def placed(path, size):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("wb") as handle:
+                handle.truncate(size)  # a file of that length that takes no room on the disk
+        with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(index, "machine", lambda kind: dict(here)), mock.patch.object(lane, "default_cache", lambda: cache), \
+                mock.patch.object(index.escalate, "mac_look", lambda: {"free": free[0], "others": 1000.0}), mock.patch.object(lane, "verify_prepared", verify):
+            said = plan()
+            self.assertTrue(said[0].endswith("at most 16 questions at once: as many as this Mac's free memory holds when the run starts, and of those the number that a short measurement then finds fastest"), said[0])
+            self.assertIn("Downloads that a run here still needs: the model (2.6 GB), the pinned llama-server, about 1.2 GB of benchmark tools.", said)
+            self.assertIn("Benchmark data that is fetched once, on first use: GPQA Diamond (2 MB), LiveCodeBench v6 (124 MB).", said)
+            # The model, the server and what the server took are here now, and a measurement of up to eight at once is kept.
+            placed(files / model["file"], model["bytes"])
+            placed(files / (index.RUNTIMES["metal"] + ".tar.gz"), pin["size_bytes"])
+            server = files / index.RUNTIMES["metal"] / "llama-server"
+            placed(server, 5)
+            (server.parent / ".infergrade-unpacked.json").write_text(json.dumps({"archive_sha256": pin["sha256"], "server": "llama-server", "server_sha256": "1" * 64}))
+            kept = cache / index.at_once_measured.KEPT
+            kept.mkdir(parents=True)
+            (kept / (index.TAKES % model["sha256"][:32])).write_text(json.dumps(seen))
+            request = {"model": {"sha256": model["sha256"]}, "server": {"binary": str(server), "binary_sha256": "1" * 64, "context_tokens": 40960, "gpu_layers": 99}}
+            key = index.at_once_measured.key_of(request, here, index.at_once_measured.SETTINGS)
+            (kept / ("%s.json" % lane._digest(key)[:32])).write_text(json.dumps({"key": key, "seconds": 90.0, "measured": "2026-12-28T10:11:12Z",
+                                                                                "readings": {count: [50.0 * count, 50.1 * count, 50.2 * count] for count in (1, 2, 3, 4, 7, 8)}}))
+            said = plan()
+            self.assertTrue(said[0].endswith(", 8 at once is the number that this server wrote fastest with on this machine (kept, measured 2026-12-28). Memory holds more now, so a run first measures 11 as well. "
+                                             "Fewer where memory holds fewer when the run starts"), said[0])
+            self.assertTrue([line for line in said if line.startswith("Memory: 11 at once fit now")], said)
+            self.assertIn("Downloads that a run here still needs: about 1.2 GB of benchmark tools.", said)
+            free[0] = 21000.0
+            self.assertIn("(kept, measured 2026-12-28). Fewer where memory holds fewer", plan()[0])
+            self.assertIn("2 questions at once", plan("--slots", "2")[0])  # a number given by hand is that number
+            prepared[0] = True
+            for name, panel in index.TIERS["quick"].items():
+                pinned = lane.load_panel(panel)
+                if "sha256" in pinned["dataset"]:
+                    placed(lane.harness_home(lane.harness_pins(lane.load_pins(), pinned["harness"]), cache) / "scorers" / pinned["benchmark"] / pinned["dataset"]["file"], pinned["dataset"]["size_bytes"])
+            said = plan()
+            self.assertIn("Nothing needs downloading: the model, the server, the benchmark tools and their data are here.", said)
+            self.assertFalse([line for line in said if line.startswith(("Downloads", "Benchmark data"))])
+            placed(files / model["file"], 5)  # another file of that name
+            self.assertIn("Downloads that a run here still needs: the model (2.6 GB).", plan())
+
     def test_a_measurement_is_no_look_at_the_memory(self):
         """Release Engineering's and Astra's case: the memory falls while the number at once is measured, and the measurement succeeds or fails."""
         run, together, _ = self.with_a_queue()

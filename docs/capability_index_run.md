@@ -15,7 +15,7 @@ python3 scripts/capability_index.py run --model spark-x2.6-4b --batch next
 python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard-batch-2
 ```
 
-`plan` shows what would be asked and changes nothing. `run` begins, or continues a run that was stopped.
+`plan` shows what would be asked and changes nothing. It names only the downloads that this machine still lacks, by what is in the harness cache and in the folder for models and servers (`--files`, as for `run`). `run` begins, or continues a run that was stopped.
 `report` writes the report again from the saved runs. `run --batch next` asks the next part of each benchmark, and
 `pool` reports the runs of one setup together ([batches](#batches)).
 
@@ -513,7 +513,8 @@ highest look and which looks decided (`decided_by`), and `at_once_chosen.memory`
 
 **What a person can do about it.** Where closing other programs would bring more within reach, the run says so before it asks anything, and so does `plan`:
 "Memory: 4 at once fit now. Other programs hold 14.0 GB. With them closed about 15 would fit". On a terminal the three largest programs are named beside it. Their names
-are in no file, no report and nothing that is sent.
+are in no file, no report and nothing that is sent. Where a measurement of the number at once is kept for this model file, server and machine,
+the first line of `plan` names that number and the day it was measured: "8 at once is the number that this server wrote fastest with on this machine (kept, measured 2026-12-28)".
 
 From the smaller one, 3% and 512 MiB are left alone as on cards, and the model comes off. What remains is divided by one
 question's context: at most the tier's 16, at least 1. A Mac with little free memory therefore asks one at a time, and
@@ -767,8 +768,8 @@ no difference between them on that benchmark. Both runs and all their scores are
   below its tier's last.
 
 **`plan` prints the most a tier can write,** a ceiling and not the time to expect, for every tier and benchmark: every reply running to its limit, on
-every limit of the tier, in tokens and in hours at the speeds the definition records or at the model's own where an
-earlier run beside this one measured it. Below it, what each earlier run of the model in that folder wrote: its
+every limit of the tier, in tokens and in hours. The tokens are the ceiling. The hours are what they take at a speed: this model's own on this machine where an
+earlier run beside this one measured it (`*`), and otherwise the one that the definition records, with the machine it was measured on. Yours may be slower or faster. Below it, what each earlier run of the model in that folder wrote: its
 limits, tokens, minutes, tokens a second, and the replies that had not ended at the last limit. `--output` names
 the folder that `run` would use; the runs beside it are read.
 

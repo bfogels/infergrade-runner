@@ -1130,7 +1130,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertEqual(code, 0, said)
         self.assertIn("No finished run of", said)
         table = said.split("The most a tier can write")[1]
-        for words in ("Hours are at 190 tokens a second one at a time and 400 with several at once",
+        for words in ("Without * it is 190 tokens a second one at a time and 400 with several at once: the speed of the run under `observed`: one 4B model at Q4_K_M on one RTX 4090. This machine may be slower or faster.",
                       # 50 questions at 8,192 and again at 32,768: 2,048,000 tokens, and 1.4 hours at 400 a second.
                       "quick     GPQA Diamond              50 8,192, 32,768                      2,048,000   1.4\n",
                       "quick     LiveCodeBench v6          30 8,192, 32,768                      1,228,800   0.9\n",
