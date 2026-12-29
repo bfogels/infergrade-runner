@@ -206,7 +206,7 @@ class PacketBinding(unittest.TestCase):
         self.setups.write_text(json.dumps({"setups": {plans.SPARK: self.setup}}))
 
     def archive(self, mode="cuda", commit="36c9adb809bf2ddc47c5ce84fdbf1563986ebe27", historical=True):
-        import test_server_packet_a as fixture
+        import test_packet_a_verifier as fixture
         case = fixture.PacketTests()
         case.setUp()
         self.addCleanup(case.doCleanups)

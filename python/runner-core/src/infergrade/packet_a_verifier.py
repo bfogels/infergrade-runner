@@ -1,4 +1,8 @@
-"""Offline Packet A archive verification shared by the source tool and packaged Runner."""
+"""Offline check of a Packet A archive, which `public-benchmark plan --packet-a` binds a frozen plan to.
+
+Packet A was one bounded run on a two-GPU Linux machine. Its script, `scripts/server_packet_a.py`, is no longer in this
+repository. To repeat the run behind `PACKET_A_PREVIEW`, check out that commit: it is tagged preview-4090-20261222.1.
+"""
 from __future__ import annotations
 
 import hashlib

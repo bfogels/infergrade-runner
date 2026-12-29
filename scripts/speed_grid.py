@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/runner-core/src")]
 import capability_index as index  # noqa: E402 - model presets, the pinned server, the model file, the machine, waiting
-import server_packet_a as packet  # noqa: E402 - card selection, as it ran on the two-GPU server
+from infergrade import packet_a_machine as packet  # noqa: E402 - card selection
 import speed_grid_html  # noqa: E402
 from infergrade import context_capacity as capacity  # noqa: E402
 from infergrade import endpoint_performance as perf  # noqa: E402

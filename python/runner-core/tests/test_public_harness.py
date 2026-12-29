@@ -651,9 +651,9 @@ class RunTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "already complete"):
             self.run_lane(make_request(self.work), resume=True)
 
-    def test_the_server_packets_strict_reader_takes_an_ordinary_report_and_a_diagnostic_one_is_marked(self):
+    def test_the_packet_reader_takes_an_ordinary_report_and_a_diagnostic_one_is_marked(self):
         """Reports made by the lane's own code, read by the packet's own rules."""
-        from test_server_packet_a import packet, panel_regrade
+        from test_packet_a_verifier import packet, panel_regrade
         request = make_request(self.work, build="b13368-x", tokens=40)
         request["server"].update(context_tokens=8192, gpu_layers=0)
         request["limits"] = packet.panel_limits("cpu")

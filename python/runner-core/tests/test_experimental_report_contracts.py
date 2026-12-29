@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -16,8 +17,12 @@ from infergrade import experimental_jobs as worker
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as comparison
 from test_public_harness import make_request
-from test_server_packet_a import packet as first
-from test_server_packet_b import packet as second, seen
+from test_packet_a_verifier import packet, seen, speed_request
+
+
+# The packet's requests and its reader under one name, which Hub's deployment_runner_check uses too.
+first = SimpleNamespace(**{name: getattr(packet, name) for name in (
+    "MODEL", "PANEL_FIELDS", "check_load", "panel_limits", "server_request", "stage_problem")}, speed_request=speed_request)
 
 
 def replies(folder, request, _planned):
@@ -50,7 +55,6 @@ class ReportContracts(unittest.TestCase):
         server, model = self.base["server"], self.base["model"]
         self.found = {"server": server["binary"], "server_sha256": server["binary_sha256"], "model": model["path"]}
         stack.enter_context(mock.patch.dict(first.MODEL, sha256=model["sha256"]))
-        stack.enter_context(mock.patch.dict(second.REHEARSAL, model={**model, "file": "model.gguf"}))
 
         panel = lane.load_panel("ifbench-30-v1")
         metrics = lane.METRICS[panel["benchmark"]]
@@ -185,16 +189,13 @@ class ReportContracts(unittest.TestCase):
         self.assertIsNone(first.stage_problem("panel", result, "cpu", self.found["server_sha256"]))
 
     def test_worker_packets_comparison_and_tuner_read_what_the_lanes_write(self):
-        """Worker, packets and paired comparison only. Keep the full suite's method name for Hub's deployment_runner_check."""
+        """Worker, packet reader and paired comparison only. Keep the full suite's method name for Hub's deployment_runner_check."""
         self.results, self.regrades = {}, {}
         digest = self.found["server_sha256"]
         panel = self.panel_request()
         report = self.run_job("panel", panel)
         self.assertIsNone(first.stage_problem("panel", {"report": report, "regrade": self.regrades["panel"]}, "cpu", digest))
-        name = "small-ifbench-standard"
-        other = self.run_job(name, second.request_for(name, self.found, "cpu", self.work))
-        self.assertEqual(set(other), first.PANEL_FIELDS)
-        self.assertIsNone(second.text_problem(name, other, self.regrades[name], "cpu", digest))
+        self.assertEqual(set(report), first.PANEL_FIELDS)
 
         self.run_job("repeat", panel)
         runs = [comparison.load(self.work / folder / "run-1") for folder in ("panel", "repeat")]
