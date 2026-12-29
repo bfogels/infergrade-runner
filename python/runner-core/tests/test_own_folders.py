@@ -14,11 +14,27 @@ TESTS = Path(__file__).resolve().parent
 
 
 class OwnFolders(unittest.TestCase):
-    def test_every_test_module_begins_with_it(self):
-        for path in sorted(TESTS.glob("test_*.py")):
+    LINE = "import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it"
+
+    def without_it(self, folder):
+        missing = []
+        for path in sorted(folder.glob("test_*.py")):
             imports = [node for node in ast.parse(path.read_text(encoding="utf-8")).body if isinstance(node, (ast.Import, ast.ImportFrom)) and getattr(node, "module", None) != "__future__"]
             first = imports[0] if imports else None
-            self.assertTrue(isinstance(first, ast.Import) and first.names[0].name == "own_folders", "%s has to import own_folders before anything else, see there" % path.name)
+            if not (isinstance(first, ast.Import) and first.names[0].name == "own_folders"):
+                missing.append(path.name)
+        return missing
+
+    def test_every_test_module_begins_with_it(self):
+        missing = self.without_it(TESTS)
+        self.assertFalse(missing, "\n\n%d test module(s) do not begin with own_folders: %s\nAdd this line to each, before every other import but `from __future__`:\n\n%s\n" % (len(missing), ", ".join(missing), self.LINE))
+
+    def test_every_module_without_it_is_named_at_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in (("test_a.py", "import os\n"), ("test_b.py", "from __future__ import annotations\n" + self.LINE + "\nimport os\n"), ("test_c.py", "import os\n" + self.LINE + "\n"), ("test_d.py", "")):
+                (Path(folder) / name).write_text(text, encoding="utf-8")
+            self.assertEqual(self.without_it(Path(folder)), ["test_a.py", "test_c.py", "test_d.py"])
+        self.assertIn(self.LINE, Path(__file__).read_text(encoding="utf-8").splitlines())
 
     @unittest.skipIf(any(name.startswith("INFERGRADE_TEST_") and value for name, value in os.environ.items()), "tests with real tools use the prepared harness cache")
     def test_every_folder_that_the_code_keeps_for_a_user_is_the_test_process_own(self):
