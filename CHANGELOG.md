@@ -61,6 +61,17 @@ incremental changes only — see the git history.
   for all of its benchmarks together and none for each, and is not pooled or paired with an ordinary one.
   See [one queue](docs/capability_index_one_queue.md).
 
+## 0.4.3 (contract 0.3.43)
+
+- **Update the desktop app before reconnecting.** The fix ships with the app. Updating your system Python leaves the bundled copy unchanged.
+- **Check for unfinished capability index runs before updating.** An interrupted benchmark cannot resume across this update.
+  Keep the original results folder and restart any unfinished benchmark in a new folder after updating.
+- **The desktop worker’s default trust list now excludes three withdrawn certificate authorities.** The previous bundle included
+  `emSign ECC Root CA - G3`. Compromised intermediate keys could have let an attacker on the network path impersonate a service
+  and read tokens sent to it ([security advisory](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2)).
+  The app bundles Python 3.12.16 and the October 2026 trust list. If you set `SSL_CERT_FILE`, review your custom list separately.
+  The build checks for withdrawn roots and the release check fails when the pinned Python is older than 60 days.
+
 ## 0.4.2 (contract 0.3.43)
 
 - **Reconnect once after updating the desktop app.** Choose Reconnect and pair with your Hub again. Older desktop credentials do not identify their Hub and runner, so the app leaves them unused until you pair again.

@@ -25,7 +25,7 @@ class NativeIFEvalExecutionTests(unittest.TestCase):
         (root / 'python').write_text('not an interpreter')
         manifest_sha = native_ifeval._digest(root / 'manifest.json')
         receipt = {'schema_version':'infergrade.native_ifeval_receipt.v1', 'protocol_id':native_ifeval.PROTOCOL_ID,
-                   'container_parity':'unqualified_distinct_protocol', 'target':'fixture', 'python_version':'3.12.13',
+                   'container_parity':'unqualified_distinct_protocol', 'target':'fixture', 'python_version':native_ifeval.PYTHON_VERSION,
                    'manifest_sha256':manifest_sha, 'executable':'python', 'links':{},
                    'files':{p.relative_to(root).as_posix():native_ifeval._digest(p) for p in root.rglob('*') if p.is_file()}}
         path = root / native_ifeval.RECEIPT_NAME
