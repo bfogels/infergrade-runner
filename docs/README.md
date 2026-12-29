@@ -9,7 +9,6 @@ see [private benchmarks](desktop_private_benchmark.md).
 
 - [First User Quickstart](first_user_quickstart.md)
 - [First Outside User Path](first_outside_user_path.md)
-- [Decision Workflow](decision_workflow.md)
 - [Run Jobs](run_jobs.md)
 - [Runner Recovery](recovery.md)
 - [Agent API](agent_api.md)
@@ -93,7 +92,6 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Release Process](release_process.md)
 - [Runtime catalog operations](runtime_catalog_operations.md)
 - [Continuous integration](ci_cd.md)
-- [Release Gate](release_gate.md)
 - [Public Release Checklist](public_release_checklist.md)
 - [Desktop Runner Distribution](desktop_runner_distribution.md)
 - [Third-Party License Audit](third_party_license_audit.md)

@@ -307,7 +307,6 @@ InferGrade Runner is licensed under the [Apache License 2.0](LICENSE). Vendored 
 
 - [Architecture](ARCHITECTURE.md)
 - [Documentation Index](docs/README.md)
-- [Decision Workflow](docs/decision_workflow.md)
 - [First Outside User Path](docs/first_outside_user_path.md)
 - [Runner vs Hub](docs/runner_vs_hub.md)
 - [Contract Ownership](docs/contract_ownership.md)
