@@ -1,4 +1,5 @@
 """Typed Hub jobs: what is accepted, and that no job runs twice. No network, model or real Hub."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import argparse
 import contextlib
 import io
@@ -16,6 +17,7 @@ from unittest import mock
 from infergrade import cli, endpoint_performance as perf
 from infergrade import experimental_jobs as jobs
 from infergrade import public_harness as lane
+from with_linux_servers import setUpModule, tearDownModule  # noqa: E402,F401
 
 EXAMPLES = json.loads((Path(__file__).parent / "experimental_jobs_v1.examples.json").read_text())
 PANEL_JOB, SPEED_JOB = EXAMPLES["valid"][:2]
@@ -521,14 +523,15 @@ class ExperimentalJobTests(unittest.TestCase):
         place = self.work / "models"
         said, _ = self.start([], capability_index=True, files=str(place))
         self.assertEqual(said[1:], ["offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model",
-                                    "models and servers that it fetches are kept in %s" % place.resolve()])
+                                    "models and servers that it fetches are kept in %s" % place.resolve(), jobs.index_job.WORKER_NOTICE])
         said, _ = self.start([], capability_index=True, setups=None)
-        self.assertEqual(said[1:], ["offers capability-index jobs that name their model", "models and servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files")])
+        self.assertEqual(said[1:], ["offers capability-index jobs that name their model", "models and servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files"), jobs.index_job.WORKER_NOTICE])
         self.setups["small-q4"]["server"], self.setups["small-q4"]["capability_index"] = {"mode": "managed"}, {}
         with mock.patch.object(jobs, "check_setup"):
             said, _ = self.start([], label=None)
         self.assertEqual(said, ["worker started: Hub 127.0.0.1:1, this machine is %s" % jobs.socket.gethostname(), "offers 1 setup for endpoint-performance, public-benchmark, capability-index",
-                                "servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files")])
+                                "servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files"), jobs.index_job.WORKER_NOTICE])
+        self.assertIn("Index results are public there once its public index is open; until then only your account can see it.", jobs.index_job.WORKER_NOTICE)
 
     def test_an_idle_worker_says_the_same_thing_only_every_few_minutes(self):
         idle, busy = {"claimed": False}, {"claimed": False, "status": "busy", "reason": "another benchmark is running"}

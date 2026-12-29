@@ -19,6 +19,7 @@ from infergrade import card_readings, public_harness as lane
 from infergrade.atomic_json import write_json_atomic
 from infergrade.process_locks import file_lock
 from . import public_benchmark_plans as plans
+from .packet_a_verifier import BUILD
 
 
 COUNT, CONTEXT, REPLY = 300, 49152, 32768
@@ -101,7 +102,7 @@ def check_cuda(index, proof, data):
                           "prompt_without_switch"}, "unexpected or missing server evidence")
     require((seen["thinking_switch"] is None or type(seen["thinking_switch"]) is bool)
             and seen["prompt_without_switch"] in (*lane.PROMPT_WITHOUT_SWITCH, None), "invalid template observation")
-    require(seen["build"].startswith("b13368-") and seen["thinking_switch"] is True
+    require(seen["build"].startswith(BUILD + "-") and seen["thinking_switch"] is True
             and seen["context_tokens_per_slot"] == CONTEXT and natural(seen["slots"]) and seen["slots"] == 1
             and natural(seen["gpu_layers_total"]) and seen["gpu_layers_total"] > 0
             and seen["gpu_layers_total"] == seen["gpu_layers_offloaded"] and natural(seen["gpu_layers_offloaded"])

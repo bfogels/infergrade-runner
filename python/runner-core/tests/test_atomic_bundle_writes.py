@@ -1,5 +1,6 @@
 """Bundle evidence writers use the atomic helper: injected failures at real call sites never leave damaged JSON,
 completed results stay byte-identical on resume, and no completed profile runs again."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import dataclasses
 import errno
 import json

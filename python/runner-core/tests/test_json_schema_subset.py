@@ -1,3 +1,4 @@
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import unittest
 
 from infergrade.capability_contract import capability_run_schema_path

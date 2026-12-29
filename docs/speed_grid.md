@@ -11,6 +11,10 @@ python3 scripts/speed_grid.py run  --model spark-x2.6-4b          # the grid
 python3 scripts/speed_grid.py run  --model spark-x2.6-4b --quick  # a smaller one, in minutes
 ```
 
+`run --check` is the short speed check: 8,192 tokens of context, one request and then four at once. It is the same two cells
+on every machine ([`runtime/speed_check/speed-check-v0.1.json`](../runtime/speed_check/speed-check-v0.1.json)), so two machines
+can be compared on it. The report names the check. It is a draft, and no GPU has run it yet.
+
 `--model` is one of the [index run's](capability_index_run.md) listed models, or the path of a GGUF
 file. The first run downloads the pinned llama-server, the model and about a gigabyte of pinned
 tools. Nothing is uploaded. The same command again continues a stopped run.

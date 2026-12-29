@@ -5,6 +5,7 @@ keys through OpenSSL) and a fixed clock. No private keys; every private-key
 entry point is replaced by a tripwire that fails the test if touched.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import importlib.util
 import json
 from pathlib import Path

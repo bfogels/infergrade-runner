@@ -4,6 +4,7 @@ Real deployment loop for local_native and local_container (run_deployment_profil
 metrics -> aggregate) and real result-record construction with a JSON round trip. Mocked: processes, Docker
 commands, readiness, monitors, model-file checks, the HTTP body (synthetic SSE) and a fake perf_counter.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import os
 import tempfile

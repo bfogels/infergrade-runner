@@ -4,6 +4,7 @@ Synthetic temporary directories only. The umask is set and restored inside each 
 changes it.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import os
 import shutil
 import stat

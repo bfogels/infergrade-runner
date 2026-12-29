@@ -4,6 +4,7 @@ Fake runtime, fake children and injected machine-state samples only: no model, n
 Pressure is checked before hashing, after hashing, and immediately before every model-bearing child.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from contextlib import redirect_stderr, redirect_stdout
 import copy
 import io

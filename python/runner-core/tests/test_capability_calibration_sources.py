@@ -4,6 +4,7 @@ Synthetic only: capability runs come from the mocked EvalPlus harness in
 test_capabilities_evalplus_policy (no container, model or real evidence).
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import shutil
 import sys

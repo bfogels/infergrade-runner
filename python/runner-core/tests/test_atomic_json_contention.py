@@ -4,6 +4,7 @@ The platform check, the sleep and os.replace are patched, so every control runs
 the same way on any OS. One native test runs only on Windows.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import errno
 import os
 import tempfile

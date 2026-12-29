@@ -2,6 +2,7 @@
 
 test_public_harness_documents_real.py runs the same things through the real EvalScope.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import ast
 import contextlib
 import io

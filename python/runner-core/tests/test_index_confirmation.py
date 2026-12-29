@@ -1,4 +1,5 @@
 """Evidence that was kept back may be used only after the reviewed rules and claims are written down."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import io

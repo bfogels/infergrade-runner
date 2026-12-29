@@ -15,10 +15,10 @@ in: macOS's own sandbox, Linux's own where the machine allows it, or a container
 `"model_code": "runs_in_a_sandbox"`, the only value there is. Without the field these panels are
 refused, and no other panel takes it. See [never on the machine itself](#never-on-the-machine-itself).
 
-**These grades are not for a trusted public score.** The benchmark's test runner executes a
-program inside the process that holds the expected outputs, so a program can pass its own
-problem without solving it, in a sandbox too. Nobody independent has checked the
-arrangement here. Every report of a run says so itself, in `grade_integrity`. See
+**One fact travels with every score.** The benchmark's own test runner executes a
+program inside the process that holds the expected outputs, so a program could in principle pass its
+problem without solving it, in a sandbox too, and the grades have not been checked by an independent
+regrade. Do not rest a decision on them alone. Every report of a run says so itself, in `grade_integrity`. See
 [what a program can reach](#what-a-program-can-reach).
 
 ## Use it
@@ -427,8 +427,8 @@ it again. See [what a program can reach](#what-a-program-can-reach).
 
 ## Before you trust a score
 
-- **It is not a trusted public score.** A program can pass its own problem without solving
-  it, and nobody independent has checked the arrangement. See
+- **A program could in principle pass its problem without solving it,** and no independent
+  regrade has checked the grades: Runner's own regrade uses the same test runner. See
   [what a program can reach](#what-a-program-can-reach). The report carries this with every
   score, in `grade_integrity`.
 - **It is not comparable with published numbers.** Model cards call a row "LiveCodeBench v6"

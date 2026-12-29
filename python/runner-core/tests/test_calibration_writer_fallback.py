@@ -1,4 +1,5 @@
 """Reader handling of EvalPlus scorer labels: guarded writer refusals and archived pre-guard v2 fallbacks. Test-only."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import shutil
 import sys

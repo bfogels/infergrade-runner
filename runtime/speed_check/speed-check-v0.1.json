@@ -1,0 +1,13 @@
+{
+ "schema_version": "infergrade.speed_check.experimental_v1",
+ "check": "speed-check-v0.1",
+ "state": "draft",
+ "what_it_answers": "How fast does this machine run this model file: for one request, and for four at once?",
+ "cells": [
+  {"context_tokens": 8192, "at_once": 1, "workload": "contract-chat-30-8k-v1", "requests": 18},
+  {"context_tokens": 8192, "at_once": 4, "workload": "contract-chat-30-8k-v1", "requests": 24}
+ ],
+ "reply_tokens": 256,
+ "client": {"name": "aiperf", "lock_sha256": "93374216f563745a4abd2219315793f11b0cd7ff66a8a0d386a9a05d795aefe1"},
+ "note": "The same two cells on every machine, so that two machines are compared on one load. The prompts are whole contracts of 4,962 to 6,593 tokens, the lane's own workload for a context of 8K. Thinking is off and decoding greedy: this is the speed of the server, not of the model's own way of answering. A change to any of it is a new file."
+}

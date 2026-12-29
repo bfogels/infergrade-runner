@@ -36,7 +36,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -83,6 +83,23 @@ SAMPLER_ORDER = ["penalties", "dry", "top_n_sigma", "top_k", "typ_p", "top_p", "
 PROTOCOLS = {"paired_v1": {"thinking": False, "sampler": {"temperature": 0.0, **NEUTRAL}},
              "reference_v1": {"thinking": True, "sampler": None},
              "default_v1": {"thinking": None, "sampler": None}}
+# Two fields of a request say more, for a managed server under reference_v1. `thinking`: "off" sends the switch as false, with the quoted
+# sampler. `server.reasoning_effort` starts the server with that level for the model's chat template: the harness sends no level. `server.reasoning_levels`
+# are all that the maker documents, the requested one among them.
+THINKING, OFF, EFFORT, LEVELS = "thinking", "off", "reasoning_effort", "reasoning_levels"
+# What the server's own rendering of a prompt says about the level, only in a report of a run that asked for one: true, false, or null where there is no other
+# documented level to tell it from. And by what (`against`, the other level, and `because`).
+EFFORT_CONFIRMED, EFFORT_PROOF = "reasoning_effort_confirmed", "reasoning_effort_proof"
+# What a model's entry declares of its pinned chat template, where rendering two ways can show nothing: a `marker`, words that the prompt holds only at the one
+# documented level, or a `fixed` mode, the digest of the whole prompt of ONE_WORD. Both name the template's own digest. The server's answer to `fixed` is FIXED_SHOWN.
+EXPECTED, FIXED_SHOWN = "reasoning_expected", "fixed_mode"
+OFF_PROOF = "thinking_off_proof"  # whether the prompt without thinking is another one than every prompt with it
+USUAL_LEVELS = ("low", "medium", "high", "xhigh", "max")  # what templates call their levels, for a model whose levels nobody declared
+NO_LEVEL, NAMES = "nosuchlevel", "level_names"  # a name that no template has, and what this server's template makes of the usual ones beside it (`_level_names`)
+PRODUCTION = "production_render_matches"  # whether a request as the harness sends it, with every field, renders the prompt that was selected
+PROMPTS = "prompts_as_rendered"  # of an attempt: how many of the questions reached the model as long as the server renders them so
+ONE_WORD = [{"role": "user", "content": "x"}]
+RENDER_TRIES = 3  # a server that is busy or answers with an error is asked again, a second later each time
 THINKING_REQUESTED = {True: "on", False: "off", None: "no_switch_sent"}  # what a report says was asked for
 # How the prompt of a request without the switch compares with the prompts of "on" and "off", as the server rendered them.
 PROMPT_WITHOUT_SWITCH = ("same_as_on", "same_as_off", "differs_from_both", "template_has_no_switch")
@@ -227,7 +244,7 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
     """
     request = _exact(payload, "request", {
         "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict},
-        {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool, lcb.FIELD: str, "customer": dict, ESCALATION: dict})
+        {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool, lcb.FIELD: str, "customer": dict, ESCALATION: dict, THINKING: str})
     if "customer" in request:  # the second model of a tau2 conversation. Whether the panel takes one is checked when it is loaded
         request["customer"] = tau2.checked_customer(request["customer"])
     if request["request_version"] != REQUEST_VERSION:
@@ -254,13 +271,24 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
         if not low <= limits[name] <= high:
             raise HarnessError("limits.%s must be between %d and %d" % (name, low, high))
     mode = request["server"].get("mode")
+    if THINKING in request and (request[THINKING] != OFF or request["protocol"] != "reference_v1" or mode != "managed"):  # on is what the protocol says already
+        raise HarnessError("thinking can only be %s, under reference_v1 and on a server that Runner starts" % OFF)
     if mode == "managed":
         server = _exact(request["server"], "server", {
-            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, **({kv_cache.FIELD: dict} if cache_types else {})})
+            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, EFFORT: str, LEVELS: list, EXPECTED: dict, **({kv_cache.FIELD: dict} if cache_types else {})})
         if server.get(card_sampling.FIELD) is False:  # one way to say it, or two requests for the same run would have two identities
             raise HarnessError("server.%s is true or left out" % card_sampling.FIELD)
         if kv_cache.FIELD in server and kv_cache.request_problem(server[kv_cache.FIELD]):
             raise HarnessError(kv_cache.request_problem(server[kv_cache.FIELD]))
+        if EFFORT in server and (not re.fullmatch(r"[a-z]{1,16}", server[EFFORT]) or server[EFFORT] in ("default", OFF, "none") or THINKING in request or request["protocol"] != "reference_v1"):
+            raise HarnessError("server.%s is one level of the model's chat template, under reference_v1 and with thinking on" % EFFORT)
+        named = server.get(LEVELS)
+        without = THINKING in request  # then the levels are named alone: thinking off has to be another prompt than each of them
+        if (EFFORT in server) != (LEVELS in server) and not (without and named) or named is not None and (not without and server[EFFORT] not in named or len(set(map(str, named))) != len(named) or not all(
+                isinstance(one, str) and re.fullmatch(r"[a-z]{1,16}", one) for one in named)):
+            raise HarnessError("server.%s goes with server.%s: every level that the model's maker documents, each once, the requested one among them" % (EFFORT, LEVELS))
+        if EXPECTED in server and expected_problem(server[EXPECTED], server.get(LEVELS)):
+            raise HarnessError("server.%s: %s" % (EXPECTED, expected_problem(server[EXPECTED], server.get(LEVELS))))
         model = _exact(request["model"], "model", {"label": str, "path": str, "sha256": str})
         if not 512 <= server["context_tokens"] <= 1_048_576 or not 0 <= server["gpu_layers"] <= 999:
             raise HarnessError("server.context_tokens or server.gpu_layers is out of range")
@@ -1114,6 +1142,70 @@ def leashed(command: List[str], env: Mapping[str, str], log: Path, cwd: Path):
         process.wait()
 
 
+# Memory before a start ---------------------------------------------------------------------------
+# An index run starts model servers in several places, some of them minutes after the memory was looked at. Every such start goes through `serving`, which takes
+# the answer of the run's memory gate (`capability_index.Gate`) for exactly this start. While a run holds `every_start_needs_an_answer`, a start without one is refused.
+FRESH_SECONDS = 5.0  # an answer whose reading is older than this is asked for again, whatever took the time: a file's digest, a lock, a wait
+
+
+class NoRoom(HarnessError):
+    """A model server was not started, because there is no room in memory for it now."""
+
+
+class NoReading(NoRoom):
+    """The same where it is not known whether there is room: the free memory, or what this model takes, could not be learned. That is no word on either being too little."""
+
+
+class NotCleared(RuntimeError):
+    """A model server was about to be started without the gate's answer for it. That is a fault in this code and no finding about the machine, so nothing may pass it over."""
+
+
+class Go:
+    """The gate's answer for one start of a server with `at_once` places of `context_tokens` each, by a reading that was made for it. It is good for one start.
+
+    `look(at_once, context_tokens, reading)` reads the memory again and raises NoRoom. `ask(at_once, context_tokens, begun)` gives the answer for another start of the
+    same run. `capped` is set where the gate allowed fewer than were asked for: how many that was, and the figures."""
+
+    def __init__(self, at_once: int, context_tokens: int, look: Callable[[int, int, Any], None], ask: Optional[Callable[[int, int, bool], "Go"]] = None,
+                 capped: Optional[Mapping[str, Any]] = None, read: bool = True) -> None:
+        self.at_once, self.context_tokens, self.look, self.ask, self.capped = at_once, context_tokens, look, ask, capped
+        self.until = time.monotonic() + FRESH_SECONDS if read else None
+
+    def spend(self, at_once: int, context_tokens: int, reading: Any = None) -> None:
+        """Called right before the start. `reading` is one that the caller made in this moment."""
+        if (at_once, context_tokens) != (self.at_once, self.context_tokens):
+            raise NotCleared("the memory was looked at for %d at once with %d tokens each, and a server for %d with %d was to be started" % (self.at_once, self.context_tokens, at_once, context_tokens))
+        if reading is not None or self.until is None or time.monotonic() > self.until:
+            self.look(at_once, context_tokens, reading)
+        self.until = None
+
+    def beside(self, model: Path) -> None:
+        """Whether a second server may be started beside this one, on the processors. What it takes is not known, so it goes by the least: its model file."""
+        self.look(0, 0, model)
+
+
+_HELD: List[bool] = []
+
+
+@contextlib.contextmanager
+def every_start_needs_an_answer() -> Iterator[None]:
+    """While an index run goes on. Not for one thread alone: one queue asks from several."""
+    _HELD.append(True)
+    try:
+        yield
+    finally:
+        _HELD.pop()
+
+
+def serving(request: Mapping[str, Any], port: int, places: int, env: Mapping[str, str], log: Path, cwd: Path, *, go: Optional[Go], command: Optional[List[str]] = None, reading: Any = None) -> Any:
+    """`leashed` for the model server of an index run or of anything that shares its lanes. `go` has to be given: None says that no gate watches this start."""
+    if go is not None:
+        go.spend(places, request["server"]["context_tokens"], reading)
+    elif _HELD:
+        raise NotCleared("a model server was to be started without a look at the memory")
+    return leashed(command or server_command(request, port, places), env, log, cwd)
+
+
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -1131,8 +1223,9 @@ def _free_port() -> int:
 
 
 def server_command(request: Mapping[str, Any], port: int, slots: int = 1) -> List[str]:
-    """`context_tokens` is per slot. llama-server takes the total. Named KV cache types and sampling on the card come last."""
-    return _plain_command(request, port, slots) + kv_cache.arguments(request["server"]) + card_sampling.arguments(request["server"])
+    """`context_tokens` is per slot. llama-server takes the total. Named KV cache types, sampling on the card and a level of reasoning come last."""
+    return _plain_command(request, port, slots) + kv_cache.arguments(request["server"]) + card_sampling.arguments(request["server"]) + (
+        ["--reasoning-effort", request["server"][EFFORT]] if EFFORT in request["server"] else [])
 
 
 def _plain_command(request: Mapping[str, Any], port: int, slots: int) -> List[str]:
@@ -1149,8 +1242,27 @@ def _base_env(extra: Mapping[str, str]) -> Dict[str, str]:
     return {**{key: os.environ[key] for key in keep if key in os.environ}, **extra}
 
 
-def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], log_start: int = 0) -> Dict[str, Any]:
+def usable_render(prompt: Any) -> bool:
+    """Whether what a server gave for a prompt is one: text with something in it. Anything else is a failed rendering. It proves nothing, and it differs from nothing."""
+    return isinstance(prompt, str) and bool(prompt.strip())
+
+
+def _render(root: str, messages: Any, timeout: float = 10, **fields: Any) -> str:
+    """The prompt that the server makes of these messages. ValueError where it gives none that is usable."""
+    prompt = _http_json(root + "/apply-template", {"messages": messages, **fields}, timeout=timeout)["prompt"]
+    if not usable_render(prompt):
+        raise ValueError("the server rendered no prompt")
+    return str(prompt)
+
+
+def _alike(one: Optional[str], other: Optional[str]) -> Optional[bool]:
+    """Whether two renderings are the same. None where either failed."""
+    return None if one is None or other is None else one == other
+
+
+def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], log_start: int = 0, production: bool = False) -> Dict[str, Any]:
     """What the server itself reports. Anything it does not report stays null.
+    `production`: also whether a request as this lane's harnesses send it renders the prompt that was selected.
 
     Reads only this attempt's part of the log: an earlier attempt's GPU line proves nothing now.
     """
@@ -1170,15 +1282,39 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
             served = []
         seen["served_model_sha256"] = _digest(served) if served else None
     with contextlib.suppress(Exception):
-        def rendered(**switch: Any) -> Any:
-            return _http_json(root + "/apply-template", {"messages": [{"role": "user", "content": "x"}], **switch})["prompt"]
+        def rendered(**switch: Any) -> Optional[str]:
+            """The prompt, or None where the server gave none after RENDER_TRIES."""
+            for left in reversed(range(RENDER_TRIES)):
+                try:
+                    return _render(root, ONE_WORD, **switch)
+                except (OSError, ValueError, KeyError, TypeError) as error:  # HTTP errors are among them. One that says "not like this" is final
+                    if isinstance(error, urllib.error.HTTPError) and error.code < 500 and error.code != 429:
+                        return None
+                    if left:
+                        time.sleep(1)
+            return None
         off, on = (rendered(chat_template_kwargs={"enable_thinking": value}) for value in (False, True))
-        seen["thinking_switch"] = off != on
+        seen["thinking_switch"] = None if _alike(off, on) is None else off != on
         # What this server makes of one short question when no switch is sent. It shows the prompt,
         # not what the model then does, and a server that cannot render it leaves this null.
         plain = rendered()
-        seen["prompt_without_switch"] = ("template_has_no_switch" if off == on else "same_as_on") if plain == on \
+        seen["prompt_without_switch"] = None if None in (off, on, plain) else ("template_has_no_switch" if off == on else "same_as_on") if plain == on \
             else "same_as_off" if plain == off else "differs_from_both"
+        if request.get(THINKING) == OFF or request["server"].get(LEVELS):
+            seen[OFF_PROOF] = _has_an_off(rendered, on, off, request["server"].get(LEVELS) or [])
+        if EFFORT in request["server"]:
+            seen[EFFORT_CONFIRMED], seen[EFFORT_PROOF] = _took_the_level(rendered, on, request["server"][EFFORT], request["server"].get(LEVELS) or [],
+                                                                         request["server"].get(EXPECTED), seen["chat_template_sha256"])
+        elif EXPECTED in request["server"]:
+            wanted = request["server"][EXPECTED]
+            seen[FIXED_SHOWN] = None if on is None or off is None else (
+                wanted["template_sha256"] == seen["chat_template_sha256"] and on == off and hashlib.sha256(on.encode()).hexdigest() == wanted["render_sha256"])
+        if production and request["protocol"] == "reference_v1" and THINKING not in request and not {EFFORT, EXPECTED} & set(request["server"]):  # asked at the template's own default
+            seen[NAMES] = _level_names(rendered, on)
+        if production and request["protocol"] == "reference_v1":
+            asks = generation_config(request)
+            sent = rendered(**{name: asks[name] for name in ("temperature", "seed", "max_tokens")}, **asks["extra_body"])
+            seen[PRODUCTION] = _alike(sent, off if request.get(THINKING) == OFF else on)
     if log is not None:
         logged = log.read_bytes()[log_start:]
         found = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", logged.decode("utf-8", errors="replace"))
@@ -1187,6 +1323,164 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         if kv_cache.FIELD in request["server"]:  # only where it was asked for: other reports keep their exact fields
             seen[kv_cache.FIELD] = kv_cache.read(logged)
     return seen
+
+
+def expected_problem(value: Any, levels: Optional[Sequence[str]]) -> Optional[str]:
+    """Why this is not what a model's entry can declare of its template, or None. A marker is for exactly one documented level, a fixed mode for none."""
+    names = {"marker": {"marker", "template_sha256"}, "render_sha256": {"render_sha256", "template_sha256"}}.get("marker" if levels else "render_sha256", set())
+    if not isinstance(value, dict) or set(value) != names or not all(isinstance(one, str) and one for one in value.values()) or levels and len(levels) != 1:
+        return "it takes marker and template_sha256 for a model with one documented level, or render_sha256 and template_sha256 for one with a fixed mode"
+    if not all(_SHA256.fullmatch(one) for name, one in value.items() if name != "marker"):
+        return "its digests are 64 hexadecimal digits"
+    return None
+
+
+def prompts_are_checked(panel: Mapping[str, Any]) -> bool:
+    """Whether a benchmark's saved replies hold the whole conversation that was sent: one plain question each. One that offers tools or goes on is not."""
+    return panel["benchmark"] not in _OWN
+
+
+def _saved_questions(work: Path, label: str, panel: Mapping[str, Any]) -> List[Tuple[Any, Mapping[str, Any]]]:
+    """(the messages with the model's own as the last, what the harness saved of its answer) for every saved answer, of earlier attempts too."""
+    if panel["harness"] == "evalscope":
+        found = [(row["messages"], row["model_output"]) for path in _native_files(work, "predictions", label, panel["benchmark"]) for row in _jsonl(path)]
+        return [one for one in found if one[1].get("choices")]
+    log = inspect_log.latest_log(work)
+    return [(sample["messages"], sample["output"]) for sample in inspect_log._finished(inspect_log._read(log))] if log else []
+
+
+def _prompts_as_rendered(base: str, request: Mapping[str, Any], saved: Sequence[Tuple[Any, Mapping[str, Any]]], held: Dict[str, Tuple[bool, bool]]) -> Optional[Dict[str, int]]:
+    """Of all saved answers: how many the server counted as many tokens for as it now renders and counts their question the selected way (`as_rendered`), and how
+    many of the questions would have another number the other way (`told_apart`), thinking off for on, on for off, and every other documented level for a level.
+
+    What the harness really sent decides that number, so this is of the benchmark's own requests. None without a saved answer. Nothing is asked of the model.
+    `held` keeps what was found, so that each answer is looked at once, and stays known when the server is gone."""
+    root, off = base[:-3], request.get(THINKING) == OFF
+    level, documented = request["server"].get(EFFORT), request["server"].get(LEVELS) or []
+    others = [{"enable_thinking": True, EFFORT: name} for name in documented if name != level] if level else [{"enable_thinking": off}]
+
+    def tokens(messages: Any, **switch: Any) -> int:
+        prompt = _render(root, messages, 20, chat_template_kwargs=switch)
+        return len(_http_json(root + "/tokenize", {"content": prompt, "add_special": True, "parse_special": True}, timeout=20)["tokens"])
+
+    names = [_digest([messages, output]) for messages, output in saved]
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # evidence for the report, never a reason to lose a run
+        for name, (messages, output) in zip(names, saved):
+            if name not in held:
+                asked = [{"role": message["role"], "content": _split(message["content"])[0]} for message in messages[:-1]]
+                mine = tokens(asked, enable_thinking=not off)
+                held[name] = (mine == (output.get("usage") or {}).get("input_tokens"), bool(others) and all(tokens(asked, **other) != mine for other in others))
+    known = [held[name] for name in names if name in held]
+    return {"questions": len(known), "as_rendered": sum(same for same, _ in known), "told_apart": sum(apart for _, apart in known)} if known else None
+
+
+def _took_the_level(rendered: Callable[..., Optional[str]], asked: Optional[str], level: str, documented: Sequence[str], expected: Optional[Mapping[str, str]] = None,
+                    template: Optional[str] = None) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """Whether this server, as it was started, renders a question with the requested level of reasoning, and by what that is known.
+
+    Only a prompt that was rendered is evidence. The prompt of a request that names no level has to be the one of a request that names this level, and another
+    level that the maker documents has to render another prompt. A rendering that fails or is refused says nothing about the level, and neither does a name that
+    nobody documents. With no other documented level there is nothing to tell this one from: that is no confirmation, and is null, unless the model's entry
+    declares a `marker` of this very chat template, which then has to be in the prompt."""
+    def at(name: str) -> Optional[str]:
+        return rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name})
+
+    mine = at(level)
+    if mine is None or asked is None:
+        return None, {"against": None, "because": "the_level_could_not_be_rendered"}
+    if mine != asked:
+        return False, {"against": None, "because": "the_server_renders_another_level_by_itself"}
+    others = {name: at(name) for name in documented if name != level}
+    if not others and expected:
+        if expected["template_sha256"] != template:
+            return False, {"against": None, "because": "the_file_has_another_chat_template_than_the_marker_is_of"}
+        found = expected["marker"] in mine
+        return found, {"against": None, "because": "the_declared_marker_is_in_the_prompt" if found else "the_declared_marker_is_not_in_the_prompt"}
+    if not others:
+        return None, {"against": None, "because": "no_other_level_is_documented"}
+    against = next((name for name, prompt in others.items() if prompt is not None and prompt != mine), None)
+    return True if against else None if None in others.values() else False, {"against": against, "because": "another_documented_level_renders_otherwise" if against else
+                           "another_level_could_not_be_rendered" if None in others.values() else "every_documented_level_renders_alike"}
+
+
+def _level_names(rendered: Callable[..., Optional[str]], on: Optional[str]) -> Optional[Dict[str, Any]]:
+    """What a template makes of the usual names of a level, and which of them its default is rendered like. A fact about this template and one question: no level is chosen by it.
+
+    `unknown_name` is what it makes of a name that no template has. Where it refuses that one, a name that it renders is one it knows, and the default is rendered like a name with the
+    default's very prompt (`rendered_like`). Where that one renders the default, a usual name that does so too may be just as unknown, so only the names that render something
+    else are known (`names`). Where that one gets a prompt of its own, the template takes any word, and nothing is known. Null where the default could not be rendered."""
+    if on is None:
+        return None
+    prompts = {name: rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name}) for name in (*USUAL_LEVELS, NO_LEVEL)}
+    control = prompts.pop(NO_LEVEL)
+    unknown = "refused" if control is None else "the_default" if control == on else "a_prompt_of_its_own"
+    return {"unknown_name": unknown, "rendered_like": [name for name, prompt in prompts.items() if prompt == on] if unknown == "refused" else [],
+            "names": [] if control not in (None, on) else [name for name, prompt in prompts.items() if prompt is not None and (control is None or prompt != on)]}
+
+
+def level_names_words(found: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """What `_level_names` found, for a reader. None where nothing was looked at."""
+    if not found:
+        return None
+    if found["unknown_name"] == "a_prompt_of_its_own":
+        return "The template renders a prompt of its own for any name of a level, also for one that does not exist, so it does not show which levels it has"
+    if found["rendered_like"]:
+        return "The template's default is rendered like %s: a request that names %s gets the same prompt, and a name that does not exist is refused" % (
+            " and ".join("`%s`" % name for name in found["rendered_like"]), "it" if len(found["rendered_like"]) == 1 else "one of them")
+    if not found["names"]:
+        return "The template %s" % ("takes none of the usual names of a level" if found["unknown_name"] == "refused" else "renders one prompt whatever level is named")
+    named = ", ".join("`%s`" % name for name in found["names"])
+    return "The template has %s, and its default is rendered like none of these" % named if found["unknown_name"] == "refused" else \
+        "The template renders another prompt than its default at %s. What its default is rendered like is not said, because a name that does not exist gets the default's prompt too" % named
+
+
+def _has_an_off(rendered: Callable[..., Optional[str]], on: Optional[str], off: Optional[str], documented: Sequence[str]) -> Dict[str, Any]:
+    """Whether this server's prompt without thinking is another one than every prompt with it: `apart`, `asks_at` and `because`.
+
+    A template can ignore the switch, or turn off into one of its levels. Then there is no off, and `asks_at` is the level whose prompt it is, where that is one
+    level. Every level that the maker documents has to be rendered, or nothing is shown. Where none is declared, the usual names are tried: one that renders the prompt
+    of off is a level too, and one that the template does not know says nothing."""
+    def told(apart: Optional[bool], because: str, level: Optional[str] = None) -> Dict[str, Any]:
+        return {"apart": apart, "asks_at": level, "because": because}
+
+    if on is None or off is None:
+        return told(None, "the_prompt_with_or_without_thinking_could_not_be_rendered")
+    if on == off and not documented:
+        return told(False, "on_and_off_render_alike")
+    prompts = {name: rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name}) for name in documented or USUAL_LEVELS}
+    same = [name for name, prompt in prompts.items() if prompt == off]
+    if same or on == off:
+        return told(False, "off_renders_the_prompt_of_a_level" if same else "on_and_off_render_alike", same[0] if len(same) == 1 else None)
+    if documented and None in prompts.values():
+        return told(None, "a_documented_level_could_not_be_rendered")
+    return told(True, "off_renders_another_prompt_than_every_level" if documented else "on_and_off_render_differently")
+
+
+def no_off(level: Optional[str]) -> str:
+    """Why a model is not asked without thinking: what its template does instead."""
+    return "this model's template has no off: %s" % ("it asks at %s" % level if level else "its prompt is the same with thinking on and off")
+
+
+def setting_shown(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Optional[str]:
+    """For the terminal, before the first question: how the model is asked to think, and by what the server showed it. None where the request says nothing of it."""
+    server = request["server"]
+    if server["mode"] != "managed" or request["protocol"] != "reference_v1":
+        return None
+    another, proof, levels = "the server's prompt is another one than", seen.get(EFFORT_PROOF) or {}, server.get(LEVELS) or []
+    if request.get(THINKING) == OFF:  # `setting_problem` let it through, so it is shown
+        asked, shown = "thinking off", "%s with thinking on%s" % (another, " and than at %s effort" % ", ".join(levels) if levels else "")
+    elif EFFORT in server:
+        asked = "thinking at %s effort" % server[EFFORT]
+        shown = None if seen.get(EFFORT_CONFIRMED) is not True else "%s at %s effort" % (another, proof["against"]) if proof.get("against") else "the server's prompt has the words that its template shows at this level alone"
+    elif EXPECTED in server:
+        asked, shown = "its one fixed mode", "the server's prompt is the one of that mode" if seen.get(FIXED_SHOWN) is True else None
+    else:
+        asked, shown = "thinking on", "%s with thinking off" % another if seen["thinking_switch"] is True else None
+    why = "" if shown else (proof.get("because") or ("on_and_off_render_alike" if seen["thinking_switch"] is False else "not_shown_by_the_server")).replace("_", " ")
+    if shown and seen.get(PRODUCTION) is not True:
+        shown, why = None, "the benchmark's own requests %s" % ("render another prompt" if seen.get(PRODUCTION) is False else "were not rendered")
+    names = level_names_words(seen.get(NAMES))
+    return ("asked with %s. Shown before the first question: %s" % (asked, shown) if shown else "asked with %s. NOT SHOWN before the first question: %s" % (asked, why)) + (". %s" % names if names else "")
 
 
 def longest_conversation(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], rows: List[Mapping[str, Any]], renders: bool) -> Optional[int]:
@@ -1248,6 +1542,13 @@ def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any], slots: 
         return "the server did not confirm that any layer runs on the GPU"
     if server["gpu_layers"] > 0 and seen["gpu_layers_offloaded"] < min(server["gpu_layers"], seen["gpu_layers_total"]):
         return "the server put fewer layers on the GPU than requested"
+    if EFFORT in server and seen.get(EFFORT_CONFIRMED) is not True and (seen.get(EFFORT_PROOF) or {}).get("because") != "no_other_level_is_documented":
+        return "the server did not show that the model's chat template takes the reasoning effort %s (%s)" % (
+            server[EFFORT], (seen.get(EFFORT_PROOF) or {}).get("because", "it rendered no prompt").replace("_", " "))
+    if request.get(THINKING) == OFF:
+        proof = seen.get(OFF_PROOF) or {"apart": None, "asks_at": None, "because": "it rendered no prompt"}
+        if proof["apart"] is not True:
+            return no_off(proof["asks_at"]) if proof["apart"] is False else "the server did not show that this model's template has an off (%s)" % proof["because"].replace("_", " ")
     return kv_cache.problem(server, seen) if kv_cache.FIELD in server else None
 
 
@@ -1259,10 +1560,15 @@ def sampler(request: Mapping[str, Any]) -> Dict[str, Any]:
     return dict(fixed) if fixed else {**NEUTRAL, **OPEN, **request["sampler"]["settings"]}
 
 
+def thinking_switch(request: Mapping[str, Any]) -> Optional[bool]:
+    """The switch that goes with each request: the protocol's, or off where the request (or a run's identity) says so."""
+    return False if request.get(THINKING) == OFF else PROTOCOLS[request["protocol"]]["thinking"]
+
+
 def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
     limits, chosen = request["limits"], sampler(request)
     greedy, temperature = chosen["temperature"] == 0, chosen.pop("temperature")
-    switch = PROTOCOLS[request["protocol"]]["thinking"]
+    switch = thinking_switch(request)
     return {"temperature": temperature, "seed": request.get("seed", SEED), "max_tokens": limits["output_tokens_per_item"],
             "timeout": limits["request_timeout_seconds"],
             # Without a switch there is no chat_template_kwargs either: an empty one is still a field the server reads.
@@ -1676,6 +1982,7 @@ class _Stop:
     """Turns Ctrl-C and SIGTERM into an orderly stop.
 
     One can be entered inside another, as a reply limit's run is inside the whole run. A stop that either has heard counts for both.
+    Only the main thread hears signals. A benchmark that runs in another thread (public_harness_queue.py) has the main thread's own one.
     """
 
     heard = 0  # how many such signals any of them took in this process, for a caller that has to know after the run has ended
@@ -1683,6 +1990,9 @@ class _Stop:
     def __enter__(self) -> "_Stop":
         outer = getattr(signal.getsignal(signal.SIGTERM), "__self__", None)
         self._outer: Optional[_Stop] = outer if isinstance(outer, _Stop) else None
+        self._old: Dict[Any, Any] = {}
+        if self._outer and threading.current_thread() is not threading.main_thread():
+            return self._outer
         self.reason: Optional[str] = self._outer.reason if self._outer else None
         self.at: Optional[float] = self._outer.at if self._outer else None  # when the first SIGTERM came: a shutdown sends one to every process, and Ctrl-C reaches Runner alone
         self._old = {s: signal.signal(s, self._set) for s in (signal.SIGINT, signal.SIGTERM)}
@@ -1727,8 +2037,9 @@ def _wait_ready(url: str, process: Any, stop: _Stop, deadline: float, tick: Call
 
 
 def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Mapping[str, Any], port: Optional[int], second: Optional[int] = None,
-              rung: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """`rung` is for one rung of a run with escalating reply limits: the escalation it belongs to and the items it asks."""
+              rung: Optional[Mapping[str, Any]] = None, one_queue: bool = False) -> Dict[str, Any]:
+    """`rung` is for one rung of a run with escalating reply limits: the escalation it belongs to and the items it asks.
+    `one_queue` is for a benchmark that shared its server with others."""
     server = {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")}
     engine: List[str] = []
     if server["mode"] == _VLLM:
@@ -1741,6 +2052,10 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     model = {key: value for key, value in request["model"].items() if key not in ("path", "folder")}
     adapter = (documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else lcb if lcb.applies(panel)
                else gpqa if panel["benchmark"] == gpqa.BENCHMARK else _OWN.get(panel["benchmark"]))
+    shares: Dict[str, Any] = {}
+    if one_queue:  # only there, so that every other run keeps its exact fields
+        from infergrade import public_harness_queue as queue  # here, because it builds on this module
+        engine, shares = [*engine, queue.__file__], {queue.FIELD: True}
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     cache += [card_sampling.__file__] if card_sampling.asked(request) else []
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else []), *([sandbox.__file__] if lcb.applies(panel) else [])]
@@ -1749,9 +2064,9 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
         from infergrade import public_harness_escalate as escalate  # here, because it builds on this module
         code.append(escalate.__file__)
         steps = {**({ESCALATION: escalate.named(request, panel)} if ESCALATION in request else {}), **({"rung": dict(rung)} if rung else {})}
-    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), **lcb.where(request), "generation": generation_config(request),
+    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **({THINKING: OFF} if request.get(THINKING) == OFF else {}), **documents.load_of(request), **lcb.where(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
-            **({"customer": tau2.identity(request, second)} if second else {}), **steps,
+            **({"customer": tau2.identity(request, second)} if second else {}), **steps, **shares,
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
             # The digest says which code exactly. The scoring version is kept by hand and says whether results may be pooled.
             "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache, *engine]]),
@@ -1825,9 +2140,11 @@ def _trim_partial_line(path: Path) -> None:
 
 
 def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False,
-        say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0, beside_others: bool = False) -> Dict[str, Any]:
+        say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0, beside_others: bool = False,
+        by_this_macs_memory: bool = False, settle: Optional[Callable[..., Any]] = None, go: Optional[Go] = None) -> Dict[str, Any]:
     """`beside_others` starts although another benchmark or model server is running. Only a caller that has given this run
-    cards of its own may say so. The other run needs its own cache folder, and times measured beside it are no timing evidence."""
+    cards of its own may say so. The other run needs its own cache folder, and times measured beside it are no timing evidence.
+    `by_this_macs_memory` and `settle` are for limits that escalate: see public_harness_escalate.run_locked. `go`: the memory gate's answer for this start."""
     if os.name != "posix":
         raise HarnessError("this experimental command supports macOS and Linux only")
     request = validate_request(request_payload, cache_types=True, vllm=True)
@@ -1847,8 +2164,8 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
             raise HarnessError(lcb.saved_problem(saved))
         if ESCALATION in request:
             from infergrade import public_harness_escalate  # here, because it builds on this module
-            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
-        return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
+            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others, by_this_macs_memory, settle, go)
+        return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others, go=go)
 
 
 def check_files(request: Mapping[str, Any]) -> None:
@@ -1860,8 +2177,10 @@ def check_files(request: Mapping[str, Any]) -> None:
 
 
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
-                say: Callable[[str], None], poll_seconds: float, beside_others: bool = False, rung: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """`rung` makes this one rung of a run with escalating reply limits (public_harness_escalate.py): `asks` names the items of the
+                say: Callable[[str], None], poll_seconds: float, beside_others: bool = False, rung: Optional[Mapping[str, Any]] = None,
+                lent: Any = None, go: Optional[Go] = None) -> Dict[str, Any]:
+    """`lent` is a server that this benchmark shares with others, with the door in front of it (public_harness_queue.Benchmark).
+    `rung` makes this one rung of a run with escalating reply limits (public_harness_escalate.py): `asks` names the items of the
     panel that are asked, `left` the wall time and output tokens that the whole run has left for this rung, and `names` is what its
     identity says about it."""
     panel = load_panel(request["panel"])
@@ -1910,7 +2229,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     second = None  # the port of a tau2 run's customer, which a continued run has to use again as well
     while "customer" in request and second in (None, port):
         second = previous["identity"]["customer"]["port"] if previous else _free_port()
-    identity = _identity(request, panel, harness, port, second, rung["names"] if rung else None)
+    identity = _identity(request, panel, harness, port, second, rung["names"] if rung else None, lent is not None)
     if previous and previous["identity"] != identity:
         changed = sorted(k for k in identity if previous["identity"].get(k) != identity[k])
         raise HarnessError("the earlier run used a different %s; start a new folder" % ", ".join(changed))
@@ -1918,6 +2237,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         raise HarnessError(scicode.resume_problem(output / "private/harness"))
     attempts = list(previous["attempts"]) if previous else []
     server_log = output / "private" / "server.log"
+    if lent:
+        lent.continued()
     log_start = server_log.stat().st_size if managed and server_log.is_file() else 0
     for attempt in attempts:  # a killed Runner left its last saved time behind; that time was used
         if attempt["outcome"] == "running":
@@ -1934,7 +2255,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if spent >= allowed["limits"]["wall_seconds"]:
         raise HarnessError("the wall time limit for this run is already used up")
     before = machine_sample()
-    problem = readiness_problem(before, not beside_others and competing_benchmark(servers=managed or container))
+    # A lent server was started by whoever lends it, after this same look. It takes memory by now, which is no reason against asking it.
+    problem = None if lent else readiness_problem(before, not beside_others and competing_benchmark(servers=managed or container))
     if problem:
         raise HarnessError("not started: %s" % problem)
     own = _OWN.get(panel["benchmark"])
@@ -1944,6 +2266,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     for folder in (private, private / "dataset", private / "harness", private / "home"):
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
+    if lent:
+        lent.joins()
     if confined:  # before anything is asked: a machine whose sandbox cannot run the harness would only find out after every reply
         sandbox.ready(home, private)
     if panel["harness"] == "evalscope":
@@ -1995,11 +2319,15 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             if managed or container:
                 with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
                     raise HarnessError("port %d, which this run must reuse, is taken; try again later" % port)
-            if managed:
+            if lent:
+                process = lent.process
+                stack.enter_context(lent.listens(port))
+                _wait_ready(base[:-3] + "/health", process, stop, min(time.monotonic() + 600, deadline), tick)
+            elif managed:
                 def launched(how: Mapping[str, Any]) -> Any:
                     """The server, ready to be asked. One that does not get there is stopped before this ends."""
                     with contextlib.ExitStack() as opening:
-                        server = opening.enter_context(leashed(server_command(how, port, slots), _base_env({"HOME": str(private / "home")}), server_log, private))
+                        server = opening.enter_context(serving(how, port, slots, _base_env({"HOME": str(private / "home")}), server_log, private, go=go))
                         say("loading the model")
                         _wait_ready(base[:-3] + "/health", server, stop, min(time.monotonic() + 600, deadline), tick)
                         stack.enter_context(opening.pop_all())
@@ -2007,8 +2335,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 if on_card and attempt[card_sampling.FIELD]["option_given"]:
                     try:
                         process = launched(request)
-                    except HarnessError:
-                        if stop.reason or time.monotonic() > deadline:
+                    except HarnessError as error:
+                        if stop.reason or time.monotonic() > deadline or isinstance(error, NoRoom):
                             raise
                         attempt[card_sampling.FIELD] = {"option_given": False, "left_off_because": card_sampling.set_aside(server_log, log_start)}
                         say("the server did not start with sampling on the card; starting it without")
@@ -2025,7 +2353,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             else:
                 _wait_ready(base + "/models", None, stop, min(time.monotonic() + 10, deadline), tick)
             if not container:
-                seen = observe_server(base, request, server_log if managed else None, log_start)
+                seen = observe_server(base, request, server_log if managed else None, log_start, **({"production": True} if managed else {}))
             if documents.load_of(request) and not managed and not container:
                 with contextlib.suppress(Exception):
                     seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
@@ -2037,19 +2365,34 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
                 raise HarnessError("the wall time limit was reached before the first question")
+            if managed and setting_shown(request, seen):
+                say(str(setting_shown(request, seen)))
             # On disk before the first question, so replies always have a recorded author.
             attempt.update(server=seen, asked=True, **({"server_log_start": log_start} if documents.load_of(request) else {}))
             write_json_atomic(str(record_path), record)
             extra = _inspect_env(home, panel, base, private, request["limits"]["request_timeout_seconds"]) if panel["harness"] == "inspect" else {}
             if panel["benchmark"] == "scicode":
                 extra.update(stack.enter_context(scicode.bench(private, cache)))
-            heard = stack.enter_context(sandbox.relay(base, private / sandbox.REPLIES, request["limits"]["request_timeout_seconds"])) if confined else base
+            heard = stack.enter_context(sandbox.relay(lent.server if lent else base, private / sandbox.REPLIES, request["limits"]["request_timeout_seconds"],
+                                                      **({"turn": lent.turn} if lent else {}))) if confined else base
             if second:  # started for this start of the harness, and stopped with it
                 say("loading the customer's model")
                 customer = stack.enter_context(tau2.customer(request, panel, second, private, attempt, lambda url, server: _wait_ready(
-                    url, server, stop, min(time.monotonic() + 600, deadline), tick)))
+                    url, server, stop, min(time.monotonic() + 600, deadline), tick), go))
                 extra.update(customer.environment)
-            child = stack.enter_context(leashed(
+            if lent:
+                lent.begins(len(panel["item_ids"]) - done_before)
+            looks = managed and request["protocol"] == "reference_v1" and prompts_are_checked(panel)
+            looked: Dict[str, Tuple[bool, bool]] = {}
+
+            def look() -> None:
+                """At every saved answer, while the server can still be asked: whether its question reached the model as the selected prompt."""
+                if looks:
+                    with contextlib.suppress(Exception):
+                        found = _prompts_as_rendered(base, request, _saved_questions(asking, label, panel), looked)
+                        attempt.update({PROMPTS: found} if found else {})
+            tools = stack.enter_context(contextlib.ExitStack())  # the harness alone, so that it can be ended before its server
+            child = tools.enter_context(leashed(
                 harness_command(home, request, panel, heard, private / "dataset", asking, reuse=previous is not None and _asked_before(asking, done_before)),
                 harness_env(home, private / "home", extra),
                 private / "harness.log", _harness_folder(private, panel)))
@@ -2063,6 +2406,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     if now[key] is not None:
                         peak[key] = max(peak[key] or 0, now[key])
                 if not checked and answered - carried >= 2:  # do not spend an hour to find out
+                    if lent:
+                        lent.write_log()
                     checked, reason = True, early_problem(request, _server_evidence(server_log, log_start)) if managed \
                         else on_vllm.early_problem(request, vllm._text(server_log)) if container else None
                     if own_check and reason is None:
@@ -2071,6 +2416,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 if answered != shown and reason is None and panel["benchmark"] == automation.BENCHMARK:  # no more tasks are asked for a score that cannot be
                     reason = automation.stop_asking(asking, panel, reply)
                 if answered != shown:
+                    look()  # as they come: a server that goes away can no longer be asked
                     shown = answered
                     say("%d of %d items answered" % (shown, len(panel["item_ids"])))
                 tick()
@@ -2084,6 +2430,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     reason = _over_limit(allowed, spent + attempt["wall_seconds"], tokens)
                 elif now["pressure_level"] == 4:
                     reason = "memory_pressure_critical"
+            if lent:
+                lent.asked = True
             if reason is None:
                 # A signal that was sent to Runner may have ended the harness too. That is a stop, and no failure of the harness.
                 failed = stop.reason or "harness_failed"
@@ -2106,8 +2454,13 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                         if machine_sample()["pressure_level"] == 4:
                             return "memory_pressure_critical"
                     return None
-                say("testing the programs in the sandbox")
-                reason = sandbox.grade(home, private, panel, label, request, work, watch) or reason
+                held_up = None
+                if lent and lent.others.poll() is None:  # the programs have time limits, and a busy server beside them could change a grade
+                    say("waiting for the last questions of the other benchmarks before the programs are tested")
+                    held_up = watch(lent.others)
+                if held_up is None:
+                    say("testing the programs in the sandbox")
+                reason = held_up or sandbox.grade(home, private, panel, label, request, work, watch) or reason
             if container:
                 if reason in ("finished", "harness_failed") and (process.poll() is not None or not vllm.alive(base[:-3])):
                     reason = "server_exited"  # its web server can outlive the engine and refuse every question politely
@@ -2116,6 +2469,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     attempt["server_after"] = vllm.observe(base, request, process, server_log)
                     if _replaced(seen, attempt["server_after"]) or not vllm.still_as_requested(request, attempt["server_after"]):
                         reason = "server_changed_during_the_run"
+            tools.close()  # however it ended: a harness that is stopped can save another answer on its way out
+            look()
             # A managed server is ours from start to stop. An attached one can be replaced meanwhile,
             # so look again however the attempt ended. No answer proves nothing either way.
             if not managed and not container and reason != "memory_pressure_critical":
@@ -2126,6 +2481,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         reason = "refused: %s" % error
         raise
     finally:
+        if lent:
+            lent.write_log()
         attempt.update(outcome=reason or "failed", wall_seconds=round(time.monotonic() - started, 3), server=seen,
                        server_logged=_without_lengths(_server_evidence(server_log, log_start)) if managed else None, machine_peak=peak, machine_after=machine_sample())
         if on_card:
@@ -2177,8 +2534,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "publishable": False, "model_label": label, "identity": identity, "identity_sha256": record["identity_sha256"],
         "requested_server": None if not managed else {
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
-                                         "server": {**request["server"], "binary": "<llama-server>"}}, port, slots)},
-        "reported_server": seen, "thinking": {"requested": THINKING_REQUESTED[PROTOCOLS[request["protocol"]]["thinking"]], "verdict": reasoning_verdict(seen, summary)},
+                                         "server": {**request["server"], "binary": "<llama-server>"}}, lent.queue.port if lent else port, slots)},
+        "reported_server": seen, "thinking": {"requested": THINKING_REQUESTED[thinking_switch(request)], "verdict": reasoning_verdict(seen, summary)},
         "summary": summary, **({"load": load} if load else {}), "items": items, "attempts": reported_attempts,
         # Worked out from the items alone, and only when every one of them was graded.
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
@@ -2195,6 +2552,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
         report[kv_cache.FIELD] = kv_cache.section(request["server"], seen)
+    if lent:  # its times are of a harness whose questions waited for those of others, so nothing is said of when a reply came
+        del report["observed"]
+        report["one_queue"] = lent.section()
     if on_card:  # where the replies were sampled, and why there
         report[card_sampling.SECTION] = card_sampling.section(report["attempts"])
     if caveats(summary):  # beside a score that stands. A report without any keeps its exact fields
@@ -2290,7 +2650,7 @@ def _regrade_step(kind: str):
 def _made_by_this_code(identity: Mapping[str, Any], panel: Mapping[str, Any]) -> bool:
     """Whether the lane code that made a run is the code that reads it now. If it is not, a report that this code reads another way proves nothing."""
     try:
-        return _identity(_asked(identity), panel, {}, None, rung=identity.get("rung"))["runner"]["lane_sha256"] == identity["runner"]["lane_sha256"]
+        return _identity(_asked(identity), panel, {}, None, rung=identity.get("rung"), one_queue=bool(identity.get("one_queue")))["runner"]["lane_sha256"] == identity["runner"]["lane_sha256"]
     except (HarnessError, LookupError, TypeError, AttributeError, OSError):
         return False
 
@@ -2515,7 +2875,7 @@ def _replay(replies: Mapping[str, Any], key: Callable[[List[Mapping[str, Any]]],
 
 def _asked(identity: Mapping[str, Any]) -> Dict[str, Any]:
     """The finished run's request, as far as its settings depend on it."""
-    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity), **lcb.where(identity),
+    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **({THINKING: OFF} if identity.get(THINKING) == OFF else {}), **documents.load_of(identity), **lcb.where(identity),
             **({ESCALATION: {"ceiling_tokens": identity[ESCALATION]["ceiling_tokens"], **({"limits": identity[ESCALATION]["ladder"]} if "ladder" in identity[ESCALATION]
                                                                                              else {"factor": identity[ESCALATION]["factor"]})}} if ESCALATION in identity else {})}
 

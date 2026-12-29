@@ -1,4 +1,5 @@
 """EvalPlus artifact aggregate bound to its counts and scored tasks, standalone and in bundles."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import sys
 import unittest

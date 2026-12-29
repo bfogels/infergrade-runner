@@ -7,15 +7,15 @@ run it as a job from a Hub and send the report there: `docs/experimental_worker.
 same command as `infergrade capability-index`; see [From an installed Runner](#from-an-installed-runner).
 
 ```bash
-python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier standard
-python3 scripts/capability_index.py run --model spark-x2.6-4b --tier quick
-python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-q4_k_m-quick
-python3 scripts/capability_index.py compare index-runs/model-a-quick index-runs/model-b-quick
+python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier-name complete
+python3 scripts/capability_index.py run --model spark-x2.6-4b --tier-name standard
+python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard
+python3 scripts/capability_index.py compare index-runs/model-a-v0.2-standard index-runs/model-b-v0.2-standard
 python3 scripts/capability_index.py run --model spark-x2.6-4b --batch next
-python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick index-runs/spark-x2.6-4b-q4_k_m-quick-batch-2
+python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard-batch-2
 ```
 
-`plan` shows what would be asked and changes nothing. `run` begins, or continues a run that was stopped.
+`plan` shows what would be asked and changes nothing. It names only the downloads that this machine still lacks, by what is in the harness cache and in the folder for models and servers (`--files`, as for `run`). `run` begins, or continues a run that was stopped.
 `report` writes the report again from the saved runs. `run --batch next` asks the next part of each benchmark, and
 `pool` reports the runs of one setup together ([batches](#batches)).
 
@@ -35,10 +35,10 @@ An installed Runner has the same commands with the same options under `infergrad
 ```bash
 infergrade capability-index plan --model /models/my-model-Q4_K_M.gguf --sampler temperature=0.6,top_p=0.95,top_k=20 \
   --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
-infergrade capability-index run --model spark-x2.6-4b --tier quick
-infergrade capability-index report --output index-runs/spark-x2.6-4b-q4_k_m-quick
-infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-quick
-infergrade capability-index compare index-runs/model-a-quick index-runs/model-b-quick
+infergrade capability-index run --model spark-x2.6-4b --tier-name standard
+infergrade capability-index report --output index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard
+infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard
+infergrade capability-index compare index-runs/model-a-v0.2-standard index-runs/model-b-v0.2-standard
 infergrade capability-index describe
 ```
 
@@ -73,7 +73,7 @@ native program and a C compiler for one of its parts:
 cargo build --locked --release -p infergrade-runner-cli
 python3 scripts/package_headless_runner.py --cli target/release/infergrade-runner --output output/headless
 INFERGRADE_INSTALL_DIR=/somewhere/share INFERGRADE_BIN_DIR=/somewhere/bin bash scripts/install_built_headless.sh output/headless
-cd /tmp && /somewhere/bin/infergrade capability-index run --model lfm3-1.7b --tier quick --output /somewhere/run --python /usr/bin/python3.12
+cd /tmp && /somewhere/bin/infergrade capability-index run --model lfm3-1.7b --tier-name standard --output /somewhere/run --python /usr/bin/python3.12
 ```
 
 The installed command reads nothing of the checkout: its launcher names the installed folder as Runner's root, and
@@ -91,7 +91,7 @@ the pinned server work there.
   mkdir -p "$HOME/infergrade-4090" && cd "$HOME/infergrade-4090"
   if [ -d runner-index ]; then git -C runner-index pull --ff-only; else
     git clone --branch develop-claude https://github.com/bfogels/infergrade-runner.git runner-index; fi
-  python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier quick
+  python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier-name standard
 )
 ```
 
@@ -111,7 +111,7 @@ Terminal-Bench). The command looks for one: the Python it runs under, then `pyth
 not become the system's `python3`, and name it:
 
 ```bash
-python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier quick --python /usr/bin/python3.12
+python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier-name standard --python /usr/bin/python3.12
 ```
 
 Where `uv` is not installed, that Python also has to be able to make a virtual environment, which Debian and
@@ -126,7 +126,7 @@ signature on that copy's interpreter with an ad hoc one, because macOS does not 
 signature load packages that others built. The app itself is not changed. A Python installation you select
 outside the app with `--python` stays in place.
 
-Start with `--tier quick`. Its report gives the hours that `standard` and `full` would take for this model
+Start with `--tier-name standard`. Its report gives the hours that Complete would take for this model
 on this machine, from the time per question it just measured. That figure covers the components that ran, and
 the report names what it lacks: the quick tier asks no MRCR and neither of the two benchmarks that only the full
 tier shows, so their time is in no figure.
@@ -137,8 +137,8 @@ A model that fits one card leaves the other idle. Two runs can share the machine
 says so. In two tmux windows:
 
 ```bash
-python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier standard --cards 0 --share-machine
-python3 runner-index/scripts/capability_index.py run --model minicpm5-15b-a2.5b --tier standard --cards 1 --share-machine
+python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier-name complete --cards 0 --share-machine
+python3 runner-index/scripts/capability_index.py run --model minicpm5-15b-a2.5b --tier-name complete --cards 1 --share-machine
 ```
 
 Each such run keeps its harnesses in its own folder, about 1.2 GB more, because one folder serves one run at a
@@ -161,7 +161,81 @@ prints it as a tree:
 python3 scripts/capability_index.py describe
 ```
 
-The current definition is `capability-index-v1.0-candidate.16`. Against `candidate.15` it asks and counts the same. Two
+### The current index, v0.2
+
+`capability-index-v0.2` is what `plan`, `run`, `describe` and the worker use when nothing else is named. It has two tiers, and four things
+decide how it asks:
+
+- **A model is asked at the highest reasoning effort that its maker documents.** See [Reasoning effort](#reasoning-effort).
+- **Every single-reply question is asked once,** with one reply limit of 32,768 tokens, in both tiers. `candidate.16` asked again, with a larger limit, what ran
+  out, except where a machine's free memory held enough questions at once. So whether two runs of one model were one setup hung on the memory of that day.
+  Now the tier says how a question is asked, and no machine does. Benchmarks whose question is many replies keep the limit of one reply that they had:
+  tau2 retail, BFCL multi-turn, AutomationBench and the agent tasks 8,192 tokens, SciCode 16,384 a step.
+- **A machine decides only how many are asked at once.** Each place has 40,960 tokens of context from the start, for every benchmark that is asked several at
+  once. A machine that holds two such places asks two at once, and one that holds one asks one at a time: still every question once, with the same limit.
+- **`--one-queue` decides only when a question reaches the server.** Runs with and without it, and with other numbers at once, are one setup: `pool`,
+  `compare` and `--batch next` take them together. It works for both tiers. tau2 retail is asked by itself after the queue. See [One queue](#one-queue).
+
+| Tier, as shown and typed after `--tier-name` | Stored as | GPQA Diamond | MMLU-Pro | IFBench | LiveCodeBench v6 | tau2 retail |
+|---|---|---|---|---|---|---|
+| Standard | `quick` | 50 | 50 | 30 | 30 | not asked |
+| Complete | `standard` | 100 | 100 | 90 | 90 | 36 conversations |
+
+Standard is an estimate for broad comparisons, because it asks no tool use. For example, a model that scores 50% on each of its four benchmarks has a 95% interval of 41.5 to
+58.5 with one batch, 43.8 to 56.2 with two and 44.9 to 55.1 with three. More batches usually narrow an interval and do not have to. A Standard run becomes a Complete index by asking what is missing: `migrate RUN --tier-name complete` names the
+commands, and `pool` reports the runs together.
+
+**A name is never used twice.** Once a definition is frozen its name never points to another file. Any change, however small, is a new name with a file of
+its own: v0.2.1 after v0.2. `capability-index-v0.2.json.sha256` beside the file holds its digest, and a test fails if the file is another. A change of a harness lock
+or a scoring version is such a change too, because the definition records both.
+
+About the name: an earlier scoring system of the product counts as v0.1 in hindsight, the files named `v1.0-candidate.N` had working names, and 1.0 is kept for later.
+
+`candidate.16` stays, unchanged: `--index capability-index-v1.0-candidate.16` asks it, a job that names it runs it, and saved runs of candidates are read with it. It
+still asks again what ran out, or once where memory holds enough. The rest of this guide was written for it, and where it speaks of the quick, standard and full
+tiers or of limits that escalate, it is about the candidates.
+
+**Nothing carries over from a run of `candidate.16` or of a draft.** They asked with thinking on at the default of the chat template, and recorded no level. v0.2 records one, and a run
+without a level is never pooled with a run that has one. `migrate RUN` says for each benchmark "reasoning: not recorded", and what else differs: most of those runs also asked again what ran out, and
+a queue of theirs or a LiveCodeBench context of 34,816 tokens is another setup too. `compare` leaves such a pair of one model file out of the differences, and says why. Between two models it compares them and
+notes that one level is not recorded.
+
+#### Reasoning effort
+
+`--thinking highest` is the default: the highest effort that the model's maker documents. `--thinking off` turns thinking off, and `--thinking low`, or another level that the model has, is for experiments.
+
+| What is known of the model | Asked with | Recorded as `setup.reasoning.level` |
+|---|---|---|
+| Levels, such as low and high | the highest: the server is started with `--reasoning-effort high` | `high` |
+| Thinking on and off, no levels | thinking on | `on` |
+| It does not think | as it is | `does_not_think` |
+| Nothing | thinking on at the default of its chat template. What the template shows is said beside it, and no level is chosen by it | `the_templates_default` |
+| one whose template has an off, with `--thinking off` | thinking off | `off` |
+
+- **What reaches the server.** llama-server gets the level as an option when Runner starts it. Before the first question it has to render a prompt that shows that the model's template took the level, or the
+  benchmark is not asked. Every request says `enable_thinking` true or false, as before, and no request names a level: the harnesses are unchanged. With `--thinking off` it says false.
+- **Off has to be off.** Some templates ignore the switch, and some turn off into one of their levels. So without thinking the server has to render another prompt than with it, and another one than at each documented level. Otherwise the
+  benchmark is not asked, and the reason is said: `this model's template has no off: it asks at low`. Where no levels are declared, the usual names (low, medium, high, xhigh, max) are tried. Two different prompts for on and off prove nothing
+  by themselves: the one for off can be that of a level. Each server's report has it in `thinking_off_proof`. A model's entry can say it in `reasoning.no_off`, with that level: then `plan` and `run` refuse `--thinking off` before
+  anything is prepared. A job has no field for thinking, and is asked at the highest level.
+- **Where nobody declared the levels,** thinking on is confirmed where it renders another prompt than off (`on_against_off`). `reasoning_confirmed.template` has what else the server's template was seen to do with the names low, medium, high, xhigh and max, and
+  with one that no template has. If it refuses that one, a name with the default's very prompt is one that the default is rendered like (`rendered_like`), and the report says "the template's default, rendered like `high`". If that one renders the default too, or gets a prompt of its own, the
+  label is withheld, and the report says only what was seen. The run asks at the default all the same: nothing here chooses a level.
+- **What is said before the first question.** After `loading the model`, each benchmark has a line such as `asked with thinking off. Shown before the first question: the server's prompt is another one than with thinking on`, for off as for on and for a level.
+- **Where the levels come from.** Each listed model has them in its entry with the link to its maker's page: LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have on and off, Spark X2.6 4B has low and high. For another file say
+  `--thinking-levels low,high` (the lowest first), `on` or `none`, with `--thinking-source` and the link at a fixed revision. A model file in JSON has the same in `reasoning`. A line that says nothing is not refused: the model is asked
+  at its template's default, and `plan`, `run` and the report say that its levels are not declared. A job of a Hub that links a model is such a case today, because a job has no field for it.
+- **Sampler without thinking.** Where the maker names other settings for it, as for MiniCPM5 15B, `--thinking off` uses those. Then a run with thinking and one without it differ in two things, and `plan`, `run`, the report and `compare` name both.
+- **Setups.** Runs at two levels are never pooled. `compare` sets two levels of one file side by side and says that the difference is also that of the levels, and in which sampler settings the two differ or that the sampler is the same. The default folder of a run that is not at the highest ends in `-thinking-off` or its level.
+- **Not for the extension.** Agent tasks are asked at the template's default. With `--thinking off` or a named level they are refused.
+
+**Replies that are cut off** are graded by the harness as they stand and counted for every benchmark. In the report's JSON each row's `reply_budget` has `ran_out_of_tokens` of `replies`, and for single-reply
+questions `ran_out_while_thinking` (no text outside the thinking yet) and `ran_out_while_answering`. llama-server returns thinking and answer apart, so the two can be told. `index.ran_out` has the same for every counted benchmark in
+one list. The text report has it under the table and the page beside each score. For tau2 retail it is the number of conversations with such a reply, and what the reply was doing is not known.
+
+### The last candidate
+
+`capability-index-v1.0-candidate.16` is the last candidate. Against `candidate.15` it asks and counts the same. Two
 runs are now matched by every reply limit that a benchmark was asked with, in order, and not by the last one alone
 ([Matched by every limit](#matched-by-every-limit)). Since `candidate.15` tau2
 retail is asked with the benchmark tool's own default, which sends every model its own earlier reasoning back
@@ -248,16 +322,63 @@ one that counts; that a reply limit is the first of several; the batches of each
 only with an option of its own, on one panel or on a choice of several.
 
 The files of `candidate.3` to `candidate.6` are still there, unchanged, for the reports that name them. A folder
-that was begun under one of them is still reported, compared and pooled, by today's definition. For a quick run of
+that was begun under one of them is still reported and compared, by today's definition. It is in no pool: its record does not name the
+definition, and `pool` takes only runs that were asked under one. For a quick run of
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
-`candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that had
-the same ones. Start a run of `candidate.16` in a new folder: a folder keeps the setup it began with.
+`candidate.6` asked with other reply limits than today's, so it is compared only with runs that had
+the same ones. Start a run of another index in a new folder: a folder keeps the setup it began with.
 
 Such a report is no run of today's definition, and says so: `asked_under` names the definition the run was asked under,
 and one sentence stands in the text, on the page, in `compare` and in `pool`. A run records its definition since
 `candidate.11`. For an older folder the report that lies there tells the latest one it can be, and without that the
 report says that it is not recorded.
+
+### The drafts of v0.1, and moving between versions
+
+`capability-index-v0.1` is a draft beside the candidates. It counts what `candidate.16` counts, with the tiers `standard`
+(there `quick`) and `complete` (there `standard`) and a list of extras. Nothing uses it unless it is named:
+
+```bash
+infergrade capability-index describe --index capability-index-v0.1
+infergrade capability-index plan --index capability-index-v0.1 --model spark-x2.6-4b --tier standard --extras mrcr,scicode=20
+```
+
+`standard` is another tier in each of the two. A saved run is therefore read by what it asked, not by the word.
+
+There is a second draft with the same content, `capability-index-v0.1-stable-ids`. It stores its tiers under the ids of the
+candidates, `quick` and `standard`, and shows them as Standard and Complete. There are two ways to name a tier, and a line takes one:
+
+- `--tier-name` takes the name that a person reads: `standard` or `complete`, in any case. Only an index that names its tiers has it.
+- `--tier` takes the stored id, as ever. `quick` works. `standard` is refused, because it is the id of one tier and the name of
+  the other: the refusal gives both ways to say it and what each asks. A name such as `complete` is no id and is refused too.
+
+
+What happens to a script that says `--tier standard`, which is 416 questions in `candidate.16` and 160 in v0.2 and either draft:
+
+| The script | What it gets |
+|---|---|
+| names no index | refused before anything runs, with the words that say either one |
+| names `candidate.16` | 416, as ever |
+| names `capability-index-v0.1` | 160: it asked for that index's own `standard` |
+| names `capability-index-v0.1-stable-ids` | refused, with both ways to say it |
+| continues a folder of the other index | refused. A folder is filled with one workload only |
+
+`plan` and `run` begin with the index, the tier as shown and as stored, and the questions of each benchmark. `plan --json FILE` writes
+the same as data. A program that wants the same tier again hands back `tier.arguments` from it, such as
+`["--index", "capability-index-v0.1-stable-ids", "--tier-name", "complete"]`, and never has to choose between id and name. The
+text plan prints them too, as "To select this tier again", with `--batch N` where a batch is asked. In the data the batch stands by itself (`batch`), and extras are in neither.
+
+`migrate` reads and prints, and changes no run. It says what two versions differ in, benchmark by benchmark, and what
+a finished run is worth under another one: which results are the same measurement, which are not and why, and the smallest
+set of benchmarks to run so that nothing is missing, with a time from that run's own times.
+
+```bash
+infergrade capability-index migrate --from candidate.16 --to v0.2
+infergrade capability-index migrate index-runs/my-run --to v0.2 --tier-name complete
+```
+
+The reasons, and what is not decided, are in [the proposal](capability_index_v0.1_proposal.md).
 
 ## Tiers
 
@@ -353,14 +474,14 @@ that list too: an option and the list have to agree, and the command says so if 
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
 | Reply limit | Escalating, from 8,192 tokens: GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench up to 65,536, OpenAI MRCR and BBEH mini up to 32,768. Fixed: tau2 retail 8,192 for each reply of a conversation, SciCode 16,384 for each step, the extension's agent 8,192 for each reply. See below. `--reply-limit ifbench=32768` asks one benchmark with one fixed limit |
 | Context | For the first limit: the reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress: 16,384 for GPQA Diamond, MMLU-Pro and IFBench. LiveCodeBench and MRCR: the reply limit plus 1.2 times the longest question or conversation. The lane adds the difference for each larger limit. tau2 retail: 49,152, where its panels need 32,768 for a whole conversation. SciCode: 49,152. The extension: 65,536 |
-| At once | On NVIDIA cards as many as their free memory holds, at most 16. Elsewhere 1. `--slots` sets the number, 1 to 16. The harness's own option, nothing else changes. It applies to GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench and BBEH mini. MRCR, tau2 retail, SciCode and the extension's tasks are asked one at a time |
+| At once | On NVIDIA cards as many as their free memory holds, and on Apple Silicon as many as [the Mac's free memory](#how-many-at-once-on-a-mac) holds, at most 16. Elsewhere 1. `--slots` sets the number, 1 to 16. The harness's own option, nothing else changes. It applies to GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench and BBEH mini. MRCR, tau2 retail, SciCode and the extension's tasks are asked one at a time |
 | Programs | For LiveCodeBench only: the model's programs are tested in a sandbox, never on the open machine. See [Tiers](#tiers) |
 | Customer | For tau2 retail only: `spark-x2.6-4b` at Q4_K_M, the same for every model under test, on the processor with 4 threads and a context of 16,384 tokens. See [Tool use](#tool-use) |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
 | Time | `--hours`: at most 12 for one component, all its limits together. A run that reaches it has no score. The extension's tasks get the time their own limits allow, whatever `--hours` says |
 
 **Several questions at once** shorten a run without changing a question, a limit or a score rule. They cost one
-thing: a reply can no longer be reproduced from its seed, because the server batches differently each time.
+thing: a reply can no longer be reproduced from its seed, because the server batches differently each time. Two runs of one file with one seed and 8 at once had 96 of 160 replies in common.
 `--slots 1` gives that back and takes proportionally longer.
 
 **How a run chooses.** Each question in progress needs its own context on the cards, of the benchmark's own size. The run loads the model
@@ -368,6 +489,120 @@ once, reads from the server's log what a context and the model take, and from `n
 and 512 MiB free. If the server then cannot load, it tries one fewer. Without those figures it asks the usual 4, or 2 for a file of 16 GB or more.
 Each row records the number and why (`at_once_chosen`). How many were asked at once is no part of a setup, so runs
 with other numbers are pooled and compared, and both commands name the numbers where they differ.
+
+### How many at once on a Mac
+
+The same look at the server's log says what a context and the model take. What is free is worked out differently,
+because on a Mac the model shares one memory with everything else, and a server that takes too much does not end
+while it loads: it pushes the Mac into swap. The model's Metal buffers may take the smaller of two figures:
+
+- **What Metal recommends** (its working set), from the server's log: `MTL0 : Apple M1 Pro (12124 MiB, 12123 MiB free)`.
+  The first figure counts. The second leaves out only what that server itself holds, not what other programs use.
+- **What macOS can give without compressing or swapping anything**: the empty pages, the pages of files, which it can drop and read again, and the pages that
+  programs have marked as not needed (purgeable and reusable), from `vm_stat` and `sysctl vm.page_reusable_count`. What programs hold themselves is not
+  counted, even if it was idle for long. macOS does compress it when something large asks, but whoever it belongs to can want it back in the next moment.
+  Taken off are the server's own buffers on the processor, and an eighth of the Mac's memory (`sysctl hw.memsize`) but at least 2 GiB. That part is for macOS, the
+  programs in use, the benchmark tools and what the server keeps outside its large buffers, such as copies of its prompts' caches.
+
+  This is what Linux calls `MemAvailable`: what a new program can have without swapping. The free pages alone are nearly always few on a Mac, by
+  design. `kern.memorystatus_level`, the percentage of `memory_pressure`, is no such figure: it counts everything that is neither wired nor compressed already, also what
+  programs are using. The pressure level says only that memory is short now, and a run does not start while it is raised.
+
+**It looks for 45 seconds, before it loads the model for the first time and after.** The middle look counts, but never more than the lowest one and the part kept for
+everything else together. One look can fall into a moment in which another program borrows gigabytes: macOS's own on-device model was seen to
+wire 2 GB for 5 to 30 seconds about once a minute. That moment is what the kept part is for. Where the looks fall all the time, the lowest counts: so it is while
+other programs take back what a server that just ended had pushed out. Where the last three are all below the middle one, it looks on for up to 45 more seconds, and if the
+drop is not over by then it counts. Before each later benchmark or reply limit it looks again. Three looks as high as the figure in use, and not falling, are enough for that
+figure to stand. As soon as one is lower all looks are taken, and what is lower counts.
+
+A load can show memory that macOS gives back only when something large asks. It also pushes other programs out, and what they lost looks free until they want it back. So
+the looks after the load count for more only where every one of them is above the figure from before and they do not fall, and of them the lowest counts.
+If other programs have taken more meanwhile, the lower figure counts. Otherwise the figure from before stands. The report says the lowest, middle and
+highest look and which looks decided (`decided_by`), and `at_once_chosen.memory` has every look (`looks_before`, `looks_after`).
+
+**What a person can do about it.** Where closing other programs would bring more within reach, the run says so before it asks anything, and so does `plan`:
+"Memory: 4 at once fit now. Other programs hold 14.0 GB. With them closed about 15 would fit". On a terminal the three largest programs are named beside it. Their names
+are in no file, no report and nothing that is sent. Where a measurement of the number at once is kept for this model file, server and machine,
+the first line of `plan` names that number and the day it was measured: "8 at once is the number that this server wrote fastest with on this machine (kept, measured 2026-12-28)".
+
+From the smaller one, 3% and 512 MiB are left alone as on cards, and the model comes off. What remains is divided by one
+question's context: at most the tier's 16, at least 1. A Mac with little free memory therefore asks one at a time, and
+closing other programs before a run can raise the number, and closing them later does not. Larger reply limits are worked out again in the same way.
+**Where not even one question fits** by these figures, a run that you start goes on one at a time, with a warning line and a note in its report. Its memory guard, which stops it when memory pressure
+is critical, is then the protection. With `--unattended`, as the worker starts it, nothing is asked: "memory estimate exceeded available budget, run not attempted". It looks first before anything is
+fetched, by what this model took when it was last loaded here, or else by the size of its file alone, and again when its server has said what it takes. Pages that are only mapped from the file are
+counted in full. With `--unattended` the memory is read anew right before every start of a server, for the number at once that it is started with, also after the measurement of that number. Fewer than the run chose
+by itself are taken only before it has asked with that number, and the report says from what to what. After that every later benchmark of the same context is asked with that number (`at_once_chosen.because` is
+`as_this_run_began` where nothing else is known of it), or nothing more is started. Where such a look finds no room after some benchmarks are complete, the run stops there, says which are complete, keeps what was asked, and
+the same command goes on. A number given with `--slots` then has to fit as it is and is never lowered. None of these endings says that the file cannot run on this machine.
+
+If Metal or macOS does not give a figure, the run asks one at a time and says that the free memory could not be learned. With `--unattended` on a Mac nothing is started then: only the load that shows what
+the model takes may begin without that figure, and also that needs a reading of the free memory.
+
+That number is a ceiling. The setup says `at_once.chosen_by: this_macs_free_memory` with the tier's most, and each row's
+`at_once_chosen` has the figures. In `measurement`, `tried` has every number that was measured, with its readings. `against` has only the larger candidates that were compared with the chosen number and lost:
+a number that was measured because it is one fewer than a candidate (9 beside 10) is no candidate, and stands in `tried` alone. Where a measurement chose the number, `measured_by` is `this_run` or `an_earlier_measurement`, whose result was kept, and `measured_at` is when it was made. The text report and
+the page say the same.
+
+#### The fastest number below the ceiling
+
+One more question at once can make a server slower. With llama.cpp b13368 a step takes much longer from 9 together than for 8, on
+an M1 Pro and on an M5 Max, for some model files and not for others. Where such an edge lies depends on the engine, the quantization and the machine, so the run measures it, before
+its first question. **This is a setup measurement of the server, not a result about the model.** No benchmark question is used and no reply is
+read, graded or kept.
+
+- **What is run.** The model's server with as many places as memory holds and the context of the run. For each number tried, a burst: that many
+  requests in the first places, 128 tokens each with the end of the text ignored. Each place writes a text of its own: another of 16
+  neutral prompts that are part of no benchmark, with another seed, and others again in each round. The places of a run write different texts too, and
+  a model with experts uses other experts for each. Within a round all numbers get the same texts, and all of it follows from one fixed seed, so that a
+  measurement can be repeated exactly.
+- **With which sampler.** One of the measurement's own, the same for every model: temperature 0.8 and top_k 40, all else off. It is used for this choice only,
+  and the run's sampler stays what the model's card says. **So the readings rank the numbers and are not the speed of the run.** With the model's sampler
+  a run can be much slower: 374 against 668 tokens a second at 8 at once for one 4B model on an M5 Max.
+  - Why it may differ: on the processor the places are sampled one after another while the model waits. That should add about the same time to each token at every number at
+    once, and leave their order as it is. Observed on an M1 Pro with LFM3 1.7B at 1, 4, 8 and 12 at once: a sampler with top_p 0.95 and no top_k added 1.7, 1.7, 1.5 and 1.5 ms
+    to each token, and that model's own 0.24, 0.26, 0.30 and 0.26. All chose 8. That is one machine and one model, and no proof: where two numbers lie
+    close, the run's own sampler can make another one the fastest. It is not checked for a server that samples on the card.
+  - Why it does: that 4B model's sampler has no top_k limit and costs another amount for each text, so its readings lay up to 18% apart from round to round, and
+    real differences were lost in that. With top_k 40 they lay within 0.5%. It took roughly a third to a half of each step at 8 at once on these raw prompts. Benchmark replies may cost less,
+    which is not measured.
+- **Which numbers.** The powers of two up to the ceiling, and the ceiling. Engines change their code at a batch size, commonly a power of
+  two, and between two edges more at once is faster. So only an edge or the ceiling can win. Where the ceiling loses to the edge below it, every
+  number between them does too: it writes less than the ceiling, full or with one place idle. For the test below each of these but the
+  smallest is also measured with one place fewer.
+- **Which wins.** From the smallest on, a larger number has to pass two tests, by the medians of at least 3 rounds in alternating order. *When full* it
+  writes more, by more than these readings differ from round to round: two standard errors of the difference between two numbers. *With one
+  place idle* it still writes as much as the smaller one does when full. A run is not full all the time, and a number that is faster only while
+  nothing is idle loses that again. Where the tests disagree the smaller number stands, and the report says which test decided:
+  "12 at once was 2.1% faster with every place busy, but slower than 8 with one place idle, so 8".
+- **When it ends.** When two rounds after each other give the same number, after 3 to 6 rounds and at most 300 seconds.
+- **Paid once.** The result is kept in the harness cache (`at-once/`) for this machine and system version, model file, server build with its libraries,
+  context and these settings. The run's sampler is not part of it, so one measurement serves every sampler of a model file. `--measure-again` measures afresh. Each other context, such as LiveCodeBench's or that of a larger reply limit, has a
+  measurement of its own. Where more or less memory is free than last time, only the new ceiling is tried, beside the best number so far.
+- **When it cannot be made** (the machine is busy, memory holds only one, the server does not start, the readings do not settle), the run goes on with what memory
+  holds and says so.
+
+The row then has `because: fastest_measured`, `chosen_by: measured_on_this_machine` and `measurement`: the ceiling, the numbers tried with
+tokens a second for each and every reading, the `sampler` they were taken with, and `readings_are`, which says that they are not the run's speed. It is made on Macs only so far (`MEASURED_ON`).
+
+`infergrade capability-index measure-at-once --model M --files DIR` makes the same measurement by hand. `--every-number` tries each number,
+`--one-server-each` starts a server for each, and `--tokens`, `--rounds` and `--ceiling` set the rest. It looks at the memory as a run does, also where
+`--ceiling` names a number. One that does not fit is refused before a server with that many places is started, with the number that does. With
+`--one-server-each` only the numbers that do not fit are left out. A smaller `--context` makes room for more. The defaults above are provisional
+until sweeps on more machines say how short a burst can be.
+
+Measured on an M1 Pro with 16 GB, LFM3 1.7B Q4_K_M and b13368, with that model's own sampler, tokens a second at a context of 4,096: 94 at 1, 111 at 2, 208 at 4, 356 at 8, 292 at
+9, 320 at 10, 366 at 12 and 443 at 16. From 9 to 16 every number was faster than the one before it, as from 2 to 8. The measurement took 22 to 69
+seconds, and gave the same number each time. Bursts of 16 to 512 tokens, one server or a server for each number, and a context of 40,960
+put the numbers in the same order.
+
+`--slots N` asks exactly N at every limit, with no look at the memory and no measurement, and the report says so (`slots_given` in the setup). A Mac run that an earlier version began
+one at a time continues with `--slots 1`.
+
+### One queue
+
+`--one-queue` (experimental, off by default) asks the benchmarks that take several questions at once at one shared server, so
+that it stays busy until the last question of the run. See [one queue](capability_index_one_queue.md).
 
 ### Sampling on the card
 
@@ -481,7 +716,8 @@ re-ask ran at under half the speed of the first limit, because it was asked alon
 
 **Once with the last limit, where the cards hold it** (`one_limit_where_it_fits`, the quick tier). A run that asks
 several at once on NVIDIA cards first starts the server for that many questions with the tier's last limit each, where at
-least the usual 4 (2 for a file of 16 GB or more) fit. If
+least the usual 4 (2 for a file of 16 GB or more) fit. A Mac does the same where its free memory decides the number, and
+not with `--slots`. If
 it loads, every question is asked once with that limit and nothing is asked again: the replies that end cost the
 same, and nothing is written twice. If the server ends while it loads, the cards do not hold that, the run says so
 and asks with 8,192 and then 32,768 instead. The row says which it was (`reply_limits_asked`: `[32768]` or
@@ -544,9 +780,16 @@ no difference between them on that benchmark. Both runs and all their scores are
   standard run are kept apart on GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench, and so is a run with a fixed limit
   below its tier's last.
 
+**`plan` takes its time from a run like this one where there is one:** a finished run beside `--output` of the same model file, server build, machine, settings and number at once, over as many questions of each benchmark. It names that run, and
+gives the time that its questions took and the tokens that it wrote. Runs in one queue and runs that asked one benchmark after another have a line each. In one queue no benchmark has a time of its own, so the table of what the runs wrote has
+one row for the whole queue. The speeds with * then come from such runs alone.
+
+**`plan --batch` says what the batch goes on from:** whether its questions are others than those of the batches before it, by the panels; which runs beside `--output` are finished batches of this setup; and which runs of the model are not, with what
+differs, such as `off (thinking off, another sampler)`.
+
 **`plan` prints the most a tier can write,** a ceiling and not the time to expect, for every tier and benchmark: every reply running to its limit, on
-every limit of the tier, in tokens and in hours at the speeds the definition records or at the model's own where an
-earlier run beside this one measured it. Below it, what each earlier run of the model in that folder wrote: its
+every limit of the tier, in tokens and in hours. The tokens are the ceiling. The hours are what they take at a speed: this model's own on this machine where an
+earlier run beside this one measured it (`*`), and otherwise the one that the definition records, with the machine it was measured on. Yours may be slower or faster. Below it, what each earlier run of the model in that folder wrote: its
 limits, tokens, minutes, tokens a second, and the replies that had not ended at the last limit. `--output` names
 the folder that `run` would use; the runs beside it are read.
 
@@ -554,7 +797,7 @@ the folder that `run` would use; the runs beside it are read.
 
 | | How | What a reply to a re-ask is | The row says |
 |---|---|---|---|
-| The default on NVIDIA cards | Several at once on every limit, a larger limit as many as the cards hold | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
+| The default on NVIDIA cards, and on a Mac whose memory holds several | Several at once on every limit, a larger limit as many as the memory holds | Another draw for that question: an item gets up to one draw for each limit, and its first reply that ended counts | `re-asks are new draws` (`asked_again`) |
 | `--slots 1`, and the default elsewhere | One at a time on every limit, with the same seed | The reply that ran out, with more room. The lane checks that each one begins with the one before it | `re-asks continued` (`continued`) |
 
 `plan` says which of the two a run will be. For the exact continued run in the fewest tokens,
@@ -596,15 +839,15 @@ run. The extension is harder and is for models that clear the index: agent tasks
 each task in its own container, its Terminus 2 agent works there with the model, and the task's own tests decide.
 
 ```bash
-python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier standard --extension terminal-bench-2.1:sample_12
-python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier standard --extension terminal-bench-4.1:sample_6
+python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier-name complete --extension terminal-bench-2.1:sample_12
+python3 scripts/capability_index.py run --model ornith-1.5-35b-a3b --tier-name complete --extension terminal-bench-4.1:sample_6
 ```
 
 | | [Terminal-Bench 2.1](agent_tasks.md) | [Terminal-Bench 4.1](agent_tasks.md#terminal-bench-41) |
 |---|---|---|
 | Tasks | `sample_12` or `sample_30` of 89; also `all` or one task's name | `sample_6` or `sample_12` of the 52 that run here; also `all` or one task's name |
 | Time for the agent | each task's own, 15 minutes to hours | one hour a task, where upstream gives eight |
-| Pointless under | about 8B: such models pass almost none of its tasks | about 25B: published scores are 0 for a 15B and an older 31B model, about 5.6 for a 27B, and about 22 and 35 for two recent models of 30 to 35B |
+| Pointless under | about 8B: such models pass almost none of its tasks | about 25B: expect such models to pass none of its tasks. That is a judgement, and nothing was measured here |
 | Needs | Linux on x86_64 with Docker, 30 GB of free disk | the same, with 8 CPUs and 8 to 16 GB for Docker, 60 GB of free disk, and a download of 460 MB of task files |
 | Has run here | one task, on a Mac under emulation, in the lane | no: built and tested with stand-ins only |
 
@@ -726,7 +969,7 @@ its part across many tasks.
 ### AutomationBench, shown on request
 
 ```bash
-python3 scripts/capability_index.py run --model spark-x2.6-4b --tier quick --automation-bench 12
+python3 scripts/capability_index.py run --model spark-x2.6-4b --tier-name standard --automation-bench 12
 ```
 
 `--automation-bench 12`, `30` or `102` adds [AutomationBench](automation_bench.md): business tasks in simulated
@@ -788,13 +1031,30 @@ an hour on a fast card, because each of some 400 replies reads the whole convers
 
 ## Models
 
-Four files are listed with their digest and the sampler from their card: `lfm3-1.7b`, `spark-x2.6-4b`,
-`minicpm5-15b-a2.5b` and `ornith-1.5-35b-a3b`, all Q4_K_M.
+These files are listed with their digest, the sampler from their maker's card and what the maker says of its levels of reasoning. `--model` takes the name. A run asks at the highest level. A listed file is known by its digest, also as a copy
+with another name. What is said here of thinking off was read from the makers' published templates and from what Hugging Face shows of a GGUF in the repository, not from the file itself: the proof is the one that each run asks of the pinned server.
+
+| Name | File | Size | Levels, or a switch |
+|---|---|---|---|
+| `lfm3-1.7b` | Q4_K_M | 1.1 GB | on and off |
+| `spark-x2.6-4b` | Q4_K_M | 2.6 GB | low, high |
+| `minicpm5-15b-a2.5b` | Q4_K_M | 9.1 GB | on and off |
+| `ornith-1.5-35b-a3b` | Q4_K_M | 21.7 GB | on and off |
+| `minico-m2.1-1.7b` | Q4_K_M | 1.1 GB | low, medium, high. No off: its template asks at low instead |
+| `sage-a1.5-27b` | Q4_K_M | 17.4 GB | low, medium, xhigh |
+| `llm-jp-4.2-8b-thinking` | Q4_K_M | 5.5 GB | medium, high. No off: its template asks at medium. Its card recommends no sampler, so these are the maker's evaluation settings |
+| `cascade-3-30b-a3b`, `cascade-3-30b-a3b-q4_0` | Q4_K_M, Q4_0 | 24.7 GB, 18.3 GB | on and off |
+| `muse-glimmer-1.5-30b` | Q4_K_M | 17.3 GB | low, medium, high, xhigh. No off: its template asks at xhigh |
+| `nanbeige4.3-3b` | Q4_K_M | 2.8 GB | on and off |
+| `qwen4-35b-a3b`, `qwen4-35b-a3b-q3_k_m` | Q4_K_M, Q3_K_M | 37.3 GB, 29.7 GB | low, high, xhigh |
+| `flint-1.1`, `flint-1.1-ud-q3_k_xl` | Q4_K_M, UD-Q3_K_XL | 23.4 GB, 18.5 GB | neither, and no off. It thinks by itself. Until the pinned server has rendered its prompt from each file and Runner's entry has that, a report says that the level is not confirmed, and a run cannot count as a reference run |
+| `ternary-bonsai-2.5-27b` | Q2_0 | 7.7 GB | medium, xhigh |
+| `nemotron-3.5-bolt-e2b` | Q4_K_M | 4.1 GB | on and off |
 
 Any other GGUF file on the machine takes its sampler on the command line, quoted from its model card:
 
 ```bash
-python3 scripts/capability_index.py run --model /models/my-model-Q4_K_M.gguf --tier quick \
+python3 scripts/capability_index.py run --model /models/my-model-Q4_K_M.gguf --tier-name standard \
   --sampler temperature=0.6,top_p=0.95,top_k=20 \
   --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
 ```
@@ -830,7 +1090,7 @@ Setup     tier standard · thinking on, the makers' sampler · seed 1 · 4 at on
 
 INDEX     51.9   (95% interval 46.4 to 57.4)   416 questions · all counted components of this tier
           Never answered, graded wrong: IFBench 12 of 90 replies
-          Mean of 4 of the draft index's 4 categories, each the mean of its components:
+          Mean of 4 of the index's 4 categories, each the mean of its components:
             Reasoning and knowledge     67.5   from GPQA Diamond, MMLU-Pro
             Context and instructions    50.0   from IFBench
             Coding                      40.0   from LiveCodeBench v6
@@ -855,7 +1115,7 @@ Read before using a score:
   The index        Shown beside the index and never counted: OpenAI MRCR 50.0%
   The index        Compare only with an index of the same tier and components. Overlapping intervals decide nothing: `compare` pairs the answers.
   IFBench          12 of 90 replies cut off at 65,536 tokens, the last limit, so the limit may decide this score; 45 of the 78 that ended passed
-  LiveCodeBench v6 A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the result. Nobody independent has checked this arrangement. Do not use these grades as a trusted public score
+  LiveCodeBench v6 The benchmark's own test runner executes a program inside the process that holds the expected outputs and records the result, so a program could in principle pass its problem without solving it. The grades have not been checked by an independent regrade: do not rest a decision on them alone
   LiveCodeBench v6 programs tested in Linux's own sandbox. Compare only with runs that used the same kind of sandbox
   tau2 retail      customer played by spark-x2.6-4b-q4_k_m on the processor. Compare only with runs that had the same customer, not with published numbersodel
 
@@ -877,7 +1137,7 @@ A quick run, which asks everything its tier has, counts four benchmarks in three
 ```
 INDEX     52.7*  (95% interval 44.4 to 61.2)   160 questions · all counted components of this tier
           * Estimated: Tool use was not measured
-          Mean of 3 of the draft index's 4 categories, each the mean of its components:
+          Mean of 3 of the index's 4 categories, each the mean of its components:
             Coding                      40.0   from LiveCodeBench v6
             Tool use                       -   not measured (tau2 retail)
 ```
@@ -994,8 +1254,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     with no answer at all (still thinking, or for programs without one). The page shows both shares under each
     benchmark's name and both counts in its table.
 - **Replies that never reached an answer are said with the index.** Where more than a tenth of a counted
-  benchmark's replies reached none, the line `Never answered, graded wrong:` stands with the number in the text report, with
-  the counts (`never_answered` in the JSON). Every row with more than a tenth of its replies cut off says so under
+  benchmark's replies hold no answer, because they were empty or cut off while the model was still thinking, the line `Never answered, graded wrong:` stands with the number in the text report. It then names every counted
+  benchmark with such a reply, also those with fewer, with the counts (`never_answered` in the JSON, where `much` marks the ones above a tenth, `no_answer` in a row's `reply_budget`). A reply that was cut off in the middle of its answer is not among them: it is graded as it stands. Every row with more than a tenth of its replies cut off says so under
   "Read before using a score", with what the replies that ended scored. Where more than a quarter of a counted
   benchmark's replies were cut off, a line `REPLY LIMIT:` stands among the index's lines there, and `cut_off_much`
   holds it in the JSON: such a score may say how often the model stops in time and not what its benchmark measures,
@@ -1075,7 +1335,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     (a listed model, or a model JSON file with a `url`), the title line ends in "· quant by <owner>", and Setup
     has the repository and revision. It is `setup.model.source` in the JSON: `repository`, `revision` and
     `provider`. A local GGUF file has no source and the page says nothing: a file's name is no evidence of who
-    made it. The source is no part of what makes two runs the same setup, which the file's sha256 is.
+    made it. `--model-source https://huggingface.co/ORG/REPO/resolve/<40-digit commit>/FILE.gguf` states it, and the page then says "as stated, not checked". A link to a branch is refused, because it can point to another file tomorrow. The source is no part of what makes two runs the same setup, which the file's sha256 is.
   - *Units.* A row of tau2 retail counts conversations and says so; the extension counts tasks.
   - The look is `runtime/capability_index/report.css`, which the page writers of the index report, its
     comparison, the setup effects, the speed grid and the reply budget all inline. It holds the design system's
@@ -1138,7 +1398,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
 - **The hours for the other tiers** are for the components that this run asked, at the time per question it
   measured. The line below them names what each tier asks beyond that, which is in no figure.
 - **The report's format has a name,** `version` in `index-report.json`: now
-  `infergrade.capability_index_run.candidate_7`. Any change to what a number in the report means, or to the
+  `infergrade.capability_index_run.candidate_8`. Any change to what a number in the report means, or to the
   report's shape, gets a new name, so that a reader made for the old rule can say "newer format". A new index
   definition alone does not: the report names its definition and that file's sha256. `candidate_2` came with the
   index's interval being put together from the rows' intervals, Student's t for MRCR and SciCode, the new shape
@@ -1188,14 +1448,140 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   only where they apply, its `other_machines` and the setup's `machines`. Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
   of what the definition's extension holds (each with `tasks`, `passed` and an interval), which are not among
-  `components`; a row's `escalation.re_asks` with its words; and a comparison's `extension`. A pooled report is
+  `components`; a row's `escalation.re_asks` with its words; and a comparison's `extension`. `candidate_8` came
+  with what a public result has to show ([below](#what-shows-how-a-run-was-asked)) and with `time_per_task`, all as new fields. A pooled report is
   `infergrade.capability_index_pool.candidate_1`. `report`, `compare` and `pool` read the run folders again, so a
   folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
-  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. A report
+  (`"experimental": true`: the index is new, and its method can still change), and the text report and the page end with that line. A report
   leaves the machine in two ways only: the experimental worker sends it when the run was a job from a Hub
   (`docs/experimental_worker.md`), and [`deliver`](#send-a-finished-run-to-the-hub) sends it when you say so. Both send
-  `index-report.json` with this machine's folder names removed.
+  `index-report.json` with this machine's folder names removed. Whether a delivered run is public is decided by the Hub and stated by the notice that both show, never by a field of the report. Reports before
+  this format said `"publishable": false`, which was no promise that a run stays private. On its way to the Hub a report still gets that mark, because the Hub's queue refuses a report of any kind without it.
+
+### What shows how a run was asked
+
+Index results are made to be public, and a run counts as asked at the index's own settings only where its report shows that. So the setup of every report has these
+fields, also where the values are the usual ones. Where a run's own files do not show a thing it is null or absent, and never filled in. By benchmark means an object
+with the benchmarks' ids as its keys.
+
+| In `setup` | What it is | Read from |
+|---|---|---|
+| `context_tokens` | By benchmark, the tokens of context that one place had, a whole number | the server's own answer (`/props`) at each start that asked questions |
+| `kv_cache` | `{"k": "f16", "v": "f16"}`: the types of the KV cache. Null where one is not shown or the benchmarks differ | the server's log, from its start until the model was loaded |
+| `kv_cache_by_benchmark` | By benchmark, the same pair or null | the same |
+| `server_build` | `expected`: the build that Runner pinned when the folder was begun (`runtime`, `archive_sha256`, `server_sha256`, `beside_binary_sha256`). `ran`: what ran, by the same names, and `build` as the server names itself. `pinned`: true, false or null | the pin, the check of the archive, and the server's answer |
+| `sampling` | By benchmark: `ran_on` (`card`, `processor`, `both` or null), `chains`, the sampler chain as the server logged it, and `settings`, the values that were in force. `settings` is null where two servers differ. `servers` has the same for each server that was asked, in order: `attempt`, `replies` (how many it wrote), `ran_on`, `chains` and `settings`, both lists. In a chain `?` marks a sampler that did nothing and `+` one that ran on the card. An agent task's server is not in it: that lane keeps no chain | the server's log of its replies |
+| `reasoning_confirmed` | `confirmed` (true, false or null), `kind`, `against`, `because` and `prompts`, see below | prompts that the server rendered before the first question, and every plain question after the last |
+| `harnesses` | By benchmark: `name`, `lock_sha256` and `packages`, a list of `name` and `version` | the lane's check of the installed tools |
+| `overrides` | A list of `{"name", "value"}`: what was set otherwise than the index says. Empty where nothing was. An entry can have `follows`: what else changed with it, see below | what the run does, not the words of its command line |
+
+These fields say how the run was asked, and every new run writes them, also where the value is the usual one:
+
+| In `setup` | What it says |
+|---|---|
+| `one_queue` | true where the run was asked with `--one-queue`, otherwise false. Which benchmarks then shared a server is on their rows |
+| `slots_given` | true where `--slots` or the job named the number at once, otherwise false |
+| `at_once` | Whose memory decided the number at once, and the most. Null where memory did not decide |
+| `asked_once` | true where the tier names one reply limit alone, otherwise false |
+| `batch`, `round` | The batch and which asking of it this is, from 1. Without a batch `batch` is null and there is no `round` |
+| `customer`, `terminal_bench_turns` | The second model of a conversation, and the turns set for agent tasks. Null where there is none |
+| `reasoning` | The level and how it was asked. Null under an index that says nothing of levels |
+| `model.source` | The `repository`, `revision` and `provider` of the file, and `known_from`: `fetched` where this Runner fetched this very file from there at a full commit, by a receipt that it writes when it has received and checked it (in `.infergrade-receipts` in the folder of the files, by the file's digest), and never for a file that was found there, `stated` where a person said it of a local file (`--model-source`, or a model file in JSON with both `path` and `url`), which nobody here checked. Without `known_from` the address is the setup's alone: the file was there already with no such receipt, and may have come from anywhere. Only a public locator is recorded: huggingface.co, a repository, a full commit and a GGUF file. For any other address the source is `{"locator": "not_public"}`, and the address stands nowhere, because it can be private or carry a key. `report` never adds it to an earlier folder. Null where nothing says a place. For public runs, InferGrade may ask Hugging Face about the repository and revision in your report and check the file's digest and size to show its name. |
+| `model.size_bytes` | The size of the file that ran, measured. `report` adds it to an earlier folder where the file is still where the server loaded it from and has the run's digest, and leaves it out otherwise |
+| `escalation.one_limit_where_it_fits` | true or false, where limits escalate |
+
+A report without one of them is of a folder that an earlier version began: what it did not record is not known, and a missing field does not mean false or none. Runner leaves it out there too when it
+continues such a folder, and matches it for `--batch next` and `pool` as before, except that a run whose record does not name the definition that it was asked under is in no pool. The format is still `candidate_8`, which no release had written when this was added.
+
+A folder that an earlier version began has no `overrides`, and `expected` and `pinned` are null: what was set then is not known. On a row the same stands as `server` and `harness`.
+The level itself, the levels that the maker documents and the page that says so are in `setup.reasoning` (`asked`, `level`, `levels`, `source`).
+
+**Which proof there is of the level.** `reasoning_confirmed` names it in `kind`. Only prompts that the server rendered are evidence: text with something in it. A rendering that failed, was refused, came too late or is no such text says
+nothing and differs from nothing, and neither does a level that nobody documents. A server that is busy is asked three times.
+
+| `kind` | For a model with | What is shown | `confirmed` |
+|---|---|---|---|
+| `two_documented_levels` | two or more documented levels | The requested level renders another prompt than another documented level (`against`) | true |
+| `on_against_off` | thinking on and off, no levels | On and off render two prompts from the same input | true |
+| `declared_marker` | exactly one documented level | The model's entry declares words that its pinned template shows at that level alone, and they are in the prompt | true |
+| `fixed_mode` | nothing to select | The model's entry declares the whole prompt of its one mode, and the server renders it, the same with thinking on and off | null: no level was selected |
+| null | anything else | `because` says what is missing, such as `no_other_level_is_documented`, `its_levels_are_not_declared` or `no_fixed_mode_is_declared` | null, or false where something shows the contrary |
+
+- **A kind stands only where all of it is shown.** Every start of a benchmark's server that was asked has to show it, and for the run every benchmark that was asked. One that does not takes the kind away,
+  in whatever order they ran, and `because` names what is missing, a contradiction before a gap.
+- **The benchmark's own requests have to be the selected ones.** For every kind a request with every field that the benchmark's tool sends has to render the selected prompt. Where a benchmark
+  asks plain questions, each question with a saved answer is checked too, as the answers come and once more when the benchmark ends, however it ends: the server renders it again, and it has to be exactly
+  as many tokens as the server counted when it was really asked. So `questions` is the row's `answered`, also of a benchmark that did not finish, and of a continued one with the answers from before.
+  `prompts` has it: `questions`, `as_rendered`, and `told_apart`. That last one is a count of questions too: those whose prompt would have another number of tokens the other way, so that the check would have
+  noticed if they had been asked that way. It is no count of faults, and 0 does not say that the level could not be shown: the report's line says which it is. For a switch at least one has to be told apart. Two levels can be two words of one
+  length, and then `told_apart` is 0 and decides nothing. A conversation or a question with tools is shown by the request's form alone: its row has `prompts` null.
+  A benchmark without a saved answer has no `server` at all: there is nothing to show.
+- **No question is asked** where a model has two or more documented levels, or a declared marker, and the server does not show the level.
+- **What an entry declares** stands in `reasoning` of a model's entry or JSON file, each with `template_sha256`, the digest of the file's chat template, and `source`, the pinned page that was read:
+  `marker` with `text`, or `fixed` with `mode` (`thinks` or `does_not_think`) and `render_sha256`, the SHA-256 of the prompt of one user message `x`. It counts only with that very template and on the build that Runner pins.
+  One example level in a card makes no fixed mode. The four listed models need neither: Spark X2.6 4B has two levels, and LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have the switch.
+
+**Which server it was.** llama-server only loads its libraries, and it is the very same file in b13368 and b13714. So it takes two digests to name a build, and each row's `server` and `server_build` have
+both: `server_sha256` of the program, and `beside_binary_sha256` of what lies beside it, by the name that each benchmark's own report has for it (the SHA-256 of the JSON list of `[file name, SHA-256]` of the
+shared libraries, sorted by name). Every start of a benchmark's server is held to the same two. `ran.runtime` is the pinned build that has this pair, and not the name that the run was given. A pair of no pinned build
+says `in no table of pinned builds`, or `given by --server-binary`. `archive_sha256` is of the release archive that Runner checked against its pin and unpacked, and null for a server given by hand. Its pair is
+read when it is unpacked, and a folder that no longer holds it is refused.
+
+**Which questions passed.** Each row with a score has `passed_by_question`, a string with one character for each question, in the order of `item_ids` in the row's panel file: `1` where it passed and `0` where it did not. A question
+without a reply or without a grade is `0`, as in the score. It is as long as `questions`, and its ones are `passed`. In tau2 retail, AutomationBench and BFCL multi-turn one character is one whole conversation or task, which passed or did not.
+It is null, with the reason in `passed_by_question_because`, where one character cannot say it: `scores_in_parts` (MRCR), `problems_of_several_steps` (SciCode) and `agent_tasks` (Terminal-Bench, whose tasks `compare` pairs by name and never
+in the index). `not_the_questions_of_its_panel` is a fault: the saved report asked other questions than its panel holds. It tells InferGrade which questions of a public benchmark were answered right, by their place in it and without their text, reply or id. That is used to compare runs and is not shown: the notice before anything is sent says so.
+
+- **A report of an earlier version.** `infergrade capability-index report --output FOLDER` writes a finished folder's report again, in this version's format and with these fields, from its saved replies and grades. It asks nothing, starts no server and
+  leaves everything but the three `index-report` files as it was.
+- **Pairing two reports.** Rows with the same `items_sha256` have the same questions in the same order. `compare` takes `index-report.json` files in place of run folders and gives the same differences and intervals from them.
+- **The interval of one benchmark** is the score interval for paired pass or fail (Tango 1998), `score_interval` in `paired_difference.py`. It draws nothing at random. Of n questions, b passed only in the first report and c only in the second:
+  the difference is (b - c) / n, and the interval holds every d for which |b - c - n d| <= z sqrt(n (2 q + d (1 - d))). There q is the likeliest share of questions that only the second passed if the true difference is d:
+  (sqrt(B^2 - 8 n C) - B) / (4 n), with B = -b - c + (2 n - b + c) d and C = -c d (1 - d). z is 1.96 for one pair. With k pairs in one comparison it is the normal quantile at 1 - 0.05 / (2 k).
+- **The interval of the index** adds the squares: each benchmark's distance from its difference to that end of its interval, times its weight, squared and summed, and the root of that, for each end by itself (`together`).
+
+An override is what a person or a job set, and what can change an answer, a grade or what is asked. `plan`, and `run` before it fetches anything, have a line for each, such as `By hand: thinking off; the index's own is
+its highest level. This run will count as other settings, not as a reference run.`
+
+What follows from an override is no override of its own. Where the maker names other sampler settings for answering without thinking, `--thinking off` asks with those, and nobody gave them by hand. So the `thinking` entry has them in `follows`:
+a list of `name` (`sampler`), `value` (`settings` and `source`, the page that names them) and `instead_of` (the same of the sampler with thinking). It is absent where the maker gives one sampler for both. The setup line, "By hand" and the lines of
+`plan` and `run` print both samplers' values.
+
+| Option of `run` | Field of a job | |
+|---|---|---|
+| `--reply-limit` | none | override `reply_limit`, where the number is not the index's own |
+| `--thinking` | none | override `thinking`, for anything but the highest |
+| `--thinking-levels`, `--thinking-source`, or `reasoning` in a model file | none | override `thinking_levels`, where Runner's own entry does not say the same |
+| `--sampler`, `--sampler-source`, or `sampler` in a model file | `sampler`, `model.sampler`, a setup's own | override `sampler`, for a model file that Runner does not list, or with other settings. It is the maker's by its link, which nobody opened |
+| `--components` | none | override `components`, with what of the tier was not asked. What this machine could not ask is in `left_out` |
+| `--extras`, the option of one extra, `--terminal-bench`, `--extension` | none | override `extras` or `extension`: asked beside the index |
+| `--hours` | `limits.component_wall_seconds` | override `hours`, for anything but 12. Too few leave a benchmark without a score |
+| `--server-binary` | none | override `server_binary`, with its SHA-256 |
+| `--terminal-bench-turns` | none | override `terminal_bench_turns` |
+| `--python` | none | override `python`, its version. It changes no reply, and it is the Python that runs the grader and the model's programs |
+| `--model` | `model`, `setup` | what is measured: `setup.model`, with the file's SHA-256 |
+| `--index`, `--tier`, `--tier-name`, `--batch` | `index`, `index_sha256`, `tier`, `protocol`, `batch` | what the index itself defines: `definition`, `tier`, `batch` |
+| `--slots`, `--one-queue`, `--measure-again`, `--cards`, `--share-machine` | `slots` | speed, or another draw: `slots`, `slots_given`, `one_queue`, `cards`, `shared_machine` |
+| `--seed` | none | another draw: `seed` |
+| `--label`, `--output`, `--files`, `--terminal-bench-free-disk`, `--unattended` | `job_version`, `type`, `model.label` | neither |
+
+### Time per task
+
+A row's `time_per_task` says how long one question took, from being sent until its whole reply was there, beside the others that were asked at once. The report has the
+same over every question with one reply.
+
+- **`median_seconds`, `p90_seconds` and `longest_seconds`.** Nine in ten took no longer than the second. It is the 90th percentile and not the 95th because a benchmark here
+  has 30 to 100 questions: of 30 the slowest tenth is three, and a 95th percentile would rest on one or two. A time that is missing ranks as the longest, and `without_a_time` counts them.
+- **`at_once`** is the number that it was measured under. With more at once each question takes longer while the run is shorter, so two times compare only at the same number.
+- **`clock`.** `the_benchmark_tool`: the unmodified benchmark tool timed its own request. It sends no more at once than the server has places, so none waits at the server.
+  `the_queues_door`: in one queue, from the moment that the question went on to the server. How long it waited before that is apart, in `waited`.
+- **Only saved answers count.** The door notes a reply before the benchmark tool has it, so one that was never saved has a record too. A record belongs to an answer by the tokens of the question and of the
+  reply. Replies that belong to none are in no figure, and `left_out` counts them. Where more replies than answers have the same lengths, nothing says which was saved: then the benchmark has no figure,
+  the run has none, and `withheld` says why.
+- **A conversation or a task counts whole.** tau2 retail and BFCL multi-turn: the conversation with the customer's replies and the tools. AutomationBench: the replies and the simulated tools.
+  SciCode: a problem with its tests. Terminal-Bench: the agent's work on a task, without setting up and without the tests. `words` says which. They are not in the run's own figure.
+- **None** where questions were asked again with a larger reply limit (up to `candidate.16`), and for a row or a run of several machines.
 
 ## Comparing models
 
@@ -1214,8 +1600,9 @@ you named them** and not ranked, because bars sorted by score read as a ranking 
 not carry. Each run has its own colour, in the index rows and in every benchmark's rows (up to three runs;
 more are drawn in one colour). Under the index rows a small table says what each run cost: the output tokens
 and the time, summed over its benchmarks as its report records them; a benchmark whose report holds no figure
-is named and left out of the sum. Several runs of one model file are titled "2 runs of <model>" and
-called Run 1 and Run 2, in the order given. Each run's row says "quant by <owner>" where its report knows the
+is named and left out of the sum. Several runs of one model file are titled "2 runs of <model>".
+Runs that share a model's name carry what tells them apart, on the page and in the printed text: the index that each was asked under
+first, then its tier, batch, machine and folder, and no more of them than it takes: "lfm3-1.7b-q4_k_m (candidate.16)". Each run's row says "quant by <owner>" where its report knows the
 file's repository, and one line says "Files are from different quant providers." where two known ones differ.
 Closed until opened: "Shape by category" (two or three runs that each count three or more categories), "The
 extension", "Read before comparing" (which runs are verified, what the runs differ in, and the caveats beside
@@ -1258,6 +1645,8 @@ the compared scores, one item each) and "How to read this".
     (`sampling_place`).
   - **tau2 retail with and without the model's own earlier reasoning** (`reasoning_history`): between two model files it
     leaves nothing out and is said (`noted`). For one model file it is another measurement (`left_out`).
+  - **Two runs of one model file** are also held against each other in their sampler (`sampler`, with every setting that differs), and in context, KV cache types, server build and seed (`settings`). Both leave nothing out (`noted`).
+    Where the reasoning differs too, its own entry has the sampler's settings in `sampler`: empty where they are the same, null where a run does not record them.
   - **Every run's index is always shown.** Where some benchmark does not match between all runs, the index column is
     each run's own index, in the order given, and a sentence says that it ranks none (`index_column` is
     `each_runs_own`). A pair without any benchmark that matches has no difference and is named
@@ -1310,6 +1699,11 @@ running, the command waits up to 30 minutes for it to end, and then ends itself.
 run of the public benchmark lane has the machine without a model server to show for it, as the normal listener
 does while it downloads or uploads: the command waits for the lane's lock, and ends as on a busy machine, with 2
 and the sentence that it stayed busy, never with a fault.
+
+**A run that goes on keeps its number at once, and looks at the memory first.** On a Mac where memory chose the number, the command works out by the
+[same rule](#how-many-at-once-on-a-mac) whether that many still fit. If not, it waits up to 30 minutes for memory, and then ends without
+starting a server and without changing anything. It says what the run needs and what can be used now: close other programs and give the same command again, or begin
+a new folder, whose number is chosen anew. With `--slots` nothing is looked at, as at the start.
 
 **A program that may still run ends the call.** On macOS a program that a model wrote can leave a process
 running. Runner ends it, and the run goes on. If Runner cannot be sure that it ended, in a run or in a regrade,
@@ -1371,7 +1765,7 @@ own log has such a line for the last attempt. Its `outcome` stays the lane's wor
 ## Send a finished run to the Hub
 
 ```bash
-infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-quick
+infergrade capability-index deliver --output index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard
 ```
 
 `deliver` sends the report of a run made by hand to the Hub that this machine is paired with. The pairing's token goes to
@@ -1379,6 +1773,13 @@ that Hub alone, so another `--api-url` is refused before the report is made, unl
 ([the rule](experimental_worker.md#experimental-worker)). A redirect is not followed. The Hub shows it to its owner beside the results of jobs, marked as delivered by hand. It is experimental:
 the Hub must have its capability index queue switched on for the owner's account. No other command uploads anything.
 
+- **Index results are public once the Hub's public index is open.** Until then only your account can see them. Before anything is sent, `deliver` says so and waits for a yes. `--yes` says it in advance, for a script. Without a terminal and without
+  `--yes` nothing is sent. It says: "This sends the report to InferGrade. Index results are public there once its public index is open; until then only your account can see it. Of a public result anyone can read its scores, the model file, how it was asked and the kind of
+  machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown. For public runs, InferGrade may ask Hugging Face about the repository and revision in your report and check the file's digest and size to show its name. It cannot be deleted there, only retracted. To keep it to yourself, stop here:
+  nothing was sent, and a run that is not delivered sends nothing."
+- **A run that an earlier version began is sent without its model's file name and label.** An earlier version could take a part of a download address, and a key in it, for the file's name, and a
+  name does not show that. So both are sent as `withheld`, and `deliver` says so. The link to the sampler's model card stays, because it is public by itself. The model's digest and every result are sent as they are, and nothing in the folder changes. A run of a file that Runner
+  lists keeps its names.
 - **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and
   nothing is written into the folder. Only its time of writing is kept, if everything else in it is what the records say.
 - **What is sent** is that report, in which a reason that names a folder, this machine or its user is replaced whole by fixed words, as in
@@ -1401,7 +1802,7 @@ It exits with 0 when the Hub has the report and with 2 when it was not sent or n
 ## Several models in one go
 
 ```bash
-python3 scripts/capability_index_batch.py --models spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b --tier standard
+python3 scripts/capability_index_batch.py --models spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b --tier-name complete
 ```
 
 Runs the listed models in that order, each as an ordinary `capability_index.py run` in its own process with its
@@ -1424,7 +1825,7 @@ panel. The tiers are numbers of batches, and a short run can ask the next batch 
 ```bash
 python3 scripts/capability_index.py run  --model spark-x2.6-4b --batch next   # the lowest batch this setup still lacks here
 python3 scripts/capability_index.py run  --model spark-x2.6-4b --batch 2      # that batch
-python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick index-runs/spark-x2.6-4b-q4_k_m-quick-batch-2
+python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard-batch-2
 ```
 
 | Benchmark | Batches | Standard tier | Order |
@@ -1436,7 +1837,7 @@ python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-quick i
 | tau2 retail, 114 | 12 × 9 and 6 | batches 1 to 3 | the panel's hash order |
 | OpenAI MRCR, 98, shown | 24, 24, 24, 26 | batches 1 and 2 | the bin's hash order |
 
-- **`--batch N`** goes with `--tier quick` and asks batch N of each benchmark of the quick tier. A benchmark whose
+- **`--batch N`** goes with `--tier-name standard` and asks batch N of each benchmark of the quick tier. A benchmark whose
   questions are all in earlier batches is left out with a line, so later batches are shorter. OpenAI MRCR, which the
   quick tier does not ask, is asked when it is named: `--batch 2 --components mrcr`.
 - **`--batch next`** looks at the run folders beside this run's own for finished runs of the same model label,

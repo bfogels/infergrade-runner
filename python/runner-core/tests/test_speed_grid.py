@@ -6,6 +6,7 @@ that writes reports in the lane's shape. Every GGUF is a hand-built metadata hea
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import io
 import json
 import os
@@ -19,6 +20,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 import capability_index as index  # noqa: E402
+from with_linux_servers import setUpModule, tearDownModule  # noqa: E402,F401
 import speed_grid as grid  # noqa: E402
 import speed_grid_html as page_of  # noqa: E402
 from infergrade import endpoint_performance as perf  # noqa: E402
@@ -85,6 +87,19 @@ class PlanTests(unittest.TestCase):
             self.assertLess(len(few_contexts) * len(few_parallel), len(contexts) * len(parallel), kind)
         self.assertEqual(grid.DEFAULTS["cuda"][False], ((8192, 32768, grid.LIMIT), (1, 2, 4, 8)))
         self.assertNotIn(grid.LIMIT, grid.DEFAULTS["cpu"][False][0])  # a processor would read a long context for hours
+
+    def test_the_speed_check_is_the_same_two_cells_on_every_machine(self):
+        found = grid.speed_check()
+        self.assertEqual((found["contexts"], found["parallel"], found["reply_tokens"], found["named"]["check"]), ([8192], [1, 4], 256, grid.CHECK))
+        for kind in ("cuda", "metal", "cpu"):
+            with mock.patch.object(index, "accelerator", lambda: kind), redirect_stdout(io.StringIO()) as said, redirect_stderr(io.StringIO()) as refused:
+                self.assertEqual(grid.main(["plan", "--model", "spark-x2.6-4b", "--files", str(Path(self.file).parent / "none"), "--check"]), 0)
+                self.assertIn("Planned contexts: 8,192. Requests at once: 1, 4.", said.getvalue())
+                self.assertEqual(grid.main(["plan", "--model", "spark-x2.6-4b", "--check", "--parallel", "8"]), 2)
+                self.assertIn("--check asks the same cells everywhere", refused.getvalue())
+        # The file is what two machines are compared on, so a command that would ask something else says so instead of asking.
+        with mock.patch.object(grid, "requests_for", lambda *_: 6), self.assertRaisesRegex(grid.GridError, "A changed load or client needs a new check"):
+            grid.speed_check()
 
     def test_a_context_gets_the_lanes_own_workload_that_fills_it(self):
         self.assertEqual([grid.workload_for(context, 256) for context in (2048, 4096, 8192, 16384, 32768, 131072)],
@@ -565,11 +580,11 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("source", self.summary()["setup"]["model"])
         self.assertNotIn("quant by", (self.root / "run" / "speed-grid-report.html").read_text() + (self.root / "run" / "speed-grid-report.txt").read_text())
         # The same grid for a model whose address names its Hugging Face repository: no part of what makes the folder the same grid, so the folder continues.
-        url = "https://huggingface.co/maker/Model-GGUF/resolve/0123abcd/Model-Q4_K_M.gguf"
+        url = "https://huggingface.co/maker/Model-GGUF/resolve/%s/Model-Q4_K_M.gguf" % ("0123abcd" * 5)
         with mock.patch.object(grid, "load_model", lambda name, label=None: {"label": "stand-in", "url": url, "cards": "0"}):
             code, said = self.call()
         self.assertEqual((code, "another setup" in said), (0, False), said)
-        self.assertEqual(self.summary()["setup"]["model"]["source"], {"repository": "maker/Model-GGUF", "revision": "0123abcd", "provider": "maker"})
+        self.assertEqual(self.summary()["setup"]["model"]["source"], {"repository": "maker/Model-GGUF", "revision": "0123abcd" * 5, "provider": "maker"})
         page = (self.root / "run" / "speed-grid-report.html").read_text()
         self.assertRegex(page.split('<p class="lede">')[1].split("</p>")[0], r" · quant by maker$")
         self.assertIn('<tr><th>Quant by</th><td>maker <span class="meta">maker/Model-GGUF</span></td></tr>', page)

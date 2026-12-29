@@ -3,6 +3,7 @@
 Needs nothing but this checkout. The archive here is a stand-in with made-up contents and a password of its own.
 test_public_harness_real.py runs the pinned harness on the real questions.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import base64
 import hashlib
 from pathlib import Path

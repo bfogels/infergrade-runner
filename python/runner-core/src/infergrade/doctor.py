@@ -8,7 +8,7 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from infergrade import __version__
+from infergrade import __version__, llama_cpp_builds
 from infergrade.adapters.llama_cpp import LlamaCppAdapter
 from infergrade.artifacts import (
     artifact_cache_status,
@@ -188,7 +188,16 @@ def _generic_environment_checks() -> List[Dict[str, Any]]:
     if environment.get("hardware_class") == "apple_silicon":
         checks.append(_check("apple_silicon_native_runtime", "ok", "Native llama.cpp can use Metal acceleration.", environment))
     checks.append(_check("optional_container_runtime", "info", "Docker/Podman is optional for advanced sandboxed benchmarks, not native setup.", {}))
+    checks.append(_capability_index_server_check())
     return checks
+
+
+def _capability_index_server_check() -> Dict[str, Any]:
+    """The capability index runs on a llama-server of its own, which its pin may not have for this machine yet."""
+    lacking = llama_cpp_builds.lacks()
+    if lacking:
+        return _check("capability_index_server", "warning" if llama_cpp_builds.current() in lacking else "info", "The capability index cannot run here: %s." % lacking, {})
+    return _check("capability_index_server", "ok", "The capability index has a pinned llama-server for this machine.", {"build": llama_cpp_builds.current()})
 
 
 def _request_checks(request: RunRequest) -> List[Dict[str, Any]]:

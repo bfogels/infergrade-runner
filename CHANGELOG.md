@@ -7,6 +7,63 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **Capability index v0.2 is the default of `capability-index` and of the experimental worker.** Its tiers are Standard (160 questions) and Complete (416), typed after
+  `--tier-name`. A model is asked at the highest reasoning effort that its maker documents, and `--thinking off` is a way of asking of its own. Runs at different levels are never pooled, and replies that the
+  limit cut off are counted beside every score. Every single-reply question is asked once with a reply limit of 32,768 tokens, on every machine, so runs of one model are one setup whatever the memory held that day and
+  with or without `--one-queue`. A line that says `--tier standard` and names no index is refused with what to type. `--index capability-index-v1.0-candidate.16` asks the last
+  candidate as before, and jobs that name it run as before. A worker offers both.
+- **The capability index's llama.cpp build, b13714, has servers for Linux on x86_64,** with an NVIDIA card and without, beside the one for Apple Silicon. So a worker there offers the index. A machine for which the build has no server
+  still offers none and says why.
+- **An index report shows how its run was asked.** Its setup has the context of each benchmark, the types of the KV cache, the server build beside the one that Runner pins, where and how it sampled,
+  the versions of the benchmark tools, and `overrides`, a list of everything that was set otherwise than the index says. It also says how long one question took: the time that half and that nine in ten stayed within.
+  Whether a run was asked in one queue, by a given number at once, with one limit or as a batch is written for every new run, also where it was not.
+  The report's format is `infergrade.capability_index_run.candidate_8`, so a Hub has to know that name before it takes such a report. Older run folders are read as before.
+- **A level of reasoning counts as confirmed only by evidence.** The server has to render another prompt for another level that the model's maker documents. A failed or refused rendering, or a level
+  that nobody documents, no longer counts. For a model with a switch, thinking on and off have to render two prompts, and every plain question is checked to have reached the model the selected way. The report names the kind of proof.
+- **`plan` and the first lines of `run` name every setting that was given by hand,** with what the index would do, and say that the run then counts as other settings. How the model is asked to think, and what showed it, is said before the first
+  question, for thinking off as for a level.
+- **`plan` takes its time from a finished run of the same setup, and says whose it is.** A run in one queue counts with its whole time and tokens. For a batch it says whether the questions are others than the earlier batches', which runs count as
+  batches of this setup and what keeps the others out, and the line that selects it again has the batch.
+- **A model of which nobody declared the levels is confirmed to think** where its template renders another prompt with thinking off. It is asked at its template's default as before, and the report says which named level that default is rendered like, where the template shows it.
+- **`--model-source` says where a local model file is from,** as the person's statement (`model.source.known_from`: `stated` or `fetched`). A setup has the measured size of the model file (`size_bytes`), and the notice before a report is sent says that InferGrade may ask Hugging Face about it.
+- **The address of a model file no longer reaches a report through the file's name.** For a model file in JSON with a `url` and no `file`, the name was taken from the whole address, so a query with a key in it (a signed or token link) stood in the run folder, in the
+  report and in what `deliver` sends. Now the name is the path's alone, an address with a user name or password is refused, and `report` leaves out what an earlier version wrote. `deliver` sends a run that an earlier version began without its model's
+  file name and label (`withheld`), because such a name can look like any other. Runs of a listed file keep theirs.
+- **`pool` no longer mixes setups where the runs asked different benchmarks.** It checked the setup only within each benchmark, so a run of one benchmark with thinking on and a run of the others with thinking off, or on another server, came out as
+  one index "of one setup". Now all runs have to agree on the whole setup first, the definition that they were asked under included, and a score whose sampling is not known is in no pool. The largest set that does is pooled, whatever the order of the names, and two sets of one size are refused.
+- **`pool` refuses to call one run a pool.** Where no two of the named runs are of one setup it says so with the reasons, prints no index and ends with exit code 2. Where some are left out, that comes first. A setting that differs is named with
+  both of its values, also inside the request settings.
+- **An index report says which questions passed,** as `passed_by_question`: one character for each question of a benchmark, in the order of its panel. Two reports can then be paired question by question without their run folders, and `compare` takes
+  such report files too. It holds no question, reply or id, is not shown, and the notice before a report is sent says that it goes along.
+- **Thinking off names the sampler that comes with it.** Where a model's maker gives other settings for answering without thinking, they were used and not mentioned. `plan`, `run` and the report now print both samplers. The report's JSON has the
+  second one under the override that it follows from (`follows`). `compare` names every sampler setting in which two runs differ, and for two runs of one file also their context, KV cache, server build and seed.
+- **No run is called "thinking off" that a model's template asks at a level.** Off has to render another prompt than thinking on and than every documented level. Otherwise the run is refused with what the template does.
+- **The worker starts no index run that the memory estimate has no room for,** not even with one question at a time. The job fails with `memory estimate exceeded available budget, run not attempted`, and
+  has no score. A run by hand still starts, with a warning, and its report says so. The memory is looked at before every later start too: a job that has no room for its next benchmark stops there, goes back
+  to the queue with what it has, and continues. A number at once that a job names is never lowered. One that the run chose by itself is held against the free memory again when its server is about to start,
+  also after the measurement that chose it: a run that has not asked yet begins with as many as fit then, and its report says so. Once it has asked, it keeps that number. Where a Mac's free memory or the model's own figure cannot be read, the worker starts nothing and says that.
+- **Thirteen more files are listed for the capability index,** ten recent models of which three have a smaller file for a machine with less memory. Each has its digest, its maker's sampler and its levels of reasoning.
+  Minico M2.1, LLM-jp 4.2, Muse Glimmer 1.5 and both files of Flint 1.1 cannot be asked without thinking, and `--thinking off` is refused for them before anything is prepared, whatever name or path the file is given by.
+- **An index report no longer says `publishable`.** It was false in every report and read as if a delivered run stayed private, which the notice before sending says it does not.
+- **An index report counts as never answered only replies that hold no answer.** One that the limit cut off in the middle of its answer was among them, though it is graded as it stands. No score, interval or
+  comparison used that count. The report also says whether the number at once was measured by this run or kept from before it, and when.
+- **`capability-index plan` says what holds on this machine.** Its hours are at a speed and it says whose, this model's own on this machine where a run beside it measured it, and they are no longer called the most.
+  It names the number at once that `run` would take from a kept measurement, and only the downloads that are still missing (`--files` as for `run`).
+- **Index results are public once the Hub's public index is open, and Runner says so.** Until then only the account that sent them can see them. `capability-index deliver` says it before anything is sent and waits for a yes (`--yes` for scripts), and a worker that offers
+  the index says it when it starts, or at the latest before it sends an index report. A run that is not delivered sends nothing.
+- **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
+  16, where it asked one at a time. It counts only memory that no program needs, keeps an eighth of the Mac's memory
+  (at least 2 GiB) for everything else, and says in the report what decided the number. `--slots` still sets it by hand.
+  Below that the Runner chooses by a short measurement of its own on this machine, model file and server build, because one more
+  question at once can make a server slower. It takes a minute or two, is kept, and is made again when one of those changes or with
+  `--measure-again`. `capability-index measure-at-once` makes it by hand. To continue a Mac run that an earlier version began
+  without `--slots`, add `--slots 1`.
+- **`capability-index run --one-queue`, experimental and off by default.** The benchmarks that take several questions at once
+  share one model server and are asked in one queue, each question once with the tier's last reply limit. The server then
+  stays busy until the last question of the run, where it used to run dry at the end of every benchmark. Such a run has a speed
+  for all of its benchmarks together and none for each, and is not pooled or paired with an ordinary one.
+  See [one queue](docs/capability_index_one_queue.md).
+
 ## 0.4.3 (contract 0.3.43)
 
 - **Update the desktop app before reconnecting.** The fix ships with the app. Updating your system Python leaves the bundled copy unchanged.

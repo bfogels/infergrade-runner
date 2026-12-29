@@ -5,6 +5,7 @@ place of OpenSSL (no keys, placeholder key files are never read) and a fixed
 mocked clock. Refusals must happen before any key operation or output write.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import hashlib
 import hmac

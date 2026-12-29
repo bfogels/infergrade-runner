@@ -659,6 +659,7 @@ def run(args: argparse.Namespace) -> int:
     cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None
     output = Path(args.output or "budget-runs/%s" % model["label"]).resolve()
     files = Path(args.files).resolve() if args.files else output.parent / "files"
+    index.refuse_another_server(output, kind, args.server_binary, RECORD)
     cache = index.cache_for(cards, False)
     by_component = {one["component"]: panel for panel, one in panels.items()}
     for panel, one in panels.items():  # before anything is fetched: every request is one that the lane takes
@@ -679,7 +680,7 @@ def run(args: argparse.Namespace) -> int:
         found["model"], found["model_sha256"] = index.model_file(model, files, say)
     setup: Dict[str, Any] = {
         "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"]},
-        "protocol": index.PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards, "hours": args.hours, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
+        "protocol": index.PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards, "hours": args.hours, "runtime": found["runtime"], "server_sha256": found["server_sha256"], **index.libraries_in(found),
         "machine": index.machine(kind), "commit": index.commit(), "panels": {panel: {"component": one["component"], "limits": list(one["limits"])} for panel, one in panels.items()}}
     saved, notes = output / RECORD, {}
     if saved.is_file():
@@ -687,8 +688,11 @@ def run(args: argparse.Namespace) -> int:
         before, notes = record["setup"], record.get("notes", {})
         changed = [key.replace("_", " ") for key in ("seed", "slots", "cards", "hours", "server_sha256") if before.get(key) != setup[key]]
         changed += ["model %s" % key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"][key]]
+        other = index.another_server([before], found)
+        changed += ["llama-server"] if other and not any(name.startswith("server") for name in changed) else []
         if changed:
-            raise BudgetError("%s holds a ladder with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
+            raise BudgetError("%s holds a ladder with another setup (%s). Choose another --output, or the same options as before%s" % (output, ", ".join(changed), ". " + other if other else ""))
+        setup["runtime"] = before.get("runtime", setup["runtime"])  # the name that the folder has for this very server
         # A ladder can grow: a later call adds a rung or a panel, and what was asked stays.
         setup["panels"] = {**before["panels"], **{panel: {"component": one["component"], "limits": sorted({*before["panels"].get(panel, {}).get("limits", []), *one["limits"]})}
                                                  for panel, one in setup["panels"].items()}}
@@ -703,7 +707,7 @@ def run(args: argparse.Namespace) -> int:
 
     for number, (panel, limit) in enumerate(todo, 1):
         say("[%d of %d] %s, replies of up to %s tokens" % (number, len(todo), panel, tokens(limit)))
-        note = index.run_component(rung_folder(output, panel, limit), request_for(panel, panels[panel], limit, model, found, kind, slots, args.seed, args.hours), cards, say, cache)
+        note = index.run_component(rung_folder(output, panel, limit), request_for(panel, panels[panel], limit, model, found, kind, slots, args.seed, args.hours), cards, say, cache, clear=index.not_watched)
         notes.setdefault(panel, {})[str(limit)] = note
         write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
         result = write()  # after every rung, so that a stopped ladder has a report of what is there

@@ -1,4 +1,5 @@
 """Pi as the agent of an agent task. No container, no model and no Pi runs here: stand-ins write what they would leave."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 from datetime import datetime, timedelta, timezone

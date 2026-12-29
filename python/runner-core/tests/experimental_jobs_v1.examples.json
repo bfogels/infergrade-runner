@@ -216,6 +216,26 @@
    "limits": {
     "component_wall_seconds": 43200
    }
+  },
+  {
+   "job_version": 1,
+   "type": "capability-index",
+   "setup": "small-q4",
+   "index": "capability-index-v1.0-candidate.16",
+   "tier": "quick",
+   "protocol": "reference_v1",
+   "sampler": {
+    "settings": {
+     "temperature": 0.6,
+     "top_p": 0.95,
+     "top_k": 20
+    },
+    "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+   },
+   "limits": {
+    "component_wall_seconds": 43200
+   },
+   "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
  ],
  "invalid": [
@@ -1816,6 +1836,139 @@
      "wall_seconds": 3600,
      "request_timeout_seconds": 300
     },
+    "batch": 2
+   }
+  },
+  {
+   "why": "a version of the index that is no SHA-256",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "small-q4",
+    "index": "capability-index-v1.0-candidate.3",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "0123abcd"
+   }
+  },
+  {
+   "why": "a version of the index in capital letters",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "small-q4",
+    "index": "capability-index-v1.0-candidate.3",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+   }
+  },
+  {
+   "why": "a version of the index that is no text",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "small-q4",
+    "index": "capability-index-v1.0-candidate.3",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": 1
+   }
+  },
+  {
+   "why": "a version of an index for a panel",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    },
+    "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+   }
+  },
+  {
+   "why": "a tier of a draft by its name and not by its id",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "small-q4",
+    "index": "capability-index-v0.1-stable-ids",
+    "tier": "complete",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+   }
+  },
+  {
+   "why": "a batch of a draft's second tier",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "small-q4",
+    "index": "capability-index-v0.1-stable-ids",
+    "tier": "standard",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "batch": 2
    }
   }

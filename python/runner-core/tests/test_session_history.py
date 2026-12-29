@@ -1,5 +1,6 @@
 """Offline reconstruction from synthetic copies of the native lane fixtures."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import sys
 import tempfile

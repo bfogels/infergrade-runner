@@ -4,6 +4,7 @@ These tests count fake ``llama-server`` starts through the real adapter path
 and fail if any start happens while an earlier fake server is still loaded.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import glob
 import json
 import os

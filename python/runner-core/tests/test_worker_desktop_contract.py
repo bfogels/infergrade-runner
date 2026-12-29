@@ -1,5 +1,6 @@
 """Exercise the live worker against the same event stream the Rust listener parses."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import os
 from contextlib import ExitStack

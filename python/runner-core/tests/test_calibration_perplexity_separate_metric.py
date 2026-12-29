@@ -3,6 +3,7 @@
 Bundles come from the real capabilities.attach_quant_fidelity_capability_artifact writer with a synthetic
 FidelityExecution (fidelity_writer_fixture); no model, corpus or perplexity tool runs.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import shutil
 import sys

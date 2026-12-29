@@ -53,7 +53,7 @@ and `pool` keeps it apart. Batches of the quick tier pool with each other as bef
 - **tau2 retail is counted in a pool that holds 36 conversations,** and shown in each run of 12.
 - **Every pooled report says in one line that a band narrows and not to nothing,** leads each row with the share
   of replies that reached an answer, and carries each score's interval and number of questions.
-- **One format name.** A run that asked a batch writes the run's own format, `candidate_7`, with `batch` in it. The
+- **One format name.** A run that asked a batch writes the run's own format, `candidate_8`, with `batch` in it. The
   pooled report is `infergrade.capability_index_pool.candidate_1`.
 - **The desktop app's bundle list** names the batch panels.
 
@@ -178,7 +178,8 @@ A batch run's report has the run's own format name.)
   counts as is part of the setup since `candidate.11`: the card counts as the processor only for a plain sampler. Since
   `candidate.16` a setup again has [every reply limit in order](capability_index_run.md#matched-by-every-limit), and the
   context at the last one. A server given by `--server-binary` is known by the digests of its file and the libraries beside it. Whether tau2 retail's model
-  got its [earlier reasoning](capability_index_run.md#earlier-reasoning) back is part of the benchmark tools.
+  got its [earlier reasoning](capability_index_run.md#earlier-reasoning) back is part of the benchmark tools. The types of the KV cache are part of the setup too, because they change what is computed.
+  One queue is no other setup where the tier asks every question once, as in index v0.2. In the candidates before it a queue also decided whether a question was asked again and with which context, so there it is one.
 - **Not tested:** that the same server build on another kind of machine (CUDA, Metal, a processor) gives the
   same distribution of answers. The way to test it is a repeat of one batch there.
 
@@ -193,7 +194,12 @@ that holds `--output`). A folder counts for this setup when its model label, sam
 this run's. For each benchmark it notes the batches that such folders hold with a score, a standard run's
 included. The batch asked is the lowest of which something is still to be asked, and what is held already is
 left out with the folder's name. A run that was stopped is continued by the same command. When nothing is left,
-the command says so and names `pool`. This first check is by label; `pool` then checks the whole setup from
+the command says so and names `pool`. `pool` holds the runs to one setup as a whole, also where they asked different benchmarks: the definition of the index that each run recorded when it was asked, by name and SHA-256 (a run without that record is left out, whatever a later report says), mode, sampler, what the sampling counts as, level of reasoning, server build or the digests
+of a server given by hand, the types of the KV cache, a reply limit given by hand, and the context. Each benchmark has a server of its own, so its
+log alone says its cache types. Where a folder's other benchmarks show them and one does not, that one is in no pool. A folder that shows none is alike only with another such folder, and the reason says `not recorded`. It pools the largest set of runs that agree, in whatever order they are named, and refuses where two sets are of one size. Tiers of one definition pool as before. A score whose sampling is not known (`unknown`, `both` or not recorded) is in no pool, and its run's own
+report stands. A benchmark's own part (its limit, tools, sandbox
+and scoring version) is checked within that benchmark. `compare` and `--batch next` go by the same function. `pool` begins with the runs that it left out, and where fewer than two runs of one setup remain it prints no index, says why and ends with
+exit code 2. This first check is by label; `pool` then checks the whole setup from
 what the lane recorded.
 
 **Through a Hub (described only, nothing built).** The Hub would keep, for each setup digest and benchmark, a

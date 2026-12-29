@@ -2,6 +2,7 @@
 
 No real model, harness, card or network is used. The log lines in LogTests are copied from real logs of llama-server b13368 on an RTX 4090.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import json
 import os
@@ -193,7 +194,7 @@ class RunTests(CardLane):
         self.assertEqual((report["state"], report["sampling"]["ran_on"], report["sampling"]["because"]), ("complete", "processor", card.UNKNOWN_OPTION))
 
     def test_the_look_at_the_memory_starts_the_server_without_the_option(self):
-        with mock.patch.object(lane, "leashed", side_effect=RuntimeError("seen")) as begun, self.assertRaisesRegex(RuntimeError, "seen"):
+        with mock.patch.object(lane, "leashed", side_effect=RuntimeError("seen")) as begun, mock.patch.object(escalate, "mac_memory", return_value=None), self.assertRaisesRegex(RuntimeError, "seen"):
             escalate.memory_of(lane.validate_request(self.request()), self.work / "cache", lambda line: None)
         self.assertNotIn("--backend-sampling", begun.call_args[0][0])
 

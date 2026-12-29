@@ -1,4 +1,5 @@
 """Check llama.cpp completion timing eligibility using synthetic server streams."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import sys
 import unittest

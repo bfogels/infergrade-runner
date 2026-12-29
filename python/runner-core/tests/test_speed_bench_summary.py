@@ -3,6 +3,7 @@
 Mocked records from the test_speed_bench fixtures only. render_summary is presentation; JSON is untouched.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import os
 import re
