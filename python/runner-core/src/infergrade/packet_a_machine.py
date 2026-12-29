@@ -1,7 +1,7 @@
 """What a run does on the machine itself: read its hardware, unpack the pinned runtime, choose the cards.
 
 The capability index run and `scripts/speed_grid.py` use these. They come word for word from the Packet A script, whose
-archives `packet_a_verifier` reads. That script is no longer in this repository. Release 0.4.2 is the last one with it.
+archives `packet_a_verifier` reads. That script is no longer in this repository.
 """
 from __future__ import annotations
 
