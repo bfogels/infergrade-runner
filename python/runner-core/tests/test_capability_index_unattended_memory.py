@@ -17,6 +17,7 @@ import test_capability_index_job as worker
 from test_capability_index_job import FakeHub, index
 
 NOT_ATTEMPTED = "memory estimate exceeded available budget, run not attempted"
+UNKNOWN = "run stopped before the next start because the free memory or the model's own memory figure was unavailable, %d of 4 benchmarks complete%s"
 STOPPED = "run started, stopped before the next benchmark because the memory estimate exceeded available budget, %d of 4 benchmarks complete%s"
 ORDER = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"]
 NAMES = ["GPQA Diamond", "MMLU-Pro", "IFBench", "LiveCodeBench v6"]
@@ -31,6 +32,10 @@ def stopped_after(count):
     return STOPPED % (count, " (%s)" % ", ".join(NAMES[:count]) if count else "")
 
 
+def unknown_after(count):
+    return UNKNOWN % (count, " (%s)" % ", ".join(NAMES[:count]) if count else "")
+
+
 class Killed(BaseException):
     """The worker ends in this moment, and says nothing to anyone."""
 
@@ -43,11 +48,12 @@ class UnattendedMemory(worker.RealRunHere):
 
         def free(enough=None):
             self.looks.append(self.room())
-            return {"mib": self.looks[-1], "stands": False}
+            return self.looks[-1] if self.looks[-1] is None else {"mib": self.looks[-1], "stands": False}
 
+        self.takes = TAKES
         self.loaded, self.real_memory_of = (lambda: None), REAL_MEMORY_OF
         for target, name, value in ((lane, "default_cache", lambda: self.work / "cache"), (index.escalate, "mac_memory", free), (index.escalate, "MAC_SETTLES_SECONDS", 0),
-                                    (index.escalate, "memory_of", lambda request, cache, say, go=None: self.loaded() or dict(TAKES)),
+                                    (index.escalate, "memory_of", lambda request, cache, say, go=None: self.loaded() or (self.takes and dict(self.takes))),
                                     (index, "MEASURED_ON", ())):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -273,6 +279,104 @@ class UnattendedMemory(worker.RealRunHere):
                     self.assertEqual((first["used"], first.get("capped"), "measurement" in first),
                                      (places, None if places == 4 else {"from": 4, "to": 1, "because": "less_memory_was_free_at_the_start"}, True))
 
+    def numbers(self):
+        """With how many at once each server was really started, in order."""
+        return [request.get("concurrency", 1) for _, _, request in self.asked]
+
+    def reported(self):
+        return [row["slots"] for row in self.sent[0]["components"]]
+
+    def test_nothing_starts_where_the_free_memory_cannot_be_read(self):
+        many = 16000.0
+        for named in ({}, {"slots": 4}):
+            for number in range(4):  # no reading from the first look on, after the measurement or the load, and after one or two benchmarks
+                for broken in (None, float("nan"), "many"):
+                    with self.subTest((named, number, broken)), self.measuring():
+                        self.begin(**named)
+                        shutil.rmtree(self.work / "cache", ignore_errors=True)
+                        self.room = lambda: broken if (number == 0 or number == 1 and (self.bursts or named and len(self.looks) > 1) or number > 1 and len(self.asked) >= number - 1) else many  # noqa: B023
+                        outcome, complete = self.once(self.hub), max(0, number - 1)
+                        self.assertEqual((outcome["status"], outcome["reason"], self.hub.status, self.hub.started), ("released", unknown_after(complete), "queued", True), self.said)
+                        self.assertEqual((self.names(), self.numbers(), self.sent), (ORDER[:complete], [4] * complete, []))
+                        self.assertFalse([line for line in self.said if "exceeded available budget" in line])  # it is not known to be too little
+                        if not complete:
+                            self.assertFalse(list(self.folder.glob("index/index-report.*")))
+                        self.enough = many
+                        self.assertEqual((self.goes_on(), self.numbers(), self.reported()), (ORDER[complete:], [4] * (4 - complete), [4] * 4), self.said)
+                        self.assertIn("this machine had this job before: %s" % unknown_after(complete), self.said)
+
+    def test_nor_where_what_the_model_takes_is_not_known(self):
+        for named in ({}, {"slots": 4}, {"slots": 1}):
+            for takes in (None, {name: value for name, value in TAKES.items() if name != "cache_mib_per_token"}, {**TAKES, "other_mib": float("nan")}, {**TAKES, "working_set_mib": None}):
+                with self.subTest((named, takes)), self.measuring():
+                    self.begin(**named)
+                    self.room, self.takes = (lambda: 16000.0), takes
+                    outcome = self.once(self.hub)
+                    self.assertEqual((outcome["status"], outcome["reason"], self.hub.started, self.names(), self.bursts), ("released", unknown_after(0), True, [], []), self.said)
+
+    def test_an_answer_that_has_expired_is_renewed_only_by_a_reading(self):
+        room = []
+        self.room = lambda: room.pop(0)
+        for later, error in ((16000.0, None), (9000.0, lane.NoRoom), (SHORT, lane.NoRoom), (None, lane.NoReading)):
+            gate = index.Gate("metal", None, [dict(TAKES)], True, False, self.said.append, lambda _context: 0)
+            room[:] = [16000.0, later]
+            go = gate.ask(4, 40960)
+            go.until = 0.0
+            with contextlib.nullcontext() if error is None else self.assertRaises(error) as raised:
+                go.spend(4, 40960)
+            self.assertEqual((room, error and type(raised.exception)), ([], error))
+        # The load that shows what the model takes needs a reading as well, and a person's run is held by none of it.
+        for reading, error in ((None, lane.NoReading), ({"mib": 16000.0}, None)):
+            room[:] = [None]
+            with contextlib.nullcontext() if error is None else self.assertRaises(error):
+                index.Gate("metal", None, [], True, False, self.said.append, lambda _context: 0).first({"bytes": 1 << 20}, 4096).spend(1, 4096, reading)
+        by_hand = index.Gate("metal", None, [None], False, True, self.said.append, lambda _context: 9)
+        self.assertEqual(by_hand.ask(4, 40960).at_once, 4)
+        # On a card a server that finds no room ends by itself.
+        with mock.patch.object(index.escalate, "free_gpu_mib", lambda: None):
+            self.assertEqual(index.Gate("cuda", None, [dict(TAKES)], True, True, self.said.append, lambda _context: 0).ask(4, 40960).at_once, 4)
+
+    def test_the_gate_itself_holds_a_run_to_the_number_it_began_with(self):
+        self.room = lambda: 16000.0
+        gate = index.Gate("metal", None, [dict(TAKES)], True, False, self.said.append, lambda context: 4 if context == 40960 else 0)
+        self.assertEqual((gate.ask(4, 40960).at_once, gate.ask(2, 8192).at_once), (4, 2))
+        for other in (1, 2, 3, 5):
+            with self.assertRaisesRegex(lane.NotCleared, "this run has asked with 4 at once"):
+                gate.ask(other, 40960)
+        self.assertEqual([gate.ask(1, 40960, alone=True).at_once, gate.ask(2, 40960, own=True).at_once, gate.ask(2, 40960, trial=True).at_once], [1, 2, 2])
+        self.room = lambda: 9000.0
+        with self.assertRaisesRegex(lane.NoRoom, "4 questions at once, the number that this run began with"):
+            gate.ask(4, 40960)
+
+    def test_a_later_measurement_changes_nothing_once_the_run_has_asked(self):
+        def readings(first_fails, all_fail=False):
+            def burst(_base, _sampler, count, *_):
+                self.bursts.append(count)
+                if all_fail or first_fails and len(self.bursts) == 1:
+                    raise OSError("the server went away")
+                return 700.0 if count == 2 else 100.0  # two at once would be fastest
+            return burst
+
+        self.enough = 16000.0
+        for case, burst, places in (("the first fails", readings(True), 4), ("all fail", readings(False, True), 4), ("all succeed", readings(False), 2)):
+            for stops_after in (0, 1, 2, 3):
+                with self.subTest((case, stops_after)), self.measuring(), mock.patch.object(index.at_once_measured, "burst", burst):
+                    self.begin()
+                    shutil.rmtree(self.work / "cache", ignore_errors=True)
+                    self.room = lambda: SHORT if stops_after and len(self.asked) >= stops_after else self.enough  # noqa: B023 - called here and now
+                    outcome = self.once(self.hub)
+                    if stops_after:
+                        self.assertEqual((outcome["reason"], self.numbers()), (stopped_after(stops_after), [places] * stops_after), self.said)
+                        # Room for the smaller number alone is no reason to go on with that.
+                        self.asked.clear()
+                        self.room = lambda: 9000.0
+                        self.assertEqual((self.once(self.hub)["reason"], self.numbers()), (stopped_after(stops_after), []), self.said)
+                        self.assertEqual((self.goes_on(), self.numbers()), (ORDER[stops_after:], [places] * (4 - stops_after)), self.said)
+                    else:
+                        self.assertEqual((outcome["status"], self.numbers()), ("completed", [places] * 4), self.said)
+                    self.assertEqual((self.reported(), self.flags(self.sent[0])), ([places] * 4, []))
+                    self.assertEqual({row["at_once_chosen"]["used"] for row in self.sent[0]["components"]}, {places})
+
     def test_a_number_that_this_run_has_asked_with_is_never_made_smaller(self):
         self.enough = 16000.0
         with self.measuring():
@@ -359,7 +463,7 @@ class UnattendedMemory(worker.RealRunHere):
 
     def test_a_person_is_warned_with_the_number_that_is_started(self):
         said, memory = [], [dict(TAKES)]
-        gate = index.Gate("metal", None, memory, False, False, said.append)
+        gate = index.Gate("metal", None, memory, False, False, said.append, lambda _context: 0)
         self.room = lambda: 9000.0
         go = gate.ask(4, 40960)
         self.assertEqual((go.at_once, go.capped), (4, None))
@@ -375,8 +479,9 @@ class UnattendedMemory(worker.RealRunHere):
             stack.enter_context(mock.patch.object(index, "finished_here", lambda _output: list(index.COMPONENTS)))
             stack.enter_context(mock.patch.object(index, "asked_before", lambda _folder: True))
             for names in (*(tier for tier in index.TIERS.values()), index.COMPONENTS):
-                words = index.over_budget_ending(self.work, names)
-                self.assertTrue(len(words) <= 300 and words.isprintable() and ": " not in words, words)
+                for error in (lane.NoRoom("x"), lane.NoReading("x")):
+                    words = index.over_budget_ending(self.work, names, error)
+                    self.assertTrue(len(words) <= 300 and words.isprintable() and ": " not in words, words)
 
 
 if __name__ == "__main__":

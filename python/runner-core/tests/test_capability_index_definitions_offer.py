@@ -143,6 +143,9 @@ class Pairings(worker.RealRunHere):
 
     def test_a_new_hub_and_a_new_worker_run_the_very_definition_that_the_job_names(self):
         claim = Offered.claim(self, WITH)
+        few = mock.patch.object(index.escalate, "memory_of", lambda request, cache, say, go=None: {"cache_mib_per_token": 0.2, "other_mib": 100.0, "working_set_mib": 27648.0, "processor_mib": 0.0})
+        few.start()  # room for two of the largest place, so an older index asks with its first limit first
+        self.addCleanup(few.stop)
         for name, tier, first, limits, words in ((CURRENT, "quick", "gpqa-diamond-50-v1", None, ["--tier-name", "standard"]),
                                                  (CURRENT, "standard", "gpqa-diamond-100-v1", None, ["--tier-name", "complete"]),
                                                  (OLDER, "quick", "gpqa-diamond-50-v1", [8192, 32768], ["--tier", "quick"]),

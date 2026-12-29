@@ -440,7 +440,7 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
             return plain(request, *given, **named)
 
         for fails in (False, True):
-            for left, places in ((15200.0, 9 if fails else 8), (7000.0, 2), (6000.0, 1), (4500.0, 0)):  # by the figures of this stand-in: nine, two, one and none
+            for left, places in ((15200.0, 9 if fails else 8), (7000.0, 2), (6000.0, 1), (4500.0, 0), (None, 0)):  # by the figures of this stand-in: nine, two, one and none. And no reading at all
                 for words in (("--one-queue",), ()):
                     with self.subTest((fails, left, words)):
                         measured = []
@@ -453,12 +453,12 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
                         together.clear()
                         asked.clear()
                         shutil.rmtree(self.root / "cache", ignore_errors=True)  # nothing is kept of the case before
-                        name = "%s-%d-%d" % (fails, left, len(words))
+                        name = "%s-%s-%d" % (fails, left, len(words))
                         with mock.patch.object(index.escalate, "free_mac_mib", lambda _seen: left if measured else 15200.0), mock.patch.object(index.at_once_measured, "burst", reading), mock.patch.object(lane, "run", alone):  # noqa: B023
                             code, said = run(name, "--unattended", "--measure-again", *words)
                         self.assertTrue(measured)
                         if not places:
-                            self.assertEqual((code, together, asked, "capability index: %s: " % index.OVER_BUDGET in said), (2, [], [], True), said)
+                            self.assertEqual((code, together, asked, "capability index: %s" % (index.UNAVAILABLE if left is None else index.OVER_BUDGET + ": ") in said), (2, [], [], True), said)
                             continue
                         shared = [(4, places)] if words and places > 1 else []
                         self.assertEqual((code, together, asked), (0, shared, [] if shared else [places] * 4), said)

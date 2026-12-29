@@ -516,7 +516,7 @@ class _Lines(io.TextIOBase):
 
 class OutOfRoom(lane.HarnessError):
     """The run has answers, and stopped where the memory estimate had no room for the next start. The same job continues in its folder.
-    `asked`: whether this attempt asked anything, or only found that there is still no room."""
+    `asked`: whether this attempt counts as one. It does not where it asked nothing and only found that there is still no room."""
 
     def __init__(self, words: str, asked: bool) -> None:
         super().__init__(words)
@@ -536,12 +536,12 @@ STOPPED = "stopped.json"  # in the job's folder: why its last attempt here start
 
 
 def earlier_ending(folder: Path) -> Optional[str]:
-    """For the line that says that a job is taken up again: what memory had to do with how it ended here before. One of three, which are three events: it was
-    not attempted; it had begun and nothing more was started; or the memory guard ended a benchmark while it was being asked. None where it was none of them."""
+    """For the line that says that a job is taken up again: what memory had to do with how it ended here before. One of four, which are four events: it was
+    not attempted; it had begun and nothing more was started; it was not known whether there was room; or the memory guard ended a benchmark while it was being asked. None where it was none of them."""
     for name in ("failed.json", STOPPED):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):
             reason = lane._load(folder / name)["reason"]
-            if reason.startswith((index_run().OVER_BUDGET, index_run().STOPPED_OVER_BUDGET)):
+            if reason.startswith((index_run().OVER_BUDGET, index_run().STOPPED_OVER_BUDGET, index_run().UNAVAILABLE)):
                 return reason
     for path in sorted((folder / "index" / "runs").glob("*/report.json")):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):
@@ -842,6 +842,8 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
         raise lane.HarnessError(err.refusal)  # the Hub gets what stands before the colon
     if err.refusal is not None and err.refusal.startswith(getattr(index, "STOPPED_OVER_BUDGET", "\0")):
         raise OutOfRoom(err.refusal, _attempts(folder / "index" / "runs") != asked)
+    if err.refusal is not None and err.refusal.startswith(getattr(index, "UNAVAILABLE", "\0")):
+        raise OutOfRoom(err.refusal, True)  # it counts as an attempt: a figure that never comes would otherwise be waited for without end
     if err.refusal is not None:
         raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start", known), err.refusal))
     try:

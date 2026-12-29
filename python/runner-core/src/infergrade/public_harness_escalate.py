@@ -66,6 +66,7 @@ BUDGETS = ("wall_seconds", "total_output_tokens")
 # A reply that ran out can end in the middle of a character or of a tag that the server holds back. This many characters at its end are not compared.
 SLACK = 16
 RUNGS = "rungs"
+AS_BEGUN = "as_this_run_began"  # the number that it has asked an earlier benchmark with, at the same context
 NO_ROOM = "the server exited while loading the model"  # the lane's words when a server ends before it is ready: most often its context does not fit
 # Of the cards' free memory, this share and this much are left alone: the server's own figures are of its large buffers only.
 MARGIN_SHARE, MARGIN_MIB = 0.03, 512
@@ -310,7 +311,7 @@ def free_mac_mib(seen: Optional[Mapping[str, Any]]) -> Optional[float]:
         return None
     time.sleep(MAC_SETTLES_SECONDS)
     now = mac_memory(enough=seen.get("settled_mib"))
-    if now is None:
+    if now is None or not all(math.isfinite(one) for one in (now["mib"], seen["working_set_mib"], seen["processor_mib"], seen.get("settled_mib", 0.0))):  # `min` and `max` would pass a NaN over
         return None
     left = seen["settled_mib"] if now["stands"] else min(now["mib"], seen.get("settled_mib", now["mib"]))  # what is lower now always counts
     return max(0.0, min(seen["working_set_mib"], left - seen["processor_mib"]))

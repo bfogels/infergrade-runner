@@ -1276,7 +1276,7 @@ class SetupFileTests(Worker):
 
 def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished"):
     """`lane.run` for the real index run: every panel of a tier answered by a made-up model, half of it right."""
-    def run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
+    def run(request, folder, cache, resume=False, say=None, beside_others=False, go=None, by_this_macs_memory=False, settle=None):
         made = index.batches.plan(index.TIERS, index.DEFINITION["batches"])
         component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in index.TIERS.values())
                          or (name in made and request["panel"] in [index.batches.panel_of(made[name], number) for number in range(1, len(made[name]["batches"]) + 1)]))
@@ -1291,7 +1291,7 @@ def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished
         report = report_of(component, request["panel"], 0.5, limit=request["limits"]["output_tokens_per_item"], state="complete" if ending == "finished" else "incomplete",
                            outcome=ending, where=request.get("model_code"))
         (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": begun, "attempts": [{"asked": True}]}))
-        report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
+        report["identity"].update(model={"sha256": request["model"]["sha256"]}, concurrency=begun["concurrency"], server={**(report["identity"].get("server") or {}), **begun["server"]})
         left_by_the_lane(folder, report, regrade=None)  # with the digest of its settings, which every report of the lane carries
         return report
     return run
@@ -1318,7 +1318,9 @@ class RealRunHere(Worker):
                 (index, "prepare", lambda panels, say, cache=None, python=None: {}), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
                 (index, "server_files", server_files), (index, "fetch", mock.Mock(side_effect=AssertionError("a test fetches nothing"))),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
-                (index.escalate, "memory_of", lambda request, cache, say, go=None: None), (index.escalate, "mac_memory", lambda enough=None: None),
+                # A machine with room for whatever is asked: a run that nobody watches starts nothing where it cannot be known whether there is room.
+                (index.escalate, "memory_of", lambda request, cache, say, go=None: {"cache_mib_per_token": 0.0, "other_mib": 100.0, "working_set_mib": 27648.0, "processor_mib": 0.0}),
+                (index.escalate, "mac_memory", lambda enough=None: {"mib": 24000.0, "stands": False}), (index.escalate, "MAC_SETTLES_SECONDS", 0), (index, "MEASURED_ON", ()),
                 (lane, "run", lane_stand_in(self.asked, lambda component: self.during(component), lambda component: self.ends(component))), (lane, "rescore", rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()

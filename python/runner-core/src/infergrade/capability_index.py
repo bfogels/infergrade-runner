@@ -1247,7 +1247,7 @@ def run_agent(folder: Path, request: Dict[str, Any], cards: Optional[str], say: 
                 note.update(problem="gave up after %d minutes: %s" % (BUSY_MINUTES, held), gave_up=True)
                 return note
         except lane.NoRoom as error:
-            return over_note(str(error))
+            return over_note(error)
         except (lane.HarnessError, RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
             if str(error).startswith("interrupted"):
                 note["outcome"] = "interrupted"
@@ -1277,13 +1277,21 @@ STOPPED_OVER_BUDGET = "run started, stopped before the next benchmark because th
 OVER = "over_budget"  # in a note while the run that made it still goes on: why nothing more may be started. It is taken out before the note is saved
 
 
-def over_budget_ending(output: Path, panels: Iterable[str]) -> str:
-    """How a run that nobody watches ends where the memory estimate has no room for what comes next: which of the two it is, and what of it is complete."""
-    panels = list(panels)
+# And where it is not known whether there is room, before the first answer or after it.
+UNAVAILABLE = "run stopped before the next start because the free memory or the model's own memory figure was unavailable"
+
+
+def has_answers(output: Path, panels: Iterable[str]) -> bool:
+    return any(unclear(folder) or asked_before(folder) for folder in (output / "runs" / name for name in panels))
+
+
+def over_budget_ending(output: Path, panels: Iterable[str], error: lane.NoRoom) -> str:
+    """How a run that nobody watches ends where the memory gate lets nothing more start: which of the three it is, and what of the run is complete."""
+    panels, unknown = list(panels), isinstance(error, lane.NoReading)
     complete = [COMPONENTS[name]["name"] for name in finished_here(output) if name in panels]
-    if not complete and not any(unclear(folder) or asked_before(folder) for folder in (output / "runs" / name for name in panels)):
+    if not unknown and not complete and not has_answers(output, panels):
         return OVER_BUDGET
-    said = "%s, %d of %d benchmarks complete" % (STOPPED_OVER_BUDGET, len(complete), len(panels))
+    said = "%s, %d of %d benchmarks complete" % (UNAVAILABLE if unknown else STOPPED_OVER_BUDGET, len(complete), len(panels))
     named = "%s (%s)" % (said, ", ".join(complete).replace(": ", " "))
     return named if complete and len(named) <= 300 else said  # the Hub keeps 300 characters of a reason
 
@@ -1291,79 +1299,116 @@ def over_budget_ending(output: Path, panels: Iterable[str]) -> str:
 ASKED_FOR, BEGAN_WITH, CHOSEN = "that was asked for", "that this run began with", "that was chosen"
 
 
-def short_of(why: Mapping[str, Any], at_once: int = 1, whose: str = ASKED_FOR) -> Optional[str]:
-    """In words, where by a fresh look not even one question at a time fits, or not as many as `at_once`. None where they do, or nothing is known."""
-    words, memory = over_budget(why), why.get("memory")
-    if words or not memory or at_once < 2 or why["used"] >= at_once:
-        return words
-    return "%d questions at once, the number %s, need about %.1f GB with the model, and %.1f GB can be used%s" % (
-        at_once, whose, *escalate.needed_and_usable(at_once, memory), "" if whose == CHOSEN else ". A run that nobody watches never changes that number by itself")
+def short_of(why: Mapping[str, Any], at_once: int = 1, whose: str = ASKED_FOR) -> Optional[lane.NoRoom]:
+    """What a look at the memory says against a start with `at_once` questions at once. One of three: None, there is room; lane.NoRoom, there is not, for these or for
+    even one; and lane.NoReading, it is not known, because the look or the model's own figures gave no numbers. Not known is never None."""
+    memory = why.get("memory") or {}
+    if not all(type(memory.get(name)) in (int, float) and math.isfinite(memory[name]) for name in ("free_mib", "model_and_buffers_mib", "each_mib")) or type(why.get("used")) is not int:
+        return lane.NoReading("the free memory of this machine, or what this model takes of it, could not be learned")
+    if over_budget(why):
+        return lane.NoRoom(over_budget(why))
+    if at_once < 2 or why["used"] >= at_once:
+        return None
+    return lane.NoRoom("%d questions at once, the number %s, need about %.1f GB with the model, and %.1f GB can be used%s" % (
+        at_once, whose, *escalate.needed_and_usable(at_once, memory), "" if whose == CHOSEN else ". A run that nobody watches never changes that number by itself"))
 
 
 class Gate:
     """The one place that decides, for an index run, whether a model server may be started now and with how many places.
 
     `ask` reads the memory for exactly the start that comes next, and never takes an earlier reading or a choice in the place of that. Its answer (`lane.Go`) is good for one start,
-    and the start requires it. Where the places do not fit: in a run that nobody watches, a number that the run chose itself is made smaller, down to `least`, and otherwise nothing
-    is started (lane.NoRoom). A run that a person started goes on and is warned."""
+    and the start requires it. In a run that nobody watches:
 
-    def __init__(self, kind: str, cards: Optional[str], memory: List[Optional[Dict[str, float]]], unattended: bool, named: bool, say: Callable[[str], None]) -> None:
-        self.kind, self.cards, self.memory, self.unattended, self.named, self.say = kind, cards, memory, unattended, named, say
+    - Go needs a number for the free memory and one for what the model takes. Where either is missing nothing is started (lane.NoReading). The one start without the model's
+      figure is the load that shows it (`first`). On an NVIDIA card a server that finds no room ends by itself, so there not knowing stops nothing.
+    - A number that the run chose itself is made smaller where fewer fit, as long as the run has asked nothing with it.
+    - Once it has asked a benchmark at a context, every later one at that context is asked with that number (`floor`). A request for another is a fault in the code that asks.
+    - Such a number, and one that somebody named, is never changed: where it does not fit nothing is started (lane.NoRoom).
+
+    A run that a person started goes on in every case, and is warned where a look finds too little."""
+
+    def __init__(self, kind: str, cards: Optional[str], memory: List[Optional[Dict[str, float]]], unattended: bool, named: bool, say: Callable[[str], None], asked_with: Callable[[int], int]) -> None:
+        self.kind, self.cards, self.memory, self.unattended, self.named, self.say, self.asked_with = kind, cards, memory, unattended, named, say, asked_with
         self.warned: Set[int] = set()
 
+    def floor(self, context: int) -> int:
+        """With how many at once this run has asked at this context, in this call or an earlier one. 0 where it has not, and in a run that a person watches, which nothing holds to it."""
+        return self.asked_with(context) if self.unattended else 0
+
     def read(self, most: int, context: int) -> Tuple[int, Dict[str, Any]]:
-        """How many fit now, of at most `most`, and the figures."""
-        if self.kind == "metal":
-            return escalate.mac_slots(most, context, self.memory[0])
-        return escalate.first_slots(most, 1, context, self.memory[0], packet.on_gpus(self.cards, escalate.free_gpu_mib))
+        """How many fit now, of at most `most`, and the figures, without `memory` among them where one is missing."""
+        seen = self.memory[0] if self.memory else None
+        try:
+            if self.kind == "metal":
+                return escalate.mac_slots(most, context, seen)
+            return escalate.first_slots(most, 1, context, seen, packet.on_gpus(self.cards, escalate.free_gpu_mib))
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):  # figures that are none
+            return 1, {"asked": most, "used": 1, "because": escalate.NO_FIGURES, **({"chosen_by": escalate.BY_THIS_MAC} if self.kind == "metal" else {})}
 
-    def ask(self, at_once: int, context: int, least: int = 1) -> lane.Go:
-        """The answer for a server with `at_once` places of `context` tokens. `least`: below this the number may not go, because somebody named it or this run has asked with it."""
-        least = at_once if self.named else min(least, at_once)
+    def against(self, why: Mapping[str, Any], at_once: int, whose: str) -> Optional[lane.NoRoom]:
+        """`short_of`, as far as it keeps this machine from starting anything."""
+        error = short_of(why, at_once, whose)
+        return None if isinstance(error, lane.NoReading) and (self.kind != "metal" or not self.unattended) else error
 
-        def answer(places: int, capped: Optional[Mapping[str, Any]] = None, read: bool = True) -> lane.Go:
-            return lane.Go(places, context, self.again, lambda later, size, begun: self.ask(later, size, later if begun else 1), capped, read)
-        if not self.memory or self.memory[0] is None:  # what the model takes is not known, so there is nothing to hold a reading against
+    def ask(self, at_once: int, context: int, *, own: bool = False, alone: bool = False, trial: bool = False, later: Optional[bool] = None) -> lane.Go:
+        """The answer for a server with `at_once` places of `context` tokens.
+
+        `own`: this very benchmark or queue has asked with that number. `alone`: a benchmark that is only ever asked one at a time. `trial`: a measurement, whose readings are of this
+        number or of none. `later`: a later reply limit, which older indexes ask with a number of its own; true where it has asked."""
+        floor = 0 if self.named or own or alone or trial or later is not None else self.floor(context)
+        if floor and at_once != floor:
+            raise lane.NotCleared("this run has asked with %d at once at %d tokens of context, and was about to ask with %d" % (floor, context, at_once))
+        least = 1 if later is False and not self.named or not (self.named or own or alone or trial or later or floor) else at_once
+        whose = ASKED_FOR if self.named else BEGAN_WITH if floor or own or later else CHOSEN
+
+        def answer(places: int, capped: Optional[Mapping[str, Any]] = None) -> lane.Go:
+            return lane.Go(places, context, self.again, lambda number, size, begun: self.ask(number, size, later=begun), capped)
+        if not self.unattended and (not self.memory or self.memory[0] is None):  # with --slots a person's run does not look
             return answer(at_once)
         fits, why = self.read(max(2, at_once), context)
-        words = short_of(why, at_once, ASKED_FOR if self.named else CHOSEN)
-        if not words:
+        error = self.against(why, at_once, whose)
+        if not error:
             return answer(at_once)
         if not self.unattended:
             if at_once not in self.warned:
                 self.warned.add(at_once)
                 self.say("   WARNING: the memory estimate was exceeded: %s. The run starts all the same, %s. Its memory guard, which stops it when memory pressure is critical, is the protection" % (
-                    words, "one at a time" if at_once == 1 else "with %d at once" % at_once))
+                    error, "one at a time" if at_once == 1 else "with %d at once" % at_once))
             return answer(at_once)
-        if over_budget(why) or fits < least:
-            raise lane.NoRoom(short_of(why, least, ASKED_FOR if self.named else BEGAN_WITH))
+        if isinstance(error, lane.NoReading) or over_budget(why) or fits < least:
+            raise error
         return answer(fits, why)
 
     def again(self, at_once: int, context: int, reading: Any = None) -> None:
         """Whether that still holds, where time has gone by since the answer. A server is about to start with this number, so it is not made smaller here."""
         if not self.unattended:
             return
-        if isinstance(reading, Path):  # a second model beside the first, on the processors
-            found, size = escalate.mac_memory() if self.kind == "metal" else None, reading.stat().st_size / 2 ** 20 if reading.is_file() else 0.0
-            if found and escalate.needed_and_usable(0, {"free_mib": found["mib"], "model_and_buffers_mib": size, "each_mib": 0})[1] * 1024 < size:
-                raise lane.NoRoom("the model that plays the customer is %.1f GB, and %.1f GB can be used" % escalate.needed_and_usable(0, {"free_mib": found["mib"], "model_and_buffers_mib": size, "each_mib": 0}))
+        if isinstance(reading, Path):  # a second model beside the first, on the processors. What it takes is not known, so it goes by the least, its file
+            if self.kind != "metal":
+                return
+            try:
+                found = {"free_mib": float((escalate.mac_memory() or {})["mib"]), "model_and_buffers_mib": reading.stat().st_size / 2 ** 20, "each_mib": 0}
+            except (KeyError, TypeError, ValueError, OSError):
+                raise lane.NoReading("the free memory of this machine could not be learned") from None
+            if not escalate.needed_and_usable(0, found)[1] * 1024 >= found["model_and_buffers_mib"]:
+                raise lane.NoRoom("the model that plays the customer is %.1f GB, and %.1f GB can be used" % escalate.needed_and_usable(0, found))
             return
-        if self.memory and self.memory[0] is not None:
-            words = short_of(self.read(max(2, at_once), context)[1], at_once, ASKED_FOR if self.named else CHOSEN)
-            if words:
-                raise lane.NoRoom(words)
+        error = self.against(self.read(max(2, at_once), context)[1], at_once, ASKED_FOR if self.named else CHOSEN)
+        if error:
+            raise error
 
     def first(self, model: Mapping[str, Any], context: int) -> lane.Go:
         """For the load that shows what the model takes. Before it that is known from an earlier load here, or not. Good only for a reading of the moment of the start."""
         def look(at_once: int, size: int, reading: Any) -> None:
-            words = over_budget_before(model, self.kind, [(at_once, size)], reading) if self.unattended else None
-            if words:
-                raise lane.NoRoom(words)
+            error = over_budget_before(model, self.kind, [(at_once, size)], reading) if self.unattended else None
+            if error:
+                raise error
         return lane.Go(1, context, look, read=False)
 
 
-def over_note(words: str) -> Dict[str, Any]:
-    return {"outcome": None, "regrade": None, "problem": "not started, because the memory estimate exceeded available budget: %s" % words, OVER: words}
+def over_note(error: lane.NoRoom) -> Dict[str, Any]:
+    return {"outcome": None, "regrade": None, "problem": "not started, because %s: %s" % (
+        "it was not known whether there is room in memory" if isinstance(error, lane.NoReading) else "the memory estimate exceeded available budget", error), OVER: error}
 
 
 def over_budget(why: Mapping[str, Any]) -> Optional[str]:
@@ -1374,25 +1419,30 @@ def over_budget(why: Mapping[str, Any]) -> Optional[str]:
     return "one question at a time needs about %.1f GB with the model, and %.1f GB can be used" % escalate.needed_and_usable(1, memory)
 
 
-def over_budget_before(model: Mapping[str, Any], kind: str, needs: Sequence[Tuple[int, int]], found: Optional[Mapping[str, Any]] = None) -> Optional[str]:
+def over_budget_before(model: Mapping[str, Any], kind: str, needs: Sequence[Tuple[int, int]], found: Optional[Mapping[str, Any]] = None) -> Optional[lane.NoRoom]:
     """`short_of` before anything is fetched or started, on a Mac, for each (questions at once, context) of `needs`. By what this model's server took when it was last loaded here. Where that is not known, by the
-    size of the model file alone, which is the least that has to be in memory: every part of it is counted, also what is only mapped. None elsewhere: on a
-    card a server that finds no room ends by itself while it loads."""
-    found = found or (escalate.mac_memory() if kind == "metal" else None)
-    if found is None:
+    size of the model file alone, which is the least that has to be in memory: every part of it is counted, also what is only mapped. lane.NoReading where macOS gives no
+    figure. None elsewhere: on a card a server that finds no room ends by itself while it loads."""
+    if kind != "metal":
         return None
+    try:
+        read = float((found or escalate.mac_memory() or {})["mib"])
+        if not math.isfinite(read):
+            raise ValueError
+        free = max(0.0, read)
+    except (KeyError, TypeError, ValueError, OSError):
+        return lane.NoReading("the free memory of this machine could not be learned")
     seen: Dict[str, Any] = {}
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
         kept = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % str(model.get("sha256"))[:32]))
         seen = {name: float(kept[name]) for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib")}
-    free = max(0.0, found["mib"])
     if seen:
         free = max(0.0, min(seen["working_set_mib"], free - seen["processor_mib"]))
     else:
         seen = {"cache_mib_per_token": 0.0, "other_mib": bytes_of(model) / 2 ** 20}
         if escalate.needed_and_usable(0, {"free_mib": free, "model_and_buffers_mib": seen["other_mib"], "each_mib": 0})[1] * 1024 >= seen["other_mib"]:
             return None
-        return "the model file alone is %.1f GB, and %.1f GB can be used" % escalate.needed_and_usable(0, {"free_mib": free, "model_and_buffers_mib": seen["other_mib"], "each_mib": 0})
+        return lane.NoRoom("the model file alone is %.1f GB, and %.1f GB can be used" % escalate.needed_and_usable(0, {"free_mib": free, "model_and_buffers_mib": seen["other_mib"], "each_mib": 0}))
     return next(filter(None, (short_of(escalate.slots_that_fit(max(2, at_once), context, seen, free)[1], at_once) for at_once, context in needs)), None)
 
 
@@ -1462,7 +1512,7 @@ def look_at_memory(memory: List[Optional[Dict[str, float]]], request: Dict[str, 
     try:
         seen, held = when_the_lane_is_free(lambda: packet.on_gpus(cards, lambda: escalate.memory_of(request, cache, lambda line: say("   " + line), go)), say)
     except lane.NoRoom as error:
-        return over_note(str(error))
+        return over_note(error)
     except lane.HarnessError:
         return {"outcome": "interrupted", "regrade": None, "problem": None}
     if held:
@@ -1523,7 +1573,7 @@ def _run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], 
             if record_path.is_file() and not asked_before(folder) and tried + 1 < MOST_BREAKDOWNS:  # there was room when the lane was called and not when its server was due
                 remove_unasked(folder)
                 continue
-            return over_note(str(error))  # what was asked is kept, also at an earlier reply limit
+            return over_note(error)  # what was asked is kept, also at an earlier reply limit
         except lane.HarnessError as error:
             if str(error).startswith("interrupted"):  # stopped while the model was loading
                 note["outcome"] = "interrupted"
@@ -1690,7 +1740,7 @@ def ask_in_one_queue(output: Path, able: Sequence[str], asks_with: Callable[...,
             return {}
         if chosen:
             try:
-                at_once, chosen = fastest(at_once, context, chosen)
+                at_once, chosen = (at_once, chosen) if gate.floor(context) else fastest(at_once, context, chosen)
             except lane.HarnessError:  # stopped meanwhile
                 return {name: {"outcome": "interrupted", "regrade": None, "problem": None, "asked_now": False} for name in names}
             if at_once < 2:
@@ -1702,7 +1752,7 @@ def ask_in_one_queue(output: Path, able: Sequence[str], asks_with: Callable[...,
 
     def begins() -> Dict[str, Any]:
         nonlocal at_once, chosen
-        go = gate.ask(at_once, context, at_once if begun or any(asked_before(folder) for folder in folders.values()) else 1)
+        go = gate.ask(at_once, context, own=bool(begun) or any(asked_before(folders[name]) for name in names))
         if go.capped:
             say("   %s" % capped_words(at_once, go))
             chosen, at_once = escalate.capped(chosen, at_once, go), go.at_once
@@ -1727,7 +1777,7 @@ def ask_in_one_queue(output: Path, able: Sequence[str], asks_with: Callable[...,
         except lane.NoRoom as error:
             if not begun and tries < MOST_BREAKDOWNS and not any(asked_before(folder) for folder in folders.values()) and (output / QUEUE / queue.LOG).is_file() and not gate.named:
                 continue  # there was room when the queue was called and not when its server was due
-            return {name: {**note, **over_note(str(error))} if name in todo else note for name, note in notes.items()}
+            return {name: {**note, **over_note(error)} if name in todo else note for name, note in notes.items()}
         except lane.HarnessError as error:
             words = str(error)
             if words.startswith("interrupted"):
@@ -3028,7 +3078,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
              and one.get("slots") and one["slots"] < (setup.get("slots") or 1)]
     if fewer and by_this_mac(setup):
         unknown = [one for one in fewer if (one.get("at_once_chosen") or {}).get("because") == escalate.NO_FIGURES]
-        held = [one for one in fewer if one not in unknown]
+        held = [one for one in fewer if one not in unknown and (one.get("at_once_chosen") or {}).get("because") != escalate.AS_BEGUN]
         lines += ["", "Fewer at once than %d, as many as this Mac's free memory held: %s." % (setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in held))] if held else []
         lines += ["", "%s: %s." % (MAC_NOT_KNOWN, ", ".join(one["name"] for one in unknown))] if unknown else []
     elif fewer and setup.get("at_once"):
@@ -4025,7 +4075,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             raise IndexError_("%s: %s" % (STAYED_BUSY, busy))
         too_much = over_budget_before(model, kind, places_needed(args.slots, to_ask, lambda name, limit: place_context(name, limit, lane.load_panel(panels[name])), limits, ladders))
         if too_much:
-            raise IndexError_("%s: %s" % (over_budget_ending(output, panels), too_much))
+            raise IndexError_("%s: %s" % (over_budget_ending(output, panels, too_much), too_much))
     # Before a folder is made or anything is fetched: can the benchmark tools be installed here at all?
     no_python = harness_python_problem({COMPONENTS[name]["harness"] for name in panels}, args.python, cache)
     if no_python:
@@ -4160,32 +4210,43 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     together_: Dict[str, Dict[str, Any]] = {}
     afresh = [True] if getattr(args, "measure_again", False) else []
     closing_said: List[bool] = []
-    gate = Gate(kind, cards, memory, unattended, bool(args.slots), say)
+    
+    def asked_with(context: int) -> int:
+        """How many at once this run, in this call or an earlier one, has asked with at this context. By its folders, so that a stop changes nothing. 0 where it has not."""
+        most = 0
+        for name in setup["panels"]:
+            folder = output / "runs" / name
+            if COMPONENTS[name].get("one_at_a_time") or COMPONENTS[name].get("agent") or not folder.is_dir():
+                continue
+            for record in ("run.json", "report.json"):
+                with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+                    identity = json.loads((folder / record).read_text(encoding="utf-8"))["identity"]
+                    if identity["server"]["context_tokens"] == context and asked_before(folder):
+                        most = max(most, identity.get("concurrency", 1))
+                        break
+        return most
+
+    def as_begun_with(number: int, why: Mapping[str, Any]) -> Dict[str, Any]:
+        """The `at_once_chosen` of a benchmark that is asked with the number of an earlier one: that one's, with the figures of now."""
+        found = next((note["at_once_chosen"] for note in notes.values() if (note.get("at_once_chosen") or {}).get("used") == number), {"asked": slots, "because": escalate.AS_BEGUN})
+        return {**{name: value for name, value in found.items() if name != "capped"}, "used": number, **{name: why[name] for name in ("memory",) if name in why}}
+
+    gate = Gate(kind, cards, memory, unattended, bool(args.slots), say, asked_with)
     held.enter_context(lane.every_start_needs_an_answer())  # from here on no model server starts without the gate's answer for it
 
     def measured_at(places: int, context: int) -> lane.Go:
-        return gate.ask(places, context, places)  # the readings are of this number or of none
+        return gate.ask(places, context, trial=True)
 
     def look_first(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return look_at_memory(memory, request, cards, say, cache, shared, go=gate.first(model, request["server"]["context_tokens"]))
 
-    def asked_with(context: int, but: str) -> int:
-        """The most at once that this run, in this call or an earlier one, has asked another benchmark with at this context. 0 where it has not."""
-        most = 0
-        for name in panels:
-            with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
-                identity = json.loads((output / "runs" / name / "run.json").read_text(encoding="utf-8"))["identity"]
-                if name != but and not COMPONENTS[name].get("one_at_a_time") and identity["server"]["context_tokens"] == context and asked_before(output / "runs" / name):
-                    most = max(most, identity.get("concurrency", 1))
-        return most
-
-    def ended_over_budget(words: str) -> IndexError_:
+    def ended_over_budget(error: lane.NoRoom) -> IndexError_:
         """Its notes are saved, and with answers its report, as those of any run that stopped. The same command continues."""
-        ending = over_budget_ending(output, panels)
-        if ending != OVER_BUDGET:
+        begun = has_answers(output, panels)
+        if begun:
             write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
             write_report(output, setup, notes)
-        return IndexError_("%s: %s. %s" % (ending, words, "What was asked is kept, and the same command continues when there is room" if ending != OVER_BUDGET else "Nothing was asked"))
+        return IndexError_("%s: %s. %s" % (over_budget_ending(output, panels, error), error, "What was asked is kept, and the same command continues when there is room" if begun else "Nothing was asked"))
 
     if unattended and to_ask and kind in ("metal", "cuda"):  # and again by what its server says that it takes, with --slots too, before the first question
         largest = max(to_ask, key=lambda name: request_for(name, panels[name], model, found, kind, 1, args.seed, (ladders.get(name) or [limits[name]])[-1], args.hours)["server"]["context_tokens"])
@@ -4193,7 +4254,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         unseen = look_first(asks)
         if unseen:
             if OVER in unseen:
-                raise IndexError_("%s: %s" % (over_budget_ending(output, panels), unseen[OVER]))
+                raise IndexError_("%s: %s" % (over_budget_ending(output, panels, unseen[OVER]), unseen[OVER]))
             if unseen.get("outcome") == "interrupted":
                 say("stopped. The same command continues.")
                 return 3
@@ -4201,9 +4262,9 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         needs = places_needed(args.slots, to_ask, lambda name, limit: request_for(name, panels[name], model, found, kind, 1, args.seed, limit, args.hours)["server"]["context_tokens"], limits, ladders)
         try:
             for places, context in needs:
-                gate.ask(places, context, places)
+                gate.ask(places, context, trial=True)
         except lane.NoRoom as error:
-            raise IndexError_("%s: %s" % (over_budget_ending(output, panels), error)) from None
+            raise IndexError_("%s: %s" % (over_budget_ending(output, panels, error), error)) from None
     if getattr(args, "one_queue", False):
         def asks_with(component: str, at_once: int, context: Optional[int] = None) -> Dict[str, Any]:
             """What this benchmark asks in one queue: once, with its last limit, and with the context that all benchmarks of the queue share."""
@@ -4217,9 +4278,13 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             unseen = None if memory else look_first(asks_with(able[0], 1))
             if unseen:
                 return unseen, 0, None
-            held, why = escalate.mac_slots(slots, context, memory[0]) if on_mac else escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
-            if unattended and over_budget(why):
-                return over_note(str(over_budget(why))), 0, None
+            held, why = gate.read(slots, context) if on_mac else escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
+            floor = gate.floor(context)
+            error = gate.against(why, max(1, floor), BEGAN_WITH) if unattended else None
+            if error:
+                return over_note(error), 0, None
+            if floor:
+                return None, floor, as_begun_with(floor, why)
             say_what_closing_would_do(held, why, say, closing_said, "")
             return None, held, why
 
@@ -4286,7 +4351,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             def fits(limit: int) -> Tuple[int, Dict[str, Any]]:
                 """How many of this benchmark's questions the cards or this Mac hold at once with this reply limit, and why."""
                 context = request_for(component, panel, model, found, kind, 1, args.seed, limit, args.hours)["server"]["context_tokens"]  # noqa: B023 - called here and now
-                return escalate.mac_slots(slots, context, memory[0]) if on_mac else escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
+                return gate.read(slots, context) if on_mac else escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
             # One asking with the tier's last limit, where the definition says so and the cards hold it; otherwise the tier's limits one after another.
             once = bool(ladder) and asks_once_first(component, args.tier, kind, slots, by_memory)
             if once and settled_limits(folder):  # a folder that has asked keeps the limits it began with
@@ -4301,19 +4366,22 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                     once = at_once >= enough  # fewer than usual: a smaller first limit lets more be asked at once
                 if not once:
                     at_once, chosen_by = fits(limits[component])
-                if on_mac and chosen_by["because"] == escalate.NO_FIGURES:
+                limit = ladder[-1] if once and ladder else limits[component]
+                context = request_for(component, panel, model, found, kind, 1, args.seed, limit, args.hours)["server"]["context_tokens"]
+                floor = gate.floor(context)
+                error = gate.against(chosen_by, max(1, floor), BEGAN_WITH) if unattended else None
+                if error:
+                    stopped = over_note(error)
+                elif floor:  # the number is settled, and a measurement now would only choose another
+                    at_once, chosen_by = floor, as_begun_with(floor, chosen_by)
+                    say("   %d at once, as this run began" % at_once)
+                elif on_mac and chosen_by["because"] == escalate.NO_FIGURES:
                     say("   %s" % MAC_NOT_KNOWN)
                 else:
-                    limit = ladder[-1] if once and ladder else limits[component]
-                    context = request_for(component, panel, model, found, kind, 1, args.seed, limit, args.hours)["server"]["context_tokens"]
-                    before = asked_with(context, component) if unattended else 0  # what this run has asked with is not made smaller
-                    words = short_of(chosen_by, max(1, before), BEGAN_WITH) if unattended else None
-                    if not words:
-                        say("   %d at once (%s%s)" % (at_once, chosen_by["because"].replace("_", " "), ", by this Mac's free memory" if on_mac else ""))
-                        say_what_closing_would_do(at_once, chosen_by, say, closing_said)
-                    stopped = over_note(words) if words else None
+                    say("   %d at once (%s%s)" % (at_once, chosen_by["because"].replace("_", " "), ", by this Mac's free memory" if on_mac else ""))
+                    say_what_closing_would_do(at_once, chosen_by, say, closing_said)
                     try:
-                        at_once, chosen_by = (at_once, chosen_by) if stopped else fastest_under(kind, at_once, chosen_by, request_for(component, panel, model, found, kind, 1, args.seed, limit, args.hours), setup["machine"], cache, say, afresh, gate=measured_at)
+                        at_once, chosen_by = fastest_under(kind, at_once, chosen_by, request_for(component, panel, model, found, kind, 1, args.seed, limit, args.hours), setup["machine"], cache, say, afresh, gate=measured_at)
                     except lane.HarnessError:  # stopped meanwhile
                         stopped = {"outcome": "interrupted", "regrade": None, "problem": None}
             made_smaller: List[lane.Go] = []
@@ -4321,8 +4389,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             def clear(request: Dict[str, Any]) -> Tuple[Dict[str, Any], lane.Go]:
                 """Right before each start of this benchmark's server: the memory gate's answer for the number at once that it is really started with."""
                 places, context = request.get("concurrency", 1), request["server"]["context_tokens"]
-                least = places if settled_slots(folder) else asked_with(context, component) or 1  # noqa: B023 - called here and now
-                go = gate.ask(places, context, least)
+                go = gate.ask(places, context, own=bool(settled_slots(folder)), alone=bool(COMPONENTS[component].get("one_at_a_time") or COMPONENTS[component].get("agent")))  # noqa: B023 - called here and now
                 if not go.capped:
                     return request, go
                 if once and go.at_once < enough:  # noqa: B023
@@ -4335,6 +4402,10 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                 request = request_for(component, panel, model, found, kind, at_once, args.seed, ladder[-1] if once else limits[component], args.hours, args.terminal_bench_turns,
                                       args.terminal_bench_free_disk, ceiling=None if once else ceilings.get(component),
                                       ladder=ladder if ladder and not once and lists_its_limits(args.tier) else None, on_card=on_card)
+                floor = 0 if args.slots or settled_slots(folder) or COMPONENTS[component].get("one_at_a_time") or COMPONENTS[component].get("agent") else gate.floor(request["server"]["context_tokens"])
+                if floor and floor != at_once:  # also where neither memory nor a measurement chose
+                    at_once, chosen_by = floor, chosen_by and as_begun_with(floor, chosen_by)
+                    continue
                 differed = noted_difference(folder, notes.get(component, {}))
                 # With several at once on a Mac, a larger limit's number is worked out from its memory again. One at a time stays one.
                 asks, more = (run_agent, {}) if COMPONENTS[component].get("agent") else (run_component, {"by_this_macs_memory": True} if on_mac and request.get("concurrency", 1) > 1 else {})
@@ -4357,7 +4428,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                     notes[component]["regrade_differed"] = differed
                 if not str(notes[component].get("problem") or "").startswith(NO_ROOM) or asked_before(folder):
                     break
-                if unattended and at_once <= asked_with(request["server"]["context_tokens"], component):  # what this run has asked with is not made smaller where nobody can see it
+                if floor:  # what this run has asked with is not made smaller where nobody can see it
                     break
                 if decides and at_once > (enough if once else 1):  # the estimate was a little high
                     at_once -= 1
@@ -4387,9 +4458,9 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                 asked_by = setup["commit"]
             if asked_by:
                 notes[component]["commit"] = asked_by
-            words = notes[component].pop(OVER, None)
-            if words:
-                raise ended_over_budget(words)
+            error = notes[component].pop(OVER, None)
+            if error:
+                raise ended_over_budget(error)
         write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
         one = next(item for item in (*summary["components"], *summary["extension"]["components"]) if item["component"] == component)

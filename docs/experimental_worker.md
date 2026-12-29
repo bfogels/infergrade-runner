@@ -69,19 +69,21 @@ score, and does not say that the file cannot run here: `infergrade capability-in
 
 The same rule holds before every later start of a model server in the job, by a reading made for that start and for the number at once that it is started with. A reading from before a measurement, a wait or
 another benchmark does not count. Where not even one question fits, nothing more is started. Where fewer fit than the run had chosen by itself, a run that has not asked yet begins with as many as fit, and the
-report says so (`at_once_chosen.capped`, from what to what). Once the run has asked a benchmark with a number, it does not go below it: it stops, and goes on when there is room for that many. Where the job names a number at
+report says so (`at_once_chosen.capped`, from what to what). Once the run has asked a benchmark with a number, it asks every later one of the same context with that number, also after a stop
+and whatever a later measurement would prefer. Where that many do not fit, it stops, and goes on when they do. Where the job names a number at
 once (`slots`), that number has to fit. It is never lowered: too little memory for it ends the job in the same way, and a benchmark whose server cannot load the model for it has no score, with that as the reason.
-(Under an older index that asks again what ran out, a later, larger reply limit may ask fewer at once, as in a run by hand, and the report says so.) Memory has three endings, and they are three different events:
+(Under an older index that asks again what ran out, a later, larger reply limit may ask fewer at once, as in a run by hand, and the report says so.) Memory has four endings, and they are four different events:
 
 | What is said | What happened | The job in the Hub |
 |---|---|---|
 | `memory estimate exceeded available budget, run not attempted` | Nothing was asked. | Failed. No report. |
 | `run started, stopped before the next benchmark because the memory estimate exceeded available budget, 2 of 4 benchmarks complete (GPQA Diamond, MMLU-Pro)` | The estimate had no room for the next start. Nothing that was running was ended. | Back in the queue with that reason. No report yet. What was asked stays in the job's folder, and the same job goes on from there on this machine and asks no finished benchmark again. |
+| `run stopped before the next start because the free memory or the model's own memory figure was unavailable, 0 of 4 benchmarks complete` | On a Mac: macOS gave no figure for its free memory, or the model's server did not show what it takes. Whether there is room is not known, so nothing was started. | Back in the queue with that reason, and what was asked is kept. This counts as an attempt, so the Hub ends the job as failed after ten. |
 | `started, stopped at the memory guard, because memory pressure was critical`, beside a benchmark in the report | A benchmark was being asked, and the memory guard ended it, because the machine itself said that memory was short. | The report is sent, and that benchmark has no score. |
 
 A job that was given back is claimed again after a minute, and the memory is looked at before anything is started. An attempt that finds still no room asked nothing and does not count as one, so the job waits
 for as long as it takes. The Hub hands out this machine's oldest job first, so it also keeps the later ones waiting: cancel it in the Hub to let them through. A worker that takes
-a job up again says which of the three it was: `this machine had this job before: ...`.
+a job up again says which of the four it was: `this machine had this job before: ...`.
 
 **Index results are public.** A worker that offers the capability index says so once when it starts, before it asks for a job: what anyone can read, what is never shown (your
 name, this machine's name and the model's answers), and that a run by hand sends nothing. One that no longer offers the index and still has an index report to send says it before it sends that. The desktop app shows none of the worker's lines but the one of the job that it runs.

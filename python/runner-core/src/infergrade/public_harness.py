@@ -1148,6 +1148,10 @@ class NoRoom(HarnessError):
     """A model server was not started, because there is no room in memory for it now."""
 
 
+class NoReading(NoRoom):
+    """The same where it is not known whether there is room: the free memory, or what this model takes, could not be learned. That is no word on either being too little."""
+
+
 class NotCleared(RuntimeError):
     """A model server was about to be started without the gate's answer for it. That is a fault in this code and no finding about the machine, so nothing may pass it over."""
 
