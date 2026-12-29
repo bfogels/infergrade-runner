@@ -2256,7 +2256,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((saved["version"], saved["experimental"], "publishable" in saved), (index.VERSION, True, False))
             # Whether an estimated number may travel is not decided here: the field stays, and stays true.
             self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
-            words = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, and there it is public."
+            words = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, which can become public there."
             self.assertEqual((folder / "index-report.txt").read_text().rstrip().splitlines()[-1], words)
             self.assertIn('<li>%s</li></ul></details>\n</div></body></html>' % words, (folder / "index-report.html").read_text())  # the last line of "How to read this"
             self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)
@@ -3386,6 +3386,48 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertFalse(self.holds(body), body["run"])
         self.assertEqual((body["run"]["model"]["label"], body["report"]["setup"]["model"]["label"]), ("m", "m"))
         self.assertFalse(any(map(self.holds, self.again()[1:])))
+
+    def test_an_older_folder_is_sent_without_names_whatever_they_look_like(self):
+        """An earlier version took the file's name from the end of the whole address: `?sig=KEY/part.gguf` gave `part.gguf`, and `?sig=a/KEY.gguf` gave `KEY.gguf`. No look at the name tells."""
+        url = "https://example.com/m.gguf"
+        self.assertEqual(self.with_an_address(url)[0], 0)
+        place = self.root / "run/index-run.json"
+        begun = json.loads(place.read_text())
+        self.assertEqual(begun["setup"][index.NAMED], index.NAMED_BY_PATH)
+        for file, label in (("m.gguf?sig=%s", "model"), ("%s", "model"), ("%s.gguf", "%s"), ("part.gguf", "m.gguf-sig-%s")):
+            with self.subTest(file):
+                record = json.loads(json.dumps(begun))
+                del record["setup"][index.NAMED]
+                record["setup"]["model"].update(file=file.replace("%s", self.KEY), label=label.replace("%s", self.KEY))
+                record["notes"]["ifbench"] = {**record["notes"].get("ifbench", {}), "problem": "could not read %s" % record["setup"]["model"]["file"]}
+                place.write_text(json.dumps(record))
+                before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+                body, shown = delivery.prepared(self.root / "run", index)
+                self.assertFalse(self.holds(body) or self.holds(shown), body["run"])
+                self.assertEqual((body["run"]["model"]["label"], body["report"]["setup"]["model"]["label"], body["report"]["setup"]["model"]["file"], body["report"]["measured_on"]["model_file"]), ("withheld",) * 4)
+                self.assertEqual((body["run"]["model"]["sha256"], body["report"]["measured_on"]["model_sha256"]), (begun["setup"]["model"]["sha256"],) * 2)
+                self.assertEqual(body["report_sha256"], lane._digest(body["report"]))
+                self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}, before)  # the folder keeps what it had
+        # Going on with an older folder makes nothing known of its earlier part.
+        older = json.loads(json.dumps(begun))
+        del older["setup"][index.NAMED]
+        place.write_text(json.dumps(older))
+        self.assertEqual(self.with_an_address(url)[0], 0)
+        self.assertNotIn(index.NAMED, json.loads(place.read_text())["setup"])
+        self.assertEqual(delivery.prepared(self.root / "run", index)[0]["run"]["model"]["label"], "withheld")
+        # The names that Runner has itself for a listed file are no part of an address.
+        listed = next(iter(index.MODELS.values()))
+        older["setup"]["model"].update({key: listed[key] for key in ("label", "file", "sha256")})
+        self.assertTrue(index.names_known(older["setup"]))
+        for key in ("label", "file", "sha256"):
+            self.assertFalse(index.names_known({**older["setup"], "model": {**older["setup"]["model"], key: "another"}}))
+
+    def test_a_folder_that_is_begun_now_keeps_its_names_and_no_report_says_how_they_were_made(self):
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)  # and when it is continued
+        body, _ = delivery.prepared(self.root / "run", index)
+        self.assertEqual((body["run"]["model"]["label"], body["report"]["measured_on"]["model_file"]), ("model", "m.gguf"))
+        self.assertNotIn(index.NAMED, json.dumps(body) + (self.root / "run/index-report.json").read_text())
 
     def test_deliver_refuses_a_name_that_still_has_a_part_of_an_address(self):
         self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)

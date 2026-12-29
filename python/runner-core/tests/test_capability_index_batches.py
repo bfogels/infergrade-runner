@@ -1252,6 +1252,39 @@ class PoolTests(made.MadeUpRuns):
 
     REST = ("mmlu_pro", "ifbench", "livecodebench")
 
+    def test_a_conflicting_regrade_counts_for_every_copy_of_the_same_replies(self):
+        """Which copy stands for the others is by size and name, and says nothing of what a regrade found: the finding is about the replies, which all of them have."""
+        for component, disputed in (("gpqa_diamond", True), ("livecodebench", False)):
+            original, other = self.batch("m-" + component, 1, 0.8, component=component), self.batch("b-" + component, 2, 0.2, component=component)
+            for first in ("a-", "z-"):  # before and after the original by name
+                duplicate = original.with_name(first + component)
+                shutil.copytree(original, duplicate)
+                for regraded, elsewhere in ((duplicate, original), (original, duplicate)):
+                    made.regraded(regraded / "runs" / component, identical=False)
+                    made.regraded(elsewhere / "runs" / component)
+                    for order in ((original, duplicate, other), (other, duplicate, original)):
+                        with self.subTest(component=component, first=first, regraded=regraded.name, order=[one.name for one in order]):
+                            code, said, found = self.pool(*order)
+                            if disputed:
+                                self.assertEqual((code, found["index"]), (2, None), said)
+                                self.assertEqual({one["run"] for one in found["separated"] if "the offline regrade gave other grades" in one["why"]}, {original.name, duplicate.name})
+                            else:
+                                self.assertEqual((code, [(one["questions"], one["verified"]) for one in found["components"]], found["index"]["verified"]), (0, [(60, False)], False), said)
+                                self.assertEqual({why["reason"] for why in found["components"][0]["not_verified"]}, {"regrade_differs"})
+                # One copy without a regrade takes nothing from the one that has it.
+                (original / "runs" / component / "rescore.json").unlink()
+                made.regraded(duplicate / "runs" / component)
+                for order in ((original, duplicate, other), (other, duplicate, original)):
+                    code, said, found = self.pool(*order)
+                    self.assertEqual((code, [one["verified"] for one in found["components"]]), (0, [True]), said)
+                shutil.rmtree(duplicate)
+                made.regraded(original / "runs" / component)
+            # A run that asked the same questions anew has replies of its own, and a doubt about the others' is none about them.
+            again = self.batch("n-" + component, 1, 0.8, component=component)
+            made.regraded(original / "runs" / component, identical=False)
+            code, said, found = self.pool(original, again, other)
+            self.assertEqual((code, "copy of" in said, {"n-" + component, "b-" + component} <= {one["run"] for one in found["components"][0]["runs"]}), (0, False, True), said)
+
     def part(self, name, components, **setup):
         """A run that `--components` limited to these, with its server and its level as a real record has them."""
         served = {key: setup.pop(key) for key in ("binary", "libraries") if key in setup}

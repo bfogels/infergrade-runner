@@ -1443,7 +1443,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
 
 ### What shows how a run was asked
 
-Index results are public, and a run counts as asked at the index's own settings only where its report shows that. So the setup of every report has these
+Index results are made to be public, and a run counts as asked at the index's own settings only where its report shows that. So the setup of every report has these
 fields, also where the values are the usual ones. Where a run's own files do not show a thing it is null or absent, and never filled in. By benchmark means an object
 with the benchmarks' ids as its keys.
 
@@ -1755,10 +1755,13 @@ that Hub alone, so another `--api-url` is refused before the report is made, unl
 ([the rule](experimental_worker.md#experimental-worker)). A redirect is not followed. The Hub shows it to its owner beside the results of jobs, marked as delivered by hand. It is experimental:
 the Hub must have its capability index queue switched on for the owner's account. No other command uploads anything.
 
-- **Index results are public.** Before anything is sent, `deliver` says so and waits for a yes. `--yes` says it in advance, for a script. Without a terminal and without
-  `--yes` nothing is sent. It says: "This sends the report to InferGrade, where index results are public. Anyone can read its scores, the model file, how it was asked and the kind of
+- **Index results are public once the Hub's public index is open.** Until then only your account can see them. Before anything is sent, `deliver` says so and waits for a yes. `--yes` says it in advance, for a script. Without a terminal and without
+  `--yes` nothing is sent. It says: "This sends the report to InferGrade. Index results are public there once its public index is open; until then only your account can see it. Of a public result anyone can read its scores, the model file, how it was asked and the kind of
   machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown. For public runs, InferGrade may ask Hugging Face about the repository and revision in your report and check the file's digest and size to show its name. It cannot be deleted there, only retracted. To keep it to yourself, stop here:
   nothing was sent, and a run that is not delivered sends nothing."
+- **A run that an earlier version began is sent without its model's file name and label.** An earlier version could take a part of a download address, and a key in it, for the file's name, and a
+  name does not show that. So both are sent as `withheld`, and `deliver` says so. The model's digest and every result are sent as they are, and nothing in the folder changes. A run of a file that Runner
+  lists keeps its names.
 - **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and
   nothing is written into the folder. Only its time of writing is kept, if everything else in it is what the records say.
 - **What is sent** is that report, in which a reason that names a folder, this machine or its user is replaced whole by fixed words, as in

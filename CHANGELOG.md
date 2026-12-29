@@ -25,7 +25,8 @@ incremental changes only — see the git history.
 - **A model of which nobody declared the levels is confirmed to think** where its template renders another prompt with thinking off. It is asked at its template's default as before, and the report says which named level that default is rendered like, where the template shows it.
 - **`--model-source` says where a local model file is from,** as the person's statement (`model.source.known_from`: `stated` or `fetched`). A setup has the measured size of the model file (`size_bytes`), and the notice before a report is sent says that InferGrade may ask Hugging Face about it.
 - **The address of a model file no longer reaches a report through the file's name.** For a model file in JSON with a `url` and no `file`, the name was taken from the whole address, so a query with a key in it (a signed or token link) stood in the run folder, in the
-  report and in what `deliver` sends. Now the name is the path's alone, an address with a user name or password is refused, and `report` and `deliver` leave out what an earlier version wrote.
+  report and in what `deliver` sends. Now the name is the path's alone, an address with a user name or password is refused, and `report` leaves out what an earlier version wrote. `deliver` sends a run that an earlier version began without its model's
+  file name and label (`withheld`), because such a name can look like any other. Runs of a listed file keep theirs.
 - **`pool` no longer mixes setups where the runs asked different benchmarks.** It checked the setup only within each benchmark, so a run of one benchmark with thinking on and a run of the others with thinking off, or on another server, came out as
   one index "of one setup". Now all runs have to agree on the whole setup first, the definition that they were asked under included, and a score whose sampling is not known is in no pool. The largest set that does is pooled, whatever the order of the names, and two sets of one size are refused.
 - **`pool` refuses to call one run a pool.** Where no two of the named runs are of one setup it says so with the reasons, prints no index and ends with exit code 2. Where some are left out, that comes first. A setting that differs is named with
@@ -44,7 +45,7 @@ incremental changes only — see the git history.
   comparison used that count. The report also says whether the number at once was measured by this run or kept from before it, and when.
 - **`capability-index plan` says what holds on this machine.** Its hours are at a speed and it says whose, this model's own on this machine where a run beside it measured it, and they are no longer called the most.
   It names the number at once that `run` would take from a kept measurement, and only the downloads that are still missing (`--files` as for `run`).
-- **Index results are public, and Runner says so.** `capability-index deliver` says it before anything is sent and waits for a yes (`--yes` for scripts), and a worker that offers
+- **Index results are public once the Hub's public index is open, and Runner says so.** Until then only the account that sent them can see them. `capability-index deliver` says it before anything is sent and waits for a yes (`--yes` for scripts), and a worker that offers
   the index says it when it starts, or at the latest before it sends an index report. A run that is not delivered sends nothing.
 - **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
   16, where it asked one at a time. It counts only memory that no program needs, keeps an eighth of the Mac's memory

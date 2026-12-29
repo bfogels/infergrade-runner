@@ -56,7 +56,7 @@ names one; see [What the worker tells the Hub](#what-the-worker-tells-the-hub). 
 worker started: Hub api.infergrade.com, this machine is Mac Studio
 offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model
 models and servers that it fetches are kept in /Volumes/E/infergrade/files
-Index results are public. This worker sends each finished index run to InferGrade. Anyone can read its scores, ...
+This worker sends each finished index run to InferGrade. Index results are public there once its public index is open; until then ...
 waiting for jobs
 job xjob-0123456789abcdef: capability-index, tier quick, batch 2, model spark-x2.6-4b
 ...
@@ -85,7 +85,7 @@ A job that was given back is claimed again after a minute, and the memory is loo
 for as long as it takes. The Hub hands out this machine's oldest job first, so it also keeps the later ones waiting: cancel it in the Hub to let them through. A worker that takes
 a job up again says which of the four it was: `this machine had this job before: ...`.
 
-**Index results are public.** A worker that offers the capability index says so once when it starts, before it asks for a job: what anyone can read, what is never shown (your
+**Index results are public once the Hub's public index is open.** Until then only your account can see them. A worker that offers the capability index says so once when it starts, before it asks for a job: what anyone can read, what is never shown (your
 name, this machine's name and the model's answers), which questions were answered right (by their place, sent to compare runs and not shown), that for public runs InferGrade may ask Hugging Face about the repository and revision in the report, and that a run by hand sends nothing. One that no longer offers the index and still has an index report to send says it before it sends that. The desktop app shows none of the worker's lines but the one of the job that it runs.
 
 A job that ends otherwise has a line that says so with the reason, such as `failed job ...: the model file could not be
@@ -551,5 +551,5 @@ For the other job types, the lane's own report: the model label, digests of the 
 size and GPU layers, all settings, counts, timings, item ids and a memory summary. For an
 attached server it includes its loopback address. It holds no questions, replies or file
 paths. The Hub takes a report of this queue only with the marks `"experimental": true` and `"publishable": false`. They keep it apart from the Hub's older, verified results, and do not say whether it is
-shown: index results are public. An index report gets the second mark only as it is sent.
+shown: who can see an index result is the Hub's rule. An index report gets the second mark only as it is sent.
 When something fails, only a short fixed reason is sent.
