@@ -104,7 +104,14 @@ Run the full local Python verification pass with:
 ./scripts/test_all.sh
 ```
 
-That script runs the runner-core unit and integration-style tests with stdlib `unittest` (the repo intentionally does not use pytest). CI also lints Python with `ruff check python scripts`; the rule set lives in [`ruff.toml`](ruff.toml).
+That script runs the runner-core unit and integration-style tests with stdlib `unittest` (the repo intentionally does not use pytest), divided between several processes. While developing, name the closest test files, and check that large code does not get larger. CI runs this check on PRs to `develop`:
+
+```bash
+PYTHONPATH=python/runner-core/src python3 scripts/run_tests.py test_worker
+python3 scripts/check_code_health.py
+```
+
+CI also lints Python with `ruff check python scripts`; the rule set lives in [`ruff.toml`](ruff.toml).
 
 For the baseline Rust workspace checks, run:
 
