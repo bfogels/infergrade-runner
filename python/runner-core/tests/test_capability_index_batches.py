@@ -167,7 +167,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
                 report["identity"]["escalation"] = escalate.named(request, lane.load_panel(request["panel"]))
                 report["escalation"] = {"escalates": True, "limits": report["identity"]["escalation"]["limits"], "re_asks": "none", "re_asks_expected": escalate.expected(request)[0],
                                         "re_asks_checked": {"replies_asked_again": 0, "began_with_the_earlier_reply": 0}, "not_ended_at_the_ceiling": 0, "rungs": []}
-            (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
+            (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": made.served(folder)}))
             made.sampled(report, request)
             made.left_by_the_lane(folder, report, regrade=None)
             return report
@@ -1248,6 +1248,26 @@ class PoolTests(made.MadeUpRuns):
                 code, said, found = self.pool(part, gpqa, rest)
                 self.assertEqual((code, name + "-incomplete" in found["pooled_runs"]), (2 if words else 0, False), said)
                 self.assertIn("%s-incomplete, IFBench: it has no counted score there" % name, said)
+
+    def test_another_kv_cache_is_another_setup_and_one_not_recorded_is_alike_only_with_another(self):
+        def part(name, components, kind):
+            folder = self.part(name, components)
+            for component in components:
+                saved = folder / "runs" / component
+                (saved / "run.json").write_text(json.dumps({"attempts": made.served(saved, kind) if kind else [{"asked": True}]}))
+            return folder
+        f16, q8, unknown = part("f16", ("gpqa_diamond",), "f16"), part("q8", self.REST, "q8_0"), part("unknown", self.REST, None)
+        self.assertEqual(index.read_run(f16)["setup"]["kv_cache"], {"k": "f16", "v": "f16"})
+        for other, words in ((q8, "keys q8_0, values q8_0"), (unknown, "not recorded")):
+            for order in ((f16, other), (other, f16)):
+                code, said, found = self.pool(*order)
+                self.assertEqual((code, found["index"]), (2, None), said)
+                self.assertIn("KV cache (%s)" % "; ".join(("keys f16, values f16", words) if order[0] is f16 else (words, "keys f16, values f16")), said)
+        self.assertEqual(self.pool(f16, part("f16-rest", self.REST, "f16"))[0], 0)
+        self.assertEqual(self.pool(unknown, part("unknown-gpqa", ("gpqa_diamond",), None))[0], 0)
+        setups = [index.evidence.with_cache(folder, json.loads((folder / "index-run.json").read_text())["setup"]) for folder in (f16, q8, unknown)]
+        self.assertEqual([batches.other_setup(setups[0], one) for one in setups], [[], ["another KV cache"], ["its KV cache is not recorded"]])
+        self.assertEqual([batches.same_run_setup(setups[0], one) for one in setups], [True, False, False])
 
     def test_the_largest_set_of_runs_of_one_setup_is_pooled_whatever_order_they_are_named_in(self):
         at = lambda level: {"reasoning": {"asked": "highest", "level": level, "levels": ["low", "high"], "source": "x", "server": [], "sent": {}}}  # noqa: E731

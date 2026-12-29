@@ -3603,7 +3603,8 @@ MOST_ROUNDS = 20  # how often `--batch next` begins again at batch 1 with anothe
 def setup_to_ask(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapping[str, int]) -> Dict[str, Any]:
     """The setup of the run that this line asks for, as far as `batches.same_run_setup` reads one. With the server: a run of another build is no batch of this one, as `pool` says too."""
     given = getattr(args, "server_binary", None)
-    server = {"runtime": batches.CUSTOM_SERVER, "server_sha256": sha256_of(Path(given).expanduser()) if Path(given).expanduser().is_file() else None} if given else {"runtime": RUNTIMES.get(accelerator())}
+    server = {"runtime": batches.CUSTOM_SERVER, "server_sha256": sha256_of(Path(given).expanduser()) if Path(given).expanduser().is_file() else None} if given else {
+        "runtime": RUNTIMES.get(accelerator()), "kv_cache": {"k": "f16", "v": "f16"}}  # an index run names no types, and these are the pinned server's own. Of another server nobody knows them before it runs
     return {**server, "model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
             "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
             "asked_once": definition.asks_once(DEFINITION, args.tier), **({"reasoning": model["thinking"]} if model.get("thinking") else {}),
@@ -3633,6 +3634,7 @@ def batch_lines(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapp
             setup = json.loads(saved.read_text(encoding="utf-8"))["setup"]
             if setup["model"]["label"] != model["label"]:
                 continue
+            setup = evidence.with_cache(saved.parent, setup)
             apart, done = batches.other_setup(mine, setup), finished_here(saved.parent)
             has = {name: batches.covers(held[name], panel) or [] for name, panel in setup["panels"].items() if name in held and name in done}
             numbers, part = sorted({one for found in has.values() for one in found}), [name for name in TIERS[definition.first_tier(DEFINITION)] if name in held and name not in has]
@@ -3672,7 +3674,7 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     mine = setup_to_ask(args, model, limits)
     first_seed = getattr(args, "seed", 1)
     for again in range(1, MOST_ROUNDS + 1):
-        args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named, declared=declared, round_=again), declared)
+        args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named, declared=declared, round_=again, recorded=evidence.with_cache), declared)
         if args.batch is not None:
             args.batch_round = again
             break
@@ -3681,7 +3683,7 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     if args.batch is None:
         raise IndexError_("every batch that can be asked here is in a finished run of this setup in %s. `pool` reports them together" % folders)
     # A run of this batch that was stopped is continued: what its own folder holds is not a reason to leave anything out.
-    args.batch_held = batches.held_here(folders, mine, TIERS, finished_here, skip=named or Path(batch_folder(args, model)).resolve(), declared=declared, round_=args.batch_round)
+    args.batch_held = batches.held_here(folders, mine, TIERS, finished_here, skip=named or Path(batch_folder(args, model)).resolve(), declared=declared, round_=args.batch_round, recorded=evidence.with_cache)
     if args.batch_round > 1:
         if hasattr(args, "seed"):
             args.seed = first_seed + args.batch_round - 1
@@ -4823,7 +4825,7 @@ def settings_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> Dict[str
         return (", ".join("%s %s" % (name, format(size, ",")) for name, size in held.items()) if len(set(held.values())) > 1 else format(next(iter(held.values())), ",")) if held and all(held.values()) else None
 
     def cache(setup: Mapping[str, Any]) -> Optional[str]:
-        return "keys %(k)s, values %(v)s" % setup["kv_cache"] if setup.get("kv_cache") else None
+        return None if "kv_cache" not in setup else "keys %(k)s, values %(v)s" % setup["kv_cache"] if setup["kv_cache"] else "not recorded"
     found = {what: [read(one), read(other)] for what, read in (("context in tokens", context), ("KV cache", cache), ("server build", build), ("seed", lambda setup: str(setup["seed"])))}
     if "server build" not in batches.run_wide_apart(*map(batches.recorded_setup, (one, other))):  # one build has other files on another kind of machine
         del found["server build"]

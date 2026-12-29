@@ -99,6 +99,13 @@ def sampled(report, request):
         report["sampling"] = {"asked": True, "ran_on": "card", "because": "asked", "requests": {}}
 
 
+def served(folder, kind="f16"):
+    """What a benchmark's server leaves beside its record: the line of its log that names the types of its KV cache. Returns the record's attempts, which say where to read."""
+    (folder / "private").mkdir(parents=True, exist_ok=True)
+    (folder / "private/server.log").write_text("0.00.284.356 I llama_kv_cache: size =  480.00 MiB ( 40960 cells,   6 layers,  1/1 seqs), K (%s):  240.00 MiB, V (%s):  240.00 MiB\n" % (kind, kind))
+    return [{"asked": True, "server": {}, "server_log_start": 0}]
+
+
 def left_by_the_lane(target, report, regrade=True, authors=None):
     """One component's folder as the lane leaves it: the report with the digest of its settings, which every report of the lane
     carries, and a regrade of that report. `regrade` says whether it gave the same grades; None leaves the folder without one."""

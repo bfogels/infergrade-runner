@@ -357,7 +357,7 @@ class WhatIsStoredAndShown(v01.Runs):
                                  server={"context_tokens": request["server"]["context_tokens"]}, concurrency=request.get("concurrency", 1))
             for item in report["items"]:
                 item["seconds"] = 12.0
-            (folder / "run.json").write_text(json.dumps({"state": "complete", "identity": {}, "attempts": [{"asked": True}]}))
+            (folder / "run.json").write_text(json.dumps({"state": "complete", "identity": {}, "attempts": made.served(folder)}))
             made.left_by_the_lane(folder, report, regrade=None)
             return report
 

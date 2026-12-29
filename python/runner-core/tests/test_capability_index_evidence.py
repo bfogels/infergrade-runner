@@ -361,7 +361,7 @@ class WhatARunRecords(v01.Runs):
             report["attempts"] = [{**report["attempts"][0], **attempt(request["server"]["context_tokens"], **self.shows(request)), lane.PROMPTS: self.count(report)}]
             stable.made.left_by_the_lane(folder, {**report, "identity_sha256": lane._digest(report["identity"])}, regrade=None)
             (folder / "run.json").write_text(json.dumps({"state": "complete", "identity": {}, "attempts": report["attempts"]}))
-            (folder / "private").mkdir()
+            (folder / "private").mkdir(exist_ok=True)
             (folder / "private/server.log").write_bytes(log_of())
             return report
         patch = mock.patch.object(lane, "run", as_the_lane)

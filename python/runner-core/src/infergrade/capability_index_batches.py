@@ -286,29 +286,31 @@ def limits_path(identity: Mapping[str, Any]) -> Optional[List[Any]]:
     return list(steps)
 
 
+CACHE = "KV cache"  # its types change what is computed. By the server's log, so a folder without one does not record it, and then it is alike only with another that does not
 # What of a setup holds for a whole run, whichever benchmarks it asked, by the names of `setup_of`. The rest is a benchmark's own: its limit, context, tools and scoring version.
-RUN_WIDE = ("mode", "sampler", "sampling counts", "asked", "reasoning", "server build")
+RUN_WIDE = ("mode", "sampler", "sampling counts", "asked", "reasoning", "server build", CACHE)
 
 
 def recorded_setup(setup: Mapping[str, Any]) -> Dict[str, Any]:
     """The run-wide part of a setup (`RUN_WIDE`) by the run folder's own record, before a benchmark's record is read: by the very function that reads one, `setup_of`.
-    `server build` is None where the record names no server."""
+    `server build` is None where the record names no server. The types of the KV cache are there only where the setup has a word on them, which can be that they are not recorded."""
     place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
     ran = (setup.get("server_build") or {}).get("ran") or {}  # a report's setup has both digests, a folder's own record that of the program
     server = {"binary_sha256": setup.get("server_sha256") or ran.get("server_sha256"), "beside_binary_sha256": setup.get("beside_binary_sha256") or ran.get("beside_binary_sha256")}
     whole = setup_of({"server": server, "one_queue": setup.get("one_queue")}, setup, {}, counts_as(place, setup["model"].get("sampler_sent")))
-    return {**{name: whole[name] for name in RUN_WIDE}, "server build": whole["server build"] if setup.get("runtime") else None}
+    return {**{name: whole[name] for name in RUN_WIDE if name != CACHE}, "server build": whole["server build"] if setup.get("runtime") else None, **({CACHE: setup["kv_cache"]} if "kv_cache" in setup else {})}
 
 
 def run_wide_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
-    """The names of what differs between two runs' run-wide setups. `pool`, `compare` and `--batch next` all go by this. A server that one side does not name is no difference."""
+    """The names of what differs between two runs' run-wide setups. `pool`, `compare` and `--batch next` all go by this. A server that one side does not name is no difference, and neither is a
+    KV cache of which one side has no word yet. One that a finished run did not record is another than one that is known."""
     def apart(mine: Any, theirs: Any, name: str) -> bool:
         if name == "server build":
             if mine is None or theirs is None:
                 return False
             if isinstance(mine, dict) and isinstance(theirs, dict):
                 return any(None not in (mine.get(key), theirs.get(key)) and mine.get(key) != theirs.get(key) for key in {*mine, *theirs})
-        return bool(mine != theirs)
+        return bool(mine != theirs) and not (name == CACHE and not (CACHE in one and CACHE in other))
     return [name for name in RUN_WIDE if apart(one.get(name), other.get(name), name)]
 
 
@@ -325,16 +327,17 @@ def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
 def other_setup(mine: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
     """What keeps a run of this model from being a batch of this setup, by what `same_run_setup` holds the two to, in words about the other run."""
     theirs = recorded_setup(other)
-    words = {"mode": "another mode", "sampler": "another sampler", "sampling counts": "sampled in another way", "asked": theirs["asked"], "reasoning": level_words(level_of(other)), "server build": "another server"}
+    words = {"mode": "another mode", "sampler": "another sampler", "sampling counts": "sampled in another way", "asked": theirs["asked"], "reasoning": level_words(level_of(other)), "server build": "another server",
+             CACHE: "its KV cache is not recorded" if theirs.get(CACHE) is None else "another KV cache"}
     apart = run_wide_apart(recorded_setup(mine), theirs)
-    return [words[name] for name in ("reasoning", "sampler", "mode", "asked", "sampling counts", "server build") if name in apart] + (["other reply limits"] if _limits_apart(mine, other) else [])
+    return [words[name] for name in ("reasoning", "sampler", "mode", "asked", "sampling counts", "server build", CACHE) if name in apart] + (["other reply limits"] if _limits_apart(mine, other) else [])
 
 
 def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mapping[str, str]], finished: Callable[[Path], Sequence[str]],
-              skip: Optional[Path] = None, declared: Optional[Mapping[str, Any]] = None, round_: int = 1) -> Dict[str, Dict[int, str]]:
+              skip: Optional[Path] = None, declared: Optional[Mapping[str, Any]] = None, round_: int = 1, recorded: Callable[[Path, Mapping[str, Any]], Mapping[str, Any]] = lambda folder, setup: setup) -> Dict[str, Dict[int, str]]:
     """The batches that the run folders in `folders` hold for this setup, with a score: for each benchmark, batch number to folder name.
     `skip` is this run's own folder: what it holds already is continued, and is no reason to leave anything out. `round_` is
-    which asking of the batches is looked for: 1 for the first, 2 for the runs that asked them again with another seed."""
+    which asking of the batches is looked for: 1 for the first, 2 for the runs that asked them again with another seed. `recorded` adds to a folder's setup what its files show."""
     found: Dict[str, Dict[int, str]] = {}
     batches = plan(tiers, declared)
     for saved in sorted(folders.glob("*/index-run.json")) if folders.is_dir() else ():
@@ -342,7 +345,7 @@ def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mappi
             continue
         try:
             other = json.loads(saved.read_text(encoding="utf-8"))["setup"]
-            if not same_run_setup(setup, other) or other.get("round", 1) != round_:
+            if not same_run_setup(setup, recorded(saved.parent, other)) or other.get("round", 1) != round_:
                 continue
             done = finished(saved.parent)
             for component, panel in other["panels"].items():
@@ -505,6 +508,8 @@ def differs_in(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
             continue
         if name == "reply limits":
             found.append("%s (%s; %s tokens)" % (name, limits_words(mine), limits_words(theirs or [None])))
+        elif name == CACHE:
+            found.append("%s (%s)" % (name, "; ".join("keys %s, values %s" % (one.get("k"), one.get("v")) if one else "not recorded" for one in (mine, theirs))))
         elif isinstance(mine, dict) and isinstance(theirs, dict):
             inside = sorted(key for key in {*mine, *theirs} if mine.get(key) != theirs.get(key))
             sent = [(part.get("generate") or {}).get("reasoning_history", "none") for part in (mine, theirs)]
@@ -551,7 +556,7 @@ def _whole_run(entries: Sequence[Mapping[str, Any]], one_limit: bool) -> Tuple[D
     found: Dict[str, Any] = {}
     mixed: List[str] = []
     for name in RUN_WIDE:
-        values = {digest(one["setup"][name]): one["setup"][name] for one in entries if name != "sampling counts" or one["setup"][name] is not None}
+        values = {digest(one["setup"][name]): one["setup"][name] for one in entries if name not in ("sampling counts", CACHE) or one["setup"][name] is not None}
         if name == "sampling counts" and len(values) > 1:  # a benchmark with tools samples on the processor also where the others do on the card
             values = {"": CARD_NOT_PLAIN}
         if len(values) > 1:
@@ -646,7 +651,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             if doubt:
                 separated.append({**about, "differs_in": ["server build"], "why": doubt})
                 continue
-            key = setup_of(identity, summary["setup"], spec, (row.get("sampling") or {}).get("counts_as"))
+            key = {**setup_of(identity, summary["setup"], spec, (row.get("sampling") or {}).get("counts_as")), CACHE: (row.get("server") or {}).get("kv_cache")}
             entries.append({"run": name, "about": about, "row": row, "setup": key, "folder": folder, "panel": row["panel"], "round": summary["setup"].get("round", 1), "one_at_a_time": bool(spec.get("one_at_a_time")),
                             "generation": identity.get("generation") or {}, "by_hand": _limit_by_hand(index, component, summary, key["reply limits"]), "lane_sha256": (identity.get("runner") or {}).get("lane_sha256"),
                             "batches": covers(batches[component], row["panel"]) if component in batches else None})
