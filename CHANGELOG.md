@@ -7,13 +7,16 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
-- **Security: the desktop app no longer trusts three withdrawn certificate authorities.** The app's Python checks its connections against the list
-  of authorities that comes with it. That list was of February 2026 and still held `emSign ECC Root CA - G3`, whose intermediates were revoked in
-  October 2026 because their keys were compromised
-  ([GHSA-6q48-6c7w-9gw2](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2)). Someone who held such a key and sat
-  on your network path could have posed as your Hub or as Hugging Face to the app's worker and read the token it sends.
-  The app now has Python 3.12.16 and a list of October 2026. The build refuses a list that holds one of these roots, and the release check fails
-  when the pinned Python is older than 60 days. Benchmark tools are prepared again on first use, because the app's Python changed.
+## 0.4.3 (contract 0.3.43)
+
+- **Update the desktop app before reconnecting.** The fix ships with the app. Updating your system Python leaves the bundled copy unchanged.
+- **Check for unfinished capability index runs before updating.** An interrupted benchmark cannot resume across this update.
+  Keep the original results folder and restart any unfinished benchmark in a new folder after updating.
+- **The desktop worker’s default trust list now excludes three withdrawn certificate authorities.** The previous bundle included
+  `emSign ECC Root CA - G3`. Compromised intermediate keys could have let an attacker on the network path impersonate a service
+  and read tokens sent to it ([security advisory](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2)).
+  The app bundles Python 3.12.16 and the October 2026 trust list. If you set `SSL_CERT_FILE`, review your custom list separately.
+  The build checks for withdrawn roots and the release check fails when the pinned Python is older than 60 days.
 
 ## 0.4.2 (contract 0.3.43)
 
