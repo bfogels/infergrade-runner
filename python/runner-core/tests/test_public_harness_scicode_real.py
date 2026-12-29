@@ -5,6 +5,7 @@ Opt-in because it needs Docker, the prepared Inspect harness and SciCode's 1 GB 
   INFERGRADE_TEST_SCICODE=1 python3 -m unittest test_public_harness_scicode_real
 No model runs, so no score here says anything about a model.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import math
 import os

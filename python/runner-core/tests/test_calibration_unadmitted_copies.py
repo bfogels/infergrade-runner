@@ -3,6 +3,7 @@
 Bundles come from the real writer via calibration_bundle_fixture (case preparation and container
 evaluation mocked). A failed retry leaves the earlier scored capability_run.json beside a failed summary.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import shutil
 import subprocess

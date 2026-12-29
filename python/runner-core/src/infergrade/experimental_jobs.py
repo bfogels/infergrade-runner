@@ -89,7 +89,7 @@ def validate_job(job: Any) -> Dict[str, Any]:
         # The one job under reference_v1. It quotes the sampler with its source, a citation that neither side opens.
         # The model is that of a setup or one that the job names: `job_problem` holds it to exactly one of the two.
         _closed(job, "job", {"job_version": int, "type": str, "limits": dict, "index": str, "tier": str, "protocol": str, "sampler": dict},
-                {"setup": str, "model": dict, "batch": int, "slots": int})
+                {"setup": str, "model": dict, "batch": int, "slots": int, "index_sha256": str})
         _closed(job["limits"], "limits", {"component_wall_seconds": int})
         problem = index_job.job_problem(job)
         if problem:
@@ -288,6 +288,13 @@ class Queue:
 
     def __init__(self, api_url: str, api_token: Optional[str] = None) -> None:
         self.api_url, self.api_token = api_url, api_token
+        self.said_public = False  # whether this worker has said that index results are public
+
+    def say_public(self, say: Callable[[str], None]) -> None:
+        """Before the first index report that this worker sends, wherever the report comes from. One that offers the index has said it when it started."""
+        if not self.said_public:
+            say(index_job.WORKER_NOTICE)
+            self.said_public = True
 
     def call(self, path: str, payload: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:
         try:
@@ -425,7 +432,9 @@ def beginning(api_url: str, machine: index_job.Machine, types: List[str], offere
     lines = ["worker started: Hub %s%s, this machine is %s" % (hub.hostname, ":%d" % hub.port if hub.port else "", label or socket.gethostname()),
              "offers %s" % (" and ".join(offers) or "nothing now, and only finishes the job it has")]
     if index_job.JOB_TYPE in types:
+        lines += ["also offers %s, a draft, because it was started with --offer-draft" % name for name in machine.drafts]
         lines.append("%s are kept in %s" % ("models and servers that it fetches" if machine.model_fetch else "servers that it fetches", index_job.files_folder(state, machine)))
+        lines.append(index_job.WORKER_NOTICE)
     return lines
 
 
@@ -437,7 +446,7 @@ def asked_for(job: Any) -> str:
         return ""
     what = [job["type"]]
     if job["type"] == index_job.JOB_TYPE:
-        what += ["tier %s" % job["tier"]] + (["batch %d" % job["batch"]] if "batch" in job else [])
+        what += ([job["index"]] if job["index"] != index_job.definition.CURRENT else []) + ["tier %s" % index_job.tier_words(job)] + (["batch %d" % job["batch"]] if "batch" in job else [])
     else:
         what.append(job["panel"] if job["type"] == "public-benchmark" else job["workload"])
     model = job.get("model")
@@ -512,6 +521,12 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
         say("job %s%s" % (job_id, asked_for(claimed.get("job"))))
+        if isinstance(claimed.get("job"), dict) and claimed["job"].get("type") == index_job.JOB_TYPE:
+            before = index_job.earlier_ending(state / job_id)
+            if before:
+                say("this machine had this job before: %s" % before)
+            with contextlib.suppress(OSError):  # said. What this attempt comes to is another matter
+                (state / job_id / index_job.STOPPED).unlink()
         status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable, machine)
         if reason != cleanup_hold.REASON:  # that ending is said where it happens, and the way out of the hold stays the last line
             say(how_it_ended(job_id, status, reason))
@@ -559,6 +574,9 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             return "unconfirmed", "worker access refused"
         if stop.reason == "lost":
             return "lost", None
+        if job["type"] == index_job.JOB_TYPE:
+            queue.say_public(say)
+            report = index_job.for_the_hub(report)
         if queue.complete(job_id, claim_id, report):
             return "completed", None
         say("the Hub did not confirm the result; it is saved and will be sent again")
@@ -589,6 +607,10 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             return ("interrupted" if queue.settle(job_id, claim_id, "release", "interrupted") else "unconfirmed"), None
         reason = reason_text(error)
         say(str(error))
+        if isinstance(error, index_job.OutOfRoom):  # as after Ctrl-C it can go on, so it is given back and not failed. An attempt that asked nothing is none
+            with contextlib.suppress(OSError):
+                write_json_atomic(str(folder / index_job.STOPPED), {"reason": reason}, durable=True)
+            return ("released" if queue.settle(job_id, claim_id, "release", reason, started=error.asked) else "unconfirmed"), reason
         if reason.startswith("not started: "):
             return ("released" if queue.settle(job_id, claim_id, "release", reason, started=False) else "unconfirmed"), reason
         with contextlib.suppress(OSError):
@@ -603,6 +625,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                                          "Needed to run jobs unless --capability-index is given.")
     parser.add_argument("--capability-index", action="store_true", help="Also run capability index jobs that name their own model: a built-in one, or a GGUF file on Hugging Face "
                                                                         "at a fixed revision with its SHA-256. This machine fetches the file.")
+    parser.add_argument("--offer-draft", action="append", metavar="INDEX", help="Also offer and run this draft of the capability index, by its full name. May be given more than once. "
+                                                                                "Without it no draft is offered. No setting or environment variable does the same.")
     parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that the capability index run fetches. A model that is already there is used. "
                                                        "Default: capability_index_files in the --state folder.")
     parser.add_argument("--state", help="Folder for jobs and results. Default: ~/.infergrade/experimental-jobs")
@@ -626,7 +650,8 @@ def command(args: argparse.Namespace, api_url: str) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
     state = Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
     files = getattr(args, "files", None)
-    machine = index_job.Machine(Path(files).expanduser().resolve() if files else None, bool(getattr(args, "capability_index", False)))
+    machine = index_job.Machine(Path(files).expanduser().resolve() if files else None, bool(getattr(args, "capability_index", False)),
+                                tuple(dict.fromkeys(getattr(args, "offer_draft", None) or ())))
     try:
         if getattr(args, "clear_hold", False):
             return clear_hold(state, lane.default_cache())
@@ -644,11 +669,19 @@ def command(args: argparse.Namespace, api_url: str) -> int:
             from .experimental_setup import Usable  # it imports this module
 
             usable = Usable(setups, lane.default_cache(), machine)
+        for name in machine.drafts:
+            wrong = index_job.draft_problem(name)
+            if wrong:
+                raise JobError("--offer-draft: %s" % wrong)
         types, offered, problem = offer_now(setups, usable, machine)
+        if machine.drafts and index_job.JOB_TYPE not in types and not problem:
+            raise JobError("--offer-draft needs a worker that runs the capability index: --capability-index, or a setup that allows it")
         if problem and not (state / "claim.json").is_file():  # an earlier claim may have a result to send
             raise JobError(problem)
         for line in beginning(api_url, machine, types, offered, state):
             say(line)
+            if line == index_job.WORKER_NOTICE:
+                queue.said_public = True
         seldom = Seldom(say)
         while True:
             try:

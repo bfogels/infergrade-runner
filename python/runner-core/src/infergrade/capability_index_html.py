@@ -16,15 +16,19 @@ from html import escape
 import math
 import re
 import time
-from typing import Any, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from . import capability_index_at_once as at_once_measured
 from . import capability_index_batches as batches
 from . import capability_index_definition as definition
+from . import capability_index_evidence as evidence
 from . import public_harness_card_sampling as card_sampling
 from .paths import runner_root
 
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
-_, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
+_PARTS, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
+STATE = definition.state_words(definition.load())
+NAME = definition.index_words(definition.load())  # "capability index v0.2"
 ESTIMATED = "An estimated index: not everything that the index counts was measured, and the mean of what was measured stands in for the whole."
 # A score is measured when the harness graded it. Verified is more, and is said where it holds. A number that is not verified is shown
 # as any other, with one line of what lacks it and why: it carries no mark, because nothing about the number is less than it says.
@@ -93,6 +97,8 @@ def machine_of(seen: Mapping[str, Any]) -> str:
     return ", ".join(counted) or seen.get("chip") or seen["system"]
 
 
+COMPONENT_NAMES: Dict[str, str] = {name: spec["name"] for name, spec in _PARTS.items()}  # of the index in use, also set there
+TIER_NAMES: Dict[str, str] = {}  # what a reader sees for a tier's id, where the index in use gives its tiers names (capability_index.use)
 SEVERAL_MACHINES = "Its benchmarks ran on different machines, so times and speeds are each row's own, and there is no estimate for other tiers"
 
 
@@ -160,7 +166,8 @@ def _ran_out(one: Mapping[str, Any]) -> Tuple[str, bool]:
         count = climbed["not_ended_at_the_ceiling"]
     if one.get("score") is None or not count or not whole:
         return "", False
-    return "%d of %d hit the %sreply limit" % (count, whole, "last " if climbed.get("rungs") else ""), count > MUCH_RAN_OUT * whole
+    thinking = "" if climbed.get("rungs") or not budget.get("ran_out_while_thinking") else ", %d still thinking" % budget["ran_out_while_thinking"]
+    return "%d of %d hit the %sreply limit%s" % (count, whole, "last " if climbed.get("rungs") else "", thinking), count > MUCH_RAN_OUT * whole
 
 
 def _beside(one: Mapping[str, Any]) -> Tuple[str, bool]:
@@ -244,7 +251,7 @@ def _curve(one: Mapping[str, Any]) -> str:
     return "".join(parts) + "</svg>"
 
 
-STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there."  # the same words as the text report
+STAYS_HERE = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, which can become public there."  # the same words as the text report
 COMPARISON_STAYS_HERE = "Experimental. This comparison stays on this machine: nothing uploads it."
 # Blue, orange, and the text colour for a third: the Hub's three, which stay apart pair by pair, also for colour-blind readers.
 SERIES = ("var(--series)", "var(--series-2)", "var(--series-3)")
@@ -354,14 +361,15 @@ def _setup(summary: Mapping[str, Any]) -> str:
     model, sampler = setup["model"], setup["model"].get("sampler") or {}
     rows = [("Model file", "%s%s" % (escape(model["label"]), " (%s)" % escape(model["file"]) if model.get("file") else "")),
             ("Its sha256", '<span class="mono">%s</span>' % escape(model["sha256"])),
-            *([("Quant by", "%s <span class=\"meta\">%s at %s</span>" % (escape(model["source"]["provider"]), escape(model["source"].get("repository") or ""),
+            *([("Quant by", "%s <span class=\"meta\">%s at %s</span>" % (escape(maker_words(model)), escape(model["source"].get("repository") or ""),
                                                                       escape(str(model["source"].get("revision") or "")[:12])))] if provider_of(model) else []),
             ("Machines", escape("; ".join(machine_words(seen, setup["machines"]) for seen in setup["machines"]))) if setup.get("machines") else
             ("Machine", escape(machine_of(setup["machine"]) + (" · %s" % setup["machine"]["os"] if setup["machine"].get("os") else ""))),
-            ("Tier", escape(str(setup["tier"]))),
-            ("How it was asked", "Thinking on, the makers' sampler%s" % (escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
+            ("Tier", escape(TIER_NAMES.get(setup["tier"], str(setup["tier"])))),
+            ("How it was asked", "%s%s" % (escape(sentence(evidence.way_words(setup))), "" if evidence.sampler_that_followed(setup) else escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
                                                                       if sampler.get("settings") else "")),
-            ("Seed", escape(str(setup["seed"]))), ("Questions asked at once", escape(("at most %s, by the cards' memory" if setup.get("at_once") else "%s") % setup["slots"]))]
+            ("Seed", escape(str(setup["seed"]))), ("Questions asked at once", escape((("at most %s, by this Mac's memory" if setup["at_once"].get("chosen_by") == "this_macs_free_memory" else "at most %s, by the cards' memory") if setup.get("at_once") else
+                                                                                                          "%s, given for this run and not chosen by memory" if setup.get("slots_given") else "%s") % setup["slots"]))]
     if sampler.get("source"):
         rows.insert(5, ("The sampler is from", '<span class="mono">%s</span>' % escape(sampler["source"])))
     unnamed = [name for name in ("top_k", "top_p", "min_p") if name in (model.get("sampler_sent") or {}) and name not in (sampler.get("settings") or {})]
@@ -374,12 +382,25 @@ def _setup(summary: Mapping[str, Any]) -> str:
         rows.append(("Earlier reasoning", escape(batches.reasoning_history_words(components))))
     if setup.get("customer"):
         rows.append(("Customer model", escape("%s plays the customer in the tool-use conversations" % setup["customer"]["label"])))
+    shown = evidence.setup_rows(setup, lambda component: COMPONENT_NAMES.get(component, component))
     rows += [("Question sets", escape("; ".join("%s: %s" % (one["name"], one["panel"]) for one in components) or MISSING)),
-             ("Server build", escape(setup["runtime"])),
+             *([("Server build", escape(setup["runtime"]))] if not shown else [(label, escape(words)) for label, words in shown]),
              ("Runner version", '<span class="mono">%s</span>%s' % (escape(setup["commit"] or "unknown"), escape("".join(" · " + line for line in summary.get("other_versions") or []))))]
     if index.get("index"):
         rows.append(("Index definition", escape(index["index"])))
     return '<table class="setup"><tbody>%s</tbody></table>' % "".join("<tr><th>%s</th><td>%s</td></tr>" % pair for pair in rows)
+
+
+def _times(summary: Mapping[str, Any]) -> List[str]:
+    """How long one task took, a row for each benchmark. Nothing for a report without times."""
+    rows = evidence.time_rows(summary)
+    if not rows:
+        return []
+    head_ = "".join("<th>%s</th>" % escape(word) for word in ("", "Half within", "9 of 10 within", "Longest", ""))
+    body = "".join("<tr><th>%s</th>%s<td>%s</td></tr>" % (escape(name), "".join('<td>%s</td>' % escape(one) for one in figures), escape(words)) for name, figures, words in rows)
+    whole = summary.get("time_per_task")
+    return [closed("Time per task", '<div class="scroll"><table><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>%s' % (head_, body, notes([evidence.TIME_IS])),
+                   "half of the questions within %s" % evidence.seconds_words(whole["median_seconds"]) if whole else "")]
 
 
 def notes(items: Sequence[str], capital: bool = True) -> str:
@@ -401,6 +422,11 @@ def how_to_read(items: Sequence[str]) -> str:
     return closed("How to read this", notes(items))
 
 
+def maker_words(model: Mapping[str, Any]) -> str:
+    """`provider_of` for a reader. A repository that a person named for a local file is said to be that: nobody here checked it."""
+    return provider_of(model) + (" (as stated, not checked)" if provider_of(model) and model["source"].get("known_from") == "stated" else "")
+
+
 def provider_of(model: Optional[Mapping[str, Any]]) -> str:
     """Who made a model file, where its report says where the file came from. Nothing where it does not: no guess from a file's name."""
     return ((model or {}).get("source") or {}).get("provider") or ""
@@ -412,13 +438,13 @@ def other_providers(models: Sequence[Optional[Mapping[str, Any]]]) -> str:
 
 
 LONG = 30  # words: a note longer than this is cut at the end of its first sentence, with a mark that it goes on in the report's JSON
-NOT_PROTECTED = "Grades are not protected: a program can read its tests' expected outputs. Not a trusted public score"
+NOT_PROTECTED = "Programs run beside the expected outputs, so one could pass unsolved. No independent regrade: rest no decision on this alone"
 
 
 def clip(line: str) -> str:
     """A note of a page: the standing sentence about grades that nothing protects in a short one, and the reason a definition gives for a
     diagnostic or against published scores cut after its first part where it runs long, with … for what the JSON and the text report hold in full."""
-    line = re.sub(r"A program can pass its own problem without solving it:.*$", NOT_PROTECTED, line, flags=re.S)
+    line = re.sub(r"(?:The benchmark's own test runner executes a program inside|A program can pass its own problem without solving it:).*$", NOT_PROTECTED, line, flags=re.S)
     if not line.startswith(("a diagnostic, shown and never counted: ", "not comparable with published scores: ")) or len(line.split()) <= LONG:
         return line  # only what a definition says of a benchmark is cut: a caveat of this run is said whole
     first = re.split(r"(?<=[a-z0-9)%])[.;] (?=[A-Za-z])", line, maxsplit=1)
@@ -445,10 +471,10 @@ def _read_before(summary: Mapping[str, Any]) -> List[Tuple[str, List[str]]]:
 
 def page(summary: Mapping[str, Any]) -> str:
     index, setup, components = summary["index"], summary["setup"], summary["components"]
-    label, maker = setup["model"]["label"], provider_of(setup["model"])
-    out: List[str] = [head("Capability index: %s" % label, "InferGrade capability index · experimental candidate", label,
+    label, maker = setup["model"]["label"], maker_words(setup["model"])
+    out: List[str] = [head("Capability index: %s" % label, "InferGrade %s · %s" % (NAME, STATE), label,
                            "Measured on this model file, on %s · %s · %s tier%s" % (
-                               "%d machines: see each row under All figures" % len(setup["machines"]) if setup.get("machines") else "this machine: %s" % machine_of(setup["machine"]), day(summary["written"]), setup["tier"], " · quant by %s" % maker if maker else ""))]
+                               "%d machines: see each row under All figures" % len(setup["machines"]) if setup.get("machines") else "this machine: %s" % machine_of(setup["machine"]), day(summary["written"]), TIER_NAMES.get(setup["tier"], setup["tier"]), " · quant by %s" % maker if maker else ""))]
     # One block: the headline number, and beside it the categories it is the mean of, each with its interval and its number of questions.
     out.append('<section class="card"><div class="block">%s%s</div>' % (_headline(index, components), _categories(index, components)))
     # With the number: at most two short lines, the ones a reader needs before the number is used. How many replies hit the reply limit
@@ -506,12 +532,21 @@ def page(summary: Mapping[str, Any]) -> str:
         under.append(SEVERAL_MACHINES)
     if summary.get("projected_hours"):
         lacks = {name: names for name, names in (summary.get("projection_lacks") or {}).items() if name in summary["projected_hours"]}
-        under.append("At this speed a whole tier takes about: %s" % ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items()))
-        under += ["Not in those hours, because this run did not ask them: %s" % "; ".join("%s %s" % (name, ", ".join(names)) for name, names in lacks.items())] if lacks else []
+        under.append("At this speed a whole tier takes about: %s" % ", ".join("%s %.1f h" % (TIER_NAMES.get(name, name), hours) for name, hours in summary["projected_hours"].items()))
+        under += ["Not in those hours, because this run did not ask them: %s" % "; ".join("%s %s" % (TIER_NAMES.get(name, name), ", ".join(names)) for name, names in lacks.items())] if lacks else []
+    if any(((one.get("at_once_chosen") or {}).get("memory") or {}).get("estimate_exceeded") for one in components):
+        under.append("The memory estimate was exceeded when the run began. A person started it all the same, one at a time")
+    for words in dict.fromkeys("%d at once: %s" % (one["at_once_chosen"]["used"], at_once_measured.when_measured(one["at_once_chosen"])) for one in components
+                               if (one.get("at_once_chosen") or {}).get("because") == at_once_measured.MEASURED):
+        under.append(words)
+    smaller = [(one["name"], one["at_once_chosen"]["capped"]) for one in components if (one.get("at_once_chosen") or {}).get("capped")]
+    if smaller:
+        under.append("Started with fewer at once than was chosen, because less memory was free by then: %s" % ", ".join("%s %d instead of %d" % (name, why["to"], why["from"]) for name, why in smaller))
     if setup.get("shared_machine"):
         under.append("This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence")
     out.append(closed("All figures", "".join(table) + notes(under), "every number, with its decimal"))
     out.append(closed("Setup", _setup(summary), "model file, sampler, seed, versions"))
+    out += _times(summary)
     floors = ["%s: %s" % (one["name"], one.get("floor_is") or definition.GUESSING) for one in components if one.get("floor")]
     out.append(how_to_read([
         "The index is the mean of its measured categories. A category is the mean of its counted benchmarks",
@@ -538,15 +573,9 @@ def _spent(summary: Mapping[str, Any]) -> Tuple[Optional[int], Optional[float], 
             [one["name"] for one, value in tokens if not value], [one["name"] for one, value in seconds if not value])
 
 
-def _names(summaries: Sequence[Mapping[str, Any]]) -> List[str]:
-    """What each run is called on a comparison: its model's name, or "Run 1" and "Run 2" where several runs are of one model."""
-    labels = [one["setup"]["model"]["label"] for one in summaries]
-    return labels if len(set(labels)) == len(labels) else ["Run %d" % (place + 1) if labels.count(label) > 1 else label for place, label in enumerate(labels)]
-
-
 def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
                     about_index: str = "", verified_note: Optional[str] = None, said: Sequence[str] = (), told: Sequence[str] = (), extension: Sequence[str] = (),
-                    sides: Optional[Sequence[Tuple[int, int]]] = None, marks: Sequence[str] = ()) -> str:
+                    sides: Optional[Sequence[Tuple[int, int]]] = None, marks: Sequence[str] = (), names: Optional[Sequence[str]] = None) -> str:
     """Several runs on the same panels: what is established between them first, then their index and each component as rows on one scale.
     The runs keep the order they were given in: sorted by score they would read as a ranking, which overlapping intervals do not carry.
     `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
@@ -556,14 +585,16 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     `said` are the sentences about what the runs differ in beyond their model, and what the comparison did about each.
     `told` are the caveats beside the scores that are compared: what counts as not right without a grade that says so, and what grades are not protected against.
     `marks` name the runs with many empty replies, a line for each, and stand open under the indexes: such a number may be no measure of its model.
+    `names` is what each run is called, as in the printed comparison (`capability_index.run_names`). Without it that is its model's label.
     Open on the page are the verdicts, the bars, those marks and at most two short lines a card. What the runs differ in, the caveats and how to read the page are closed sections."""
-    labels, names = [one["setup"]["model"]["label"] for one in summaries], _names(summaries)
+    labels = [one["setup"]["model"]["label"] for one in summaries]
+    names = list(names or labels)
     one_model = len(set(labels)) == 1 and len(labels) > 1
     colours = list(SERIES) if len(summaries) <= len(SERIES) else ["var(--series)"] * len(summaries)  # more than three colours would not stay apart
     parts = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
     between = [(names[a], names[b]) for a, b in sides] if sides else [(pair["first"], pair["second"]) for pair in pairs]
     title = "Capability index: %d runs of %s" % (len(summaries), labels[0]) if one_model else "Capability index: %d models" % len(summaries)
-    out: List[str] = [head(title, "InferGrade capability index · experimental candidate · comparison", title, "%s tier · %s · in the order given, not ranked" % (
+    out: List[str] = [head(title, "InferGrade %s · %s · comparison" % (NAME, STATE), title, "%s tier · %s · in the order given, not ranked" % (
         tier, "the same mode for every run" if said else "the same questions, limits and mode for every run"))]
     out.append('<section class="card"><h2>Index</h2>')
     estimated = any(one["index"].get("estimated") for one in summaries)
@@ -575,7 +606,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
         out.append('<p class="note said">%s</p>' % escape(about_index.rstrip(".") + "."))
     out.append('<div class="rows">')
     for one, name, colour in zip(summaries, names, colours):
-        index, maker = one["index"], provider_of(one["setup"]["model"])
+        index, maker = one["index"], maker_words(one["setup"]["model"])
         value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
         out.append(_row(name, ("its own index" if about_index else "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial")
                         + (" · quant by %s" % maker if maker else ""),

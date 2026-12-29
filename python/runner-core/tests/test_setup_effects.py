@@ -6,6 +6,7 @@ comparison to take them, and `run` is tried with the lane's `run` and `rescore` 
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import io
 import itertools
 import json
@@ -508,7 +509,7 @@ class RunTests(unittest.TestCase):
         self.asked, self.requests, self.interrupt = [], [], None
         self.wrong = {"model-q8_0": Q8, "model-q4_k_m": Q4, "model-q2_k": {MMLU: range(140), BFCL: range(70), IFBENCH: range(80)}, "model-q8_0-kv-q8_0": Q8}
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             label, panel = request["model"]["label"], request["panel"]
             lane.validate_request(request, cache_types=True)
             self.asked.append((label, panel, resume))

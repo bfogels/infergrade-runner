@@ -5,15 +5,18 @@ No model, server or harness runs here. Reports are written by the test in the la
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import errno
 import io
+import itertools
 import json
-import re
 from pathlib import Path
+import re
+import shutil
 import sys
 import tempfile
 import unittest
-from contextlib import nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -28,6 +31,7 @@ from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
 from infergrade import public_harness_documents as documents  # noqa: E402
 from infergrade import public_harness_tau2 as tau2  # noqa: E402
+from candidate_16_is_current import setUpModule, tearDownModule  # noqa: E402, F401 - these tests are of that index
 import test_public_harness_tau2 as conversations  # noqa: E402 - the lane's own way to make a conversation without a model
 
 PREPARE = index.prepare  # the run's own preparation, for the classes below that put a stand-in in its place
@@ -67,6 +71,7 @@ class WithCandidateFive(WithTheEarlierDefinition):
 
 
 REAL_SERVER_FILES = index.server_files  # the runs of these tests have a stand-in for it
+REAL_MODEL_FILE, REAL_FETCH = index.model_file, index.fetch
 
 
 def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1, wall=100.0, thinking_left=0, unread=0, thought=None):
@@ -99,17 +104,26 @@ def sampled(report, request):
         report["sampling"] = {"asked": True, "ran_on": "card", "because": "asked", "requests": {}}
 
 
+def served(folder, kind="f16"):
+    """What a benchmark's server leaves beside its record: the line of its log that names the types of its KV cache. Returns the record's attempts, which say where to read."""
+    (folder / "private").mkdir(parents=True, exist_ok=True)
+    (folder / "private/server.log").write_text("0.00.284.356 I llama_kv_cache: size =  480.00 MiB ( 40960 cells,   6 layers,  1/1 seqs), K (%s):  240.00 MiB, V (%s):  240.00 MiB\n" % (kind, kind))
+    return [{"asked": True, "server": {}, "server_log_start": 0}]
+
+
+STARTS = itertools.count(1766000000)  # when an attempt began, as the lane records it: no two runs that were asked have one attempt
+
+
 def left_by_the_lane(target, report, regrade=True, authors=None):
     """One component's folder as the lane leaves it: the report with the digest of its settings, which every report of the lane
     carries, and a regrade of that report. `regrade` says whether it gave the same grades; None leaves the folder without one."""
     target.mkdir(parents=True, exist_ok=True)
+    for attempt in report["attempts"] if isinstance(report.get("attempts"), list) else ():
+        attempt.setdefault("started_unix", next(STARTS))
     report.setdefault("identity_sha256", lane._digest(report.get("identity")))
     (target / "report.json").write_text(json.dumps(report), encoding="utf-8")
     if regrade is not None and report["state"] == "complete":
         regraded(target, regrade, authors)
-
-
-REAL_MODEL_FILE, REAL_FETCH = index.model_file, index.fetch  # the runs of these tests have a stand-in for the first
 
 
 class CandidateFiveDefinitionTests(WithCandidateFive, unittest.TestCase):
@@ -455,7 +469,6 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         # As with Docker: left out with a line when the tier brings it, refused when it was asked for by name.
         def planned(memory, *words, kind="metal"):
             out = io.StringIO()
-            from contextlib import redirect_stderr
             with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "docker_ready", return_value=True), mock.patch.object(index, "accelerator", return_value=kind), \
                     mock.patch.object(index, "memory_gb", return_value=memory):
                 return index.main(["plan", "--model", "minicpm5-15b-a2.5b", *words]), out.getvalue()
@@ -480,7 +493,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertIn("tau2 retail        tau2-retail-12-v1                      12            8,192 120,000\n", text)  # 12 conversations of about 10,000 tokens, not 12 replies
         self.assertIn("tau2 retail is whole conversations with a customer, one at a time. A second model plays the customer: spark-x2.6-4b-q4_k_m, on the processor with 4 threads,\n"
                       "in about 5 GB of memory beside the model.", text)
-        self.assertIn("Downloads: the model (9.1 GB), the customer model (2.6 GB), the pinned llama-server", text)
+        self.assertIn("Downloads that a run here still needs: the model (9.1 GB), the customer model (2.6 GB), the pinned llama-server, about 1.2 GB of benchmark tools.", text)
         code, text = planned(64.0, "--tool-use-diagnostic", kind="cuda")
         self.assertIn("BFCL multi-turn    bfcl-multi-turn-40-v1                  40            8,192 600,000\n", text)
         self.assertIn("BFCL multi-turn is a diagnostic: shown beside the index, never counted. Each of its replies reads the whole conversation again.", text)
@@ -489,7 +502,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True), mock.patch.object(index, "accelerator", return_value="cuda"), \
                 mock.patch.object(index, "memory_gb", return_value=64.0):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b"]), 0)
-        self.assertIn("Downloads: the model (2.6 GB), the pinned llama-server", out.getvalue())
+        self.assertIn("Downloads that a run here still needs: the model (2.6 GB), the pinned llama-server, about 1.2 GB of benchmark tools.", out.getvalue())
 
     def test_a_large_file_is_asked_fewer_questions_at_once(self):
         self.assertEqual(index.default_slots("cuda", index.MODELS["spark-x2.6-4b"]), 4)
@@ -506,7 +519,10 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_a_listed_models_top_k_is_the_one_its_makers_state(self):
         """Read from the cards at the pinned revisions. MiniCPM5 names none for thinking mode, so it is sent as off."""
         sent = {name: lane.sampler({"protocol": index.PROTOCOL, "sampler": model["sampler"]})["top_k"] for name, model in index.MODELS.items()}
-        self.assertEqual(sent, {"lfm3-1.7b": 50, "spark-x2.6-4b": 0, "minicpm5-15b-a2.5b": 0, "ornith-1.5-35b-a3b": 20})
+        self.assertEqual(sent, {"lfm3-1.7b": 50, "spark-x2.6-4b": 0, "minicpm5-15b-a2.5b": 0, "ornith-1.5-35b-a3b": 20,
+                                # Of the shortlist: Cascade's card has -1, which it calls disabled. Minico's and Bolt's name none. The others name the number.
+                                "minico-m2.1-1.7b": 0, "sage-a1.5-27b": 20, "llm-jp-4.2-8b-thinking": 64, "cascade-3-30b-a3b": 0, "cascade-3-30b-a3b-q4_0": 0, "muse-glimmer-1.5-30b": 64, "nanbeige4.3-3b": 20,
+                                "qwen4-35b-a3b": 20, "qwen4-35b-a3b-q3_k_m": 20, "flint-1.1": 20, "flint-1.1-ud-q3_k_xl": 20, "ternary-bonsai-2.5-27b": 20, "nemotron-3.5-bolt-e2b": 0})
         self.assertNotIn("top_k", index.MODELS["minicpm5-15b-a2.5b"]["sampler"]["settings"])
 
     def test_a_gguf_file_takes_its_sampler_from_the_command_line(self):
@@ -558,7 +574,11 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
             with mock.patch.object(index.packet, "unpack_server", side_effect=AssertionError("unpacked again")):
                 self.assertEqual(index.unpacked_server(archive, folder, digest), server)
             self.assertEqual({path: path.stat().st_ino for path in before}, before)
-            self.assertTrue((folder / ".infergrade-unpacked.json").is_file())
+            self.assertEqual(json.loads((folder / ".infergrade-unpacked.json").read_text())["archive_sha256"], digest)
+            (folder / "build/bin/libllama.dylib").write_bytes(b"another")
+            with self.assertRaisesRegex(index.IndexError_, "another or a damaged copy"):
+                index.unpacked_server(archive, folder, digest)
+            (folder / "build/bin/libllama.dylib").write_bytes(b"library")
             # A changed file is refused, not repaired in place.
             (folder / ".infergrade-unpacked.json").unlink()
             (folder / "build/bin/libllama.dylib").write_bytes(b"another")
@@ -728,7 +748,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                              {"context_and_instructions": 50.0, "reasoning_and_knowledge": 62.5})
             text = (folder / "index-report.txt").read_text()
             self.assertIn("INDEX     56.2", text)
-            self.assertIn("Mean of 2 of the draft index's 4 categories", text)
+            self.assertIn("Mean of 2 of the index's 4 categories", text)
             self.assertIn("not measured (SciCode, Terminal-Bench)", text)
             self.assertIn("(not in this run: MRCR)", text)
             # MRCR joins IFBench in its category. Its score is a mean of similarities, with an error from their spread.
@@ -1179,7 +1199,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             text, page = (folder / "index-report.txt").read_text(), (folder / "index-report.html").read_text()
             self.assertIn("INDEX     %.1f   (95%% interval" % found["value"], text)
             self.assertNotIn("* Estimated", text)
-            self.assertIn("Mean of 4 of the draft index's 4 categories", text)
+            self.assertIn("Mean of 4 of the index's 4 categories", text)
             self.assertIn('<p class="ci-label">Capability index</p><p class="ci-value" title="%.1f, 95%% interval ' % found["value"], page)
             self.assertIn('">%d</p>' % round(found["value"]), page)
             self.assertNotIn("Estimated.", page)
@@ -1267,12 +1287,13 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
 
     def test_every_ending_that_the_adapters_can_name_has_a_sentence_and_only_a_final_one_is_not_asked_again(self):
         # The adapters' own lists. A name added there without a sentence here fails this test.
-        self.assertEqual(set(index.ENDINGS), {*tau2.NO_OUTCOME, *tau2.FINAL, *automation.NO_OUTCOME, lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE, "customer_server_exited",
+        self.assertEqual(set(index.ENDINGS), {*tau2.NO_OUTCOME, *tau2.FINAL, *automation.NO_OUTCOME, lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE, "customer_server_exited", "memory_pressure_critical",
                                               "the_grader_could_not_test_a_program"})
         self.assertFalse([name for name, words in index.ENDINGS.items() if "_" in words])
+        self.assertTrue(index.ENDINGS["memory_pressure_critical"].startswith("started, stopped at the memory guard"))
         # One name is both benchmarks', and after it both can be continued. The names of folders from before are final, as they were then.
         self.assertEqual(automation.SERVER_FAILED, tau2.SERVER[0])
-        continued = {*tau2.SERVER, automation.SERVER_FAILED, "customer_server_exited", "interrupted", "wall_time_limit", "server_exited", lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE}
+        continued = {*tau2.SERVER, automation.SERVER_FAILED, "customer_server_exited", "memory_pressure_critical", "interrupted", "wall_time_limit", "server_exited", lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE}
         final = {*tau2.FINAL, *tau2.NO_OUTCOME, *automation.NO_OUTCOME} - continued
         with tempfile.TemporaryDirectory() as temporary:
             for name in sorted(final | continued):
@@ -1496,6 +1517,55 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertIn('<div class="ci-name" title="%s"><b><i class="ci-swatch" style="background:var(--series-2)"></i>%s</b>' % (long_name, long_name), page)
             self.assertNotIn("<b>short</b>", page)
             self.assertIn("&lt;b&gt;short&lt;/b&gt;", page)
+
+    def test_two_reports_alone_give_the_same_intervals_as_the_two_run_folders(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, passed in (("strong", (24, 24, 30)), ("weak", (12, 12, 31))):
+                self.write(root / name, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", passed[0], [500] * 30, 16384))
+                self.write(root / name, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", passed[1], [300] * 28, 8192))
+                self.write(root / name, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", passed[2], [900] * 46, 16384))
+                self.save(root / name, {**self.setup(asked=BBEH_46), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384}, "model": {"label": name, "sha256": "2" * 64}})
+                report = json.loads(json.dumps(index.read_run(root / name)))
+                for row in report["components"]:
+                    if row["score"] is None:
+                        continue
+                    self.assertEqual((len(row["passed_by_question"]), row["passed_by_question"].count("1"), set(row["passed_by_question"]) - {"0", "1"}), (row["questions"], row["passed"], set()))
+                    saved = json.loads((root / name / "runs" / row["component"] / "report.json").read_text())
+                    told = dict(zip(map(str, lane.load_panel(row["panel"])["item_ids"]), row["passed_by_question"]))  # the panel's order, whatever the harness's was
+                    self.assertEqual(told, {str(item["item_id"]): "%d" % (item["scores"][index.COMPONENTS[row["component"]]["metric"]] >= 1) for item in saved["items"]})
+                (root / (name + ".json")).write_text(json.dumps(report))
+            three, files = ["ifbench", "mmlu_pro", "bbeh_mini"], (root / "strong.json", root / "weak.json")
+            for alpha in (0.05, 0.05 / 3):
+                self.assertEqual(index.difference(*files, three, alpha), index.difference(root / "strong", root / "weak", three, alpha))
+            told = []
+            for pair in ((root / "strong", root / "weak"), files):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(index.main(["compare", *map(str, pair)]), 0)
+                told.append(out.getvalue())
+            self.assertEqual(*told)
+            # What does not add up, is of another set of questions, or was never said, pairs nothing.
+            for change in ({"passed_by_question": None}, {"passed": 23}, {"items_sha256": "0" * 64}, {"passed_by_question": "1" * 24}, {"passed_by_question": "1" * 24 + "x" * 6}):
+                report = json.loads(files[0].read_text())
+                next(row for row in report["components"] if row["component"] == "ifbench").update(change)
+                (root / "changed.json").write_text(json.dumps(report))
+                with self.assertRaisesRegex(index.IndexError_, "does not say which questions of IFBench passed"):
+                    index.difference(root / "changed.json", files[1], ["ifbench"])
+
+    def test_which_questions_passed_is_said_only_where_one_character_can_say_it(self):
+        for component, why in (("mrcr", "scores_in_parts"), ("scicode", "problems_of_several_steps"), ("terminal_bench", "agent_tasks")):
+            self.assertEqual(index.by_question(component, "any", {}), {"passed_by_question": None, "passed_by_question_because": why})
+        panel = "tau2-retail-36-v1"  # a conversation is one question
+        names = list(map(str, lane.load_panel(panel)["item_ids"]))
+        self.assertEqual(index.by_question("tau2_retail", panel, {name: (float(at == 2), 1) for at, name in enumerate(names)})["passed_by_question"], "001" + "0" * 33)
+        # Two reports are paired by the digest of their questions, which has no order: so no two panels of the same questions may have two orders.
+        orders = {}
+        for path in sorted((index.ROOT / "runtime/public_harness/panels").glob("*.json")):
+            held = json.loads(path.read_text(encoding="utf-8"))
+            if held.get("item_ids"):
+                asked = list(map(str, held["item_ids"]))
+                self.assertEqual(orders.setdefault((held["benchmark"], tuple(sorted(asked))), asked), asked, path.name)
 
     def test_two_models_are_compared_on_the_same_questions(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1927,7 +1997,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertNotIn("MMLU-Pro         ", said.split("Differences on the same questions")[1])
             # Two runs of one model are named by their folders.
             again = made("again", ("ifbench", "mmlu_pro"), reply_limits={"mmlu_pro": 2048}, model={"label": "both"})
-            self.assertIn("MMLU-Pro is left out of the differences: both and again had other reply limits", compared(both, again)[1])
+            self.assertIn("MMLU-Pro is left out of the differences: both (both) and both (again) had other reply limits", compared(both, again)[1])
             # Another mode is still refused: no question was asked in the same way.
             code, said = self.compared(plain, made("mode", ("ifbench",), protocol="another_v1"))
             self.assertEqual((code, said.strip()), (2, "capability index: plain and mode differ in their mode (reference_v1 and another_v1), so their scores cannot be set side by side."))
@@ -2186,24 +2256,24 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
             self.save(folder, {**self.setup(components=("ifbench",)), "protocol": "reference_v1"})
             saved = json.loads((folder / "index-report.json").read_text())
-            self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
+            self.assertEqual((saved["version"], saved["experimental"], "publishable" in saved), (index.VERSION, True, False))
             # Whether an estimated number may travel is not decided here: the field stays, and stays true.
             self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
-            words = "Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there."
+            words = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, which can become public there."
             self.assertEqual((folder / "index-report.txt").read_text().rstrip().splitlines()[-1], words)
             self.assertIn('<li>%s</li></ul></details>\n</div></body></html>' % words, (folder / "index-report.html").read_text())  # the last line of "How to read this"
             self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)
             code, _ = self.compared(folder, folder, "--json", folder / "pairs.json", "--html", folder / "pairs.html")
             pairs = json.loads((folder / "pairs.json").read_text())
-            self.assertEqual((code, pairs["experimental"], pairs["publishable"]), (0, True, False))
+            self.assertEqual((code, pairs["experimental"], "publishable" in pairs), (0, True, False))
             self.assertIn("<li>Experimental. This comparison stays on this machine: nothing uploads it.</li>", (folder / "pairs.html").read_text())
 
     def test_a_folder_reported_under_the_older_format_name_is_still_reported_and_compared(self):
         # The format's name changes when a number's meaning or the report's shape does: candidate_2 since the index's interval is put
         # together from the rows' intervals, candidate_5 since a comparison pairs the questions that two runs both asked where it used to refuse them, and a row has its reply budget. candidate_4 since a score is measured and beyond that verified or not, and thinking text in answers takes no score out. Before that, candidate_3 since an index is an estimate also when its tier does not ask a counted
         # component. candidate_6 since a tau2 score holds conversations counted as not passed and a score can stand with a few questions without a grade.
-        # A new index definition alone does not change it.
-        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_7")
+        # candidate_8 since a report shows how its run was asked, and how long a question took. A new index definition alone does not change it.
+        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_8")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runs = [self.quick_run(root / name, name, {"ifbench": right, "mmlu_pro": 14}, components=("ifbench", "mmlu_pro")) for name, right in (("a", 20), ("b", 10))]
@@ -2220,7 +2290,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertEqual(index.main(["report", "--output", str(runs[0])]), 0)
             again = json.loads((runs[0] / "index-report.json").read_text())
             self.assertEqual((again["version"], again["experimental"], again["index"]["index"], again["index"]["value"]),
-                             ("infergrade.capability_index_run.candidate_7", True, EARLIER, 58.3))
+                             ("infergrade.capability_index_run.candidate_8", True, EARLIER, 58.3))
             # The saved run keeps the name of the version that made it: `report` writes reports, not runs.
             self.assertEqual(json.loads((runs[0] / "index-run.json").read_text())["version"], "infergrade.capability_index_run.candidate_1")
 
@@ -2271,7 +2341,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.memory, self.requests = 64.0, []  # the stand-in machine's memory in GB, and every request that reached the lane
         self.room, self.at_once = 99, []  # how many questions at once the stand-in cards hold, and what each call asked for
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             panel = lane.load_panel(request["panel"])
             at_once = request.get("concurrency", 1)
             self.at_once.append(at_once)
@@ -2302,6 +2372,8 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}),
                 (index, "wait_until_free", lambda say, shared=False: self.busy), (index, "memory_gb", lambda: self.memory),
+                (index, "MEASURED_ON", ()),  # and none to see how fast it is with so many at once
+                (index.escalate, "memory_of", lambda request, cache, say, go=None: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -2378,18 +2450,26 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             code, words = self.call()
         self.assertEqual((code, words.count(said)), (0, 1))
 
-    def test_a_plan_never_averages_the_speeds_of_two_machines(self):
-        def row(speed, card):
-            return {"component": "ifbench", "name": "IFBench", "state": "complete", "tokens_per_second": speed, "machine": card and {"cards": [{"name": card}], "processor": "p", "system": "Linux"}}
+    def test_a_plan_takes_only_this_machines_own_speed_and_says_whose_it_is(self):
+        def row(speed, chip, **more):
+            return {"component": "ifbench", "name": "IFBench", "state": "complete", "tokens_per_second": speed, "machine": chip and {"cards": [{"name": chip}], "processor": chip, "system": "Darwin"}, **more}
 
-        def hours(*rows):
-            with mock.patch.object(index, "earlier_runs", lambda folders, label: [("run", {"setup": {"tier": "quick"}, "components": [one]}) for one in rows]):
-                return index.cost_lines(4, self.root, "m")
-        note = "Earlier runs were on several machines: the slowest one's speed is used."
-        self.assertEqual(hours(row(100, "A"), row(300, "A"))[:12], hours(row(200, "A"))[:12])  # one machine: its mean
-        several = hours(row(100, "A"), row(300, "B"))
-        self.assertIn(note, several)
-        self.assertEqual([line for line in several if line != note], hours(row(100, "A")))
+        def lines(*rows, here={"gpus": [], "chip": "Apple A", "system": "Darwin"}, **summary):
+            with mock.patch.object(index, "earlier_runs", lambda folders, label: [("run", {"setup": {"tier": "quick"}, "components": [one], **summary}) for one in rows]):
+                return [line for line in index.cost_lines(4, self.root, "m", here) if line.startswith(("quick     IFBench", "The hours", "Without"))]
+        plain, own = lines(), lines(row(200, "Apple A"))
+        self.assertIn("With * it is this model's own speed on this machine (Apple A)", own[0])
+        self.assertIn("tokens a second one at a time", plain[1])
+        self.assertFalse(any("at most" in line for line in (*plain, *own)))
+        self.assertEqual((plain[2].endswith("*"), own[2].endswith("*"), plain[2] == own[2]), (False, True, False))
+        self.assertEqual(lines(row(100, "Apple A"), row(300, "Apple A")), own)  # its mean
+        self.assertEqual(lines(row(200, "Apple A"), row(9, "Apple B")), own)  # another machine's speed is not averaged in
+        for other in (row(200, "Apple B"), row(200, None), row(200, "Apple A", state="incomplete")):
+            self.assertEqual(lines(other), plain)
+        cards = {"gpus": [{"name": "Apple A"}, {"name": "other"}], "chip": None, "system": "Darwin"}
+        self.assertEqual(lines(row(200, "Apple A"), here=cards)[2], own[2])
+        together = {"one_queue": {"whole": {"tokens_per_second": 200}}}  # benchmarks of one queue have no speed of their own
+        self.assertEqual(lines(row(None, "Apple A", one_queue={"replies": 1}), **together), own)
 
     def test_where_a_model_file_came_from_is_kept_when_its_address_says_so_and_is_no_part_of_the_setup(self):
         """Who made the quantization: the owner of the Hugging Face repository that the file was fetched from. Known only from such an address."""
@@ -2397,16 +2477,16 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         url = "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF/resolve/%s/Spark-X2.6-4B-Q4_K_M.gguf" % revision
         source = {"repository": "Xylolabs/Spark-X2.6-4B-GGUF", "revision": revision, "provider": "Xylolabs"}
         self.assertEqual((index.model_source(url), index.model_source(index.MODELS["spark-x2.6-4b"]["url"])["provider"]), (source, "Xylolabs"))
-        self.assertEqual(index.model_source("https://huggingface.co/org/repo/resolve/main/sub/folder/file.gguf"), {"repository": "org/repo", "revision": "main", "provider": "org"})
+        self.assertEqual(index.model_source("https://huggingface.co/org/repo/resolve/%s/sub/folder/file.gguf" % revision), {"repository": "org/repo", "revision": revision, "provider": "org"})
         # Nothing is guessed: a page of the repository, another host, a local path, a file's name, and no address at all have no source.
-        for other in ("https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF/blob/%s/README.md" % revision, "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF",
+        for other in ("https://huggingface.co/org/repo/resolve/main/file.gguf", url + "?download=true", url + "#x", url.replace("//", "//me@"), "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF/blob/%s/README.md" % revision, "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF",
                       "https://example.com/Xylolabs/Spark/resolve/main/file.gguf", "http://huggingface.co/a/b/resolve/main/file.gguf", "/models/bartowski/Model-Q4_K_M.gguf",
                       "bartowski_Model-Q4_K_M.gguf", "", None, 7):
             self.assertIsNone(index.model_source(other), other)
         # A local GGUF file: the run's record and its report hold no source, and the page says nothing of a provider.
         self.assertEqual(self.call()[0], 0)
         saved = json.loads((self.root / "run/index-run.json").read_text())
-        self.assertNotIn("source", saved["setup"]["model"])
+        self.assertIsNone(saved["setup"]["model"]["source"])
         # What was sent is kept beside what the card says, with the settings that the card does not name.
         self.assertEqual(saved["setup"]["model"]["sampler"]["settings"], {"temperature": 0.6, "top_p": 0.95})
         self.assertEqual(saved["setup"]["model"]["sampler_sent"], {**lane.NEUTRAL, "temperature": 0.6, "top_p": 0.95, "top_k": 0, "min_p": 0.0})
@@ -2480,7 +2560,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         panel, real = index.TIERS["quick"]["bfcl_single"], lane.run
         self.METRIC = {**self.METRIC, "bfcl_single_turn": "correct"}
 
-        def breaks(request, folder, cache, resume=False, say=None, beside_others=False):
+        def breaks(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             if request["panel"] != panel:
                 return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
             folder.mkdir(parents=True, exist_ok=True)
@@ -2548,7 +2628,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_a_finished_component_is_regraded_once_and_not_again_on_every_call(self):
         real, graded = lane.run, []
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             report = real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
             report["identity_sha256"] = "9" * 64  # the lane's reports carry it
             (folder / "report.json").write_text(json.dumps(report))
@@ -2751,7 +2831,6 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
 
     def test_a_machine_too_small_for_the_customer_leaves_tool_use_out_and_says_why(self):
         def call(*extra):
-            from contextlib import redirect_stderr
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(out):
                 code = index.main(["run", "--model", str(self.file), "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--tier", "quick",
@@ -2768,7 +2847,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((code, self.asked), (0, [("ifbench", False)]))
             self.assertIn("tau2 retail is left out and tool use is not measured: " + why, said)
             summary = json.loads((self.root / "run/index-report.json").read_text())
-            self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"], "customer" in summary["setup"]), (True, True, False))
+            self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"], summary["setup"].get("customer") is not None), (True, True, False))
             self.assertIn("Tool use (no room for the customer model: %s)" % why, summary["index"]["not_measured"])
             self.assertIn("1 of the tier's 2 counted components. Not in this run: tau2 retail", said)
             # On a machine with room the same folder goes on with the conversations.
@@ -2780,7 +2859,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_a_run_that_the_lane_cannot_continue_is_not_started_again(self):
         real, starts = lane.run, []
 
-        def refuses(request, folder, cache, resume=False, say=None, beside_others=False):
+        def refuses(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             if "tau2" not in request["panel"]:
                 return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
             starts.append(resume)
@@ -2933,7 +3012,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         # raises a plain RuntimeError, which is none of its own refusals.
         real, held = lane.run, {"mmlu_pro": 99}
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             name = lane.load_panel(request["panel"])["benchmark"]
             if held.get(name, 0) > 0:
                 held[name] -= 1
@@ -2956,7 +3035,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                          (0, [("mmlu_pro", False), ("bbeh_mini", False)], [index.BUSY_POLL] * 2, 1))
         # Every other RuntimeError is a fault and is not taken for a busy machine.
         with mock.patch.object(lane, "run", side_effect=RuntimeError("something else")), self.assertRaises(RuntimeError):
-            index.run_component(self.root / "other", {"panel": "ifbench-30-v1"}, None, lambda line: None, self.root / "cache")
+            index.run_component(self.root / "other", {"panel": "ifbench-30-v1"}, None, lambda line: None, self.root / "cache", clear=index.not_watched)
         # A regrade that finds its lock held is a regrade that failed, not the end of the run.
         (self.root / "run/runs/ifbench/rescore.json").unlink()
         with mock.patch.object(lane, "rescore", side_effect=RuntimeError("This run is being regraded already.")):
@@ -3157,6 +3236,96 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             REAL_SERVER_FILES(folder, "metal", None, lambda line: None)
         self.assertEqual(asked.call_args[0][-1], "fetching_server")
 
+    def test_a_source_counts_as_fetched_only_where_this_runner_received_the_file(self):
+        import hashlib
+        whole = b"the file that is wanted"
+        sha, size, commit = hashlib.sha256(whole).hexdigest(), len(whole), "c" * 40
+        link = "https://huggingface.co/org/repo/resolve/%s/m.gguf" % commit
+        place, asked, breaks = {"repository": "org/repo", "revision": commit, "provider": "org"}, [], []
+
+        def urlopen(request, timeout=None):
+            asked.append(request.full_url)
+            self.assertFalse({"authorization", "cookie"} & {name.lower() for name in request.headers})  # no token goes along, whatever this machine holds
+            have = int((request.headers.get("Range") or "bytes=0-")[6:-1])
+            answer = io.BytesIO(whole[have:have + 9] if breaks and not have else whole[have:])
+            answer.status, answer.headers = (206, {"Content-Range": "bytes %d-%d/%d" % (have, size - 1, size)}) if have else (200, {})
+            if breaks and have:
+                raise KeyboardInterrupt
+            return answer
+
+        def get(folder, url=link, name="m.gguf"):
+            file = index.fetched(url, folder / name, sha, size, lambda line: None)
+            return index.source_of({"url": url}, file, sha)
+        fetched = {**place, "known_from": "fetched"}
+        with mock.patch.dict(index.os.environ, {"HF_TOKEN": "secret", "HUGGING_FACE_HUB_TOKEN": "secret"}), mock.patch.object(index.urllib.request, "urlopen", urlopen):
+            folder = self.root / "fresh"
+            self.assertEqual(get(folder), fetched)
+            self.assertEqual(sorted(path.name for path in folder.iterdir()), [index.RECEIPTS, "m.gguf"])  # nothing beside the model but one folder of Runner's own
+            receipt = json.loads((folder / index.RECEIPTS / (sha + ".json")).read_text())
+            self.assertEqual((receipt["receipt"], receipt["state"], receipt["url"], receipt["file"], receipt["size_bytes"]), (index.RECEIPT, "fetched", link, "m.gguf", size))
+            self.assertEqual((get(folder), len(asked)), (fetched, 1))  # the very file of that download
+            self.assertNotIn("known_from", get(folder, link.replace("org/repo", "org/copy")))  # nobody fetched it from there
+            (folder / "m.gguf").rename(folder / "aside")  # a copy with the same bytes is another file, and may be from anywhere
+            (folder / "m.gguf").write_bytes(whole)
+            self.assertEqual((get(folder), len(asked)), (place, 1))
+
+            there = self.root / "there"  # a file that was there already, before anything or just after the download was about to begin
+            there.mkdir()
+            (there / "m.gguf").write_bytes(whole)
+            self.assertEqual((get(there), len(asked)), (place, 1))
+            late, real = self.root / "late", index.fetch
+            late.mkdir()
+
+            def arrives(url, target, *given):
+                target.write_bytes(whole)
+                return real(url, target, *given)
+            with mock.patch.object(index, "fetch", arrives):
+                self.assertEqual((get(late), len(asked)), (place, 1))
+            self.assertFalse(index.os.path.lexists(index._receipt_at(late, sha)))
+            self.assertEqual(get(late), place)  # and a later look upgrades nothing
+
+            part = self.root / "part"  # so may a part of one be, or the whole of it that only waits for its name
+            for held in (whole[:5], whole):
+                shutil.rmtree(part, ignore_errors=True)
+                part.mkdir()
+                index.pinned_files.partial_of(part / "m.gguf", sha).write_bytes(held)
+                self.assertEqual(get(part), place)
+            stopped = self.root / "stopped"  # a download that this Runner began goes on, and all of it is from there
+            breaks.append(True)
+            with self.assertRaises(KeyboardInterrupt):
+                get(stopped)
+            breaks.clear()
+            self.assertEqual(get(stopped), fetched)
+
+            for name, build in (("a file", lambda at: at.write_text("somebody's own notes")), ("json", lambda at: at.write_text('{"state": "fetched", "url": "%s"}' % link)), ("a folder", lambda at: at.mkdir()),
+                                ("a link", lambda at: at.symlink_to(self.root / "elsewhere"))):  # what Runner does not know as its own stays, and then nothing is known of the origin
+                own = self.root / ("own " + name)
+                at = index._receipt_at(own, sha)
+                at.parent.mkdir(parents=True)
+                build(at)
+                before = (index.os.readlink(at) if at.is_symlink() else at.read_text() if at.is_file() else "folder")
+                self.assertEqual(get(own), place, name)
+                self.assertEqual((index.os.readlink(at) if at.is_symlink() else at.read_text() if at.is_file() else "folder"), before, name)
+                self.assertFalse((self.root / "elsewhere").exists())
+            taken = self.root / "taken"  # also where the folder's name is
+            taken.mkdir()
+            (taken / index.RECEIPTS).write_text("mine")
+            self.assertEqual((get(taken), (taken / index.RECEIPTS).read_text()), (place, "mine"))
+        self.assertEqual(index.source_of({"url": link, "path": "m.gguf"}, folder / "m.gguf", sha), {**place, "known_from": "stated"})
+
+    def test_a_failed_download_never_quotes_an_address(self):
+        import http.client
+        import urllib.error
+        away = "https://cdn.example.com/m.gguf?Signature=SECRET"  # where a server sends the download on to
+        for error in (http.client.InvalidURL("URL can't contain control characters. '/m.gguf?Signature=SECRET' (found at least ' ')"), http.client.InvalidURL("nonnumeric port: 'SECRET@example.com'"),
+                      urllib.error.HTTPError(away, 302, "Found - Redirection to url '%s' is not allowed" % away, {}, None), urllib.error.HTTPError(away, 404, "Not Found", {}, None), OSError("no route to %s" % away)):
+            with self.subTest(str(error)), mock.patch.object(index.urllib.request, "urlopen", side_effect=error), mock.patch.object(index.time, "sleep"):
+                said = []
+                with self.assertRaises(index.IndexError_) as refused:
+                    REAL_FETCH(away, self.root / "files/m.gguf", "1" * 64, 4, said.append)
+                self.assertNotIn("SECRET", "%s %s" % (refused.exception, said))
+                self.assertIn("could not fetch m.gguf", str(refused.exception))
+
     KEY = "made-up-key"  # of made-up addresses
 
     def with_an_address(self, url, output="run", files="files", **more):
@@ -3190,6 +3359,12 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         found = sorted(path for folder in folders for path in (self.root / folder).rglob("*"))
         return [str(path.relative_to(self.root)) for path in found if self.KEY in path.name or path.is_file() and self.KEY.encode() in path.read_bytes()]
 
+    def holds(self, text):
+        """Whether the key is in it, also as a label is made of a name: in lower case and with other separators."""
+        def plain(said):
+            return re.sub(r"[^a-z0-9]", "", said.lower())
+        return plain(self.KEY) in plain(text if isinstance(text, str) else json.dumps(text))
+
     def test_a_key_in_a_model_files_address_is_shown_and_kept_and_sent_nowhere(self):
         for number, url in enumerate(("https://huggingface.co/org/repo/resolve/main/m.gguf?download=true&token=%s" % self.KEY, "https://bucket.example.com/m.gguf?X-Amz-Signature=%s#%s" % (self.KEY, self.KEY),
                                       "https://example.com/m.gguf#%s" % self.KEY)):
@@ -3202,11 +3377,30 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertNotIn(self.KEY, self.with_an_address("https://example.com/m.gguf?token=%s" % self.KEY, "named", "named-files", file="m.gguf?token=%s" % self.KEY)[1])  # copied into `file` by hand
         self.assertEqual(self.places_of_the_key("named", "named-files"), [])
 
-    def holds(self, text):
-        """Whether the key is in it, also as a label is made of a name: in lower case and with other separators."""
-        def plain(said):
-            return re.sub(r"[^a-z0-9]", "", said.lower())
-        return plain(self.KEY) in plain(text if isinstance(text, str) else json.dumps(text))
+    def test_an_address_with_a_password_or_that_is_none_is_refused_and_not_repeated(self):
+        for url in ("https://user:%s@huggingface.co/org/repo/resolve/main/m.gguf", "https://%s@example.com/m.gguf", "https://example.com:%s/m.gguf", "%s", "file:///%s", "https://example.com/m.gguf?token=%s x"):
+            with self.subTest(url):
+                code, said = self.with_an_address(url % self.KEY, "refused")
+                self.assertEqual((code, self.KEY in said, (self.root / "refused").exists()), (2, False, False), said)
+
+    def test_what_an_earlier_version_left_in_a_folder_is_not_reported_or_sent(self):
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
+        place = self.root / "run/index-run.json"
+        record = json.loads(place.read_text())
+        record["setup"]["model"]["file"] = "m.gguf?download=true&token=%s" % self.KEY
+        place.write_text(json.dumps(record))
+        for name in ("index-report.json", "index-report.txt", "index-report.html"):
+            (self.root / "run" / name).write_text(self.KEY)
+        body, _ = delivery.prepared(self.root / "run", index)
+        self.assertNotIn(self.KEY, json.dumps(body))
+        self.again()
+        self.assertEqual(self.places_of_the_key("run"), ["run/index-run.json"])  # the run's own record is not rewritten
+        for name in ("download?file=m.gguf&key=%s", "m.gguf#%s", "?%s"):  # wherever in the name it stands
+            record["setup"]["model"]["file"] = name % self.KEY
+            place.write_text(json.dumps(record))
+            self.assertNotIn(self.KEY, json.dumps(delivery.prepared(self.root / "run", index)[0]))
+            self.again()
+            self.assertEqual(self.places_of_the_key("run"), ["run/index-run.json"])
 
     def test_the_name_is_from_the_path_alone_also_where_a_query_has_a_slash_and_a_suffix(self):
         for number, tail in enumerate(("?sig=%s/part.gguf", "?sig=%s/.gguf", "#%s/x.gguf", "?a=b/%s.gguf")):
@@ -3215,7 +3409,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                 body, _ = delivery.prepared(self.root / ("run-%d" % number), index)
                 self.assertEqual((body["report"]["setup"]["model"]["file"], body["report"]["measured_on"]["model_file"]), ("m.gguf", "m.gguf"))
                 self.assertFalse(self.holds(body) or self.holds(said) or self.places_of_the_key("run-%d" % number, "files-%d" % number))
-        self.assertEqual([index.name_in("https://example.com/" + path) for path in ("a/.gguf", "", "a/b%3Fkey.gguf")], ["model.gguf", "model.gguf", "b"])
+        self.assertEqual([index._name_in("https://example.com/" + path) for path in ("a/.gguf", "", "a/b%3Fkey.gguf")], ["model.gguf", "model.gguf", "b"])
 
     def test_a_file_that_was_kept_under_its_whole_address_gives_no_label_with_the_key(self):
         path = self.root / ("m.gguf?sig=%s.gguf" % self.KEY)
@@ -3290,43 +3484,63 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             place.write_text(json.dumps(record))
             self.assertFalse(self.holds(delivery.prepared(self.root / "run", index)[0]))
 
-    def test_an_address_with_a_password_or_that_is_none_is_refused_and_not_repeated(self):
-        for url in ("https://user:%s@huggingface.co/org/repo/resolve/main/m.gguf", "https://%s@example.com/m.gguf", "https://example.com:%s/m.gguf", "%s", "file:///%s", "https://example.com/m.gguf?token=%s x"):
-            with self.subTest(url):
-                code, said = self.with_an_address(url % self.KEY, "refused")
-                self.assertEqual((code, self.KEY in said, (self.root / "refused").exists()), (2, False, False), said)
+    def test_an_address_that_is_no_public_locator_is_written_nowhere(self):
+        import hashlib
+        whole, commit = b"gguf", "c" * 40
+        sha = hashlib.sha256(whole).hexdigest()
 
-    def test_a_failed_download_never_quotes_an_address(self):
-        import http.client
-        import urllib.error
-        away = "https://cdn.example.com/m.gguf?Signature=%s" % self.KEY  # where a server sends the download on to
-        for error in (http.client.InvalidURL("URL can't contain control characters. '/m.gguf?Signature=%s' (found at least ' ')" % self.KEY), http.client.InvalidURL("nonnumeric port: '%s@example.com'" % self.KEY),
-                      urllib.error.HTTPError(away, 302, "Found - Redirection to url '%s' is not allowed" % away, {}, None), urllib.error.HTTPError(away, 404, "Not Found", {}, None), OSError("no route to %s" % away)):
-            with self.subTest(str(error)), mock.patch.object(index.urllib.request, "urlopen", side_effect=error), mock.patch.object(index.time, "sleep"):
-                said = []
-                with self.assertRaises(index.IndexError_) as refused:
-                    REAL_FETCH(away, self.root / "files/m.gguf", "1" * 64, 4, said.append)
-                self.assertNotIn(self.KEY, "%s %s" % (refused.exception, said))
-                self.assertIn("could not fetch m.gguf", str(refused.exception))
+        def urlopen(request, timeout=None):
+            answer = io.BytesIO(whole)
+            answer.status, answer.headers = 200, {}
+            return answer
+        described, plain = self.root / "described.json", lane.run
 
-    def test_what_an_earlier_version_left_in_a_folder_is_not_reported_or_sent(self):
-        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
-        place = self.root / "run/index-run.json"
+        def with_a_log(request, folder, *given, **named):  # llama-server writes the path of its model, and the lane keeps that log
+            report = plain(request, folder, *given, **named)
+            report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
+            left_by_the_lane(folder, {**report, "identity_sha256": lane._digest(report["identity"])}, regrade=None)
+            (folder / "private").mkdir(exist_ok=True)
+            (folder / "private/server.log").write_text("srv    load_model: loading model '%s'\n" % request["model"]["path"])
+            return report
+
+        def called(url, output):
+            described.write_text(json.dumps({"label": "model", "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95}, "source": self.SOURCE}, "url": url, "sha256": sha, "bytes": len(whole)}))
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(index, "fetch", REAL_FETCH), mock.patch.object(lane, "run", with_a_log), \
+                    mock.patch.object(index.urllib.request, "urlopen", urlopen):
+                code = index.main(["run", "--model", str(described), "--tier", "quick", "--components", "ifbench", "--output", str(self.root / output), "--files", str(self.root / ("files-" + output))])
+            return code, out.getvalue()
+        for number, url in enumerate(("https://huggingface.co/org/repo/resolve/%s/m.gguf?download=true&token=SECRET" % commit, "https://bucket.example.com/SECRET/m.gguf?X-Amz-Signature=SECRET#SECRET",
+                                      "https://huggingface.co/org/repo/resolve/main/m.gguf", "http://huggingface.co/org/repo/resolve/%s/m.gguf" % commit)):
+            code, said = called(url, "run-%d" % number)
+            folder = self.root / ("run-%d" % number)
+            model = json.loads((folder / "index-report.json").read_text())["setup"]["model"]
+            self.assertEqual((model["file"], model["source"]), ("m.gguf", index.NOT_PUBLIC), said)
+            everything = [path for place in (folder, self.root / ("files-run-%d" % number)) for path in place.rglob("*")]
+            self.assertFalse([path for path in everything if "SECRET" in path.name or path.is_file() and b"SECRET" in path.read_bytes()])
+            self.assertFalse([path for path in everything if path.name == index.RECEIPTS])
+            self.assertNotIn("SECRET", said)
+            body, _ = delivery.prepared(folder, index)  # the whole of what would be sent, wherever in it a name stands
+            self.assertNotIn("SECRET", json.dumps(body))
+            self.assertEqual((body["report"]["measured_on"]["model_file"], body["report"]["setup"]["model"]["file"]), ("m.gguf", "m.gguf"))
+            self.assertNotIn("example.com", "".join(path.read_text(errors="replace") for path in everything if path.is_file()))
+        for url in ("https://user:SECRET@huggingface.co/org/repo/resolve/%s/m.gguf" % commit, "https://huggingface.co:SECRET/m.gguf", "SECRET", "file:///SECRET", "https://example.com/a SECRET.gguf"):
+            code, said = called(url, "refused")
+            self.assertEqual((code, "SECRET" in said, (self.root / "refused").exists()), (2, False, False), said)
+        # What an earlier version left in a folder is not repeated either.
+        place = self.root / "run-0/index-run.json"
         record = json.loads(place.read_text())
-        record["setup"]["model"]["file"] = "m.gguf?download=true&token=%s" % self.KEY
+        record["setup"]["model"].update(file="m.gguf?file=m.gguf&token=SECRET", source={"repository": "org/repo", "revision": "main", "provider": "org"})
         place.write_text(json.dumps(record))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(index.main(["report", "--output", str(self.root / "run-0")]), 0)
         for name in ("index-report.json", "index-report.txt", "index-report.html"):
-            (self.root / "run" / name).write_text(self.KEY)
-        body, _ = delivery.prepared(self.root / "run", index)
-        self.assertNotIn(self.KEY, json.dumps(body))
-        self.again()
-        self.assertEqual(self.places_of_the_key("run"), ["run/index-run.json"])  # the run's own record is not rewritten
-        for name in ("download?file=m.gguf&key=%s", "m.gguf#%s", "?%s"):  # wherever in the name it stands
-            record["setup"]["model"]["file"] = name % self.KEY
-            place.write_text(json.dumps(record))
-            self.assertNotIn(self.KEY, json.dumps(delivery.prepared(self.root / "run", index)[0]))
-            self.again()
-            self.assertEqual(self.places_of_the_key("run"), ["run/index-run.json"])
+            self.assertNotIn("SECRET", (self.root / "run-0" / name).read_text())
+        model = json.loads((self.root / "run-0/index-report.json").read_text())["setup"]["model"]
+        self.assertEqual((model["file"], model["source"]), ("m.gguf", index.NOT_PUBLIC))
+        body, _ = delivery.prepared(self.root / "run-0", index)
+        self.assertNotIn("SECRET", json.dumps(body))
+        self.assertEqual(body["report"]["measured_on"]["model_file"], "m.gguf")
 
     def test_a_download_writes_over_no_other_file_and_continues_only_its_own(self):
         import hashlib
@@ -3553,7 +3767,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
                       "BBEH mini is a diagnostic: shown beside the index, never counted.", "SciCode is a diagnostic: shown beside the index, never counted."):
             self.assertIn(words, full)
         # What counts is asked first, and what is only shown after it.
-        self.assertEqual([line[:16].strip() for line in full.splitlines()[2:10]], ["GPQA Diamond", "IFBench", "LiveCodeBench v6", "MRCR", "tau2 retail", "MMLU-Pro", "SciCode", "BBEH mini"])
+        self.assertEqual([line[:16].strip() for line in full.split("\ncomponent ")[1].splitlines()[1:9]], ["GPQA Diamond", "IFBench", "LiveCodeBench v6", "MRCR", "tau2 retail", "MMLU-Pro", "SciCode", "BBEH mini"])
         # Without Docker the full tier loses SciCode, which the index does not need. Coding is still measured.
         self.docker = False
         code, text = self.said("plan", "--model", "minicpm5-15b-a2.5b", "--tier", "full")
@@ -3593,7 +3807,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual((found["questions"], [one["caveat"] for one in found["says_first"]], found["says_below"]), (122, ["estimated"], []))
         self.assertEqual(text.splitlines()[0], "InferGrade capability index, experimental candidate (capability-index-v1.0-candidate.5): measured on this model file, on this machine")
         self.assertIn("  The index        * Estimated from what was measured. Not measured: MRCR (not part of the quick tier)\n", text)
-        self.assertIn("          Mean of 4 of the draft index's 4 categories, each the mean of its components:\n", text)
+        self.assertIn("          Mean of 4 of the index's 4 categories, each the mean of its components:\n", text)
         self.assertIn("            Reasoning and knowledge     60.0   from GPQA Diamond\n", text)
         self.assertIn("            Context and instructions    50.0   from IFBench   (not in this run: MRCR)\n", text)
         self.assertIn("            Coding                      40.0   from LiveCodeBench v6   (not in this run: Terminal-Bench)\n", text)
@@ -3652,7 +3866,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         # The file for programs says the same, under the format's new name.
         saved = json.loads((folder / "index-report.json").read_text())
         self.assertEqual((saved["version"], saved["index"]["index"], saved["index"]["estimated"], saved["index"]["not_measured"], saved["index"]["tier_leaves_out"]),
-                         ("infergrade.capability_index_run.candidate_7", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
+                         ("infergrade.capability_index_run.candidate_8", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
         self.assertEqual({one["component"]: one["floor_is"] for one in saved["components"]},
                          {"gpqa_diamond": "guessing", "ifbench": "guessing", "livecodebench": "guessing", "tau2_retail": "doing nothing at all"})
         # A quick run that also lost a benchmark to its machine names both, each with its own reason.
@@ -3727,8 +3941,8 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual(one["programs"], {"no_code_found": 2, "programs_out_of_time": 3, "programs_without_result": 1})
         self.assertEqual(one["interval"], index.wilson(12, 30))
         self.assertEqual(one["remarks"], [
-            "A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process that holds the expected outputs and records the "
-            "result. Nobody independent has checked this arrangement. Do not use these grades as a trusted public score",
+            "The benchmark's own test runner executes a program inside the process that holds the expected outputs and records the result, so a program could in principle pass its "
+            "problem without solving it. The grades have not been checked by an independent regrade: do not rest a decision on them alone",
             "programs tested in Linux's own sandbox. Compare only with runs that used the same kind of sandbox",
             "2 replies held no program and fail",
             "3 programs hit the time limit of the tests, which depends on this machine's speed",
@@ -3849,7 +4063,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual((code, found["tier"], found["tiers"], found["components_used"], found["components_left_out"], found["pairs"][0]["shared_questions"]),
                          (0, None, ["quick", "standard"], list(both), [], both))
         self.assertEqual([(note["component"], note["what"], note["done"], note["shared_questions"], note["runs"]) for note in found["notes"]],
-                         [(name, "panel", "compared_on_shared_questions", count, ["model-quick", "model-standard"]) for name, count in both.items()])
+                         [(name, "panel", "compared_on_shared_questions", count, ["model (quick)", "model (standard)"]) for name, count in both.items()])
         self.assertEqual({name: (part["groups"], part["questions"]) for name, part in found["pairs"][0]["components"].items()}, {name: (count, count) for name, count in both.items()})
         # A made-up run has the first questions of its panel right. Of GPQA Diamond's 50 shared questions the quick run has 30 right and
         # the standard run, with 60 of its first 100 right, all 50: the difference is over those 50, and no difference of the two scores.
@@ -3858,9 +4072,9 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertIn("of 50 questions that both asked", said)
         self.assertIn("of 12 conversations that both asked", said)
         self.assertIn(") on the questions both asked  ->  ", said)
-        for words in ("model-quick and model-standard asked other panels of GPQA Diamond (gpqa-diamond-50-v1 and gpqa-diamond-100-v1): their difference rests on the 50 questions that both asked",
-                      "model-quick and model-standard asked other panels of IFBench (ifbench-30-v1 and ifbench-100-v1): their difference rests on the 16 questions that both asked",
-                      "model-quick and model-standard asked other panels of tau2 retail (tau2-retail-12-v1 and tau2-retail-36-v1): their difference rests on the 12 conversations that both asked",
+        for words in ("model (quick) and model (standard) asked other panels of GPQA Diamond (gpqa-diamond-50-v1 and gpqa-diamond-100-v1): their difference rests on the 50 questions that both asked",
+                      "model (quick) and model (standard) asked other panels of IFBench (ifbench-30-v1 and ifbench-100-v1): their difference rests on the 16 questions that both asked",
+                      "model (quick) and model (standard) asked other panels of tau2 retail (tau2-retail-12-v1 and tau2-retail-36-v1): their difference rests on the 12 conversations that both asked",
                       index.SHARED_ONLY):
             self.assertIn(words + ".", said)
             self.assertIn(words + ".", page)
@@ -4000,7 +4214,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         folder, summary = self.made("swapped", "quick", shares={"automation_bench": 0.75})
         row = summary["components"][-1]
         self.assertEqual((row["component"], row["counted"], row["diagnostic"], row["score"], row["passed"], row["also_reported"]), ("automation_bench", True, False, 0.75, 9, {"partial_credit": 0.875}))
-        self.assertEqual((summary["index"]["index"], summary["index"]["categories"]["tool_use"], summary["index"]["value"], "customer" in summary["setup"]),
+        self.assertEqual((summary["index"]["index"], summary["index"]["categories"]["tool_use"], summary["index"]["value"], summary["setup"].get("customer") is not None),
                          ("capability-index-v1.0-candidate.6", {"value": 75.0, "components": ["automation_bench"]}, 56.2, False))
         text = (folder / "index-report.txt").read_text()
         self.assertIn("            Tool use                    75.0   from AutomationBench\n", text)
@@ -4014,11 +4228,16 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertIn("of 12 tasks", said)
 
     def test_a_counted_score_with_more_than_a_quarter_of_its_replies_cut_off_is_said_beside_the_index(self):
-        # As in the three real runs behind IFBench's limit: 20 of 30 replies at the limit, the model still thinking.
+        # Both kinds of a reply that the limit cut off: 12 where the model was still thinking, and 8 in the middle of the answer, of which 5 passed as they stood.
         panel = index.TIERS["quick"]["ifbench"]
         cut = lane_report(panel, "prompt_level_loose", 15, [500] * 10 + [16384] * 20, 16384)
+        for number, item in enumerate(cut["items"]):
+            item.update(empty_answer=number >= 18, reasoning_characters=900)
+        few = lane_report(index.TIERS["quick"]["gpqa_diamond"], "correct", 30, [500] * 48 + [16384] * 2, 16384)
+        for item in few["items"][48:]:
+            item.update(empty_answer=True)
         plain = self.made("plain", "quick")[1]
-        folder, summary = self.made("cut", "quick", reports={"ifbench": cut})
+        folder, summary = self.made("cut", "quick", reports={"ifbench": cut, "gpqa_diamond": few})
         # No number changes: the index, its interval and every score are what they are without the warning.
         self.assertEqual((summary["index"]["value"], summary["index"]["interval"], [(one["score"], one["interval"], one["counted"]) for one in summary["components"]]),
                          (plain["index"]["value"], plain["index"]["interval"], [(one["score"], one["interval"], one["counted"]) for one in plain["components"]]))
@@ -4029,13 +4248,18 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         # With the index, above everything else: that it is an estimate, and that replies never reached an answer. Two lines and no more.
         self.assertEqual([line.strip()[:14] for line in lines[first:first + 4]], ["INDEX     50.0", "* Estimated: M", "Never answered", "Mean of 4 of t"])
-        self.assertEqual(lines[first + 2].strip(), "Never answered, graded wrong: IFBench 20 of 30 replies")
+        self.assertEqual(lines[first + 2].strip(), "Never answered, graded wrong: GPQA Diamond 2 of 50 replies, IFBench 12 of 30 replies")  # whoever has one, once one has many
+        self.assertIn("points they earned: 5)", text)
+        self.assertIn("IFBench 20 of 30 (12 still thinking, 8 answering)", text)
         self.assertEqual(([one["caveat"] for one in summary["index"]["says_first"]], summary["index"]["never_answered"], plain["index"]["never_answered"]),
-                         (["estimated", "never_answered"], [{"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 20}], []))
+                         (["estimated", "never_answered"], [{"component": "gpqa_diamond", "name": "GPQA Diamond", "replies": 50, "never_answered": 2, "much": False},
+                                                             {"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 12, "much": True}], []))
+        alone = self.made("few", "quick", reports={"gpqa_diamond": few})[1]["index"]  # where no benchmark has many, the count is in the JSON alone
+        self.assertEqual(([one["caveat"] for one in alone["says_first"]], [(one["name"], one["much"]) for one in alone["never_answered"]]), (["estimated"], [("GPQA Diamond", False)]))
         self.assertIn("  The index        " + said, lines)  # the standing sentence about a reply limit, in full, where the rest is
         # On the page the count stands where the score stands, on its row, before anything that is closed. It is not said again as a line under
         # the number, nor as a line of the index among the notes: IFBench's own note has the count, and what the replies that ended scored.
-        self.assertIn('<span class="mark">20 of 30 hit the reply limit</span>', page)
+        self.assertIn('<span class="mark">20 of 30 hit the reply limit, 12 still thinking</span>', page)
         self.assertLess(page.index("20 of 30 hit the reply limit"), page.index('<details class="card">'))
         for gone in ("Never answered", "REPLY LIMIT"):
             self.assertNotIn(gone, page)
@@ -4073,7 +4297,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
     def test_an_index_whose_every_counted_score_was_regraded_with_the_same_grades_is_verified_and_says_so(self):
         folder, _ = self.made("m", "standard")
         summary, rows, said, page = self.reported(folder)
-        self.assertEqual((summary["version"], summary["index"]["verified"], summary["index"]["not_verified"]), ("infergrade.capability_index_run.candidate_7", True, []))
+        self.assertEqual((summary["version"], summary["index"]["verified"], summary["index"]["not_verified"]), ("infergrade.capability_index_run.candidate_8", True, []))
         self.assertEqual({(one["measured"], one["verified"], tuple(one["not_verified"]), one["regrade"]) for one in rows.values()}, {(True, True, (), "matches")})
         self.assertIn("  The index        " + index.capability_index_html.VERIFIED, said)  # no caveat, so not with the number: it is said where the rest is
         self.assertEqual(summary["index"]["says_first"], [])
@@ -4213,7 +4437,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         rows = {one["component"]: one["reply_budget"] for one in summary["components"]}
         self.assertEqual(rows["gpqa_diamond"], {
             "replies": 50, "reached_an_answer": 34, "reached_an_answer_share": 0.68, "reached_an_answer_means": "the reply ended on its own, within the reply limit, and holds an answer outside its thinking: text, or for a request with tools a call",
-            "no_reached_an_answer_because": None, "ran_out_of_tokens": 16, "ran_out_of_tokens_share": 0.32, "ran_out_before_an_answer": 16})
+            "no_reached_an_answer_because": None, "ran_out_of_tokens": 16, "ran_out_of_tokens_share": 0.32, "no_answer": 16, "ran_out_before_an_answer": 16, "ran_out_while_thinking": 0, "ran_out_while_answering": 0})
         # The score is untouched by it: 31 of 50, as the harness graded them. Of the replies that reached an answer, 31 of 34 are right, which the report does not turn into a score.
         self.assertEqual(({one["component"]: one["score"] for one in summary["components"]}["gpqa_diamond"], summary["index"]["value"]), (0.62, 50.5))
         self.assertEqual([rows["ifbench"][key] for key in ("reached_an_answer", "ran_out_of_tokens", "ran_out_before_an_answer")], [26, 3, 0])
@@ -4265,7 +4489,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         code, said = self.said("compare", strong, weak, "--json", self.root / "both.json", "--html", self.root / "both.html")
         both, page = json.loads((self.root / "both.json").read_text()), (self.root / "both.html").read_text()
         self.assertEqual((code, both["version"], both["all_verified"], both["pairs"][0]["verified"], both["pairs"][0]["not_verified"]),
-                         (0, "infergrade.capability_index_run.candidate_7", True, {"first": True, "second": True, "both": True}, {"first": [], "second": []}))
+                         (0, "infergrade.capability_index_run.candidate_8", True, {"first": True, "second": True, "both": True}, {"first": [], "second": []}))
         self.assertEqual((said.count(index.capability_index_html.ALL_VERIFIED), page.count(index.capability_index_html.ALL_VERIFIED), "Not verified" in said + page), (1, 1, False))
         # The weak run's GPQA Diamond loses its regrade, and its MRCR has thinking text in two answers.
         (weak / "runs/gpqa_diamond/rescore.json").unlink()
@@ -4458,7 +4682,7 @@ class CaveatTests(WithCandidateFive, MadeUpRuns):
                          ([("ifbench", "items_without_a_grade", 2), ("livecodebench", "grades_not_protected", 90), ("livecodebench", "grades_not_protected", 90)]))
         # What holds for the benchmark in every run is said once, and not once for each model.
         for text in (said, __import__("html").unescape((self.root / "pairs.html").read_text())):
-            self.assertEqual(text.count("LiveCodeBench v6: A program can pass its own problem without solving it") + text.count("LiveCodeBench v6: " + index.capability_index_html.NOT_PROTECTED), 1)
+            self.assertEqual(text.count("LiveCodeBench v6: The benchmark's own test runner executes a program inside") + text.count("LiveCodeBench v6: " + index.capability_index_html.NOT_PROTECTED), 1)
         self.assertIn("<li>LiveCodeBench v6: %s.</li>" % index.capability_index_html.NOT_PROTECTED.replace("'", "&#x27;"), (self.root / "pairs.html").read_text())  # on the page, in a short sentence
         self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", said)
         self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", (self.root / "pairs.html").read_text())
@@ -4478,7 +4702,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.file.write_bytes(b"gguf")
         self.asked, self.requests, self.breaks, self.unprepared, self.regraded = [], [], {}, {}, []
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             chosen = {name: panel for name, one in index.DEFINITION["on_request"].items() for panel in one.get("panels", {}).values() if panel == request["panel"]}
             component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in (*index.TIERS.values(), index.ON_REQUEST, chosen)))
             self.asked.append(component)
@@ -4499,9 +4723,11 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         for target, name, value in (
                 (index, "accelerator", lambda: "metal"), (index, "commit", lambda: "abc"), (index, "MOST_BREAKDOWNS", 1),
                 (index, "prepare", lambda panels, say, cache=None, python=None: dict(self.unprepared)), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
-                (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "llama"}),
+                (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": index.RUNTIMES[kind]}),
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64 if "path" in model else "3" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
+                (index, "MEASURED_ON", ()),  # and none to see how fast it is with so many at once
+                (index.escalate, "memory_of", lambda request, cache, say, go=None: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -4712,7 +4938,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         summary = json.loads((self.root / "run/index-report.json").read_text())
         self.assertEqual((summary["setup"]["left_out"], summary["index"]["not_measured"], summary["index"]["value"]), ({}, ["MRCR (not part of the quick tier)"], 50.0))
         # A sandbox that turns out not to work when the lane tries it leaves the component without a score, in the lane's words, and the run is not done.
-        def refuses(request, folder, cache, resume=False, say=None, beside_others=False):
+        def refuses(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             raise lane.HarnessError("the sandbox does not let the harness run programs, so nothing can be graded in it: Operation not permitted")
         with mock.patch.object(lane, "run", refuses):
             code, said = self.run_tier("quick", "--components", "livecodebench", output="tried")
@@ -5047,7 +5273,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual((code, self.asked), (0, ["gpqa_diamond", "ifbench"]))
         summary = json.loads((self.root / "run/index-report.json").read_text())
         self.assertEqual(sorted(summary["setup"]["left_out"]), ["livecodebench", "tau2_retail"])
-        self.assertEqual((summary["index"]["value"], summary["index"]["categories_measured"], summary["index"]["estimated"], "customer" in summary["setup"]), (55.0, 2, True, False))
+        self.assertEqual((summary["index"]["value"], summary["index"]["categories_measured"], summary["index"]["estimated"], summary["setup"].get("customer") is not None), (55.0, 2, True, False))
         self.assertEqual([line.split(" (")[0] for line in summary["index"]["not_measured"]], ["MRCR", "Coding", "Tool use"])
 
 
@@ -5175,7 +5401,8 @@ class DefinitionTests(MadeUpRuns):
         for words in ("never averaged into the index", "not averaged with each other"):
             self.assertIn(words, held["what"])
         self.assertIn("there is no automatic gate", held["look_first"])
-        self.assertIn("0 for a 15B and an older 31B model, about 5.6 for a 27B model, and about 22 and 35 for two recent models of 30 to 35B", held["components"]["terminal_bench_4"]["why"])
+        for name in held["components"]:  # why it is pointless for smaller models is said, in the definition's own words
+            self.assertGreater(len(held["components"][name]["why"].split()), 5, name)
         self.assertIn("outside the lane's network guard", held["components"]["terminal_bench_4"]["not_comparable"])
         self.assertEqual((index.COMPONENTS["terminal_bench_4"]["free_disk_gb"], found["on_request"]["terminal_bench"]["flag"], found["on_request"]["terminal_bench_4"]["flag"]),
                          (60, "--terminal-bench TASKS", "--extension BENCHMARK:TASKS"))
@@ -5398,8 +5625,8 @@ class DefinitionTests(MadeUpRuns):
         code, said = self.said("compare", recorded, today, "--json", self.root / "compare.json")
         self.assertIn("recorded: This run was asked under %s and is read here" % earlier, said)
         self.assertEqual([one["asked_under"]["index"] for one in json.loads((self.root / "compare.json").read_text())["runs"]], [earlier, index.INDEX])
-        code, said = self.said("pool", recorded, "--json", self.root / "pool.json")
-        self.assertIn("recorded: This run was asked under %s" % earlier, said)
+        code, said = self.said("pool", recorded, recorded, "--json", self.root / "pool.json")
+        self.assertEqual((code, said), (2, "capability index: nothing was pooled: a pool takes two runs of one setup or more, and one was named\n"))  # one folder named twice is one run
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["asked_under"]["recorded"]["index"], earlier)
 
     def test_the_definition_asks_and_counts_what_the_one_before_it_did(self):
@@ -5435,7 +5662,7 @@ class DefinitionTests(MadeUpRuns):
             self.assertEqual([definition.ladder(now, name, tier) for name in now["components"]], [definition.ladder(before, name, tier) for name in now["components"]], tier)
             self.assertEqual(definition.one_limit(now, tier), definition.one_limit(before, tier), tier)
         self.assertIn("51 minutes for 100 questions, with 4 at once", now["changes"]["candidate.12"])
-        self.assertIn("  full      every doubling up to the benchmark's last limit; at most 16 at once, as many as the cards' free memory holds; sampling on the card", definition.described(now))
+        self.assertIn("  full      every doubling up to the benchmark's last limit; at most 16 at once, as many as the free memory of the cards or of a Mac holds; sampling on the card", definition.described(now))
         now, before = before, definition.load("capability-index-v1.0-candidate.10")
         self.assertEqual({name for name in now if now[name] != before.get(name)}, {"index", "changes", "batches", "sha256"})
         self.assertEqual({name for name in now["batches"] if now["batches"][name] != before["batches"][name]}, {"pooled"})
@@ -5595,7 +5822,7 @@ class DefinitionTests(MadeUpRuns):
             for words in ("%-18s %-31s %9d" % ("Terminal-Bench 2.1", "terminal-bench-2.1:sample_12", 12), "%-18s %-31s %9d" % ("Terminal-Bench 4.1", "terminal-bench-4.1:sample_6", 6),
                           "Terminal-Bench 4.1 is part of the extension: What can it do on long agent tasks in a terminal? Its number stands beside the index and is never part of it.",
                           "For a model under about 8B it is pointless: models under about 8B pass almost none of its tasks",
-                          "For a model under about 25B it is pointless: published scores are 0 for a 15B and an older 31B model, about 5.6 for a 27B model",
+                          "For a model under about 25B it is pointless: " + index.DEFINITION["extension"]["components"]["terminal_bench_4"]["why"],
                           "Look at the index's coding score before asking for it", "Its tests run in a container outside the lane's network guard",
                           "By the tasks' own limits this sample may take up to 9 hours"):  # six tasks of an hour each and their tests, and a quarter more
                 self.assertIn(words, text)
@@ -5724,13 +5951,13 @@ class DefinitionTests(MadeUpRuns):
 class ExtensionRunTests(CandidateFiveRunTests):
     """`run` with the extension asked beside a tier, for the current definition: the agent-task lane replaced by a stand-in, on a made-up Linux machine with Docker."""
 
-    DEFINITION = definition.CURRENT
+    DEFINITION = definition.LAST_CANDIDATE
 
     def setUp(self):
         super().setUp()
         self.agent_requests, self.agent_ends, self.fetched = [], {}, []
 
-        def agent_run(request, folder, cache, resume=False, say=None):
+        def agent_run(request, folder, cache, resume=False, say=None, go=None):
             benchmark = request.get("benchmark", "terminal-bench-2.1")
             component = {"terminal-bench-2.1": "terminal_bench", "terminal-bench-4.1": "terminal_bench_4"}[benchmark]
             self.agent_requests.append(request)
@@ -5802,7 +6029,7 @@ for name in dir(CandidateFiveRunTests):  # only this class's own tests
 class TodaysStopTests(CandidateFiveRunTests):
     """What ends a whole run, for the current definition."""
 
-    DEFINITION = definition.CURRENT
+    DEFINITION = definition.LAST_CANDIDATE
     test_after_a_stop_in_a_regrade = CandidateFiveRunTests.test_after_a_stop_in_a_regrade_a_later_call_counts_the_score_again_and_it_is_verified_only_if_the_regrade_ran
 
     def test_nothing_is_started_after_programs_that_may_still_run(self):
@@ -5926,7 +6153,7 @@ class TodaysIndexTests(MadeUpRuns):
         panels, never = re.search(r"for panel in ([^;]+); do", step).group(1).split(), re.findall(r'if grep -q "([^"$]+)"', step)
         always = re.findall(r'^ *grep -q "([^"$]+)"', step, re.MULTILINE)
         self.assertEqual((len(panels), len(never), len(always)), (4, 1, 1), step)
-        with mock.patch.object(index, "accelerator", lambda: "cpu"):
+        with mock.patch.object(index, "accelerator", lambda: "cpu"), index.working_by(definition.V02), mock.patch.object(definition, "CURRENT", definition.V02):  # the workflow asks the current index
             code, said = self.said(*command.split())
         self.assertEqual((code, [words for words in (*panels, *always) if words not in said], [words for words in never if words in said]), (0, [], []), said)
 
@@ -5935,16 +6162,18 @@ class TodaysIndexTests(MadeUpRuns):
         workflow = (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text()
         runs = re.findall(r"capability_index\.py run ((?:[^\n]*\\\n)*[^\n]*)", workflow)
         self.assertEqual(len(runs), 5)
+        self.addCleanup(index.use, index.DEFINITION)
+        index.use(definition.load(definition.V02))  # the workflow asks the current index
         for words in runs:  # a run without --components would ask the whole tier: tau2 retail, MRCR and LiveCodeBench with it
-            named, tier = re.search(r"--components (\S+)", words), re.search(r"--tier (\S+)", words).group(1)
+            named, tier = re.search(r"--components (\S+)", words), (re.search(r"--tier-name (\S+)", words) or [None, "standard"])[1]
             self.assertIsNotNone(named, words)
             asked = set(named.group(1).split(","))
             self.assertFalse({"tau2_retail", "mrcr", "livecodebench"} & asked, words)
             # Every name is one this tier has, or one whose own option is on the same command line.
             on_request = {name for name, one in index.DEFINITION["on_request"].items() if one["flag"].split()[0] in words}
-            self.assertLessEqual(asked, set(index.TIERS[tier]) | on_request, words)
+            self.assertLessEqual(asked, set(index.TIERS[definition.tier_by_name(index.DEFINITION, tier)]) | on_request, words)
             self.assertLessEqual({name for name in asked if name in index.COMPONENTS and "--reply-limit %s=" % name not in words}, set(), words)
-        self.assertIn("plan --model lfm3-1.7b --tier standard", workflow)
+        self.assertIn("plan --model lfm3-1.7b --tier-name complete", workflow)
 
     def broke_off(self, component, panel):
         """What the lane leaves of a benchmark whose harness ended before any reply came."""

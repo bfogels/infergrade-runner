@@ -3,6 +3,7 @@
 fixtures/public_harness/graded_rows.json holds rows of the harnesses' own logs from 25 December 2026. Of a reply only the line
 with the answer is left, and nothing of a question. test_public_harness_escalate.py sends fixed replies to the real scorers.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import json
 from pathlib import Path

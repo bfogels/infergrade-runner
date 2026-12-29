@@ -5,6 +5,7 @@ about a model. They are opt-in and need 192 MB of data:
   infergrade public-benchmark prepare --harness evalscope --panel mrcr-8needle-32k-24-v1
   INFERGRADE_TEST_PUBLIC_HARNESS=1 INFERGRADE_MRCR_CARD=<README.md of the pinned dataset> python3 -m unittest test_mrcr
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import argparse
 import hashlib
 import importlib.util

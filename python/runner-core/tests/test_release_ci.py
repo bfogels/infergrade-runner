@@ -1,3 +1,4 @@
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import io
 import json
@@ -13,6 +14,7 @@ from datetime import date, timedelta
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
+from scripts import check_public_release_readiness as readiness
 from scripts.sync_versions import sync_versions
 from scripts.check_public_release_readiness import (
     MAX_DESKTOP_PYTHON_AGE_DAYS,
@@ -36,6 +38,12 @@ from scripts.write_desktop_update_manifest import main as write_desktop_update_m
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def clean_worktree():
+    """Report no uncommitted files, so that the suite also passes before a commit."""
+    ask = readiness.run_git
+    return patch.object(readiness, "run_git", lambda root, *args: "" if args[0] == "status" else ask(root, *args))
 
 
 class ReleaseCiTests(unittest.TestCase):
@@ -1993,7 +2001,7 @@ esac
         try:
             sys.argv = ["check_public_release_readiness", "--root", str(ROOT)]
             stdout = io.StringIO()
-            with contextlib.redirect_stdout(stdout), self._on_the_day_of_the_python_pin():
+            with contextlib.redirect_stdout(stdout), self._on_the_day_of_the_python_pin(), clean_worktree():
                 self.assertEqual(check_public_release_readiness(), 0)
         finally:
             sys.argv = old_argv
@@ -2041,7 +2049,7 @@ esac
         try:
             sys.argv = ["check_public_release_readiness", "--root", str(ROOT), "--json"]
             stdout = io.StringIO()
-            with contextlib.redirect_stdout(stdout), self._on_the_day_of_the_python_pin():
+            with contextlib.redirect_stdout(stdout), self._on_the_day_of_the_python_pin(), clean_worktree():
                 self.assertEqual(check_public_release_readiness(), 0)
         finally:
             sys.argv = old_argv

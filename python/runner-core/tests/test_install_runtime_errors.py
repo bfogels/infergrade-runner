@@ -1,4 +1,5 @@
 """install-runtime reports native runtime command failures cleanly (all external calls mocked)."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import io
 import json
 import unittest

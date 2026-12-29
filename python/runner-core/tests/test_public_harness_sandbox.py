@@ -2,6 +2,7 @@
 
 test_public_harness_sandbox_real.py runs both passes with the real EvalScope, in the real sandbox, on programs that the test wrote.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import ctypes
 import errno

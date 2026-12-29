@@ -1,4 +1,5 @@
 """An observed runtime file mismatch at resume invalidates saved results that were never verified post-run."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import dataclasses
 import json
 import os

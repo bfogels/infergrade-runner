@@ -1289,7 +1289,7 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
 # Run ------------------------------------------------------------------------------------------
 
 @contextlib.contextmanager
-def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: float, tick: Callable[[], None] = lambda: None) -> Iterator[Any]:
+def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: float, tick: Callable[[], None] = lambda: None, go: Optional[lane.Go] = None) -> Iterator[Any]:
     """(base URL, process, what the server reports). An attached server is left running."""
     managed, panel = request["server"]["mode"] == "managed", _as_panel(request)
     with contextlib.ExitStack() as stack:
@@ -1301,7 +1301,7 @@ def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: floa
             launch = [argument for argument in lane.server_command(panel, port) if argument != "--no-cache-prompt"]
             if _with_pi(request):
                 launch = agent_pi.launch(launch, request, panel)
-            process = stack.enter_context(lane.leashed(launch, lane._base_env({"HOME": str(private / "home")}), log, private))
+            process = stack.enter_context(lane.serving(panel, port, 1, lane._base_env({"HOME": str(private / "home")}), log, private, go=go, command=launch))
         lane._wait_ready(base[:-3] + "/health" if managed else base + "/models", process, stop, min(deadline, time.monotonic() + (600 if managed else 10)), tick)
         seen = lane.observe_server(base, panel, log if managed else None, log_start)
         problem = lane.setting_problem(panel, seen) or (agent_pi.setting_problem(panel, seen) if _with_pi(request) else None)
@@ -1333,7 +1333,8 @@ def _agent_ended(jobs: Path) -> bool:
         return False
 
 
-def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Callable[[str], None] = lambda line: None, rehearsal: bool = False) -> Dict[str, Any]:
+def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Callable[[str], None] = lambda line: None, rehearsal: bool = False,
+        go: Optional[lane.Go] = None) -> Dict[str, Any]:
     request = validate_request(payload)
     problem = agent_pi.not_yet(rehearsal, platform.system()) or agent_model_gate.path_problem() if _with_pi(request) else None
     if problem:
@@ -1347,10 +1348,10 @@ def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Call
             raise lane.HarnessError("choose an empty output folder for a new run")
         if any((output / name).is_symlink() for name in ("run.json", "report.json", "private", "private/home", "private/server.log")):
             raise lane.HarnessError("refusing linked run files")
-        return _run_locked(request, output, cache, resume, say, rehearsal)
+        return _run_locked(request, output, cache, resume, say, rehearsal, go)
 
 
-def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool, say: Callable[[str], None], rehearsal: bool = False) -> Dict[str, Any]:
+def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool, say: Callable[[str], None], rehearsal: bool = False, go: Optional[lane.Go] = None) -> Dict[str, Any]:
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."):
         record_path, private = output / "run.json", output / "private"
@@ -1402,7 +1403,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         if not record["complete"]:  # a finished run keeps the facts it was made with
             record["docker"] = offered
             record["nobody_looked"] = record.get("nobody_looked", False) or other_benchmark is None  # over every start
-        reason = _run_trials(request, record, pins, dataset, guard, home, output, say)
+        reason = _run_trials(request, record, pins, dataset, guard, home, output, say, go)
         if len(record["sessions"]) == starts_before:  # refused, so no try has seen this Docker
             record["docker"] = docker_before or record["docker"]
         schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
@@ -1619,7 +1620,7 @@ def _asked(record: Mapping[str, Any]) -> bool:
 
 
 def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mapping[str, Any], dataset: Path, guard: Path, home: Path, output: Path,
-                say: Callable[[str], None]) -> Optional[str]:
+                say: Callable[[str], None], go: Optional[lane.Go] = None) -> Optional[str]:
     """Run what is left of the schedule, one task at a time. Returns why it stopped early, or None."""
     limits, private, managed, panel = request["limits"], output / "private", request["server"]["mode"] == "managed", _as_panel(request)
     traffic_was_unknown = bool((record.get("traffic") or {}).get("unknown"))  # on record, for good, before this attempt
@@ -1804,7 +1805,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
 
     save()
     try:
-        with lane._Stop() as stop, _server(request, private, stop, deadline, save) as (base, process, seen):
+        with lane._Stop() as stop, _server(request, private, stop, deadline, save, go) as (base, process, seen):
             context = seen["context_tokens_per_slot"] or _reported_context(base, request["server"])
             problem = lane.server_change(seen, record["sessions"], len(record["trials"]))
             if not problem and any(session["asked"] and session["context_tokens"] != context for session in record["sessions"]):

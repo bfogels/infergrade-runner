@@ -1,4 +1,5 @@
 """Packet acceptance includes the origin of every measurement, even on offline verification."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import os
 import unittest
 from unittest.mock import patch

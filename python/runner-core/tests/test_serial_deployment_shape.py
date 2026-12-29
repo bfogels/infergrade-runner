@@ -1,4 +1,5 @@
 """Deployment records describe the request shape the real llama.cpp path executed (serial, one at a time)."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import os
 import tempfile

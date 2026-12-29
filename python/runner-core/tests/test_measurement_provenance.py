@@ -1,4 +1,5 @@
 """An internally consistent regrade cannot turn a replay into an observation."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import unittest
 
 from infergrade import public_harness as lane

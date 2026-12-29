@@ -9,6 +9,7 @@ it is the container:
 INFERGRADE_TEST_LIVECODEBENCH_ALL=1 also plays a stand-in answer to all 168 problems, which takes about half an hour.
 No model runs, so no score here says anything about a model, and no program here was written by one.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import os
 from pathlib import Path

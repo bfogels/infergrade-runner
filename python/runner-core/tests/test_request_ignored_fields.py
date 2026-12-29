@@ -1,5 +1,6 @@
 """Settings in a request file that the Runner will not act on are named, not dropped in silence."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json

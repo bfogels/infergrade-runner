@@ -1,4 +1,5 @@
 """Calibration is computed exactly for pass/fail items, and simulated for grouped ones."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import math
 from pathlib import Path
 import random

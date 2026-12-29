@@ -2,6 +2,7 @@
 
 test_public_harness_real.py repeats the important paths with the real EvalScope.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import argparse
 import ast
 import contextlib
@@ -25,7 +26,9 @@ import urllib.error
 from infergrade import cli
 from infergrade import public_harness as lane
 from infergrade import public_harness_escalate
+from infergrade import public_harness_queue
 from infergrade import public_harness_evidence
+import own_python
 
 REAL_WRITE = lane.write_json_atomic
 FAKE_SERVER = Path(__file__).with_name("fake_llama_server.py")
@@ -79,7 +82,7 @@ def make_request(work, **behavior):
     model = work / "model.gguf"
     model.write_text(json.dumps(behavior))
     binary = work / "ig-test-server"  # A real benchmark must not mistake this fixture for a model server.
-    binary.write_text("#!%s\n" % sys.executable + FAKE_SERVER.read_text())
+    binary.write_text("#!%s\n" % own_python.LINE + FAKE_SERVER.read_text())
     binary.chmod(0o755)
 
     def sha(path):
@@ -350,7 +353,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(default, reference, "the switch is the only difference")
         self.assertEqual(lane.generation_config(self.request)["extra_body"]["chat_template_kwargs"], {"enable_thinking": False})
         asked = dict(self.request, protocol="default_v1", sampler=quoted)
-        for change, message in (({"sampler": None}, "sampler"), ({"thinking": True}, "unknown fields"), ({"chat_template_kwargs": {}}, "unknown fields"),
+        for change, message in (({"sampler": None}, "sampler"), ({"thinking": True}, "thinking must be str"), ({"thinking": "on"}, "thinking can only be off"), ({"thinking": "off", "protocol": "default_v1"}, "thinking can only be off"), ({"chat_template_kwargs": {}}, "unknown fields"),
                                 ({"sampler": dict(quoted, settings={"temperature": 0.0}), "seed": 2}, "seed is only for"),
                                 ({"sampler": dict(quoted, source="https://example.com/card")}, "fixed revision")):
             with self.subTest(change), self.assertRaisesRegex(lane.HarnessError, message):
@@ -461,7 +464,7 @@ class PinTests(unittest.TestCase):
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
                           for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
                                                 "public_harness_card_sampling", "public_harness_kv_cache", "public_harness_livecodebench", "public_harness_mrcr", "public_harness_sandbox", "managed_vllm", "public_harness_vllm",
-                                                "public_harness_tau2", "public_harness_gpqa", "public_harness_automation", "public_harness_escalate", "public_harness_scoring"})
+                                                "public_harness_tau2", "public_harness_gpqa", "public_harness_automation", "public_harness_escalate", "public_harness_queue", "public_harness_scoring"})
         # These two start and read a server. Their imports are relative, so those are counted here too.
         for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
                               ("public_harness_vllm", {"managed_vllm", "public_harness"})):
@@ -476,6 +479,9 @@ class PinTests(unittest.TestCase):
                                 # Escalating reply limits decide which items a rung asks and add the rungs up. A scoring version is a number.
                                 (public_harness_escalate, {"public_harness", "public_harness_bfcl", "public_harness_card_sampling", "public_harness_evidence", "public_harness_inspect", "public_harness_livecodebench",
                                                            "public_harness_sandbox", "write_json_atomic"}),
+                                # One queue decides when a harness's question goes on to the server that several benchmarks share.
+                                (public_harness_queue, {"public_harness", "public_harness_card_sampling", "public_harness_escalate", "public_harness_kv_cache", "public_harness_livecodebench",
+                                                        "write_json_atomic", "file_lock"}),
                                 (lane.scoring, {"HarnessError"})):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
@@ -601,7 +607,7 @@ class RunTests(unittest.TestCase):
         self.home, self.out = self.work / "home", self.work / "out"
         python = self.home / "venv/bin/python"
         python.parent.mkdir(parents=True)
-        python.write_text(FAKE_HARNESS % sys.executable)
+        python.write_text(FAKE_HARNESS % own_python.LINE)
         python.chmod(0o755)
         rows = [{"key": str(n), "prompt": "question %d" % n} for n in range(6)]
         data = self.home / "scorers/ifbench/data.jsonl"
@@ -673,6 +679,28 @@ class RunTests(unittest.TestCase):
         self.assertEqual(marked["diagnostic"], {"headline_weight": 0, "why": "its checker is in doubt"})
         self.assertEqual((set(marked) - {"diagnostic"}, lane._load(self.out / "report.json")), (packet.PANEL_FIELDS, marked))
         self.assertEqual(verdict(marked), "its report does not have the expected fields")
+
+    def test_the_prompts_of_every_saved_answer_are_counted_however_the_run_ends(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        def request(**behavior):
+            return dict(make_request(self.work, thinks=True, counts=[5, 6], **behavior), protocol="reference_v1", sampler=quoted)
+        def answered(report):
+            return sum("output_tokens" in item for item in report["items"])
+        first = self.interrupted(request(delay=0.4))
+        self.assertLess(answered(first), len(self.panel["item_ids"]))
+        self.assertEqual(first["attempts"][0]["prompts_as_rendered"], dict.fromkeys(("questions", "as_rendered", "told_apart"), answered(first)))
+        second = self.run_lane(request(delay=0.4), resume=True)  # its count holds the answers of the attempt before
+        self.assertEqual((second["state"], second["attempts"][1]["prompts_as_rendered"]), ("complete", dict.fromkeys(("questions", "as_rendered", "told_apart"), len(self.panel["item_ids"]))))
+        self.assertTrue(all(type(value) is int for value in second["attempts"][1]["prompts_as_rendered"].values()))
+        for behavior, outcome in (({"dies_after": 2}, "server_exited"), ({}, "harness_failed")):
+            shutil.rmtree(self.out)
+            (self.home / "venv/bin/fail").write_text("")
+            broken = self.run_lane(request(**behavior))
+            self.assertEqual(broken["state"], "incomplete")
+            self.assertGreater(answered(broken), 0)
+            if outcome == "harness_failed":
+                self.assertEqual((broken["attempts"][0]["outcome"], broken["attempts"][0]["prompts_as_rendered"]["questions"]), (outcome, answered(broken)))
+            (self.home / "venv/bin/fail").unlink()
 
     def test_interrupt_then_resume_keeps_answers(self):
         request = make_request(self.work, delay=0.4)
@@ -1300,6 +1328,260 @@ class RunTests(unittest.TestCase):
                     time.sleep(0.05)
                 seen = lane.observe_server("http://127.0.0.1:%d/v1" % port, request, None)
                 self.assertEqual((seen["thinking_switch"], seen["prompt_without_switch"]), found)
+
+    def test_a_level_of_reasoning_is_set_on_the_server_and_shown_by_it_and_no_request_names_it(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        for level, behavior, found, against in (("high", {"levels": ["low", "high"]}, True, "low"), ("low", {"levels": ["low", "high"]}, True, "high"), ("low", {"levels": ["low", "high"], "ignores_the_option": True}, False, None),
+                                                ("high", {}, False, None)):
+            with self.subTest(level=level, behavior=behavior):
+                request = dict(make_request(self.work, thinks=True, **behavior), protocol="reference_v1", sampler=quoted)
+                request["server"] = {**request["server"], "reasoning_effort": level, "reasoning_levels": ["low", "high"]}
+                if not found:  # the template takes no level, or the server did not pass it on
+                    with self.assertRaisesRegex(lane.HarnessError, "did not show that the model's chat template takes the reasoning effort %s" % level):
+                        self.run_lane(request)
+                    shutil.rmtree(self.out)
+                    continue
+                report = self.run_lane(request)
+                arguments = report["requested_server"]["arguments"]
+                self.assertEqual((report["state"], arguments[arguments.index("--reasoning-effort") + 1], report["identity"]["server"]["reasoning_effort"], report["reported_server"]["reasoning_effort_confirmed"]), ("complete", level, level, True))
+                self.assertEqual(report["reported_server"]["reasoning_effort_proof"], {"against": against, "because": "another_documented_level_renders_otherwise"})
+                sent = [json.loads(line) for line in Path(request["model"]["path"] + ".requests").read_text().splitlines()]
+                self.assertEqual({json.dumps(body["chat_template_kwargs"]) for body in sent}, {'{"enable_thinking": true}'})
+                Path(request["model"]["path"] + ".requests").unlink()
+                shutil.rmtree(self.out)
+
+    def shown(self, answer, level="high", levels=("low", "high"), thinking=None, **server):
+        """What the lane says of a level, by a server whose rendering `answer` gives for (thinking on, the level that the request names or None)."""
+        def http(url, payload=None, timeout=10):
+            if not url.endswith("/apply-template"):
+                raise urllib.error.URLError("nothing else is asked here")
+            given, self.rendered = payload.get("chat_template_kwargs", {}), [*getattr(self, "rendered", []), payload]
+            found = answer(given.get("enable_thinking", True), given.get("reasoning_effort"))
+            if isinstance(found, int):
+                raise urllib.error.HTTPError(url, found, "no", {}, None)
+            return {"prompt": found}
+        with mock.patch.object(lane, "_http_json", http), mock.patch.object(lane.time, "sleep"):
+            return lane.observe_server("http://127.0.0.1:1", {**self.AS_THE_INDEX, **({"thinking": thinking} if thinking else {}), "server": {"mode": "managed", **({"reasoning_effort": level, "reasoning_levels": list(levels)} if level else {}), **server}}, None, production=True)
+
+    AS_THE_INDEX = {"protocol": "reference_v1", "limits": {"output_tokens_per_item": 256, "request_timeout_seconds": 60}, "seed": 7, "sampler": {"source": "x", "settings": {"temperature": 0.6}}}
+
+    def test_a_request_as_the_harness_sends_it_has_to_render_the_selected_prompt(self):
+        self.assertIs(self.shown(lambda on, level: "<on>" if on else "<off>", None)["production_render_matches"], True)
+        sent = self.rendered[-1]  # every field that a benchmark's request has, but for its own question
+        wanted = lane.generation_config({**self.AS_THE_INDEX, "server": {}})
+        self.assertEqual({name: value for name, value in sent.items() if name != "messages"}, {**wanted["extra_body"], "temperature": 0.6, "seed": 7, "max_tokens": 256})
+        turns = []  # a server that renders the same request otherwise: the probes differ, and the benchmark's requests are not the selected ones
+        seen = self.shown(lambda on, level: "<on>" if on and not (turns.append(1) or len(turns) > 2) else "<off>", None)
+        self.assertEqual((seen["thinking_switch"], seen["production_render_matches"]), (True, False))
+
+    def test_one_documented_level_needs_a_declared_marker_of_this_template_in_the_prompt(self):
+        template = {"template_sha256": hashlib.sha256(b"template").hexdigest()}
+        prompt = lambda on, level: "<effort=high>" if on else "off"  # noqa: E731
+        for expected, confirmed, because in (({"marker": "<effort=high>", **template}, True, "the_declared_marker_is_in_the_prompt"), ({"marker": "<effort=max>", **template}, False, "the_declared_marker_is_not_in_the_prompt"),
+                                             ({"marker": "<effort=high>", "template_sha256": "0" * 64}, False, "the_file_has_another_chat_template_than_the_marker_is_of")):
+            def http(url, payload=None, timeout=10):
+                if url.endswith("/props"):
+                    return {"chat_template": "template"}
+                if not url.endswith("/apply-template"):
+                    raise urllib.error.URLError("no")
+                return {"prompt": prompt(payload["chat_template_kwargs"].get("enable_thinking", True) if "chat_template_kwargs" in payload else True, None)}
+            request = {**self.AS_THE_INDEX, "server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, "reasoning_effort": "high", "reasoning_levels": ["high"], "reasoning_expected": expected}}
+            with mock.patch.object(lane, "_http_json", http):
+                seen = lane.observe_server("http://127.0.0.1:1", request, None, production=True)
+            self.assertEqual((seen["reasoning_effort_confirmed"], seen["reasoning_effort_proof"]["because"]), (confirmed, because))
+            self.assertEqual(lane.setting_problem(request, {**seen, "context_tokens_per_slot": 1, "slots": 1}) is None, confirmed)
+
+    def test_a_fixed_mode_is_the_whole_prompt_that_was_declared_and_leaves_nothing_to_select(self):
+        whole, template = "<|user|>x<|bot|><think>", hashlib.sha256(b"template").hexdigest()
+        for rendering, digest, of, shown in ((lambda on: whole, whole, template, True), (lambda on: whole + "\n", whole, template, False), (lambda on: whole if on else "off", whole, template, False), (lambda on: whole, whole, "0" * 64, False)):
+            def http(url, payload=None, timeout=10):
+                if url.endswith("/props"):
+                    return {"chat_template": "template"}
+                if not url.endswith("/apply-template"):
+                    raise urllib.error.URLError("no")
+                return {"prompt": rendering(payload.get("chat_template_kwargs", {}).get("enable_thinking", True))}  # noqa: B023 - called here and now
+            request = {**self.AS_THE_INDEX, "server": {"mode": "managed", "reasoning_expected": {"render_sha256": hashlib.sha256(digest.encode()).hexdigest(), "template_sha256": of}}}
+            with mock.patch.object(lane, "_http_json", http):
+                seen = lane.observe_server("http://127.0.0.1:1", request, None, production=True)
+            self.assertEqual((seen["fixed_mode"], "reasoning_effort_confirmed" in seen), (shown, False))
+
+    def test_what_an_entry_can_declare_of_its_template_is_held_to_its_shape(self):
+        good = "0" * 64
+        for value, levels, right in (({"marker": "x", "template_sha256": good}, ["high"], True), ({"render_sha256": good, "template_sha256": good}, None, True), ({"marker": "x", "template_sha256": good}, ["low", "high"], False),
+                                     ({"marker": "x", "template_sha256": good}, None, False), ({"render_sha256": good, "template_sha256": good}, ["high"], False), ({"marker": "", "template_sha256": good}, ["high"], False), ({"marker": "x", "template_sha256": "x"}, ["high"], False)):
+            self.assertEqual(lane.expected_problem(value, levels) is None, right, value)
+
+    def test_each_saved_question_is_held_against_the_length_that_the_server_counted(self):
+        def render(messages, kwargs):  # one token a word: thinking off has one more, as in a real template
+            return " ".join(["bos", *(message["content"] for message in messages), *(["<think>"] if kwargs["enable_thinking"] else ["<think>", "</think>"]), kwargs.get("reasoning_effort", "high")])
+        def http(url, payload=None, timeout=10):
+            return {"prompt": render(payload["messages"], payload["chat_template_kwargs"])} if url.endswith("/apply-template") else {"tokens": payload["content"].split(" ")}
+        def rows(*lengths):
+            return [{"messages": [{"role": "user", "content": "a b"}, {"role": "assistant", "content": "c"}], "model_output": {"usage": {"input_tokens": length}}} for length in lengths]
+        def checked(found, held=None, answers=http, **request):
+            with mock.patch.object(lane, "_http_json", answers):
+                return lane._prompts_as_rendered("http://127.0.0.1:1/v1", {"server": {}, **request}, [(row["messages"], {**row["model_output"], "id": place}) for place, row in enumerate(found)], {} if held is None else held)
+        self.assertEqual(checked(rows(5, 5)), {"questions": 2, "as_rendered": 2, "told_apart": 2})
+        self.assertEqual(checked(rows(5, 6)), {"questions": 2, "as_rendered": 1, "told_apart": 2})  # one was asked without thinking
+        self.assertEqual(checked(rows(6), thinking="off"), {"questions": 1, "as_rendered": 1, "told_apart": 1})
+        self.assertEqual(checked(rows(5), server={"reasoning_effort": "high", "reasoning_levels": ["low", "high"]}), {"questions": 1, "as_rendered": 1, "told_apart": 0})  # two words of one length
+        self.assertIsNone(checked([]))
+        held, gone = {}, mock.Mock(side_effect=ConnectionError("the server went away"))
+        self.assertEqual(checked(rows(5, 5), held), {"questions": 2, "as_rendered": 2, "told_apart": 2})
+        self.assertEqual(checked(rows(5, 5, 5), held, gone), {"questions": 2, "as_rendered": 2, "told_apart": 2})  # what was seen before stays known, and nothing is guessed of the third
+        self.assertIsNone(checked(rows(5), {}, gone))
+        self.assertEqual([lane.prompts_are_checked({"benchmark": name}) for name in ("ifbench", "mmlu_pro", "live_code_bench", "tau2_retail", "scicode")], [True, True, True, False, False])
+
+    def test_a_level_is_confirmed_only_by_another_documented_level_that_renders_otherwise(self):
+        def takes(on, level):  # the control: a template that takes the level
+            return "<effort=%s>" % (level or "high") if on else "off"
+        self.assertIs(self.shown(takes)["reasoning_effort_confirmed"], True)
+        self.assertIs(self.shown(lambda on, level: takes(on, level or "low"), "low")["reasoning_effort_confirmed"], True)
+        for name, answer in {
+                "the same output, and a failure that passes": lambda on, level: ("same" if on else "off") if level in (None, "high") else 503,
+                "the same output, and a rate limit": lambda on, level: ("same" if on else "off") if level in (None, "high") else 429,
+                "the same output, and a name that nobody documents": lambda on, level: "off" if not on else "same" if level in (None, "low", "high") else "<%s>" % level,
+                "the same output, and other names refused": lambda on, level: "off" if not on else "same" if level in (None, "low", "high") else 500,
+                "the server was started with another level": lambda on, level: takes(on, level or "low"),
+                "the level itself cannot be rendered": lambda on, level: 500 if level == "high" else takes(on, level)}.items():
+            with self.subTest(name):
+                seen = self.shown(answer)
+                self.assertIsNot(seen.get("reasoning_effort_confirmed"), True)
+                request = {"server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, "reasoning_effort": "high", "reasoning_levels": ["low", "high"]}}
+                self.assertIn("did not show that the model's chat template takes the reasoning effort high (",  # and then no question is asked
+                              lane.setting_problem(request, {**seen, "context_tokens_per_slot": 1, "slots": 1, "chat_template_sha256": "x"}))
+
+    def test_what_is_no_text_is_a_failed_rendering_wherever_it_stands(self):
+        def server(which, bad):
+            """Renders all well but one: the selected level, the other one, thinking off, or a request as the harness sends it."""
+            def http(url, payload=None, timeout=10):
+                if url.endswith("/props"):
+                    return {"chat_template": "template"}
+                if not url.endswith("/apply-template"):
+                    raise urllib.error.URLError("no")
+                given = payload.get("chat_template_kwargs", {})
+                on, level = given.get("enable_thinking", True), given.get("reasoning_effort")
+                this = "production" if "max_tokens" in payload else "off" if not on else "contrast" if level == "low" else "selected" if level == "high" else "default"
+                return {"prompt": bad if this == which else "<effort=%s>" % (level or "high") if on else "off"}
+            return http
+
+        def seen(which, bad, **declared):
+            with mock.patch.object(lane, "_http_json", server(which, bad)), mock.patch.object(lane.time, "sleep"):
+                return lane.observe_server("http://127.0.0.1:1", {**self.AS_THE_INDEX, "server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, **declared}}, None, production=True)
+        two = {"reasoning_effort": "high", "reasoning_levels": ["low", "high"]}
+        whole = seen("none", None, **two)
+        self.assertEqual((whole["reasoning_effort_confirmed"], whole["thinking_switch"], whole["production_render_matches"]), (True, True, True))
+        for bad in ([], "", None, 7, " \n\t "):
+            with self.subTest(bad):
+                self.assertFalse(lane.usable_render(bad))
+                for which in ("selected", "contrast", "default"):
+                    found = seen(which, bad, **two)
+                    self.assertIsNot(found["reasoning_effort_confirmed"], True, which)
+                    self.assertIsNotNone(lane.setting_problem({"server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, **two}}, {**found, "context_tokens_per_slot": 1, "slots": 1}), which)
+                self.assertEqual((seen("off", bad)["thinking_switch"], seen("default", bad)["thinking_switch"]), (None, None))
+                self.assertIsNone(seen("production", bad, **two)["production_render_matches"])
+                self.assertIsNone(seen("default", bad)["production_render_matches"])  # nothing usable to hold it against
+                self.assertIsNot(seen("selected", bad, reasoning_effort="high", reasoning_levels=["high"], reasoning_expected={"marker": "high", "template_sha256": hashlib.sha256(b"template").hexdigest()})["reasoning_effort_confirmed"], True)
+                same = {"reasoning_expected": {"render_sha256": hashlib.sha256(b"").hexdigest(), "template_sha256": hashlib.sha256(b"template").hexdigest()}}
+                self.assertIsNone(seen("off", bad, **same)["fixed_mode"])
+                with mock.patch.object(lane, "_http_json", lambda url, payload=None, timeout=10: {"prompt": bad} if url.endswith("/apply-template") else {"tokens": []}):
+                    self.assertIsNone(lane._prompts_as_rendered("http://127.0.0.1:1/v1", {"server": {}}, [([{"role": "user", "content": "x"}, {}], {"usage": {"input_tokens": 0}})], {}))
+
+    def test_a_failure_that_passes_is_asked_again_and_a_single_level_has_nothing_to_be_told_from(self):
+        failures = [503, 503]
+        self.assertIs(self.shown(lambda on, level: failures.pop() if level == "low" and failures else "<%s>" % (level or "high") if on else "off")["reasoning_effort_confirmed"], True)
+        seen = self.shown(lambda on, level: "<%s>" % (level or "high") if on else "off", levels=("high",))
+        self.assertEqual((seen["reasoning_effort_confirmed"], seen["reasoning_effort_proof"], seen["thinking_switch"]), (None, {"against": None, "because": "no_other_level_is_documented"}, True))
+        request = {"server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, "reasoning_effort": "high", "reasoning_levels": ["high"]}}
+        self.assertIsNone(lane.setting_problem(request, {**seen, "context_tokens_per_slot": 1, "slots": 1, "chat_template_sha256": "x"}))  # asked, and never called confirmed
+
+    def test_a_request_with_a_level_names_all_that_the_maker_documents(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        request = dict(make_request(self.work), protocol="reference_v1", sampler=quoted)
+        for more in ({"reasoning_effort": "high"}, {"reasoning_levels": ["high"]}, *({"reasoning_effort": "high", "reasoning_levels": levels} for levels in ([], ["low"], ["high", "high"], ["high", 1], ["high", "Low"]))):
+            with self.assertRaisesRegex(lane.HarnessError, "server.reasoning_effort goes with server.reasoning_levels"):
+                lane.validate_request({**request, "server": {**request["server"], **more}})
+        lane.validate_request({**request, "server": {**request["server"], "reasoning_effort": "high", "reasoning_levels": ["low", "high"]}})
+
+    def test_thinking_off_under_the_makers_sampler_is_sent_recorded_and_used_again_for_the_regrade(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        request = dict(make_request(self.work, thinks="if_asked"), protocol="reference_v1", sampler=quoted, thinking="off")
+        report = self.run_lane(request)
+        sent = [json.loads(line) for line in Path(request["model"]["path"] + ".requests").read_text().splitlines()]
+        self.assertEqual({body["chat_template_kwargs"]["enable_thinking"] for body in sent}, {False})
+        self.assertEqual((report["state"], report["thinking"], report["identity"]["thinking"]), ("complete", {"requested": "off", "verdict": "none_observed_switch_present"}, "off"))
+        self.assertEqual(lane.generation_config(lane._asked(report["identity"])), report["identity"]["generation"])
+        shutil.rmtree(self.out)
+        with self.assertRaisesRegex(lane.HarnessError, "^this model's template has no off: its prompt is the same with thinking on and off$"):
+            self.run_lane(dict(make_request(self.work, switch=False), protocol="reference_v1", sampler=quoted, thinking="off"))
+
+    def test_no_run_is_asked_without_thinking_with_the_prompt_of_a_level(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        three = ["low", "medium", "high"]
+        for behavior, declared, level in (({"levels": three, "off_is": "low"}, three, "low"), ({"levels": ["low", "high", "medium"], "off_is": "medium"}, three, "medium"),  # the second ignores the switch: off is its own default
+                                          ({"levels": three, "off_is": "low"}, None, "low")):  # and where nobody said which levels it has
+            with self.subTest(behavior=behavior, declared=declared):
+                request = dict(make_request(self.work, thinks=True, **behavior), protocol="reference_v1", sampler=quoted, thinking="off")
+                request["server"].update({"reasoning_levels": declared} if declared else {})
+                with self.assertRaisesRegex(lane.HarnessError, "^this model's template has no off: it asks at %s$" % level):
+                    self.run_lane(request)
+                self.assertFalse(Path(request["model"]["path"] + ".requests").exists())  # nothing was asked
+                shutil.rmtree(self.out)
+        request = dict(make_request(self.work, thinks="if_asked", levels=three), protocol="reference_v1", sampler=quoted, thinking="off")
+        request["server"]["reasoning_levels"] = three
+        report = self.run_lane(request)
+        self.assertEqual((report["state"], report["reported_server"]["thinking_off_proof"]), ("complete", {"apart": True, "asks_at": None, "because": "off_renders_another_prompt_than_every_level"}))
+
+    def test_off_is_shown_only_where_every_documented_level_was_rendered(self):
+        def off(answer, levels=("low", "high")):
+            seen = self.shown(answer, None, thinking="off", **({"reasoning_levels": list(levels)} if levels else {}))
+            request = {"thinking": "off", "server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0}}
+            return seen["thinking_off_proof"], lane.setting_problem(request, {**seen, "context_tokens_per_slot": 1, "slots": 1, "chat_template_sha256": "x"})
+        plain = lambda on, level: "<%s>" % (level or "high") if on else "<off>"  # noqa: E731
+        self.assertEqual(off(plain), ({"apart": True, "asks_at": None, "because": "off_renders_another_prompt_than_every_level"}, None))
+        self.assertEqual(off(lambda on, level: 500 if level == "low" else plain(on, level)), ({"apart": None, "asks_at": None, "because": "a_documented_level_could_not_be_rendered"},
+                                                                                             "the server did not show that this model's template has an off (a documented level could not be rendered)"))
+        self.assertIsNone(off(lambda on, level: plain(on, level) if on else 500)[0]["apart"])
+        self.assertEqual(off(lambda on, level: "<alike>")[0], {"apart": False, "asks_at": None, "because": "off_renders_the_prompt_of_a_level"})  # of which one, nobody can say
+        self.assertEqual(off(lambda on, level: 400 if level else "<on>" if on else "<off>", ())[0], {"apart": True, "asks_at": None, "because": "on_and_off_render_differently"})  # a template without levels
+        self.assertEqual(self.shown(lambda on, level: plain(on, level) if on else "<low>")["thinking_off_proof"]["asks_at"], "low")  # a run at a level shows it too
+
+    def test_what_a_template_makes_of_the_usual_names_is_a_fact_and_chooses_no_level(self):
+        def names(answer):
+            seen = self.shown(answer, None)
+            self.assertNotIn("reasoning_effort_confirmed", seen)
+            return seen["level_names"], lane.level_names_words(seen["level_names"])
+        known = lambda default, *others: lambda on, level: "<off>" if not on else 400 if level not in (None, default, *others) else "<%s>" % (level or default)  # noqa: E731
+        self.assertEqual(names(known("high", "low", "xhigh")), ({"unknown_name": "refused", "rendered_like": ["high"], "names": ["low", "high", "xhigh"]},
+                                                                "The template's default is rendered like `high`: a request that names it gets the same prompt, and a name that does not exist is refused"))
+        self.assertEqual(names(known("plain", "low", "high"))[1], "The template has `low`, `high`, and its default is rendered like none of these")
+        self.assertEqual(names(known("plain"))[1], "The template takes none of the usual names of a level")
+        self.assertEqual(names(lambda on, level: "<on>" if on else "<off>"), ({"unknown_name": "the_default", "rendered_like": [], "names": []}, "The template renders one prompt whatever level is named"))
+        self.assertEqual(names(lambda on, level: "<%s>" % (level or "medium")), ({"unknown_name": "a_prompt_of_its_own", "rendered_like": [], "names": []},  # LLM-jp's kind: also no switch
+                                                                                 "The template renders a prompt of its own for any name of a level, also for one that does not exist, so it does not show which levels it has"))
+        # An unknown name gets the default: `medium` may be one of those, so nothing says that the default is called so.
+        self.assertEqual(names(lambda on, level: "<%s>" % (level if level in ("low", "high") else "other"))[0], {"unknown_name": "the_default", "rendered_like": [], "names": ["low", "high"]})
+        self.assertIsNone(self.shown(lambda on, level: 500, None)["level_names"])
+        self.assertNotIn("level_names", self.shown(known("high", "low")))  # a run at a declared level asks nothing more
+        self.assertNotIn("level_names", self.shown(known("high", "low"), None, thinking="off"))
+
+    def test_the_proof_of_the_setting_that_is_asked_is_said_before_the_first_question(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        another = "Shown before the first question: the server's prompt is another one than "
+        for behavior, more, server, line in (
+                ({"thinks": "if_asked"}, {"thinking": "off"}, {}, "asked with thinking off. %swith thinking on" % another),
+                ({"thinks": "if_asked", "levels": ["low", "high"]}, {"thinking": "off"}, {"reasoning_levels": ["low", "high"]}, "asked with thinking off. %swith thinking on and than at low, high effort" % another),
+                ({"thinks": True}, {}, {}, "asked with thinking on. %swith thinking off. The template renders one prompt whatever level is named" % another),
+                ({"thinks": True, "levels": ["low", "high"]}, {}, {"reasoning_effort": "high", "reasoning_levels": ["low", "high"]}, "asked with thinking at high effort. %sat low effort" % another),
+                ({"thinks": True, "switch": False}, {}, {}, "asked with thinking on. NOT SHOWN before the first question: on and off render alike. The template renders one prompt whatever level is named")):
+            with self.subTest(line):
+                request, said = dict(make_request(self.work, **behavior), protocol="reference_v1", sampler=quoted, **more), []
+                request["server"].update(server)
+                self.assertEqual(self.run_lane(request, say=said.append)["state"], "complete")
+                self.assertIn(line, said)
+                self.assertLess(said.index("loading the model"), said.index(line))
+                self.assertLess(said.index(line), next(place for place, one in enumerate(said) if "items answered" in one))
+                shutil.rmtree(self.out)
 
     def test_a_chosen_seed_is_sent_recorded_and_used_again_for_the_regrade(self):
         source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)

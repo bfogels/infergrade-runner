@@ -1,4 +1,5 @@
 """Agent-task lane. The opt-in half needs Docker on Linux, the prepared Harbor and a stand-in model server."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 from datetime import datetime, timedelta, timezone
 import inspect
@@ -1966,7 +1967,9 @@ class AccountingTests(unittest.TestCase):
         for removed, unread, seconds in ((None, False, 0.0), (1.0, False, None), (1.0, True, 0.0)):  # an unread try had ended before, with its time on record
             with self.subTest(removed=removed, unread=unread), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
-                with self.assertRaises(SystemExit):
+                # The charge is the time between two saves, so the test owns the clock: on a busy machine that is not nothing.
+                clock = mock.Mock(wraps=agents.time, **{"monotonic.side_effect": lambda: 1000.0})
+                with mock.patch.object(agents, "time", clock), self.assertRaises(SystemExit):
                     self.logged([(1, [5])], [{}], killed=True)
                 path = self.work / "out/run.json"
                 record = lane._load(path)

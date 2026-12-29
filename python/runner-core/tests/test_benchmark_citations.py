@@ -6,6 +6,7 @@ no real card's text is in this file.
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import http.client
 import io

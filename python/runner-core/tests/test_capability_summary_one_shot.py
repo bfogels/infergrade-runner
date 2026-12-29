@@ -1,4 +1,5 @@
 """Distinguish variation across tasks from repeatability of the same task."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import sys
 import unittest

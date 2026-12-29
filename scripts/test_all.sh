@@ -15,7 +15,7 @@ unset \
   INFERGRADE_REPOSITORY_EDIT_IMAGE
 
 PYTHONPATH="$ROOT_DIR/python/runner-core/src${PYTHONPATH:+:$PYTHONPATH}" \
-  python3 -m unittest discover -s "$ROOT_DIR/python/runner-core/tests"
+  python3 "$ROOT_DIR/scripts/run_tests.py"
 
 PYTHONPATH="$ROOT_DIR/python/runner-core/src${PYTHONPATH:+:$PYTHONPATH}" \
   python3 "$ROOT_DIR/scripts/audit_benchmark_tiers.py" --fail-invalid >/dev/null

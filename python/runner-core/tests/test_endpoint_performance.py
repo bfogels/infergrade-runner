@@ -3,6 +3,7 @@
 Opt-in tests need `infergrade public-benchmark prepare` and INFERGRADE_TEST_PUBLIC_HARNESS=1.
 No model runs, so no time here says anything about a model.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import hashlib
 import json
