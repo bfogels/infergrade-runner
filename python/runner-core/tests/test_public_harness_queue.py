@@ -362,6 +362,27 @@ class QueueTests(unittest.TestCase):
             self.assertTrue(self.rescore(name)["harness_regrade_identical"])
         self.assertEqual(len(lane._load(self.work / "queue" / queue.STARTS)["starts"]), 2)
 
+    def test_in_a_queue_too_every_saved_answer_has_its_prompt_counted_when_it_stops_and_when_it_is_continued(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        request = {**self.request(delay=0.3, thinks=True, counts=[5, 6]), "protocol": "reference_v1", "sampler": quoted}
+
+        def after_some():
+            while not (self.work / "model.gguf.requests").is_file() or len(self.sent()) < 9:
+                time.sleep(0.01)
+            lane.os.kill(lane.os.getpid(), signal.SIGTERM)
+        stop = threading.Thread(target=after_some, daemon=True)
+        stop.start()
+        stopped = {name: report for name, report in self.ask(request).items() if isinstance(report, dict)}
+        stop.join()
+        again = self.ask(request, panels=[name for name in (FIRST, SECOND, THIRD) if (stopped.get(name) or {}).get("state") != "complete"])
+        partial = 0
+        for report in [*stopped.values(), *again.values()]:
+            answered = sum("output_tokens" in item for item in report["items"])
+            partial += 0 < answered < 8
+            self.assertEqual(report["attempts"][-1].get("prompts_as_rendered"), dict.fromkeys(("questions", "as_rendered", "told_apart"), answered) if answered else None)
+        self.assertGreater(partial, 0)
+        self.assertEqual({report["state"] for report in again.values()}, {"complete"})
+
     def test_a_killed_runner_leaves_folders_that_the_same_call_continues(self):
         self.ask(self.request(), panels=(FIRST, SECOND))
         folder = self.work / "runs" / FIRST
