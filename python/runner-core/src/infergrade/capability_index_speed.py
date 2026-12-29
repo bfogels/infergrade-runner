@@ -360,12 +360,6 @@ def of_run(summary: Mapping[str, Any], specs: Mapping[str, Mapping[str, Any]]) -
     return {**found, "words": _run_words(found)}
 
 
-def share_kept(run: Mapping[str, Any], readings: Mapping[int, float]) -> Optional[float]:
-    """The run's speed as a share of the short bursts' with as many at once. What is missing went into longer replies and places that stood empty."""
-    counts = run["at_once"]
-    return run["tokens_per_second"] / readings[counts[0]] if len(counts) == 1 and readings.get(counts[0]) else None
-
-
 def _run_words(found: Mapping[str, Any]) -> List[str]:
     run, before = found["run"], found["before"]
     numbers = run["at_once"]

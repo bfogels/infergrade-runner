@@ -214,8 +214,8 @@ class EstimateTests(v01.Runs):
         here, kind, other = (self.run_on(name, {**MAC, **change}) for name, change in (("here", {}), ("kind", {"memory_bytes": 32 << 30}), ("other", {"chip": "Apple M5 Max"})))
         for runs, readings, rests_on, words in (
                 ([other, kind, here], READINGS, "run_here", "from this model's run on this machine"), ([other, kind], READINGS, "run_on_the_same_kind", "from this model's run on the same kind of machine"),
-                ([other], READINGS, "measurement_here", "from this machine's measured speed and how much this model wrote in a run elsewhere"), ([], READINGS, "measurement_here", "No run of this model yet"),
-                ([other], {}, "run_on_another_kind", "as on Apple M5 Max, where this model ran. This is another kind of machine, so it can be far off"), ([], {}, "another_kind_and_model", "Nothing was measured here, so it can be far off")):
+                ([other], READINGS, "measurement_here", "from this machine's measured speed and how much this model wrote in an earlier run"), ([], READINGS, "measurement_here", "No run of this model yet"),
+                ([other], {}, "run_on_another_kind", "as on Apple M5 Max, where this model ran. It asked 4 at once then and this one asks 8. This is another kind of machine, so it can be far off"), ([], {}, "another_kind_and_model", "Nothing was measured here, so it can be far off")):
             found = self.expect(runs, readings)
             self.assertEqual((found["rests_on"], words in found["words"]), (rests_on, True), found)
         with index.working_by(STABLE):  # agent tasks alone: their own limits say how long, and nothing here does
@@ -265,6 +265,73 @@ class EstimateTests(v01.Runs):
     def test_times_read_as_a_person_says_them(self):
         self.assertEqual([estimate.span(*pair) for pair in ((1500, 2400), (3000, 7560), (5400, 10800), (7200, 7210), (240, 420), (3700, 6000), (36000, 90000))],
                          ["25 to 40 min", "50 min to 2.1 h", "1.5 to 3 h", "2 h", "4 to 7 min", "1 to 1.7 h", "10 to 25 h"])
+
+
+class OneAtATime(EstimateTests):
+    """Work that runs one at a time takes as long whatever the number at once is, and a conversation has a second model in its time."""
+    ALL = {"gpqa_diamond": "gpqa-diamond-100-v1", "mrcr": "mrcr-8needle-32k-48-v1", "tau2_retail": "tau2-retail-36-v1"}
+
+    def of(self, names, count, runs=(), readings=None):
+        with index.working_by(definition.load()):
+            return estimate.expect(index, {name: self.ALL[name] for name in names}, dict.fromkeys(names, [8192]), False, count, list(runs), {1: 100.0, 4: 400.0, 8: 800.0} if readings is None else readings, {})
+
+    def whole(self, slots=4):
+        """A run of all three: GPQA at 4 at once in 1,000 s, MRCR in 2,000 s and the conversations in 9,000 s."""
+        def alter(seconds):
+            def change(report):
+                for item in report["items"]:
+                    item["output_tokens"] = 1000
+                report["summary"]["output_tokens"] = 1000 * len(report["items"])
+                report["attempts"] = [{"outcome": "finished", "wall_seconds": seconds}]
+            return change
+        folder = self.run_of("whole", definition.CURRENT, "standard", [8192], components=tuple(self.ALL), slots=slots, machine=MAC, label="m",
+                             change={"gpqa_diamond": alter(1000.0), "mrcr": alter(2000.0), "tau2_retail": alter(9000.0)})
+        summary = index.read_run(folder)
+        return estimate.Run(folder, summary, estimate.HERE, True, summary["speed"]["run"])
+
+    def test_the_number_at_once_changes_gpqa_and_not_what_runs_one_at_a_time(self):
+        gpqa, mrcr = ([self.of([name], count)["seconds"][0] for count in (1, 8)] for name in ("gpqa_diamond", "mrcr"))
+        self.assertAlmostEqual(gpqa[0] / gpqa[1], 8.0, places=6)
+        self.assertEqual((round(mrcr[0], 6), mrcr[1]), (864.0, mrcr[0]))
+        both = [self.of(["gpqa_diamond", "mrcr"], count)["seconds"][0] for count in (1, 8)]
+        self.assertAlmostEqual(both[0] - both[1], gpqa[0] - gpqa[1], places=6)
+
+    def test_conversations_are_left_out_in_words_until_a_run_has_measured_them(self):
+        self.assertIsNone(self.of(["tau2_retail"], 8))
+        found = self.of(["gpqa_diamond", "tau2_retail"], 8)
+        self.assertEqual(found["seconds"], self.of(["gpqa_diamond"], 8)["seconds"])
+        self.assertIn(". Without tau2 retail: the time of the second model that plays the customer is not known", found["words"])
+        run = self.whole()
+        for count in (1, 4, 8):  # with the customer's time in it, as that run took it
+            self.assertAlmostEqual(self.of(["tau2_retail"], count, [run])["seconds"][1], 9000.0, places=3)
+
+    def test_an_earlier_run_gives_each_kind_of_work_its_own_speed(self):
+        run = self.whole()
+        self.assertAlmostEqual(self.of(list(self.ALL), 4, [run])["seconds"][1], 12000.0, places=3)
+        low, high = self.of(list(self.ALL), 8, [run])["seconds"]
+        self.assertAlmostEqual(high, 500.0 + 2000.0 + 9000.0, places=3)
+
+    def test_a_runs_speed_is_not_carried_to_another_number_at_once_without_a_word(self):
+        run = self.whole()
+        self.assertIn("scaled from 4 to 8 at once by the measurement here", self.of(["gpqa_diamond"], 8, [run])["words"])
+        self.assertNotIn("at once", self.of(["gpqa_diamond"], 4, [run])["words"])
+        self.assertIn("It asked 4 at once then and this one asks 8, for which no speed is known, so it can be far off", self.of(["gpqa_diamond"], 8, [run], {})["words"])
+        self.assertIn("It asked 4 at once then", self.of(["gpqa_diamond"], None, [run], {})["words"])
+        # With 8 measured here and 4 not, that measurement is the better basis, with what this model wrote.
+        found = self.of(["gpqa_diamond"], 8, [run], {1: 100.0, 8: 800.0})
+        self.assertEqual((found["rests_on"], found["seconds"][0]), ("measurement_here", 125.0))
+
+    def test_without_a_speed_for_one_at_a_time_such_work_is_left_out_in_words(self):
+        run = self.whole()
+        rows = [one for one in run.summary["components"] if one["component"] == "gpqa_diamond"]
+        found = self.of(["gpqa_diamond", "mrcr"], 4, [run._replace(summary={**run.summary, "components": rows})], {})
+        self.assertAlmostEqual(found["seconds"][1], 1000.0, places=3)
+        self.assertIn(". Without OpenAI MRCR: it runs one at a time, and how fast that is was not measured", found["words"])
+
+
+for name in dir(EstimateTests):
+    if name.startswith("test_"):
+        setattr(OneAtATime, name, None)
 
 
 class WhichFile(EstimateTests):
