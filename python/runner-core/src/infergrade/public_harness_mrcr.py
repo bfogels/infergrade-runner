@@ -1,7 +1,7 @@
 """Long conversations for the public benchmark lane: does each one fit, and was it read whole?
 
 OpenAI's MRCR hides 2, 4 or 8 answers to the same request in one long chat and asks for one of them.
-EvalScope sends the chat and grades the reply: there is no prompt, parser or scorer here. See docs/mrcr.md.
+EvalScope sends the chat and grades the reply: there is no prompt, parser or scorer here. See runtime/public_harness/mrcr/README.md.
 """
 from __future__ import annotations
 

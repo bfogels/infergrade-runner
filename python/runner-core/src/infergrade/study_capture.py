@@ -2,8 +2,8 @@
 
 Use the same Runner and trusted scorer code as the original study. The
 caller supplies the artifact digest, enriched summary, ordered predictions,
-cases, selection check and answer parser. See docs/study_capture.md for
-sources and limitations. Matching evidence establishes consistency only.
+cases, selection check and answer parser. Matching evidence establishes
+consistency only.
 """
 
 from __future__ import annotations

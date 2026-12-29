@@ -3,7 +3,7 @@
 Linux with NVIDIA cards only. The request names typed options, never a command. The container
 sees the model folder read-only, the chosen cards and one loopback port. What the server then
 says about itself must match the request, and the cards must show its processes, or there is
-no measurement. See docs/endpoint_performance.md.
+no measurement. See docs/speed-and-capacity.md.
 """
 
 from __future__ import annotations
@@ -325,7 +325,7 @@ def _check_driver(pin: Mapping[str, Any], cards: Sequence[Mapping[str, Any]]) ->
     offered = re.search(r"CUDA (?:UMD )?Version:\s*([\d.]+)", lane._output("nvidia-smi"))
     if not offered or not version_at_least(offered.group(1), pin["minimum_driver_cuda"]) \
             or not all(version_at_least(card["driver_version"], pin["minimum_driver"]) for card in cards):
-        raise ServerFailure("driver_too_old", "Runner asks for driver %s or newer, which offers CUDA %s; this limit is Runner's own and cautious, see docs/endpoint_performance.md"
+        raise ServerFailure("driver_too_old", "Runner asks for driver %s or newer, which offers CUDA %s; this limit is Runner's own and cautious, see docs/speed-and-capacity.md"
                             % (pin["minimum_driver"], pin["minimum_driver_cuda"]))
 
 

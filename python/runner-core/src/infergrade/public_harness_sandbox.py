@@ -12,7 +12,7 @@ The benchmark's own test runner executes the model's programs in the harness's p
 The sandbox is macOS's own (`sandbox-exec`, with a profile written for the run). On Linux it is the kernel's own
 means where the machine allows them (confine_linux.py), and otherwise a container built here from pinned parts. Each
 gives the programs no network and one folder to write in. EvalScope still writes every prompt, takes the code out of
-every reply and decides every grade. See docs/livecodebench.md.
+every reply and decides every grade. See runtime/public_harness/livecodebench/README.md.
 """
 
 from __future__ import annotations

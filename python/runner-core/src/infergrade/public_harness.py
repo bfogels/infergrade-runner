@@ -7,7 +7,7 @@ saved replies with the harness and with the benchmark authors' own scorer.
 
 There is no simulated mode: a report exists only if a server answered. Results
 are local evidence, are not result bundles, and feed no score or ranking.
-See docs/public_harness_lane.md.
+See runtime/public_harness/README.md.
 """
 
 from __future__ import annotations
@@ -107,8 +107,8 @@ MULTI_TIMING = {
 }
 MANY_REPLIES = set(MULTI_TIMING)
 # Weight 0 in any headline, whatever they score. Nothing may combine them with other results by default.
-DIAGNOSTIC = {bfcl.BENCHMARK: "its checker's error rate has not been measured, see docs/bfcl_multi_turn.md",
-              "super_gpqa": "its answer reader marks correct replies wrong, see docs/public_harness_lane.md"}
+DIAGNOSTIC = {bfcl.BENCHMARK: "its checker's error rate has not been measured, see runtime/public_harness/bfcl/README.md",
+              "super_gpqa": "its answer reader marks correct replies wrong, see runtime/public_harness/super_gpqa/README.md"}
 # EvalScope benchmarks: the row field that names an item, and the one that splits the logs into files.
 _ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend", documents.BENCHMARK: "_id", lcb.BENCHMARK: "question_id"}
 _ROW_SUBSET = {"super_gpqa": "field", documents.BENCHMARK: "length"}

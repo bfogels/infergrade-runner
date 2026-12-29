@@ -4,7 +4,7 @@ EvalScope writes the prompt, takes the code out of the reply and runs it with it
 test runner. There is no prompt, parser or scorer here. That runner executes the model's code in the harness's
 own processes, behind the benchmark's own guard, which is no sandbox. So the harness only ever gets a model's
 program inside a sandbox (public_harness_sandbox.py), there is no other way through the lane, and a request has to
-say in a field of its own that the code may run there. See docs/livecodebench.md.
+say in a field of its own that the code may run there. See runtime/public_harness/livecodebench/README.md.
 """
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Opt
     if request.get(FIELD) != IN_A_SANDBOX:
         return ("%s is graded by running code that the model wrote, so the request has to say that it may run. \"%s\": \"%s\" tests it "
                 "without network and with one folder to write in, in macOS's own sandbox or in a container on Linux. It runs nowhere else. "
-                "See docs/livecodebench.md" % (panel["panel_id"], FIELD, IN_A_SANDBOX))
+                "See runtime/public_harness/livecodebench/README.md" % (panel["panel_id"], FIELD, IN_A_SANDBOX))
     return None
 
 

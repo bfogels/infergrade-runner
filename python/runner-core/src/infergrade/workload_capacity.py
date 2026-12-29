@@ -17,7 +17,7 @@ anything, reads prompts or answers, or contacts a service. Answer quality is alw
     python -m infergrade.workload_capacity SESSION.json [--json]
 
 Exit status: 0 result printed (including failing and unresolved levels), 2 invalid or unreadable input.
-The input format is documented in docs/workload_capacity.md.
+The input format is what the checks below accept. tests/test_workload_capacity.py builds complete sessions.
 """
 import argparse
 from collections import Counter

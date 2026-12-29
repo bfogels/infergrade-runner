@@ -889,7 +889,7 @@ class CompareTests(unittest.TestCase):
                 self.assertEqual({(step["longer_run"], step["shorter_run"], step["items_that_differ"]) for step in (*middle, last)}, {(350, 350, 0)})
 
     def test_the_sizes_in_the_docs_are_computed(self):
-        text = (Path(__file__).resolve().parents[3] / "docs/public_harness_lane.md").read_text(encoding="utf-8")
+        text = (Path(__file__).resolve().parents[3] / "docs/comparing-setups.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| (\d) points \| (\d+)% \| ([\d,]+) \| ([\d,]+) \| ([\d,]+) \| ([\d,]+) \|$", text, re.MULTILINE)
         self.assertEqual(len(rows), 6)
         for margin, changed, *sizes in rows:

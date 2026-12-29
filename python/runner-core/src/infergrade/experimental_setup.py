@@ -2,7 +2,7 @@
 
 A setup says which model file and which llama-server a name stands for. It stays on this machine.
 `--check` says which setups and which prepared benchmarks can be used now, and `Usable` keeps a worker to them.
-This starts no server and sends nothing. See docs/experimental_worker.md.
+This starts no server and sends nothing. See docs/hub-jobs.md.
 """
 
 from __future__ import annotations

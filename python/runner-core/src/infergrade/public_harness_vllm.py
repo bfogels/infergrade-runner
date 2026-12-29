@@ -3,7 +3,7 @@
 managed_vllm starts, inspects and stops the server, as it does for speed runs. This module says which
 requests the lane may send it, whether its log and counters account for the saved replies, and what the
 report shows about the setup that really ran. It writes no prompt and grades nothing. See
-docs/public_harness_lane.md.
+runtime/public_harness/README.md.
 """
 
 from __future__ import annotations

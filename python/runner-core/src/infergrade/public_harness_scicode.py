@@ -3,7 +3,7 @@
 Adds what the other Inspect panels do not need: a test container built here from pinned
 parts, a fresh copy of the problem file for every start of the harness, and a log reader
 for problems with several steps. inspect_evals still writes every prompt, takes the code
-out of every reply and decides every grade. See docs/public_harness_lane.md.
+out of every reply and decides every grade. See runtime/public_harness/scicode/README.md.
 """
 
 from __future__ import annotations

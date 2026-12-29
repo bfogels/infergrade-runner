@@ -3,7 +3,7 @@
 LongBench v2 asks one multiple-choice question about each whole document. This module
 reads its data file, and checks that a run sent every document whole and really worked
 on as many questions at once as it says. EvalScope writes the prompt and grades the
-reply: there is no prompt, parser or scorer here. See docs/public_harness_lane.md.
+reply: there is no prompt, parser or scorer here. See runtime/public_harness/longbench_v2/README.md.
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 
 Whole public contracts from CUAD, with the dataset's own questions and its annotators' answers.
 Nothing is cut, shortened or written by us. The only addition is the random mark in front, as in
-the lane's other document workload. Nothing is graded. See docs/endpoint_performance.md.
+the lane's other document workload. Nothing is graded. See docs/speed-and-capacity.md.
 """
 
 from __future__ import annotations

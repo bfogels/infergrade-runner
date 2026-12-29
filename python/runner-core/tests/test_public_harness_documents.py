@@ -326,7 +326,7 @@ class LoadCheckTests(unittest.TestCase):
         found = self.check(self.run_at("alone", 1), self.run_at("loaded", 4), margin=0.05)
         self.assertEqual(found["result"], "unresolved", "no panel of 64 can clear 5 points")
         self.assertIn("a loss of up to 5.7 points is still possible; without a single changed answer it would be 5.7", found["says"])
-        guide = (lane.runner_root() / "docs/document_questions.md").read_text(encoding="utf-8")
+        guide = (lane.runner_root() / "runtime/public_harness/longbench_v2/README.md").read_text(encoding="utf-8")
         needed = next(passed for passed in range(65) if lane.wilson_score_interval(passed, 64, 0.95)[0] > 21 / 64)
         self.assertIn("needs %d of the 64" % needed, guide)
         for gained, lost in ((0, 0), (0, 1), (0, 2), (1, 1), (2, 2), (4, 4)):

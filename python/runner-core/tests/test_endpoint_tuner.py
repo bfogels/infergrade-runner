@@ -448,7 +448,7 @@ class SearchTests(unittest.TestCase):
 
 
 class SimulatedStudyTests(unittest.TestCase):
-    """A short version of the study in docs/endpoint_tuner.md. The seeds are fixed, so this cannot fail by chance."""
+    """A short version of the study in simulated_endpoints.py. The seeds are fixed, so this cannot fail by chance."""
     SEEDS = range(1000, 1025)
 
     # What the docs say it does badly, with the most false answers allowed here. Every other surface allows one.

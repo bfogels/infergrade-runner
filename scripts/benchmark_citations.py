@@ -12,7 +12,7 @@ runtime/capability_index/benchmark_names.json, in how many releases a card cites
 it stands in a list of training data, overall and by model size, and holds the count against an index definition.
 It writes citations.json (ids, dates, revisions and counts; of the cards' text only short table labels) and citations.txt.
 
-Only huggingface.co is asked, slowly. Nothing here runs a model or a benchmark. docs/benchmark_citations.md is the guide.
+Only huggingface.co is asked, slowly. Nothing here runs a model or a benchmark.
 """
 from __future__ import annotations
 

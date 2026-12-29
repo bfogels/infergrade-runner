@@ -58,7 +58,7 @@ def chances(items, margin, flip_rate, difference):
 class PairedDifferenceTests(unittest.TestCase):
     def test_the_error_rates_in_the_output_and_the_doc_are_the_enumerated_ones(self):
         """At a true loss of exactly the margin, "damage beyond it" is as wrong as "no damage"."""
-        text = (Path(__file__).resolve().parents[3] / "docs/paired_difference.md").read_text(encoding="utf-8")
+        text = (Path(__file__).resolve().parents[3] / "docs/comparing-setups.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| `(\w+)` \| [^|]+ \| ([\d.]+)% \| (\d+) items, (\d) points, ([\d.]+)% changed \|$", text, re.MULTILINE)
         self.assertEqual({name for name, *_ in rows}, set(paired.worst_errors(28, 0.03)))
         for name, shown, items, margin, flips in rows:
@@ -85,7 +85,7 @@ class PairedDifferenceTests(unittest.TestCase):
 
     def test_a_fixed_set_of_unequal_questions_can_do_worse_than_the_output_says(self):
         """Independent, but not drawn from one population: some questions always change, the rest never do."""
-        text = (Path(__file__).resolve().parents[3] / "docs/paired_difference.md").read_text(encoding="utf-8")
+        text = (Path(__file__).resolve().parents[3] / "docs/comparing-setups.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| `(\w+)` \| ([\d.]+)% \| (\d+) items, (\d) points, (\d+) change \|$", text, re.MULTILINE)
         self.assertEqual({name for name, *_ in rows}, set(paired.worst_errors(28, 0.03)))
         for name, shown, items, margin, changing in rows:
@@ -123,7 +123,7 @@ class PairedDifferenceTests(unittest.TestCase):
         self.assertEqual(paired.items_for_equivalence(0.0, 0.03), 125)
 
     def test_the_documented_chances_of_the_planned_sizes(self):
-        text = (Path(__file__).resolve().parents[3] / "docs/paired_difference.md").read_text(encoding="utf-8")
+        text = (Path(__file__).resolve().parents[3] / "docs/comparing-setups.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| (\d) points \| (\d+)% \| ([\d,]+) \| (\d+)% \| (\d+)% \| ([\d,]+) \| (\d+)% \|$", text, re.MULTILINE)
         self.assertEqual(len(rows), 7)
         for row in rows:

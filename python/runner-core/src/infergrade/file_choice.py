@@ -9,7 +9,7 @@ unknown.
     python -m infergrade.file_choice SESSION.json [--json]
 
 Exit status: 0 result printed (including "no verdict"), 2 invalid or unreadable input.
-The input format is documented in docs/file_choice.md.
+The input format is what the checks below accept. tests/test_file_choice.py builds complete sessions.
 """
 import argparse
 from fractions import Fraction

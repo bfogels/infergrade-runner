@@ -23,10 +23,9 @@ REQUIRED_FILES = [
     ".github/ISSUE_TEMPLATE/bug_report.md",
     ".github/ISSUE_TEMPLATE/benchmark_methodology.md",
     ".github/ISSUE_TEMPLATE/security.md",
-    "docs/public_release_checklist.md",
-    "docs/release_process.md",
-    "docs/desktop_runner_distribution.md",
-    "docs/third_party_license_audit.md",
+    "docs/contributing/releasing.md",
+    "docs/contributing/desktop-distribution.md",
+    "docs/contributing/third-party-licenses.md",
     "scripts/verify_desktop_macos_release.sh",
     "scripts/notarize_desktop_dmg.sh",
     "scripts/sign_desktop_macos_runtime.py",
@@ -187,9 +186,8 @@ def check_secret_filenames(root: Path) -> CheckResult:
 
 def check_docs_honesty(root: Path) -> CheckResult:
     doc_paths = (
-        "docs/public_release_checklist.md",
-        "docs/release_process.md",
-        "docs/desktop_runner_distribution.md",
+        "docs/contributing/releasing.md",
+        "docs/contributing/desktop-distribution.md",
     )
     missing_docs = [path for path in doc_paths if not (root / path).is_file()]
     if missing_docs:

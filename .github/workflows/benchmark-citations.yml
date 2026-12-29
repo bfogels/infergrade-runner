@@ -3,7 +3,7 @@ name: Benchmark Citations
 # Which benchmarks do the model cards of the last 60 days cite, and how does that sit with the capability index's
 # current definition? Asks huggingface.co without a token, slowly, and reads only public model cards. The report goes
 # into the job summary and the counts into an artifact. It commits nothing and opens nothing: a person reads the
-# report and decides whether the definition changes. docs/benchmark_citations.md is the guide.
+# report and decides whether the definition changes. The script's own text is the guide.
 #
 # A schedule fires only from the repository's default branch. On any other branch this runs by hand.
 on:

@@ -119,7 +119,7 @@ class AllowedTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(lane.HarnessError) as refused:
                 lane.run(request(name), self.work / name, self.work / "cache")
             said = str(refused.exception)
-            for words in ("is graded by running code that the model wrote", '"model_code": "runs_in_a_sandbox"', "without network", "It runs nowhere else", "docs/livecodebench.md"):
+            for words in ("is graded by running code that the model wrote", '"model_code": "runs_in_a_sandbox"', "without network", "It runs nowhere else", "runtime/public_harness/livecodebench/README.md"):
                 self.assertIn(words, said)
             self.assertNotIn("runs_on_this_machine", said)  # what is refused is not offered
             self.assertFalse((self.work / name / "run.json").exists())
