@@ -4226,7 +4226,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     together_: Dict[str, Dict[str, Any]] = {}
     afresh = [True] if getattr(args, "measure_again", False) else []
     closing_said: List[bool] = []
-    
+
     def asked_with(context: int) -> int:
         """How many at once this run, in this call or an earlier one, has asked with at this context. By its folders, so that a stop changes nothing. 0 where it has not."""
         most = 0
