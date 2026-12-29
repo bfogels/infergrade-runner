@@ -5204,6 +5204,8 @@ def compare(args: argparse.Namespace) -> int:
         if same_file and sampler and not any(note["what"] == "reasoning" and note["at"] == (a, b) and note["done"] == "noted" for note in notes):  # two models have the samplers that their makers gave them
             notes.append({**about_both, "what": "sampler", "sampler": sampler, "values": [{key: pair[side] for key, pair in sampler.items()} for side in (0, 1)]})
         others = settings_apart(one, other) if same_file else {}
+        if any(note["what"] == "server_build" and note["at"] == (a, b) for note in notes):  # it is said already
+            others.pop("server build", None)
         if others:
             notes.append({**about_both, "what": "settings", "differs_in": others, "values": [{key: pair[side] for key, pair in others.items()} for side in (0, 1)]})
     for note in notes:  # one line for all benchmarks of which the same is to be said
