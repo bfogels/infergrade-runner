@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import time
 import uuid
 from http.client import HTTPException
@@ -17,6 +18,12 @@ from infergrade.pairing import TokenIdentity, load_runner_profile
 from infergrade.run_configs import build_run_config_document
 from infergrade.tls import verified_https_context
 from infergrade.utils import env_value, read_json
+
+
+# Seconds that Hub may be silent. Without a limit, a Hub that takes a request and never answers
+# stops the caller for good, and a heartbeat is sent from the benchmark's own thread.
+HUB_TIMEOUT_SECONDS = 30.0
+UPLOAD_TIMEOUT_SECONDS = 300.0  # Hub checks and stores a whole bundle before it answers
 
 
 class InsecureApiUrlError(ValueError):
@@ -199,6 +206,7 @@ def _json_request(
 
     A token never follows a redirect: urllib would copy it to whatever host the answer names, so it goes with the first
     request only. Where `follow_redirects` is off, a redirect is returned as the answer it is.
+    Hub may be silent for `timeout` seconds, or HUB_TIMEOUT_SECONDS. After that this raises URLError, as for a lost connection.
     """
     url = require_secure_api_url(api_url).rstrip("/") + path
     if params:
@@ -218,12 +226,12 @@ def _json_request(
         req.add_unredirected_header("Authorization", authorization)
     try:
         context = verified_https_context(url)
-        request_options = {} if timeout is None else {"timeout": timeout}
+        limit = HUB_TIMEOUT_SECONDS if timeout is None else timeout
         if follow_redirects:
-            opened = urllib_request.urlopen(req, context=context, **request_options)
+            opened = urllib_request.urlopen(req, context=context, timeout=limit)
         else:
             opener = urllib_request.build_opener(_NoRedirect(), urllib_request.HTTPSHandler(context=context))
-            opened = opener.open(req, **request_options)
+            opened = opener.open(req, timeout=limit)
         with opened as response:
             status = response.getcode()
             text = response.read().decode("utf-8")
@@ -238,6 +246,8 @@ def _json_request(
                 raise
             # A truncated error body must not turn a known refusal into a lost acknowledgement.
             text = ""
+    except socket.timeout as exc:  # urllib leaves this bare when the wait is for the answer
+        raise urllib_error.URLError(exc) from None
     try:
         parsed = json.loads(text) if text else {}
     except ValueError:
@@ -508,7 +518,8 @@ def _brief_payload_result(result: Dict[str, Any]) -> Dict[str, Any]:
 
 def upload_bundle(bundle_dir: str, api_url: str, api_token: str = None) -> Dict[str, Any]:
     """Upload a local bundle to the hosted catalog."""
-    status, payload = _json_request(api_url, "/bundles", method="POST", payload=bundle_payload(bundle_dir), api_token=api_token)
+    status, payload = _json_request(api_url, "/bundles", method="POST", payload=bundle_payload(bundle_dir), api_token=api_token,
+                                    timeout=UPLOAD_TIMEOUT_SECONDS)
     if status >= 400:
         detail = payload.get("detail") or payload.get("error") or ""
         if isinstance(detail, dict):
@@ -526,6 +537,7 @@ def upload_run_bundle(bundle_dir: str, api_url: str, run_id: str, run_token: str
         payload=bundle_payload(bundle_dir),
         api_token=api_token,
         run_token=run_token,
+        timeout=UPLOAD_TIMEOUT_SECONDS,
     )
     if status >= 400:
         raise RunBundleUploadError(status)
