@@ -34,6 +34,7 @@ MOST_LOAD_BYTES = 64 * 2**20  # a server says that its model is loaded long befo
 # Of 30 questions the slowest tenth is three, of 50 five. A 95th percentile would rest on one or two of them, and one odd question would be the figure.
 SLOW = 0.9
 NOT_SHOWN = "not_shown_by_the_server"
+MARKER, FIXED, AS_EXPECTED = "declared_marker", "fixed_mode", "the_prompt_is_the_one_of_its_fixed_mode"
 DOOR, HARNESS, AGENT = "the_queues_door", "the_benchmark_tool", "the_agents_own_time"  # whose clock a time is by
 _TAG = re.compile(r"-(b\d+)-")
 
@@ -53,41 +54,78 @@ def _load_lines(log: Path, start: int) -> bytes:
     return kv_cache.load_part(held)
 
 
-def _asked_at(folder: Path, report: Mapping[str, Any]) -> List[Tuple[Mapping[str, Any], Path, int]]:
-    """(what the server reported of itself, its log, where in it this start begins) for each start of a server that was asked questions."""
+def _asked_at(folder: Path, report: Mapping[str, Any]) -> List[Tuple[Mapping[str, Any], Path, int, Optional[Mapping[str, Any]]]]:
+    """(what the server reported of itself, its log, where in it this start begins, what is known of the prompts of all questions up to its end) for each start
+    of a server that was asked questions."""
     records = sorted((folder / escalate.RUNGS).glob("*/run.json")) or [folder / "run.json"]
     found = []
     for path in records:
         record = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(record.get("attempts"), list):
-            found += [(one.get("server") or {}, path.parent / "private/server.log", one.get("server_log_start")) for one in record["attempts"] if one.get("asked")]
+            found += [(one.get("server") or {}, path.parent / "private/server.log", one.get("server_log_start"), one.get(lane.PROMPTS)) for one in record["attempts"] if one.get("asked")]
         else:  # the agent-tasks lane keeps one record of its server
-            found.append((report.get("reported_server") or {}, path.parent / "private/server.log", 0))
+            found.append((report.get("reported_server") or {}, path.parent / "private/server.log", 0, None))
     return found
 
 
-def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str]) -> Dict[str, Any]:
-    """Whether the server showed the way that this benchmark was asked to think, by prompts that it rendered, and by what. True only where every start did.
-    Null where nothing can show it: a level without another one beside it, levels that nobody declared, or a server that rendered nothing."""
-    if level in (batches.TEMPLATES_OWN, batches.NO_THINKING):
-        return {"confirmed": None, "against": None, "because": "its_levels_are_not_declared" if level == batches.TEMPLATES_OWN else "the_model_does_not_think"}
-    if level in (batches.ON, batches.OFF):
-        told = [(one.get("thinking_switch"), {"against": batches.OFF if level == batches.ON else batches.ON, "because": "on_and_off_render_differently"} if one.get("thinking_switch") else
-                 {"against": None, "because": "on_and_off_render_alike" if one.get("thinking_switch") is False else NOT_SHOWN}) for one in starts]
-    else:  # a report from before the proof was recorded has the old word alone, which rested on refusals too
-        told = [(one.get(lane.EFFORT_CONFIRMED) if one.get(lane.EFFORT_PROOF) else None, one.get(lane.EFFORT_PROOF) or {"against": None, "because": NOT_SHOWN}) for one in starts]
-    said, proof = next((one for one in told if one[0] is not True), told[0] if told else (None, {"against": None, "because": NOT_SHOWN}))
-    return {"confirmed": said, **proof}
+def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompts: Optional[Mapping[str, int]] = None, checkable: bool = False) -> Dict[str, Any]:
+    """Whether the server showed the way that this benchmark was asked to think, and by which `kind` of proof. Only prompts that it rendered count.
+
+    - `two_documented_levels`: the requested level renders another prompt than another documented one (`against`).
+    - `on_against_off`: a model with a switch and no levels renders two prompts.
+    - `declared_marker`: with one documented level, the words that the model's entry declares of its pinned template are in the prompt.
+    - `fixed_mode`: nothing can be selected, and the prompt is the one that the entry declares. It is no level that was selected, so `confirmed` stays null.
+
+    For the first three a request as the harness sends it has to render the selected prompt, and where the benchmark's saved replies hold each whole question
+    (`checkable`), each question has to have reached the model as long as the server renders it so (`prompts`). For a switch, at least one has to be of another length
+    the other way. `confirmed` is false where something shows the contrary, and null where nothing shows it."""
+    def one_start(one: Mapping[str, Any]) -> Tuple[Optional[bool], Optional[str], Optional[str], str]:
+        if level == batches.TEMPLATES_OWN:
+            return None, None, None, "its_levels_are_not_declared"
+        if level in (batches.NO_THINKING, batches.ALWAYS):
+            shown = one.get(lane.FIXED_SHOWN)
+            return (None, None, None, "no_fixed_mode_is_declared") if shown is None else (None, FIXED, None, AS_EXPECTED) if shown else (False, None, None, "another_prompt_than_the_fixed_mode_has")
+        if level in (batches.ON, batches.OFF):
+            differ = one.get("thinking_switch")
+            if not differ:
+                return differ, None, None, "on_and_off_render_alike" if differ is False else NOT_SHOWN
+            said: Tuple[Optional[bool], Optional[str], Optional[str], str] = (True, "on_against_off", batches.OFF if level == batches.ON else batches.ON, "on_and_off_render_differently")
+        else:  # a report from before the proof was recorded has the old word alone, which rested on refusals too
+            proof = one.get(lane.EFFORT_PROOF) or {"against": None, "because": NOT_SHOWN}
+            if one.get(lane.EFFORT_CONFIRMED) is not True or not one.get(lane.EFFORT_PROOF):
+                return (one.get(lane.EFFORT_CONFIRMED) if one.get(lane.EFFORT_PROOF) else None), None, None, proof["because"]
+            said = (True, "two_documented_levels" if proof["against"] else MARKER, proof["against"], proof["because"])
+        matches = one.get(lane.PRODUCTION)
+        return said if matches else (matches, None, None, "the_benchmarks_requests_render_another_prompt" if matches is False else "the_benchmarks_requests_were_not_rendered")
+
+    told = [one_start(one) for one in starts] or [(None, None, None, NOT_SHOWN)]
+    found = next((one for wanted in (False, None) for one in told if one[0] is wanted), told[0])
+    if found[0] and checkable:
+        if not prompts:
+            found = (None, None, None, "the_questions_prompts_were_not_checked")
+        elif prompts["as_rendered"] != prompts["questions"]:
+            found = (False, None, None, "a_question_reached_the_model_as_another_prompt")
+        elif found[1] == "on_against_off" and not prompts["told_apart"]:
+            found = (None, None, None, "no_question_tells_on_from_off")
+    return {**dict(zip(("confirmed", "kind", "against", "because"), found)), "prompts": dict(prompts) if prompts else None}
 
 
 def _sampled(report: Mapping[str, Any]) -> Dict[str, Any]:
-    """Where the model's server sampled, with which chain and settings: what it logged for its replies, over every attempt that asked."""
-    logged = [one.get("server_logged") or {} for one in (report.get("attempts") if isinstance(report.get("attempts"), list) else []) if one.get("asked")]
-    chains = sorted({chain for one in logged for chain in one.get("sampler_chains") or []})
-    settings = [one for held in logged for one in held.get("samplers") or []]
+    """Where the model's server sampled, with which chain and settings, by what it logged for its replies. `servers` has it for every start that was asked, in
+    order, each as it is. Beside it the same over all of them: `settings` is null where two differ."""
+    servers = []
+    for one in report.get("attempts") if isinstance(report.get("attempts"), list) else []:
+        if one.get("asked"):
+            logged = one.get("server_logged") or {}
+            chains = list(logged.get("sampler_chains") or [])
+            servers.append({"attempt": one.get("number"), "replies": logged.get("generations"), "ran_on": _place(chains), "chains": chains, "settings": list(logged.get("samplers") or [])})
+    chains, settings = sorted({chain for one in servers for chain in one["chains"]}), [values for one in servers for values in one["settings"]]
+    return {"ran_on": _place(chains), "chains": chains, "settings": settings[0] if settings and all(one == settings[0] for one in settings) else None, "servers": servers}
+
+
+def _place(chains: Sequence[str]) -> Optional[str]:
     marked = {name.startswith("+") for chain in chains for name in chain.split(" -> ")[1:] if not name.startswith("?")}  # "+" ran on the card, "?" does nothing
-    return {"ran_on": None if not marked else card_sampling.BOTH if len(marked) == 2 else card_sampling.CARD if marked == {True} else card_sampling.PROCESSOR,
-            "chains": chains, "settings": settings[0] if settings and all(one == settings[0] for one in settings) else None}
+    return None if not marked else card_sampling.BOTH if len(marked) == 2 else card_sampling.CARD if marked == {True} else card_sampling.PROCESSOR
 
 
 def server_of(folder: Path, report: Mapping[str, Any], level: Optional[str] = None) -> Dict[str, Any]:
@@ -98,13 +136,14 @@ def server_of(folder: Path, report: Mapping[str, Any], level: Optional[str] = No
                              "sampling": _sampled(report), "reasoning": _confirmed([], level) if level else None}
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
         starts = _asked_at(folder, report)
-        contexts, builds = [one.get("context_tokens_per_slot") for one, _, _ in starts], {one.get("build") for one, _, _ in starts}
+        contexts, builds = [one.get("context_tokens_per_slot") for one, *_ in starts], {one.get("build") for one, *_ in starts}
         if contexts and all(type(one) is int and one > 0 for one in contexts) and (len(set(contexts)) == 1 or (folder / escalate.RUNGS).is_dir()):
             found["context_tokens"] = max(contexts)  # where a larger reply limit was asked after a smaller one: the last one's
         found["build"] = builds.pop() if len(builds) == 1 else None
-        found["reasoning"] = _confirmed([one for one, _, _ in starts], level) if level else None
+        panel = lane.load_panel(identity["panel_id"]) if identity.get("panel_id") else None
+        found["reasoning"] = _confirmed([one for one, _, _, _ in starts], level, starts[-1][3] if starts else None, bool(panel) and lane.prompts_are_checked(panel)) if level else None
         types = []
-        for _, log, start in starts:
+        for _, log, start, _ in starts:
             seen = kv_cache.read(_load_lines(log, start))
             types.append((seen["k"], seen["v"]))
         if types and len(set(types)) == 1 and None not in types[0]:
@@ -120,11 +159,15 @@ def harness_of(identity: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     return {"name": held["name"], "lock_sha256": held["lock_sha256"], "packages": [{"name": one.get("name"), "version": one.get("version")} for one in held.get("packages") or []]}
 
 
-def _whole(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
-    """For the run: confirmed where every benchmark's server showed it. Otherwise what stands on the first that did not, a refusal before a gap."""
-    if not rows:
-        return {"confirmed": None, "against": None, "because": NOT_SHOWN}
-    return dict(next((one for wanted in (False, None) for one in rows if one["confirmed"] is wanted), rows[0]))
+def _whole(rows: Sequence[Mapping[str, Any]], pinned: Optional[bool]) -> Dict[str, Any]:
+    """For the run: confirmed where every benchmark's server showed it. Otherwise what stands on the first that did not, a contradiction before a gap.
+    `prompts` is over all benchmarks whose questions could be checked. What an entry declares is of the build that Runner pins, and shows nothing on another."""
+    checked = [one["prompts"] for one in rows if one["prompts"]]
+    prompts = {name: sum(one[name] for one in checked) for name in checked[0]} if checked else None
+    found = dict(next((one for wanted in (False, None) for one in rows if one["confirmed"] is wanted), rows[0])) if rows else {**dict.fromkeys(("confirmed", "kind", "against")), "because": NOT_SHOWN}
+    if found["kind"] in (MARKER, FIXED) and pinned is not True:
+        found.update(confirmed=None, kind=None, against=None, because="what_the_entry_declares_is_of_the_pinned_build")
+    return {**found, "prompts": prompts}
 
 
 def of_setup(setup: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -135,14 +178,14 @@ def of_setup(setup: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> Dic
     pinned = None
     if expected and asked:
         # Runner starts its own build only after its archive was checked against the pin. The build that the server names has to be that one too.
-        pinned = setup.get("runtime") == expected["runtime"] and bool(tag) and all(str(build).split("-")[0] == tag.group(1) for build in builds if build)
-    return {**{name: value for name, value in setup.items() if name != "server_expected"},
+        pinned = setup.get("runtime") == expected["runtime"] and setup.get("server_archive_sha256") == expected["archive_sha256"] and bool(tag) and all(str(build).split("-")[0] == tag.group(1) for build in builds if build)
+    return {**{name: value for name, value in setup.items() if name not in ("server_expected", "server_archive_sha256")},
             "context_tokens": {row["component"]: row["server"]["context_tokens"] for row in asked if row["server"]["context_tokens"]},
             "kv_cache": caches[0] if caches and None not in caches and all(one == caches[0] for one in caches) else None,
             "kv_cache_by_benchmark": {row["component"]: row["server"]["kv_cache"] for row in asked},
             "sampling": {row["component"]: row["server"]["sampling"] for row in asked},
-            **({"reasoning_confirmed": _whole([row["server"]["reasoning"] for row in asked])} if setup.get("reasoning") else {}),
-            "server_build": {"expected": expected, "ran": {"runtime": setup.get("runtime"), "server_sha256": setup.get("server_sha256"), "libraries_sha256": beside[0] if beside and len(set(beside)) == 1 else None, "build": builds[0] if builds and len(set(builds)) == 1 else None}, "pinned": pinned},
+            **({"reasoning_confirmed": _whole([row["server"]["reasoning"] for row in asked], pinned)} if setup.get("reasoning") else {}),
+            "server_build": {"expected": expected, "ran": {"runtime": setup.get("runtime"), "archive_sha256": setup.get("server_archive_sha256"), "server_sha256": setup.get("server_sha256"), "libraries_sha256": beside[0] if beside and len(set(beside)) == 1 else None, "build": builds[0] if builds and len(set(builds)) == 1 else None}, "pinned": pinned},
             "harnesses": {row["component"]: row["harness"] for row in rows if row.get("harness")}}
 
 
@@ -212,9 +255,15 @@ def _cache_words(one: Optional[Mapping[str, str]]) -> str:
 
 def _confirmed_words(setup: Mapping[str, Any]) -> str:
     held, level = setup["reasoning_confirmed"], batches.level_words(batches.level_of(setup))
-    if held["confirmed"]:
-        return "%s, confirmed: the server's prompt is another one %s" % (level, "with thinking %s" % held["against"] if held["against"] in (batches.ON, batches.OFF) else "at %s effort" % held["against"])
-    return "%s. NOT CONFIRMED: %s" % (level, held["because"].replace("_", " "))
+    if held["kind"] == FIXED:
+        return "%s. It has one fixed mode with nothing to select, and the server's prompt is the one of that mode" % level
+    if not held["confirmed"]:
+        return "%s. NOT CONFIRMED: %s" % (level, held["because"].replace("_", " "))
+    prompts = held["prompts"]
+    return "%s, confirmed: %s%s" % (
+        level, "the server's prompt has the words that its template shows at this level alone" if held["kind"] == MARKER else
+        "the server's prompt is another one %s" % ("with thinking %s" % held["against"] if held["against"] in (batches.ON, batches.OFF) else "at %s effort" % held["against"]),
+        ". All %d questions reached the model as it renders them" % prompts["questions"] if prompts else "")
 
 
 def setup_rows(setup: Mapping[str, Any], name_of: Callable[[str], str]) -> List[Tuple[str, str]]:

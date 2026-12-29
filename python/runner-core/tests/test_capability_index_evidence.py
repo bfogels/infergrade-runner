@@ -35,7 +35,7 @@ CHAIN = "logits -> penalties -> ?dry -> top-k -> temp-ext -> dist"
 
 
 def attempt(context=40960, start=0, build=BUILD, asked=True, **server):
-    return {"asked": asked, "server": {"context_tokens_per_slot": context, "build": build, "thinking_switch": True, **server}, "server_log_start": start,
+    return {"asked": asked, "number": 1, lane.PROMPTS: {"questions": 2, "as_rendered": 2, "told_apart": 2}, "server": {"context_tokens_per_slot": context, "build": build, "thinking_switch": True, lane.PRODUCTION: True, **server}, "server_log_start": start,
             "server_logged": {"generations": 1, "sampler_chains": [CHAIN], "samplers": [{"temperature": 0.6}]}}
 
 
@@ -95,17 +95,17 @@ class TheServersOwnWord(unittest.TestCase):
         def row(name, context=40960, cache=("f16", "f16"), build=BUILD, beside="5" * 64):
             return {"component": name, "server": {"sampling": {"ran_on": "processor", "chains": [CHAIN], "settings": {}}, "reasoning": None, "libraries_sha256": beside, "context_tokens": context, "kv_cache": cache and dict(zip("kv", cache)), "build": build}, "harness": None}
         own = "llama-cpp-b13368-macos-aarch64-metal"
-        setup = {"runtime": own, "server_sha256": "1" * 64, "server_expected": {"runtime": own, "archive_sha256": "4" * 64}}
+        setup = {"runtime": own, "server_sha256": "1" * 64, "server_expected": {"runtime": own, "archive_sha256": "4" * 64}, "server_archive_sha256": "4" * 64}
         found = evidence.of_setup(setup, [row("a"), row("b", 8192), {"component": "not asked"}])
         self.assertEqual((found["context_tokens"], found["kv_cache"], found["server_build"]["pinned"], "server_expected" in found), ({"a": 40960, "b": 8192}, {"k": "f16", "v": "f16"}, True, False))
-        self.assertEqual(found["server_build"], {"expected": setup["server_expected"], "ran": {"runtime": own, "server_sha256": "1" * 64, "libraries_sha256": "5" * 64, "build": BUILD}, "pinned": True})
+        self.assertEqual(found["server_build"], {"expected": setup["server_expected"], "ran": {"runtime": own, "archive_sha256": "4" * 64, "server_sha256": "1" * 64, "libraries_sha256": "5" * 64, "build": BUILD}, "pinned": True})
         self.assertEqual(evidence.of_setup(setup, [row("a"), row("b", None, None)])["context_tokens"], {"a": 40960})
         self.assertIsNone(evidence.of_setup(setup, [row("a"), row("b", None, None)])["kv_cache"])
         apart = evidence.of_setup(setup, [row("a"), row("b", cache=("q8_0", "f16"))])  # then it stands for each benchmark
         self.assertEqual((apart["kv_cache"], apart["kv_cache_by_benchmark"]), (None, {"a": {"k": "f16", "v": "f16"}, "b": {"k": "q8_0", "v": "f16"}}))
         self.assertIn(("KV cache", "a: keys f16, values f16; b: keys q8_0, values f16"), evidence.setup_rows(apart, str))
         self.assertIsNone(evidence.of_setup(setup, [row("a"), row("b", beside="6" * 64)])["server_build"]["ran"]["libraries_sha256"])
-        for change, pinned in (({"runtime": batches.CUSTOM_SERVER}, False), ({"runtime": "llama-cpp-b11429-macos-aarch64-metal"}, False), ({"server_expected": None}, None)):
+        for change, pinned in (({"runtime": batches.CUSTOM_SERVER}, False), ({"runtime": "llama-cpp-b11429-macos-aarch64-metal"}, False), ({"server_expected": None}, None), ({"server_archive_sha256": "7" * 64}, False), ({"server_archive_sha256": None}, False)):
             self.assertIs(evidence.of_setup({**setup, **change}, [row("a")])["server_build"]["pinned"], pinned)
         self.assertFalse(evidence.of_setup(setup, [row("a", build="b11429-0123456")])["server_build"]["pinned"])  # the server says that it is another
         self.assertIsNone(evidence.of_setup(setup, [])["server_build"]["pinned"])
@@ -114,26 +114,69 @@ class TheServersOwnWord(unittest.TestCase):
     def test_where_it_sampled_and_with_which_chain_is_what_the_log_says_of_its_replies(self):
         def sampled(*chains, settings=({"temperature": 0.6},)):
             return evidence._sampled({"attempts": [{"asked": True, "server_logged": {"sampler_chains": [chain], "samplers": list(settings)}} for chain in chains] + [{"asked": False, "server_logged": {"sampler_chains": ["x -> +y"]}}]})
-        self.assertEqual(sampled(CHAIN), {"ran_on": "processor", "chains": [CHAIN], "settings": {"temperature": 0.6}})
+        self.assertEqual(sampled(CHAIN), {"ran_on": "processor", "chains": [CHAIN], "settings": {"temperature": 0.6},
+                                          "servers": [{"attempt": None, "replies": None, "ran_on": "processor", "chains": [CHAIN], "settings": [{"temperature": 0.6}]}]})
         card = "logits -> ?penalties -> +top-p -> +temp-ext -> +dist"
         self.assertEqual((sampled(card)["ran_on"], sampled("logits -> +top-p -> temp-ext -> dist")["ran_on"], sampled(card, CHAIN)["ran_on"], len(sampled(card, CHAIN)["chains"])), ("card", "both", "both", 2))
         self.assertIsNone(sampled(CHAIN, settings=({"temperature": 0.6}, {"temperature": 1.0}))["settings"])
-        self.assertEqual(sampled(), {"ran_on": None, "chains": [], "settings": None})
+        self.assertEqual(sampled(), {"ran_on": None, "chains": [], "settings": None, "servers": []})
+        self.assertEqual([one["ran_on"] for one in sampled(card, CHAIN)["servers"]], ["card", "processor"])  # each server that was asked, as it was
 
-    def test_the_level_is_confirmed_by_what_the_server_rendered_and_by_nothing_else(self):
-        proven = {lane.EFFORT_CONFIRMED: True, lane.EFFORT_PROOF: {"against": "low", "because": "another_documented_level_renders_otherwise"}}
-        single = {lane.EFFORT_CONFIRMED: None, lane.EFFORT_PROOF: {"against": None, "because": "no_other_level_is_documented"}}
-        for level, servers, said in (
-                ("high", [proven], (True, "low", "another_documented_level_renders_otherwise")), ("high", [single], (None, None, "no_other_level_is_documented")),
-                ("high", [{lane.EFFORT_CONFIRMED: True}], (None, None, evidence.NOT_SHOWN)),  # the word of a version whose check took a refusal for proof
-                ("high", [proven, {}], (None, None, evidence.NOT_SHOWN)), ("high", [], (None, None, evidence.NOT_SHOWN)),
-                ("on", [{"thinking_switch": True}], (True, "off", "on_and_off_render_differently")), ("off", [{"thinking_switch": True}], (True, "on", "on_and_off_render_differently")),
-                ("on", [{"thinking_switch": False}], (False, None, "on_and_off_render_alike")), ("on", [{"thinking_switch": None}], (None, None, evidence.NOT_SHOWN)),
-                (batches.TEMPLATES_OWN, [{"thinking_switch": True}], (None, None, "its_levels_are_not_declared")), (batches.NO_THINKING, [{"thinking_switch": True}], (None, None, "the_model_does_not_think"))):
-            with self.subTest((level, servers)):
-                self.assertEqual(tuple(evidence._confirmed(servers, level).values()), said)
-        yes, no, gap = ({"confirmed": one, "against": None, "because": str(one)} for one in (True, False, None))
-        self.assertEqual([evidence._whole(rows)["confirmed"] for rows in ([yes, yes], [yes, gap], [gap, no, yes], [])], [True, None, False, None])
+    def test_each_kind_of_proof_and_what_is_none(self):
+        asked = {lane.PRODUCTION: True}  # a request as the harness sends it rendered the selected prompt
+        def level(confirmed, against, because):
+            return {**asked, lane.EFFORT_CONFIRMED: confirmed, lane.EFFORT_PROOF: {"against": against, "because": because}}
+        two, marker = level(True, "low", "another_documented_level_renders_otherwise"), level(True, None, "the_declared_marker_is_in_the_prompt")
+        for name, servers, said in (
+                ("high", [two], (True, "two_documented_levels", "low", "another_documented_level_renders_otherwise")), ("high", [marker], (True, "declared_marker", None, "the_declared_marker_is_in_the_prompt")),
+                ("high", [level(None, None, "no_other_level_is_documented")], (None, None, None, "no_other_level_is_documented")),
+                ("high", [{**asked, lane.EFFORT_CONFIRMED: True}], (None, None, None, evidence.NOT_SHOWN)),  # the word of a version whose check took a refusal for proof
+                ("high", [two, {}], (None, None, None, evidence.NOT_SHOWN)), ("high", [], (None, None, None, evidence.NOT_SHOWN)),
+                ("on", [{**asked, "thinking_switch": True}], (True, "on_against_off", "off", "on_and_off_render_differently")), ("off", [{**asked, "thinking_switch": True}], (True, "on_against_off", "on", "on_and_off_render_differently")),
+                ("on", [{"thinking_switch": True}], (None, None, None, "the_benchmarks_requests_were_not_rendered")), ("on", [{"thinking_switch": True, lane.PRODUCTION: False}], (False, None, None, "the_benchmarks_requests_render_another_prompt")),
+                ("on", [{**asked, "thinking_switch": False}], (False, None, None, "on_and_off_render_alike")), ("on", [{**asked, "thinking_switch": None}], (None, None, None, evidence.NOT_SHOWN)),
+                (batches.ALWAYS, [{**asked, lane.FIXED_SHOWN: True}], (None, "fixed_mode", None, evidence.AS_EXPECTED)), (batches.NO_THINKING, [{lane.FIXED_SHOWN: False}], (False, None, None, "another_prompt_than_the_fixed_mode_has")),
+                (batches.NO_THINKING, [asked], (None, None, None, "no_fixed_mode_is_declared")), (batches.TEMPLATES_OWN, [{**asked, "thinking_switch": True}], (None, None, None, "its_levels_are_not_declared"))):
+            with self.subTest((name, servers)):
+                self.assertEqual(tuple(evidence._confirmed(servers, name).values()), (*said, None))
+
+    def test_the_questions_themselves_have_to_have_been_asked_that_way(self):
+        on = [{lane.PRODUCTION: True, "thinking_switch": True}]
+        for prompts, confirmed, because in (({"questions": 50, "as_rendered": 50, "told_apart": 50}, True, "on_and_off_render_differently"), (None, None, "the_questions_prompts_were_not_checked"),
+                                            ({"questions": 50, "as_rendered": 49, "told_apart": 50}, False, "a_question_reached_the_model_as_another_prompt"), ({"questions": 50, "as_rendered": 50, "told_apart": 0}, None, "no_question_tells_on_from_off")):
+            found = evidence._confirmed(on, "on", prompts, True)
+            self.assertEqual((found["confirmed"], found["because"], found["prompts"]), (confirmed, because, prompts))
+        self.assertIs(evidence._confirmed(on, "on", None, False)["confirmed"], True)  # a conversation, whose requests are shown by their form alone
+
+    def test_what_an_entry_declares_shows_nothing_on_another_build(self):
+        def said(confirmed, kind=None, prompts=None):
+            return {"confirmed": confirmed, "kind": kind, "against": None, "because": str(confirmed), "prompts": prompts}
+        yes, no, gap = said(True, "on_against_off", {"questions": 3, "as_rendered": 3, "told_apart": 3}), said(False), said(None)
+        self.assertEqual([evidence._whole(rows, True)["confirmed"] for rows in ([yes, yes], [yes, gap], [gap, no, yes], [])], [True, None, False, None])
+        self.assertEqual(evidence._whole([yes, yes, said(True, "on_against_off")], True)["prompts"], {"questions": 6, "as_rendered": 6, "told_apart": 6})
+        for kind, confirmed in (("declared_marker", True), ("fixed_mode", None)):
+            self.assertEqual([evidence._whole([said(confirmed, kind)], pinned)["kind"] for pinned in (True, False, None)], [kind, None, None])
+            self.assertIsNone(evidence._whole([said(confirmed, kind)], False)["confirmed"])
+        self.assertEqual(evidence._whole([yes], None)["kind"], "on_against_off")
+
+    def test_an_entry_can_declare_a_marker_or_a_fixed_mode_and_nothing_else(self):
+        digest = {"template_sha256": "0" * 64, "source": SOURCE}
+        marker, fixed = {"text": "Effort: high", **digest}, {"mode": "thinks", "render_sha256": "1" * 64, **digest}
+        def model(**more):
+            return {"label": "m", "sampler": index.MODELS["lfm3-1.7b"]["sampler"], "reasoning": {"source": SOURCE, **more}}
+        single = index.asked_to_think(model(switch=True, levels=["high"], marker=marker), None)["thinking"]
+        self.assertEqual((single["level"], single["expected"]), ("high", {"marker": "Effort: high", "template_sha256": "0" * 64}))
+        always = index.asked_to_think(model(switch=False, levels=[], fixed=fixed), None)["thinking"]
+        self.assertEqual((always["level"], always["expected"], always["server"]), (batches.ALWAYS, {"render_sha256": "1" * 64, "template_sha256": "0" * 64}, []))
+        self.assertEqual(index.asked_to_think(model(switch=False, levels=[], fixed={**fixed, "mode": "does_not_think"}), None)["thinking"]["level"], batches.NO_THINKING)
+        with self.assertRaisesRegex(index.IndexError_, "always thinks, so there is nothing to turn off"):
+            index.asked_to_think(model(switch=False, levels=[], fixed=fixed), "off")
+        for wrong in ({"switch": True, "levels": ["low", "high"], "marker": marker}, {"switch": True, "levels": [], "fixed": fixed}, {"switch": False, "levels": [], "marker": marker}, {"switch": True, "levels": ["high"], "marker": {"text": "x"}},
+                      {"switch": False, "levels": [], "fixed": {**fixed, "mode": "maybe"}}, {"switch": True, "levels": ["high"], "marker": {**marker, "source": "a card"}}):
+            self.assertRegex(index.reasoning_problem({"source": SOURCE, **wrong}) or "", r"reasoning\.(marker|fixed) is for a model")
+        for name, one in index.MODELS.items():  # two levels or a switch: none of the listed models needs either
+            self.assertFalse({"marker", "fixed"} & set(one["reasoning"]), name)
+            self.assertTrue(len(one["reasoning"]["levels"]) > 1 or one["reasoning"]["switch"] and not one["reasoning"]["levels"], name)
 
 
 class HowLongATaskTakes(unittest.TestCase):
@@ -231,9 +274,10 @@ class WhatARunRecords(v01.Runs):
         report, setup = self.found("one"), self.found("one")["setup"]
         self.assertEqual((code, setup["context_tokens"], setup["kv_cache"]), (0, dict.fromkeys(SHARED, 40960), {"k": "f16", "v": "f16"}), said)
         self.assertEqual(setup["server_build"]["ran"]["build"], BUILD)
-        self.assertEqual(setup["sampling"]["ifbench"], {"ran_on": "processor", "chains": [CHAIN], "settings": {"temperature": 0.6}})
+        self.assertEqual(setup["sampling"]["ifbench"], {"ran_on": "processor", "chains": [CHAIN], "settings": {"temperature": 0.6},
+                                                        "servers": [{"attempt": 1, "replies": 1, "ran_on": "processor", "chains": [CHAIN], "settings": [{"temperature": 0.6}]}]})
         self.assertEqual(setup["kv_cache_by_benchmark"], dict.fromkeys(SHARED, setup["kv_cache"]))
-        self.assertEqual(setup["reasoning_confirmed"], {"confirmed": None, "against": None, "because": "its_levels_are_not_declared"})
+        self.assertEqual(setup["reasoning_confirmed"], {"confirmed": None, "kind": None, "against": None, "because": "its_levels_are_not_declared", "prompts": {"questions": 8, "as_rendered": 8, "told_apart": 8}})
         self.assertEqual(setup["server_build"]["expected"], {"runtime": index.RUNTIMES["metal"], "archive_sha256": index.runtime_pin("metal")["sha256"]})
         self.assertEqual(setup["harnesses"]["ifbench"], {"name": "evalscope", "lock_sha256": v01.HARNESSES["evalscope"]["lock_sha256"], "packages": [{"name": "a_tool", "version": "1.2.3"}]})
         self.assertEqual({row["component"]: row["time_per_task"]["p90_seconds"] for row in report["components"]}, dict.fromkeys(SHARED, 18.0))
@@ -284,12 +328,12 @@ class WhatARunRecords(v01.Runs):
         run, _ = self.begin()
         words = ("--thinking-levels", "low,high", "--thinking-source", SOURCE)
         self.assertEqual(run("one", *words)[0], 0)
-        self.assertEqual(self.found("one")["setup"]["reasoning_confirmed"], {"confirmed": True, "against": "low", "because": "another_documented_level_renders_otherwise"})
-        self.assertIn("Reasoning thinking at high effort, confirmed: the server's prompt is another one at low effort\n", (self.root / "one/index-report.txt").read_text())
+        self.assertEqual(self.found("one")["setup"]["reasoning_confirmed"], {"confirmed": True, "kind": "two_documented_levels", "against": "low", "because": "another_documented_level_renders_otherwise", "prompts": {"questions": 8, "as_rendered": 8, "told_apart": 8}})
+        self.assertIn("Reasoning thinking at high effort, confirmed: the server's prompt is another one at low effort. All 8 questions reached the model as it renders them\n", (self.root / "one/index-report.txt").read_text())
         self.assertEqual(json.loads((self.root / "one/index-run.json").read_text())["setup"]["reasoning"]["source"], SOURCE)
         self.shows = lambda request: {}
         self.assertEqual(run("two", *words)[0], 0)
-        self.assertEqual(self.found("two")["setup"]["reasoning_confirmed"], {"confirmed": None, "against": None, "because": evidence.NOT_SHOWN})
+        self.assertEqual(self.found("two")["setup"]["reasoning_confirmed"], {"confirmed": None, "kind": None, "against": None, "because": evidence.NOT_SHOWN, "prompts": {"questions": 8, "as_rendered": 8, "told_apart": 8}})
         for name in ("index-report.txt", "index-report.html"):
             self.assertIn("thinking at high effort. NOT CONFIRMED: not shown by the server", (self.root / "two" / name).read_text().replace("Thinking", "thinking"))
 

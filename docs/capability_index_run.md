@@ -1424,23 +1424,39 @@ with the benchmarks' ids as its keys.
 | `context_tokens` | By benchmark, the tokens of context that one place had, a whole number | the server's own answer (`/props`) at each start that asked questions |
 | `kv_cache` | `{"k": "f16", "v": "f16"}`: the types of the KV cache. Null where one is not shown or the benchmarks differ | the server's log, from its start until the model was loaded |
 | `kv_cache_by_benchmark` | By benchmark, the same pair or null | the same |
-| `server_build` | `expected`: the build that this Runner pins (`runtime`, `archive_sha256`). `ran`: what ran (`runtime`, `server_sha256`, `libraries_sha256` of the libraries beside the program, `build` as the server names itself). `pinned`: true, false or null | the pin, the check of the archive, and the server's answer |
-| `sampling` | By benchmark: `ran_on` (`card`, `processor`, `both` or null), `chains`, the sampler chain as the server logged it, and `settings`, the values that were in force. In a chain `?` marks a sampler that did nothing and `+` one that ran on the card | the server's log of its replies |
-| `reasoning_confirmed` | `confirmed`: true, false or null. `against`: the other level that it was told from. `because`: one of the words below | prompts that the server rendered before the first question |
+| `server_build` | `expected`: the build that this Runner pins (`runtime`, `archive_sha256`). `ran`: what ran (`runtime`, `archive_sha256`, `server_sha256`, `libraries_sha256`, and `build` as the server names itself). `pinned`: true, false or null | the pin, the check of the archive, and the server's answer |
+| `sampling` | By benchmark: `ran_on` (`card`, `processor`, `both` or null), `chains`, the sampler chain as the server logged it, and `settings`, the values that were in force. `settings` is null where two servers differ. `servers` has the same for each server that was asked, in order: `attempt`, `replies` (how many it wrote), `ran_on`, `chains` and `settings`, both lists. In a chain `?` marks a sampler that did nothing and `+` one that ran on the card. An agent task's server is not in it: that lane keeps no chain | the server's log of its replies |
+| `reasoning_confirmed` | `confirmed` (true, false or null), `kind`, `against`, `because` and `prompts`, see below | prompts that the server rendered before the first question, and every plain question after the last |
 | `harnesses` | By benchmark: `name`, `lock_sha256` and `packages`, a list of `name` and `version` | the lane's check of the installed tools |
 | `overrides` | A list of `{"name", "value"}`: what was set otherwise than the index says. Empty where nothing was | what the run does, not the words of its command line |
 
 A folder that an earlier version began has no `overrides`, and `expected` and `pinned` are null: what was set then is not known. On a row the same stands as `server` and `harness`.
 The level itself, the levels that the maker documents and the page that says so are in `setup.reasoning` (`asked`, `level`, `levels`, `source`).
 
-**When a level is confirmed.** Only a prompt that the server rendered is evidence. A rendering that failed, was refused or came too late says nothing, and neither does a level that nobody documents.
+**Which proof there is of the level.** `reasoning_confirmed` names it in `kind`. Only prompts that the server rendered are evidence. A rendering that failed, was refused or came too late says
+nothing, and neither does a level that nobody documents. A server that is busy is asked three times.
 
-| The model | What confirms it | Otherwise |
-|---|---|---|
-| Several documented levels | The server's prompt is that of the requested level, and another documented level renders another prompt (`another_documented_level_renders_otherwise`) | No question is asked. The run says why: `every_documented_level_renders_alike`, `another_level_could_not_be_rendered`, `the_level_could_not_be_rendered`, `the_server_renders_another_level_by_itself` |
-| One documented level | Nothing can: there is no other to tell it from | It is asked, and `confirmed` is null (`no_other_level_is_documented`) |
-| Only on and off, or thinking off | The prompts with thinking on and off differ (`on_and_off_render_differently`) | `confirmed` is false (`on_and_off_render_alike`) or null (`not_shown_by_the_server`) |
-| Levels not declared, or a model that does not think | Nothing | `confirmed` is null (`its_levels_are_not_declared`, `the_model_does_not_think`) |
+| `kind` | For a model with | What is shown | `confirmed` |
+|---|---|---|---|
+| `two_documented_levels` | two or more documented levels | The requested level renders another prompt than another documented level (`against`) | true |
+| `on_against_off` | thinking on and off, no levels | On and off render two prompts from the same input | true |
+| `declared_marker` | exactly one documented level | The model's entry declares words that its pinned template shows at that level alone, and they are in the prompt | true |
+| `fixed_mode` | nothing to select | The model's entry declares the whole prompt of its one mode, and the server renders it, the same with thinking on and off | null: no level was selected |
+| null | anything else | `because` says what is missing, such as `no_other_level_is_documented`, `its_levels_are_not_declared` or `no_fixed_mode_is_declared` | null, or false where something shows the contrary |
+
+- **The benchmark's own requests have to be the selected ones.** For the first three kinds a request with every field that the benchmark's tool sends has to render the selected prompt. Where a benchmark
+  asks plain questions, each question is checked too, when the last one was answered: the server renders it again, and it has to be exactly as many tokens as the server counted when it was really asked.
+  `prompts` has it: `questions`, `as_rendered`, and `told_apart`, how many would have another length the other way. For a switch at least one has to be told apart. Two levels can be two words of one
+  length, and then `told_apart` is 0 and decides nothing. A conversation or a question with tools is shown by the request's form alone: its row has `prompts` null.
+- **No question is asked** where a model has two or more documented levels, or a declared marker, and the server does not show the level.
+- **What an entry declares** stands in `reasoning` of a model's entry or JSON file, each with `template_sha256`, the digest of the file's chat template, and `source`, the pinned page that was read:
+  `marker` with `text`, or `fixed` with `mode` (`thinks` or `does_not_think`) and `render_sha256`, the SHA-256 of the prompt of one user message `x`. It counts only with that very template and on the build that Runner pins.
+  One example level in a card makes no fixed mode. The four listed models need neither: Spark X2.6 4B has two levels, and LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have the switch.
+
+**Which server it was.** `server_build.ran` has three digests. `archive_sha256` is of the release archive that Runner pins for the platform (`runtime/llama_cpp_native_releases.json`), from which the
+program was unpacked, and null for a server given by hand. `server_sha256` is of the program itself, the file `llama-server` in that archive. `libraries_sha256` is of the shared libraries beside it: the SHA-256 of
+the JSON list of `[file name, SHA-256]`, sorted by name. The two last are taken afresh for each run, and a folder whose program or libraries are no longer those of the archive is refused. So a reader who holds
+only the pin compares `archive_sha256`, on every platform. One who wants to check the program too unpacks the pinned archive once and takes its two digests.
 
 An override is what a person or a job set, and what can change an answer, a grade or what is asked:
 

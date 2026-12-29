@@ -90,6 +90,12 @@ THINKING, OFF, EFFORT, LEVELS = "thinking", "off", "reasoning_effort", "reasonin
 # What the server's own rendering of a prompt says about the level, only in a report of a run that asked for one: true, false, or null where there is no other
 # documented level to tell it from. And by what (`against`, the other level, and `because`).
 EFFORT_CONFIRMED, EFFORT_PROOF = "reasoning_effort_confirmed", "reasoning_effort_proof"
+# What a model's entry declares of its pinned chat template, where rendering two ways can show nothing: a `marker`, words that the prompt holds only at the one
+# documented level, or a `fixed` mode, the digest of the whole prompt of ONE_WORD. Both name the template's own digest. The server's answer to `fixed` is FIXED_SHOWN.
+EXPECTED, FIXED_SHOWN = "reasoning_expected", "fixed_mode"
+PRODUCTION = "production_render_matches"  # whether a request as the harness sends it, with every field, renders the prompt that was selected
+PROMPTS = "prompts_as_rendered"  # of an attempt: how many of the questions reached the model as long as the server renders them so
+ONE_WORD = [{"role": "user", "content": "x"}]
 RENDER_TRIES = 3  # a server that is busy or answers with an error is asked again, a second later each time
 THINKING_REQUESTED = {True: "on", False: "off", None: "no_switch_sent"}  # what a report says was asked for
 # How the prompt of a request without the switch compares with the prompts of "on" and "off", as the server rendered them.
@@ -266,7 +272,7 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
         raise HarnessError("thinking can only be %s, under reference_v1 and on a server that Runner starts" % OFF)
     if mode == "managed":
         server = _exact(request["server"], "server", {
-            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, EFFORT: str, LEVELS: list, **({kv_cache.FIELD: dict} if cache_types else {})})
+            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, EFFORT: str, LEVELS: list, EXPECTED: dict, **({kv_cache.FIELD: dict} if cache_types else {})})
         if server.get(card_sampling.FIELD) is False:  # one way to say it, or two requests for the same run would have two identities
             raise HarnessError("server.%s is true or left out" % card_sampling.FIELD)
         if kv_cache.FIELD in server and kv_cache.request_problem(server[kv_cache.FIELD]):
@@ -277,6 +283,8 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
         if (EFFORT in server) != (LEVELS in server) or named is not None and (server[EFFORT] not in named or len(set(map(str, named))) != len(named) or not all(
                 isinstance(one, str) and re.fullmatch(r"[a-z]{1,16}", one) for one in named)):
             raise HarnessError("server.%s goes with server.%s: every level that the model's maker documents, each once, the requested one among them" % (EFFORT, LEVELS))
+        if EXPECTED in server and expected_problem(server[EXPECTED], server.get(LEVELS)):
+            raise HarnessError("server.%s: %s" % (EXPECTED, expected_problem(server[EXPECTED], server.get(LEVELS))))
         model = _exact(request["model"], "model", {"label": str, "path": str, "sha256": str})
         if not 512 <= server["context_tokens"] <= 1_048_576 or not 0 <= server["gpu_layers"] <= 999:
             raise HarnessError("server.context_tokens or server.gpu_layers is out of range")
@@ -1190,7 +1198,7 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         def rendered(**switch: Any) -> Any:
             for left in reversed(range(RENDER_TRIES)):
                 try:
-                    return _http_json(root + "/apply-template", {"messages": [{"role": "user", "content": "x"}], **switch})["prompt"]
+                    return _http_json(root + "/apply-template", {"messages": ONE_WORD, **switch})["prompt"]
                 except (OSError, ValueError, KeyError, TypeError) as error:  # HTTP errors are among them. One that says "not like this" is final
                     if not left or isinstance(error, urllib.error.HTTPError) and error.code < 500 and error.code != 429:
                         raise
@@ -1203,7 +1211,15 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         seen["prompt_without_switch"] = ("template_has_no_switch" if off == on else "same_as_on") if plain == on \
             else "same_as_off" if plain == off else "differs_from_both"
         if EFFORT in request["server"]:
-            seen[EFFORT_CONFIRMED], seen[EFFORT_PROOF] = _took_the_level(rendered, on, request["server"][EFFORT], request["server"].get(LEVELS) or [])
+            seen[EFFORT_CONFIRMED], seen[EFFORT_PROOF] = _took_the_level(rendered, on, request["server"][EFFORT], request["server"].get(LEVELS) or [],
+                                                                         request["server"].get(EXPECTED), seen["chat_template_sha256"])
+        elif EXPECTED in request["server"]:
+            wanted = request["server"][EXPECTED]
+            seen[FIXED_SHOWN] = wanted["template_sha256"] == seen["chat_template_sha256"] and on == off and hashlib.sha256(on.encode()).hexdigest() == wanted["render_sha256"]
+        if request.get("protocol") == "reference_v1" and "limits" in request and "sampler" in request:
+            asks = generation_config(request)
+            sent = rendered(**{name: asks[name] for name in ("temperature", "seed", "max_tokens")}, **asks["extra_body"])
+            seen[PRODUCTION] = sent == (off if request.get(THINKING) == OFF else on)
     if log is not None:
         logged = log.read_bytes()[log_start:]
         found = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", logged.decode("utf-8", errors="replace"))
@@ -1214,12 +1230,56 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
     return seen
 
 
-def _took_the_level(rendered: Callable[..., Any], asked: str, level: str, documented: Sequence[str]) -> Tuple[Optional[bool], Dict[str, Any]]:
+def expected_problem(value: Any, levels: Optional[Sequence[str]]) -> Optional[str]:
+    """Why this is not what a model's entry can declare of its template, or None. A marker is for exactly one documented level, a fixed mode for none."""
+    names = {"marker": {"marker", "template_sha256"}, "render_sha256": {"render_sha256", "template_sha256"}}.get("marker" if levels else "render_sha256", set())
+    if not isinstance(value, dict) or set(value) != names or not all(isinstance(one, str) and one for one in value.values()) or levels and len(levels) != 1:
+        return "it takes marker and template_sha256 for a model with one documented level, or render_sha256 and template_sha256 for one with a fixed mode"
+    if not all(_SHA256.fullmatch(one) for name, one in value.items() if name != "marker"):
+        return "its digests are 64 hexadecimal digits"
+    return None
+
+
+def prompts_are_checked(panel: Mapping[str, Any]) -> bool:
+    """Whether a benchmark's saved replies hold the whole conversation that was sent: one plain question each. One that offers tools or goes on is not."""
+    return panel["benchmark"] not in _OWN
+
+
+def _prompts_as_rendered(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], work: Path) -> Optional[Dict[str, int]]:
+    """Of all saved questions: how many the server counted as many tokens for as it now renders and counts them the selected way (`as_rendered`), and how many of
+    them would have another number the other way (`told_apart`), thinking off for on, on for off, and every other documented level for a level.
+
+    What the harness really sent decides that number, so this is of the benchmark's own requests. None where it cannot be told. Nothing is asked of the model."""
+    root, off = base[:-3], request.get(THINKING) == OFF
+    level, documented = request["server"].get(EFFORT), request["server"].get(LEVELS) or []
+    others = [{"enable_thinking": True, EFFORT: name} for name in documented if name != level] if level else [{"enable_thinking": off}]
+
+    def tokens(messages: Any, **switch: Any) -> int:
+        prompt = _http_json(root + "/apply-template", {"messages": messages, "chat_template_kwargs": switch}, timeout=60)["prompt"]
+        return len(_http_json(root + "/tokenize", {"content": prompt, "add_special": True, "parse_special": True}, timeout=60)["tokens"])
+
+    if panel["harness"] == "evalscope":
+        saved = [(row["messages"], row["model_output"]) for path in _native_files(work, "predictions", request["model"]["label"], panel["benchmark"]) for row in _jsonl(path)]
+    else:
+        saved = [(sample["messages"], sample["output"]) for sample in inspect_log._finished(inspect_log._read(inspect_log.latest_log(work)))]
+    found = {"questions": 0, "as_rendered": 0, "told_apart": 0}
+    for messages, output in saved:
+        asked = [{"role": message["role"], "content": _split(message["content"])[0]} for message in messages[:-1]]  # the last one is the model's
+        mine = tokens(asked, enable_thinking=not off)
+        found["questions"] += 1
+        found["as_rendered"] += mine == (output.get("usage") or {}).get("input_tokens")
+        found["told_apart"] += bool(others) and all(tokens(asked, **other) != mine for other in others)
+    return found if found["questions"] else None
+
+
+def _took_the_level(rendered: Callable[..., Any], asked: str, level: str, documented: Sequence[str], expected: Optional[Mapping[str, str]] = None,
+                    template: Optional[str] = None) -> Tuple[Optional[bool], Dict[str, Any]]:
     """Whether this server, as it was started, renders a question with the requested level of reasoning, and by what that is known.
 
     Only a prompt that was rendered is evidence. The prompt of a request that names no level has to be the one of a request that names this level, and another
     level that the maker documents has to render another prompt. A rendering that fails or is refused says nothing about the level, and neither does a name that
-    nobody documents. With no other documented level there is nothing to tell this one from: that is no confirmation, and is null."""
+    nobody documents. With no other documented level there is nothing to tell this one from: that is no confirmation, and is null, unless the model's entry
+    declares a `marker` of this very chat template, which then has to be in the prompt."""
     def at(name: str) -> Optional[str]:
         try:
             return rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name})
@@ -1232,6 +1292,11 @@ def _took_the_level(rendered: Callable[..., Any], asked: str, level: str, docume
     if mine != asked:
         return False, {"against": None, "because": "the_server_renders_another_level_by_itself"}
     others = {name: at(name) for name in documented if name != level}
+    if not others and expected:
+        if expected["template_sha256"] != template:
+            return False, {"against": None, "because": "the_file_has_another_chat_template_than_the_marker_is_of"}
+        found = expected["marker"] in mine
+        return found, {"against": None, "because": "the_declared_marker_is_in_the_prompt" if found else "the_declared_marker_is_not_in_the_prompt"}
     if not others:
         return None, {"against": None, "because": "no_other_level_is_documented"}
     against = next((name for name, prompt in others.items() if prompt is not None and prompt != mine), None)
@@ -2210,6 +2275,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     attempt["server_after"] = vllm.observe(base, request, process, server_log)
                     if _replaced(seen, attempt["server_after"]) or not vllm.still_as_requested(request, attempt["server_after"]):
                         reason = "server_changed_during_the_run"
+            if managed and reason == "finished" and request["protocol"] == "reference_v1" and prompts_are_checked(panel):
+                with contextlib.suppress(Exception):  # evidence for the report, never a reason to lose a run
+                    attempt[PROMPTS] = _prompts_as_rendered(base, request, panel, asking)
             # A managed server is ours from start to stop. An attached one can be replaced meanwhile,
             # so look again however the attempt ended. No answer proves nothing either way.
             if not managed and not container and reason != "memory_pressure_critical":

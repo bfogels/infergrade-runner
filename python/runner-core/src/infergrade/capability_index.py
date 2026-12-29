@@ -651,7 +651,7 @@ def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[s
     pin = runtime_pin(kind)
     archive = fetched(pin["url"], files / (RUNTIMES[kind] + ".tar.gz"), pin["sha256"], pin["size_bytes"], say, SERVER)
     server = unpacked_server(archive, files / RUNTIMES[kind], pin["sha256"])
-    return {"server": str(server), "server_sha256": sha256_of(server), "runtime": RUNTIMES[kind]}
+    return {"server": str(server), "server_sha256": sha256_of(server), "server_archive_sha256": pin["sha256"], "runtime": RUNTIMES[kind]}
 
 
 def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
@@ -663,7 +663,9 @@ def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
     marker = folder / ".infergrade-unpacked.json"
     if marker.is_file():
         note = json.loads(marker.read_text(encoding="utf-8"))
-        if note.get("archive_sha256") == digest and (folder / note["server"]).is_file():
+        if note.get("archive_sha256") == digest and (folder / note["server"]).is_file() and note.get("server_sha256"):
+            if (sha256_of(folder / note["server"]), lane._libraries_digest(folder / note["server"])) != (note["server_sha256"], note.get("libraries_sha256")):
+                raise IndexError_("%s no longer holds the server that was unpacked there. Remove that folder when no run is using it, and run this again" % folder)
             return folder / note["server"]
     if folder.exists():
         with tarfile.open(archive) as bundle:
@@ -682,7 +684,7 @@ def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
         inside = packet.unpack_server(archive, fresh).relative_to(fresh)
         fresh.rename(folder)
         server = folder / inside
-    write_json_atomic(str(marker), {"archive_sha256": digest, "server": str(server.relative_to(folder))})
+    write_json_atomic(str(marker), {"archive_sha256": digest, "server": str(server.relative_to(folder)), "server_sha256": sha256_of(server), "libraries_sha256": lane._libraries_digest(server)})
     return server
 
 
@@ -703,20 +705,29 @@ def sampler_from(words: str, source: Optional[str]) -> Dict[str, Any]:
 # How a model is asked to think ------------------------------------------------------------------------------
 # A model's entry says it in `reasoning`: `switch`, whether its chat template has one that turns thinking on and off, `levels`, the
 # efforts it documents, the lowest first, `source`, the maker's page that says so, and `off_settings` where that page names other sampler
-# settings without thinking. A model that does not think has `switch` false. The level that a run was asked with is in its setup.
-HIGHEST, OFF, ON, NO_THINKING, TEMPLATES_OWN = "highest", batches.OFF, batches.ON, batches.NO_THINKING, batches.TEMPLATES_OWN
+# settings without thinking. A model that does not think has `switch` false.
+# Where rendering two ways can show nothing, the entry can declare what its pinned chat template renders, each with `template_sha256` and the `source` that was read:
+# `marker`, for exactly one documented level: words (`text`) that the prompt holds at that level alone. `fixed`, for a model without any selector: its `mode`
+# (thinks or does_not_think) and `render_sha256`, the digest of the whole prompt of one user message `x`. One example level in a card makes no fixed mode. The level that a run was asked with is in its setup.
+HIGHEST, OFF, ON, NO_THINKING, TEMPLATES_OWN, ALWAYS = "highest", batches.OFF, batches.ON, batches.NO_THINKING, batches.TEMPLATES_OWN, batches.ALWAYS
 _PINNED = re.compile(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+")
 
 
 def reasoning_problem(found: Any) -> Optional[str]:
     """Why this is not what a model's entry says of its thinking, or None."""
-    if not isinstance(found, dict) or not {"switch", "levels", "source"} <= set(found) <= {"switch", "levels", "source", "off_settings"} or type(found["switch"]) is not bool \
+    if not isinstance(found, dict) or not {"switch", "levels", "source"} <= set(found) <= {"switch", "levels", "source", "off_settings", "marker", "fixed"} or type(found["switch"]) is not bool \
             or not isinstance(found["levels"], list) or not all(isinstance(level, str) and re.fullmatch(r"[a-z]{1,16}", level) for level in found["levels"]):
         return "reasoning needs switch (true or false), levels (the lowest first, each one word) and source"
     if len(set(found["levels"])) != len(found["levels"]) or set(found["levels"]) & {HIGHEST, OFF, ON, "none", "default"} or found["levels"] and not found["switch"]:
         return "reasoning.levels are the efforts that the maker names, each once, of a model that thinks"
     if not isinstance(found["source"], str) or not _PINNED.fullmatch(found["source"]):
         return "reasoning.source must be the Hugging Face link, at a fixed revision, to the page that says how the model thinks"
+    for name, wanted, fits in (("marker", {"text", "template_sha256", "source"}, len(found["levels"]) == 1), ("fixed", {"mode", "render_sha256", "template_sha256", "source"}, not found["switch"])):
+        one = found.get(name)
+        if name in found and (not fits or not isinstance(one, dict) or set(one) != wanted or not all(isinstance(value, str) and value for value in one.values()) or not _PINNED.fullmatch(one["source"])
+                              or one.get("mode", "thinks") not in ("thinks", NO_THINKING) or not all(re.fullmatch(r"[0-9a-f]{64}", value) for key, value in one.items() if key.endswith("sha256"))):
+            return "reasoning.%s is %s" % (name, "for a model with exactly one level: text, template_sha256 and source" if name == "marker" else
+                                           "for a model without a switch and without levels: mode (thinks or does_not_think), render_sha256, template_sha256 and source")
     return None
 
 
@@ -738,10 +749,10 @@ def asked_to_think(model: Mapping[str, Any], wanted: Optional[str]) -> Dict[str,
     known, wanted = model.get("reasoning"), wanted or HIGHEST
     levels = (known or {}).get("levels") or []
     if wanted == HIGHEST:
-        level = TEMPLATES_OWN if known is None else NO_THINKING if not known["switch"] else levels[-1] if levels else ON
+        level = TEMPLATES_OWN if known is None else ALWAYS if (known.get("fixed") or {}).get("mode") == "thinks" else NO_THINKING if not known["switch"] else levels[-1] if levels else ON
     elif wanted == OFF:
         if known is not None and not known["switch"]:
-            raise IndexError_("%s does not think, so there is nothing to turn off" % model["label"])
+            raise IndexError_("%s %s, so there is nothing to turn off" % (model["label"], "always thinks" if (known.get("fixed") or {}).get("mode") == "thinks" else "does not think"))
         level = OFF
     elif wanted in levels:
         level = wanted
@@ -749,7 +760,9 @@ def asked_to_think(model: Mapping[str, Any], wanted: Optional[str]) -> Dict[str,
         raise IndexError_("%s has no level %s. --thinking takes %s" % (model["label"], wanted, ", ".join([HIGHEST, *levels, OFF]) if known else
                                                                        "%s or %s here, because nothing says which levels it has: say it with --thinking-levels and --thinking-source" % (HIGHEST, OFF)))
     sampler = {**model["sampler"], "settings": dict(known["off_settings"])} if level == OFF and (known or {}).get("off_settings") else model["sampler"]
-    return {**model, "sampler": sampler, "thinking": {
+    declared = {} if known is None or level == OFF else {"marker": known["marker"]["text"], "template_sha256": known["marker"]["template_sha256"]} if known.get("marker") else {
+        name: known["fixed"][name] for name in ("render_sha256", "template_sha256")} if known.get("fixed") else {}
+    return {**model, "sampler": sampler, "thinking": {**({"expected": declared} if declared else {}),
         "asked": wanted, "level": level, "levels": levels if known else None, "source": known["source"] if known else None,
         "server": ["--reasoning-effort", level] if level in levels else [], "sent": {"enable_thinking": level != OFF}}}
 
@@ -947,6 +960,8 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
     held = model.get("thinking") or {}
     if held.get("server"):
         request["server"].update({lane.EFFORT: held["level"], lane.LEVELS: list(held["levels"])})
+    if held.get("expected"):
+        request["server"][lane.EXPECTED] = dict(held["expected"])
     if held.get("level") == OFF:
         request[lane.THINKING] = OFF
     return with_escalation(request, component, reply, ceiling, count, ladder)
@@ -3730,7 +3745,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     for line in [*workload_lines(workload(args.tier, panels, limits, ladders, args.batch)), *filter(None, [thinking_line(model)])]:
         say(line)
     agents = [COMPONENTS[name]["name"] for name in panels if COMPONENTS[name].get("agent")]
-    if agents and (model.get("thinking") or {}).get("level") not in (None, ON, TEMPLATES_OWN):  # the agent-tasks lane has no such setting yet
+    if agents and (model.get("thinking") or {}).get("level") not in (None, ON, TEMPLATES_OWN, ALWAYS):  # the agent-tasks lane has no such setting yet
         if model["thinking"]["asked"] != HIGHEST:
             raise IndexError_("%s can only be asked at the template's own default, so it does not go with --thinking %s" % (" and ".join(agents), model["thinking"]["asked"]))
         say("%s: agent tasks are asked at the template's own default, not at the level above" % " and ".join(agents))
@@ -3751,7 +3766,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
-             "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": runtime_pin(kind)["sha256"]},
+             "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": runtime_pin(kind)["sha256"]}, "server_archive_sha256": found.get("server_archive_sha256"),
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
@@ -3832,7 +3847,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         if "overrides" not in before and begun:  # an earlier version began this folder, and what was set by hand then is not known
             unknown = True
         if "server_expected" not in before and begun:
-            del setup["server_expected"]
+            del setup["server_expected"], setup["server_archive_sha256"]
         given_before = before.get("overrides") or []
     if not unknown:
         setup["overrides"] = evidence.overrides(

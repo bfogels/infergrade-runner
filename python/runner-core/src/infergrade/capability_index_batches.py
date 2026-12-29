@@ -199,7 +199,7 @@ def sampled_alike(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
 
 
 # The levels at which a model is asked to think that are no word of its maker's: the setup's `reasoning.level` holds one of these or a maker's.
-OFF, ON, NO_THINKING, TEMPLATES_OWN = "off", "on", "does_not_think", "the_templates_default"
+OFF, ON, NO_THINKING, TEMPLATES_OWN, ALWAYS = "off", "on", "does_not_think", "the_templates_default", "always_thinks"
 LEVEL_NOT_RECORDED = "the template's default, level not recorded"  # of every run before capability-index-v0.2, and of the indexes before it
 
 
@@ -209,7 +209,7 @@ def level_of(setup: Mapping[str, Any]) -> Optional[str]:
 
 def level_words(level: Optional[str]) -> str:
     """A run's level for a reader. None is a run from before levels were recorded."""
-    return {ON: "thinking on", OFF: "thinking off", NO_THINKING: "a model that does not think", TEMPLATES_OWN: "thinking on at the template's default, its levels not declared",
+    return {ON: "thinking on", OFF: "thinking off", NO_THINKING: "a model that does not think", ALWAYS: "a model that always thinks", TEMPLATES_OWN: "thinking on at the template's default, its levels not declared",
             None: "thinking on at %s" % LEVEL_NOT_RECORDED}.get(level, "thinking at %s effort" % level)
 
 

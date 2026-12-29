@@ -16,7 +16,7 @@ incremental changes only — see the git history.
   the versions of the benchmark tools, and `overrides`, a list of everything that was set otherwise than the index says. It also says how long one question took: the time that half and that nine in ten stayed within.
   The report's format is `infergrade.capability_index_run.candidate_8`, so a Hub has to know that name before it takes such a report. Older run folders are read as before.
 - **A level of reasoning counts as confirmed only by evidence.** The server has to render another prompt for another level that the model's maker documents. A failed or refused rendering, or a level
-  that nobody documents, no longer counts. The report says what was shown.
+  that nobody documents, no longer counts. For a model with a switch, thinking on and off have to render two prompts, and every plain question is checked to have reached the model the selected way. The report names the kind of proof.
 - **Index results are public, and Runner says so.** `capability-index deliver` says it before anything is sent and waits for a yes (`--yes` for scripts), and a worker that offers
   the index says it when it starts. A run that is not delivered sends nothing.
 - **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
