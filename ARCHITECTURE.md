@@ -4,7 +4,7 @@ InferGrade Runner is the open-source execution plane of InferGrade. It resolves
 quantized model artifacts, executes benchmarks on the best realistic local path
 for the hardware, and emits normalized, provenance-carrying result bundles. The
 hosted InferGrade Hub consumes those bundles; the boundary between the two is
-documented in [docs/runner_vs_hub.md](docs/runner_vs_hub.md).
+documented in [docs/hub-jobs.md](docs/hub-jobs.md).
 
 Two decisions shape everything else:
 
@@ -111,7 +111,7 @@ The Rust `runner-cli` exposes managed runtime commands and an experimental
 [native first run](crates/runner-engine/src/benchmark.rs). The Tauri
 `desktop-runner` provides the UI and packages the sidecar. Python runner-core
 owns live polling, benchmark orchestration, scoring and bundle generation.
-[Native IFEval](docs/native_ifeval_execution.md) runs in a separate process
+[Native IFEval](python/runner-core/src/infergrade/native_ifeval.py) runs in a separate process
 with its own verified runtime and scoring files.
 
 ### Contract flow

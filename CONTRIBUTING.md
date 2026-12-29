@@ -12,7 +12,7 @@ Issues and pull requests are welcome when they keep the Runner trustworthy, repr
 - Keep PRs focused. Separate unrelated benchmark, packaging, workflow, and documentation changes unless a maintainer asks for a combined patch.
 - PRs that change execution behavior should include tests or a clear smoke path. PRs that change user-facing workflows should update the nearest README or doc.
 - Public release, signing, notarization, and package-publishing changes require maintainer review and must not weaken the protected release workflow.
-- PRs that add vendored code, benchmark fixtures, datasets, or generated third-party assets must update [docs/third_party_license_audit.md](docs/third_party_license_audit.md).
+- PRs that add vendored code, benchmark fixtures, datasets, or generated third-party assets must update [docs/contributing/third-party-licenses.md](docs/contributing/third-party-licenses.md).
 
 ## Documentation scope
 
@@ -23,6 +23,12 @@ Use issues or PRs for proposals and review evidence. Keep internal roadmaps,
 agent handoffs, machine-specific logs and design galleries outside this repository.
 Check the [contract manifest](schemas/contract_manifest.json) before moving a
 guide that ships with a release.
+
+Change an existing page instead of adding one. A new page replaces one or says why
+it cannot. Notes on one benchmark go in its README under
+[`runtime/public_harness/`](runtime/public_harness/README.md). Pages in
+`docs/reference/` that say so are generated: run `python3 scripts/generate_docs.py`
+after a change to the command line, the catalog or a schema.
 
 ## Core Principles
 
