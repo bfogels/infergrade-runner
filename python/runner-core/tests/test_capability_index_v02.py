@@ -292,7 +292,7 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
             return {name: ended.get(name) for name, _, _ in asked}
 
         for name, words, enough, short in (("fit", (), 15200.0, 4500.0), ("given", ("--slots", "4"), 15200.0, 7000.0)):  # none at once; two, where four were asked for
-            with mock.patch.object(index.escalate, "free_mac_mib", look), mock.patch.object(index, "warn_over_budget", side_effect=AssertionError("nobody would see it")):
+            with mock.patch.object(index.escalate, "free_mac_mib", look):
                 for steady in (0, 1):  # after its server said what it takes, and when the queue is to be started
                     together.clear()
                     free[:] = [enough] * steady + [short]
@@ -310,6 +310,46 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
                 free[:] = [enough]
                 code, said = run(name, "--one-queue", "--unattended", *words)
                 self.assertEqual((code, together), (0, [(1, at_once), (3, at_once)]), said)
+                self.assertNotIn("WARNING", said)
+
+    def test_a_measurement_is_no_look_at_the_memory(self):
+        """Release Engineering's and Astra's case: the memory falls while the number at once is measured, and the measurement succeeds or fails."""
+        run, together, _ = self.with_a_queue()
+        burst, asked, plain = index.at_once_measured.burst, [], lane.run
+
+        def alone(request, *given, **named):
+            asked.append(request.get("concurrency", 1))
+            return plain(request, *given, **named)
+
+        for fails in (False, True):
+            for left, places in ((15200.0, 9 if fails else 8), (7000.0, 2), (6000.0, 1), (4500.0, 0)):  # by the figures of this stand-in: nine, two, one and none
+                for words in (("--one-queue",), ()):
+                    with self.subTest((fails, left, words)):
+                        measured = []
+
+                        def reading(*given):
+                            measured.append(1)  # noqa: B023 - called here and now
+                            if fails:  # noqa: B023
+                                raise OSError("the server went away")
+                            return burst(*given)
+                        together.clear()
+                        asked.clear()
+                        shutil.rmtree(self.root / "cache", ignore_errors=True)  # nothing is kept of the case before
+                        name = "%s-%d-%d" % (fails, left, len(words))
+                        with mock.patch.object(index.escalate, "free_mac_mib", lambda _seen: left if measured else 15200.0), mock.patch.object(index.at_once_measured, "burst", reading), mock.patch.object(lane, "run", alone):  # noqa: B023
+                            code, said = run(name, "--unattended", "--measure-again", *words)
+                        self.assertTrue(measured)
+                        if not places:
+                            self.assertEqual((code, together, asked, "capability index: %s: " % index.OVER_BUDGET in said), (2, [], [], True), said)
+                            continue
+                        shared = [(4, places)] if words and places > 1 else []
+                        self.assertEqual((code, together, asked), (0, shared, [] if shared else [places] * 4), said)
+                        row, text = self.ran(name)[1]["components"][0], (self.root / name / "index-report.txt").read_text()
+                        chosen = 9 if fails else 8
+                        capped = {"from": chosen, "to": places, "because": "less_memory_was_free_at_the_start"} if places < chosen and (shared or not words) else None
+                        self.assertEqual((row["slots"], row["at_once_chosen"]["used"], row["at_once_chosen"].get("capped")), (places, places, capped))
+                        self.assertEqual("GPQA Diamond %d instead of %d" % (places, chosen) in text, bool(capped))
+                        self.assertEqual("GPQA Diamond %d instead of %d" % (places, chosen) in (self.root / name / "index-report.html").read_text(), bool(capped))
 
     def test_readings_that_rank_the_numbers_at_once_are_in_no_speed_and_no_time(self):
         run, _, _ = self.with_a_queue()

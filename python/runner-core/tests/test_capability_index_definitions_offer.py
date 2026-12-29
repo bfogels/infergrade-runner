@@ -176,7 +176,7 @@ class Pairings(worker.RealRunHere):
             bursts.append(count)
             return 100.0 * min(count, 8) - count
         patches = [mock.patch.object(target, name, value) for target, name, value in (
-            (index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say: say("looking at the free memory for 45 seconds") or seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
+            (index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say, go=None: say("looking at the free memory for 45 seconds") or seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
             (measured, "burst", burst), (measured, "busy", lambda: None), (measured.lane, "_free_port", lambda: 18080),  # no socket is opened
              (measured.lane, "leashed", lambda *_: contextlib.nullcontext()), (measured.lane, "_wait_ready", lambda *_: None),
             (index_job, "Progress", Heard), (lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named)))]

@@ -2273,7 +2273,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.memory, self.requests = 64.0, []  # the stand-in machine's memory in GB, and every request that reached the lane
         self.room, self.at_once = 99, []  # how many questions at once the stand-in cards hold, and what each call asked for
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             panel = lane.load_panel(request["panel"])
             at_once = request.get("concurrency", 1)
             self.at_once.append(at_once)
@@ -2305,7 +2305,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}),
                 (index, "wait_until_free", lambda say, shared=False: self.busy), (index, "memory_gb", lambda: self.memory),
                 (index, "MEASURED_ON", ()),  # and none to see how fast it is with so many at once
-                (index.escalate, "memory_of", lambda request, cache, say: None),  # no server is started to see what a model takes, so nothing is known of it
+                (index.escalate, "memory_of", lambda request, cache, say, go=None: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -2484,7 +2484,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         panel, real = index.TIERS["quick"]["bfcl_single"], lane.run
         self.METRIC = {**self.METRIC, "bfcl_single_turn": "correct"}
 
-        def breaks(request, folder, cache, resume=False, say=None, beside_others=False):
+        def breaks(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             if request["panel"] != panel:
                 return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
             folder.mkdir(parents=True, exist_ok=True)
@@ -2552,7 +2552,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_a_finished_component_is_regraded_once_and_not_again_on_every_call(self):
         real, graded = lane.run, []
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             report = real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
             report["identity_sha256"] = "9" * 64  # the lane's reports carry it
             (folder / "report.json").write_text(json.dumps(report))
@@ -2784,7 +2784,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_a_run_that_the_lane_cannot_continue_is_not_started_again(self):
         real, starts = lane.run, []
 
-        def refuses(request, folder, cache, resume=False, say=None, beside_others=False):
+        def refuses(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             if "tau2" not in request["panel"]:
                 return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
             starts.append(resume)
@@ -2937,7 +2937,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         # raises a plain RuntimeError, which is none of its own refusals.
         real, held = lane.run, {"mmlu_pro": 99}
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             name = lane.load_panel(request["panel"])["benchmark"]
             if held.get(name, 0) > 0:
                 held[name] -= 1
@@ -2960,7 +2960,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                          (0, [("mmlu_pro", False), ("bbeh_mini", False)], [index.BUSY_POLL] * 2, 1))
         # Every other RuntimeError is a fault and is not taken for a busy machine.
         with mock.patch.object(lane, "run", side_effect=RuntimeError("something else")), self.assertRaises(RuntimeError):
-            index.run_component(self.root / "other", {"panel": "ifbench-30-v1"}, None, lambda line: None, self.root / "cache")
+            index.run_component(self.root / "other", {"panel": "ifbench-30-v1"}, None, lambda line: None, self.root / "cache", clear=index.not_watched)
         # A regrade that finds its lock held is a regrade that failed, not the end of the run.
         (self.root / "run/runs/ifbench/rescore.json").unlink()
         with mock.patch.object(lane, "rescore", side_effect=RuntimeError("This run is being regraded already.")):
@@ -4311,7 +4311,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.file.write_bytes(b"gguf")
         self.asked, self.requests, self.breaks, self.unprepared, self.regraded = [], [], {}, {}, []
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             chosen = {name: panel for name, one in index.DEFINITION["on_request"].items() for panel in one.get("panels", {}).values() if panel == request["panel"]}
             component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in (*index.TIERS.values(), index.ON_REQUEST, chosen)))
             self.asked.append(component)
@@ -4336,7 +4336,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64 if "path" in model else "3" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
                 (index, "MEASURED_ON", ()),  # and none to see how fast it is with so many at once
-                (index.escalate, "memory_of", lambda request, cache, say: None),  # no server is started to see what a model takes, so nothing is known of it
+                (index.escalate, "memory_of", lambda request, cache, say, go=None: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -4547,7 +4547,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         summary = json.loads((self.root / "run/index-report.json").read_text())
         self.assertEqual((summary["setup"]["left_out"], summary["index"]["not_measured"], summary["index"]["value"]), ({}, ["MRCR (not part of the quick tier)"], 50.0))
         # A sandbox that turns out not to work when the lane tries it leaves the component without a score, in the lane's words, and the run is not done.
-        def refuses(request, folder, cache, resume=False, say=None, beside_others=False):
+        def refuses(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             raise lane.HarnessError("the sandbox does not let the harness run programs, so nothing can be graded in it: Operation not permitted")
         with mock.patch.object(lane, "run", refuses):
             code, said = self.run_tier("quick", "--components", "livecodebench", output="tried")
@@ -5566,7 +5566,7 @@ class ExtensionRunTests(CandidateFiveRunTests):
         super().setUp()
         self.agent_requests, self.agent_ends, self.fetched = [], {}, []
 
-        def agent_run(request, folder, cache, resume=False, say=None):
+        def agent_run(request, folder, cache, resume=False, say=None, go=None):
             benchmark = request.get("benchmark", "terminal-bench-2.1")
             component = {"terminal-bench-2.1": "terminal_bench", "terminal-bench-4.1": "terminal_bench_4"}[benchmark]
             self.agent_requests.append(request)

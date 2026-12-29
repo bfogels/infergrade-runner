@@ -530,6 +530,9 @@ def page(summary: Mapping[str, Any]) -> str:
         under += ["Not in those hours, because this run did not ask them: %s" % "; ".join("%s %s" % (TIER_NAMES.get(name, name), ", ".join(names)) for name, names in lacks.items())] if lacks else []
     if any(((one.get("at_once_chosen") or {}).get("memory") or {}).get("estimate_exceeded") for one in components):
         under.append("The memory estimate was exceeded when the run began. A person started it all the same, one at a time")
+    smaller = [(one["name"], one["at_once_chosen"]["capped"]) for one in components if (one.get("at_once_chosen") or {}).get("capped")]
+    if smaller:
+        under.append("Started with fewer at once than was chosen, because less memory was free by then: %s" % ", ".join("%s %d instead of %d" % (name, why["to"], why["from"]) for name, why in smaller))
     if setup.get("shared_machine"):
         under.append("This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence")
     out.append(closed("All figures", "".join(table) + notes(under), "every number, with its decimal"))

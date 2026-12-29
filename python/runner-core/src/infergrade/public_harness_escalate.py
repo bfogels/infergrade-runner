@@ -356,11 +356,12 @@ def mac_slots(most: int, context_tokens: int, seen: Optional[Mapping[str, Any]])
     return used, {**why, "used": used, "chosen_by": BY_THIS_MAC}
 
 
-def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None]) -> Optional[Dict[str, Any]]:
+def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None], go: Optional[lane.Go] = None) -> Optional[Dict[str, Any]]:
     """`memory_seen` of this request's own server, started once for a single item and stopped again. Asks nothing.
     Without sampling on the card, which takes little memory and which a server may not know: the figures must not depend on it.
     On a Mac with what `settled_mac_memory` made of the looks at its memory before the load and after, and every look.
-    None where the server does not load or logs no cache. A stop meanwhile is the lane's own "interrupted" error."""
+    None where the server does not load or logs no cache. A stop meanwhile is the lane's own "interrupted" error. `go` is spent on the looks before the load:
+    lane.NoRoom where these have no room for it."""
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with lane.file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."), \
             tempfile.TemporaryDirectory(prefix="ig-memory-") as folder:
@@ -370,10 +371,10 @@ def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None
         before = mac_memory()
         say("loading the model once to see how much memory a question needs")
         try:
-            with lane._Stop() as stop, lane.leashed(lane.server_command(card_sampling.without(request), port), lane._base_env({"HOME": folder}), log, Path(folder)) as process:
+            with lane._Stop() as stop, lane.serving(card_sampling.without(request), port, 1, lane._base_env({"HOME": folder}), log, Path(folder), go=go, reading=before) as process:
                 lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, time.monotonic() + 600, lambda: None)
         except lane.HarnessError as error:
-            if str(error).startswith("interrupted"):
+            if str(error).startswith("interrupted") or isinstance(error, lane.NoRoom):
                 raise
             return None
         seen = memory_seen(log.read_bytes())
@@ -401,8 +402,11 @@ def _asked_any(folder: Path) -> bool:
     return any(attempt.get("asked") for attempt in (record or {}).get("attempts") or [])
 
 
-class NoRoom(lane.HarnessError):
-    """Nothing more is started, because the memory estimate has no room for it. Only a caller that gave `no_room` hears it."""
+def capped(chosen: Optional[Mapping[str, Any]], at_once: int, go: lane.Go) -> Dict[str, Any]:
+    """An `at_once_chosen` whose number the memory gate made smaller at the start. What was chosen before stays beside it."""
+    why = go.capped or {}
+    return {**(chosen or {"asked": at_once}), **{name: why[name] for name in ("memory", "chosen_by") if name in why}, "used": go.at_once, "because": BY_MEMORY,
+            "capped": {"from": at_once, "to": go.at_once, "because": "less_memory_was_free_at_the_start"}}
 
 
 def ran_out(item: Mapping[str, Any]) -> bool:
@@ -631,14 +635,15 @@ def _without_budgets(identity: Mapping[str, Any]) -> Dict[str, Any]:
 
 def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool, say: Callable[[str], None], poll_seconds: float,
                beside_others: bool = False, by_this_macs_memory: bool = False, settle: Optional[Callable[..., Tuple[int, Dict[str, Any]]]] = None,
-               no_room: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None) -> Dict[str, Any]:
+               go: Optional[lane.Go] = None) -> Dict[str, Any]:
     """Run or continue a request that names escalating reply limits. Called with the lane's locks held.
     `by_this_macs_memory`: how many at once a later limit asks is worked out from this Mac's memory. Otherwise a Mac asks as many as at first.
     `settle(ceiling, why, request)` chooses below what memory holds at a later limit, and says why: the caller's own measurement.
-    `no_room(request)` says why the server of a later limit may not be started now, for one question at a time. Then this ends with `NoRoom`, and what was asked is kept."""
+    `go` is the memory gate's answer for the server of the first limit that is asked now. A later one, which starts minutes or hours after it, gets an answer of its own.
+    That can be for fewer at once, or lane.NoRoom, and then what was asked is kept."""
     whole = lane.load_panel(request["panel"])
     if not escalates(whole):  # one fixed limit, as without the field. The run's identity and report say that it was asked for, and why not
-        return lane._run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
+        return lane._run_locked(request, output, cache, resume, say, poll_seconds, beside_others, go=go)
     if lcb.request_problem(request, whole):
         raise lane.HarnessError(lcb.request_problem(request, whole))
     record_path = output / "run.json"
@@ -674,10 +679,7 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                                               "output_token_limit" if used_tokens >= request["limits"]["total_output_tokens"] else None)
                     if stopped:
                         break
-                    words = no_room(rung_request(request, limit, place, 1)) if no_room and place else None
-                    if words:
-                        raise NoRoom(words)
-                    at_once, chosen = 1, None
+                    at_once, chosen, begun = 1, None, {}
                     if place and several > 1:
                         begun = (_saved(folder)[1] or {}).get("identity") or {}
                         if begun:  # a rung that is continued keeps what it began with
@@ -688,12 +690,17 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                             if settle:
                                 at_once, chosen = settle(at_once, chosen, rung_request(request, limit, place))
                     while True:
+                        its_go = go
+                        if go and go.ask and place:
+                            its_go = go.ask(at_once, rung_request(request, limit, place)["server"]["context_tokens"], bool(begun))
+                            if its_go.capped:
+                                chosen, at_once = capped(chosen, at_once, its_go), its_go.at_once
                         folder.mkdir(parents=True, exist_ok=True)
                         say("reply limit %d: %d of %d items%s" % (limit, len(asks), len(whole["item_ids"]), ", %d at once" % at_once if place and several > 1 else ""))
                         names = {"limit": limit, "of": identity[FIELD]["limits"], "asks": asks, **({"at_once": chosen} if chosen else {})}
                         try:
                             report = lane._run_locked(rung_request(request, limit, place, at_once), folder, cache, (folder / "run.json").is_file(), say, poll_seconds, beside_others,
-                                                      rung={"asks": asks, "left": left, "names": names})
+                                                      rung={"asks": asks, "left": left, "names": names}, go=its_go)
                             break
                         except lane.HarnessError as error:
                             if at_once < 2 or not str(error).startswith(NO_ROOM) or _asked_any(folder):

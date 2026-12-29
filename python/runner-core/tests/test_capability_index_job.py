@@ -1275,19 +1275,21 @@ class SetupFileTests(Worker):
 
 def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished"):
     """`lane.run` for the real index run: every panel of a tier answered by a made-up model, half of it right."""
-    def run(request, folder, cache, resume=False, say=None, beside_others=False, no_room=None):
+    def run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
         made = index.batches.plan(index.TIERS, index.DEFINITION["batches"])
         component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in index.TIERS.values())
                          or (name in made and request["panel"] in [index.batches.panel_of(made[name], number) for number in range(1, len(made[name]["batches"]) + 1)]))
+        begun = {"concurrency": request.get("concurrency", 1), "server": {"context_tokens": request["server"]["context_tokens"]}, "limits": request["limits"]}
+        go.spend(begun["concurrency"], begun["server"]["context_tokens"])  # as the lane does where it starts the server
         asked.append((component, resume, request))
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True}]}))
+        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": begun, "attempts": [{"asked": True}]}))
         during(component)
         ending = ends(component)
         # Where a benchmark's programs ran is what the request said, as the lane records it: the index counts no run that names no sandbox.
         report = report_of(component, request["panel"], 0.5, limit=request["limits"]["output_tokens_per_item"], state="complete" if ending == "finished" else "incomplete",
                            outcome=ending, where=request.get("model_code"))
-        (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
+        (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": begun, "attempts": [{"asked": True}]}))
         report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
         left_by_the_lane(folder, report, regrade=None)  # with the digest of its settings, which every report of the lane carries
         return report
@@ -1315,7 +1317,7 @@ class RealRunHere(Worker):
                 (index, "prepare", lambda panels, say, cache=None, python=None: {}), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
                 (index, "server_files", server_files), (index, "fetch", mock.Mock(side_effect=AssertionError("a test fetches nothing"))),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
-                (index.escalate, "memory_of", lambda request, cache, say: None), (index.escalate, "mac_memory", lambda enough=None: None),
+                (index.escalate, "memory_of", lambda request, cache, say, go=None: None), (index.escalate, "mac_memory", lambda enough=None: None),
                 (lane, "run", lane_stand_in(self.asked, lambda component: self.during(component), lambda component: self.ends(component))), (lane, "rescore", rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -1371,7 +1373,7 @@ class RealRun(RealRunHere):
     def test_and_before_the_first_question_where_only_the_loaded_model_shows_it(self):
         for room, refused in ((7000.0, True), (9000.0, True), (16000.0, False)):
             with self.subTest(room), self.usable(room), mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index.escalate, "MAC_SETTLES_SECONDS", 0), \
-                    mock.patch.object(index.escalate, "memory_of", lambda request, cache, say: dict(self.TAKES)):
+                    mock.patch.object(index.escalate, "memory_of", lambda request, cache, say, go=None: dict(self.TAKES)):
                 shutil.rmtree(self.work / "state", ignore_errors=True)
                 hub, self.asked[:] = FakeHub(dict(self.job, slots=4)), []
                 outcome = self.once(hub)
@@ -1379,7 +1381,7 @@ class RealRun(RealRunHere):
 
     def test_a_person_can_start_it_all_the_same_and_is_warned_and_the_report_says_it(self):
         with self.usable(5900.0), mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index.escalate, "MAC_SETTLES_SECONDS", 0), \
-                mock.patch.object(index.escalate, "memory_of", lambda request, cache, say: dict(self.TAKES)):
+                mock.patch.object(index.escalate, "memory_of", lambda request, cache, say, go=None: dict(self.TAKES)):
             out, model = io.StringIO(), self.work / "model.json"
             model.write_text(json.dumps({"label": "some-model-q4", "path": str(self.model), "sampler": JOB["sampler"]}))
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):

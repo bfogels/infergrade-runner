@@ -345,10 +345,12 @@ class WhatIsStoredAndShown(v01.Runs):
         model, asked = self.root / "model.gguf", []
         model.write_bytes(b"gguf")
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             benchmark = lane.load_panel(request["panel"])["benchmark"]  # also for a batch, whose panel is in no tier
             component = next(name for panels in index.TIERS.values() for name, panel in panels.items() if lane.load_panel(panel)["benchmark"] == benchmark)
             asked.append(request["panel"])
+            if go:  # not where the stand-in for one queue asks
+                go.spend(request.get("concurrency", 1), request["server"]["context_tokens"])
             folder.mkdir(parents=True)
             report = self.report(component, request["panel"], (request.get("escalation") or {}).get("limits") or [request["limits"]["output_tokens_per_item"]], model={"sha256": "2" * 64},
                                  server={"context_tokens": request["server"]["context_tokens"]}, concurrency=request.get("concurrency", 1))
@@ -362,7 +364,7 @@ class WhatIsStoredAndShown(v01.Runs):
                 (index, "accelerator", lambda: "metal"), (index, "prepare", lambda panels, say, cache=None, python=None: {}), (index, "harness_python_problem", lambda *_: None),
                 (index, "server_files", lambda *_: {"server": "/s", "server_sha256": "1" * 64, "runtime": v01.RUNTIME}), (index, "model_file", lambda model_, *_: (str(model), ("2" if "path" in model_ else "3") * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
-                (index, "MEASURED_ON", ()), (index.escalate, "memory_of", lambda request, cache, say: None), (index.escalate, "mac_memory", lambda enough=None: None),  # no server is started to see what a model takes or how fast it is
+                (index, "MEASURED_ON", ()), (index.escalate, "memory_of", lambda request, cache, say, go=None: None), (index.escalate, "mac_memory", lambda enough=None: None),  # no server is started to see what a model takes or how fast it is
                 (lane, "run", lane_run), (lane, "rescore", lambda folder, cache, model_code_on_this_machine=None: made.regraded(folder))):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -489,7 +491,8 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
         seen = {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0, "settled_mib": 15200.0, "settled_lowest": 14000.0, "settled_middle": 15200.0,
                 "settled_highest": 15300.0, "settled_seconds": 45.0, "others_mib": 9000.0, "decided_by": "after_the_load", "looks_before": [9000], "looks_after": [15200]}
 
-        def queued(asked, folder, cache, *, say, beside_others=False):
+        def queued(asked, folder, cache, *, say, beside_others=False, go=None):
+            go.spend(asked[0][1].get("concurrency", 1), asked[0][1]["server"]["context_tokens"])  # as the queue does where it starts the server
             together.append((len(asked), asked[0][1]["concurrency"]))
             ended = {}
             for name, request, place in asked:
@@ -503,7 +506,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
             return ended
 
         not_now = {"found": None}
-        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say: seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
+        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say, go=None: seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
                                     (measured, "burst", lambda _base, _request, count, *_: 100.0 * min(count, 8) - count), (measured, "busy", lambda: not_now["found"]), (measured.lane, "_free_port", lambda: 18080), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()),
                                     (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "default_cache", lambda: self.root / "cache"), (index.queue, "run", queued),
                                     (lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named))):

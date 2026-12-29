@@ -67,7 +67,9 @@ delivered the report of job xjob-0123456789abcdef to the Hub
 with `memory estimate exceeded available budget, run not attempted`, before anything is prepared or fetched where that is known by then. That is what this machine could give at that moment. It is no
 score, and does not say that the file cannot run here: `infergrade capability-index run` starts it with a warning. On NVIDIA cards the same is looked at once the model's server has said what it takes.
 
-The same rule holds before every later start of a model server in the job: the memory is looked at again, and where not even one question fits, nothing more is started. Where the job names a number at
+The same rule holds before every later start of a model server in the job, by a reading made for that start and for the number at once that it is started with. A reading from before a measurement, a wait or
+another benchmark does not count. Where not even one question fits, nothing more is started. Where fewer fit than the run had chosen by itself, a run that has not asked yet begins with as many as fit, and the
+report says so (`at_once_chosen.capped`, from what to what). Once the run has asked a benchmark with a number, it does not go below it: it stops, and goes on when there is room for that many. Where the job names a number at
 once (`slots`), that number has to fit. It is never lowered: too little memory for it ends the job in the same way, and a benchmark whose server cannot load the model for it has no score, with that as the reason.
 (Under an older index that asks again what ran out, a later, larger reply limit may ask fewer at once, as in a run by hand, and the report says so.) Memory has three endings, and they are three different events:
 

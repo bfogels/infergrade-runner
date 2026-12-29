@@ -143,7 +143,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
     def setUp(self):
         super().setUp()
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             plan = batches.plan(index.TIERS, declared())
             component = next((name for name, one in plan.items() if request["panel"] in [batches.panel_of(one, number) for number in range(1, len(one["batches"]) + 1)]), None) \
                 or next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in index.TIERS.values()))
@@ -495,7 +495,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
                 (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {"concurrency": request["concurrency"]}, "attempts": [{"asked": True}]}))
             return report
 
-        def look(request, cache, say):
+        def look(request, cache, say, go=None):
             looks.append(request)
             if isinstance(memory, Exception):
                 raise memory
@@ -706,7 +706,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         """A run with --one-queue. The queue's own server and harnesses are replaced: each benchmark leaves what the lane would leave."""
         plain, self.together, self.settings = lane.run, [], []
 
-        def together(asked, folder, cache, *, say, beside_others=False):
+        def together(asked, folder, cache, *, say, beside_others=False, go=None):
             self.together.append(([Path(place).name for _name, _request, place in asked], asked[0][1]["concurrency"], sorted({request["server"]["context_tokens"] for _name, request, _place in asked})))
             self.settings += [request for _name, request, _place in asked]
             if asked[0][1]["concurrency"] > room:

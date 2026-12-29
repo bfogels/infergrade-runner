@@ -184,7 +184,7 @@ class ChosenByName(Runs):
         model.write_bytes(b"gguf")
         asked = []
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             component = next(name for name, panel in index.TIERS["standard"].items() if panel == request["panel"])
             asked.append(component)
             folder.mkdir(parents=True)

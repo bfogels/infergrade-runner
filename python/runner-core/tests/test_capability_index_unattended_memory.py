@@ -2,9 +2,12 @@
 
 The machine's free memory is a list of readings that can fall at any look. No model, no server, no network.
 """
+import ast
 import contextlib
 import json
+from pathlib import Path
 import shutil
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -18,6 +21,9 @@ ORDER = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"]
 NAMES = ["GPQA Diamond", "MMLU-Pro", "IFBench", "LiveCodeBench v6"]
 ROOM, SHORT = 9000.0, 5900.0  # for one question at a time of 40,960 tokens (2 GiB) beside a model of 5,000 MiB, and for none
 TAKES = {"cache_mib_per_token": 0.05, "other_mib": 5000.0, "working_set_mib": 27648.0, "processor_mib": 100.0}
+
+
+REAL_MEMORY_OF = index.escalate.memory_of
 
 
 def stopped_after(count):
@@ -38,13 +44,9 @@ class UnattendedMemory(worker.RealRunHere):
             self.looks.append(self.room())
             return {"mib": self.looks[-1], "stands": False}
 
-        def warned(why, *_args):
-            if index.over_budget(why):
-                raise AssertionError("the warning of a run by hand was reached in a run that nobody watches")
-
-        self.loaded = lambda: None
+        self.loaded, self.real_memory_of = (lambda: None), REAL_MEMORY_OF
         for target, name, value in ((lane, "default_cache", lambda: self.work / "cache"), (index.escalate, "mac_memory", free), (index.escalate, "MAC_SETTLES_SECONDS", 0),
-                                    (index, "warn_over_budget", warned), (index.escalate, "memory_of", lambda request, cache, say: self.loaded() or dict(TAKES)),
+                                    (index.escalate, "memory_of", lambda request, cache, say, go=None: self.loaded() or dict(TAKES)),
                                     (index, "MEASURED_ON", ())):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -54,6 +56,7 @@ class UnattendedMemory(worker.RealRunHere):
         shutil.rmtree(self.work / "state", ignore_errors=True)
         self.looks.clear()
         self.asked.clear()
+        self.assertFalse([line for line in self.said if "WARNING" in line])  # it is for a person, and nobody would see it
         self.said.clear()
         self.during, self.ends = (lambda name: None), (lambda name: "finished")
         self.hub, self.sent = FakeHub(dict(self.job, **more)), []
@@ -232,6 +235,139 @@ class UnattendedMemory(worker.RealRunHere):
         self.assertEqual(len(before), 1)
         self.assertIn("LiveCodeBench v6 started, stopped at the memory guard", before[0])
         self.assertFalse(any(words in before[0] for words in (NOT_ATTEMPTED, index.STOPPED_OVER_BUDGET)))
+
+    @contextlib.contextmanager
+    def measuring(self, fails=None):
+        """The real choice of the number at once, with stand-ins for its server and its readings, of which more at once is faster."""
+        measured, self.bursts = index.at_once_measured, []
+
+        def burst(_base, _sampler, count, *_):
+            self.bursts.append(count)
+            if fails:
+                raise fails
+            return count * 100.0
+        with contextlib.ExitStack() as stack:
+            for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda: None), (lane, "_free_port", lambda: 18080),
+                                        (lane, "leashed", lambda *_: contextlib.nullcontext()), (lane, "_wait_ready", lambda *_: None)):
+                stack.enter_context(mock.patch.object(target, name, value))
+            plain = lane.run
+            stack.enter_context(mock.patch.object(lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named)))
+            yield
+
+    def test_a_number_chosen_before_a_measurement_is_held_against_the_memory_after_it(self):
+        many, one = 16000.0, 9000.0  # room for four at once, and for one
+        for fails in (None, OSError("the server went away"), lane.HarnessError("the server did not answer")):
+            for left, places in ((many, 4), (one, 1), (SHORT, 0)):
+                with self.subTest((fails, left)), self.measuring(fails):
+                    self.begin()
+                    shutil.rmtree(self.work / "cache", ignore_errors=True)
+                    self.room = lambda: left if self.bursts else many  # noqa: B023 - called here and now
+                    outcome = self.once(self.hub)
+                    self.assertTrue(self.bursts)
+                    if not places:
+                        self.assertEqual((outcome["status"], outcome["reason"], self.names(), self.sent), ("failed", NOT_ATTEMPTED, [], []), self.said)
+                        continue
+                    self.assertEqual((outcome["status"], self.names(), [request.get("concurrency", 1) for _, _, request in self.asked], self.flags(self.sent[0])), ("completed", ORDER, [places] * 4, []), self.said)
+                    first = self.sent[0]["components"][0]["at_once_chosen"]
+                    self.assertEqual((first["used"], first.get("capped"), "measurement" in first),
+                                     (places, None if places == 4 else {"from": 4, "to": 1, "because": "less_memory_was_free_at_the_start"}, True))
+
+    def test_a_number_that_this_run_has_asked_with_is_never_made_smaller(self):
+        self.enough = 16000.0
+        with self.measuring():
+            for left in (9000.0, SHORT):  # room for one at once, and for none
+                with self.subTest(left):
+                    self.begin()
+                    self.room = lambda: left if len(self.asked) >= 2 else 16000.0  # noqa: B023 - called here and now
+                    outcome = self.once(self.hub)
+                    self.assertEqual((outcome["status"], outcome["reason"], self.names(), self.at_once(), self.sent), ("released", stopped_after(2), ORDER[:2], {4}, []), self.said)
+                    self.asked.clear()
+                    self.room = lambda: left  # noqa: B023
+                    self.assertEqual((self.once(self.hub)["reason"], self.names()), (stopped_after(2), []), self.said)
+                    self.assertEqual((self.goes_on(), self.at_once()), (ORDER[2:], {4}))
+
+    def test_an_answer_is_good_for_one_start_of_its_own_number_in_that_moment(self):
+        looks = []
+        go = lambda **named: lane.Go(4, 4096, lambda *given: looks.append(given), **named)  # noqa: E731
+        one = go()
+        one.spend(4, 4096)
+        self.assertEqual(looks, [])
+        one.spend(4, 4096)  # a second start, after the first took its time
+        self.assertEqual(looks, [(4, 4096, None)])
+        with mock.patch.object(lane, "FRESH_SECONDS", -1.0):  # a digest, a lock or a wait came between
+            go().spend(4, 4096)
+        go(read=False).spend(4, 4096, {"mib": 1})
+        self.assertEqual(looks[1:], [(4, 4096, None), (4, 4096, {"mib": 1})])
+        for other in ((3, 4096), (5, 4096), (4, 8192)):
+            with self.assertRaisesRegex(lane.NotCleared, "the memory was looked at for 4 at once"):
+                go().spend(*other)
+
+    def test_every_start_of_a_model_server_needs_the_answer(self):
+        """The five places that start one, each called for real up to the start itself."""
+        class Started(Exception):
+            pass
+
+        request = {"model": {"path": "/m", "label": "m", "sha256": "0" * 64}, "server": {"mode": "managed", "binary": str(self.server), "binary_sha256": "0" * 64, "context_tokens": 4096, "gpu_layers": 99},
+                   "sampler": self.job["sampler"], "customer": {"path": "/c", "context_tokens": 4096, "threads": 1}}
+        private = self.work / "private"
+        private.mkdir()
+        stop = SimpleNamespace(reason=None)
+        measure = lambda go: index.at_once_measured.measured(request, 4, {}, self.work / "cache", lambda _line: None, gate=(lambda places, context: go) if go else None)  # noqa: E731
+        memory_of = self.real_memory_of
+        starts = {"the load that shows what a model takes": (1, lambda go: memory_of(request, self.work / "cache", lambda _line: None, go)),
+                  "the measurement": (4, measure),
+                  "one queue": (4, lambda go: index.queue.Queue(self.work / "queue", 4).serves(request, stop, lambda _line: None, go).__enter__()),
+                  "agent tasks": (1, lambda go: index.agent_tasks._server(request, private, stop, 0.0, go=go).__enter__()),
+                  "a second model beside it": (None, lambda go: lane.tau2.customer(request, {}, 18081, private, {}, lambda *_: None, go).__enter__())}
+        with contextlib.ExitStack() as stack:
+            for target, name, value in ((lane, "leashed", mock.Mock(side_effect=Started)), (index.at_once_measured, "busy", lambda: None), (index.agent_tasks, "_as_panel", lambda one: one),
+                                        (index.agent_tasks, "_with_pi", lambda _one: False), (lane.tau2, "_taken", lambda _port: False), (index.escalate, "mac_look", lambda: None)):
+                stack.enter_context(mock.patch.object(target, name, value))
+            stack.enter_context(lane.every_start_needs_an_answer())
+            for name, (places, start) in starts.items():
+                with self.subTest(name):
+                    try:
+                        self.assertIn("without a look at the memory", start(None)["not_measured"])
+                    except lane.NotCleared as error:
+                        self.assertIn("without a look at the memory", str(error))
+                    lane.leashed.assert_not_called()
+                    if places:  # an answer for another number
+                        try:
+                            self.assertIn("the memory was looked at for 7", start(lane.Go(7, 4096, None))["not_measured"])
+                        except lane.NotCleared as error:
+                            self.assertIn("the memory was looked at for 7", str(error))
+                        lane.leashed.assert_not_called()
+                    with self.assertRaises(Started):
+                        start(lane.Go(places or 1, 4096, lambda *_: None))
+                    lane.leashed.reset_mock()
+
+    def test_no_code_of_an_index_run_starts_a_model_server_in_another_way(self):
+        source, found = Path(index.__file__).parent, {}
+        others = {"endpoint_performance.py", "engine_qualification.py", "ifbench_cell.py", "packet_a_verifier.py", "public_harness_compare.py"}  # other commands, and two that only compare a line
+        for path in source.glob("*.py"):
+            for function in (node for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                for call in (node for node in ast.walk(function) if isinstance(node, ast.Call)):
+                    name = getattr(call.func, "attr", getattr(call.func, "id", None))
+                    if name == "leashed" and "server_command" in ast.dump(call) or name == "serving":
+                        found.setdefault(path.name, set()).add(function.name)
+                    if path.name == "capability_index.py" and ast.unparse(call.func) in ("lane.run", "queue.run", "agent_tasks.run", "at_once_measured.measured", "escalate.memory_of"):
+                        self.assertTrue(any(word.arg in ("go", "gate") for word in call.keywords) or ast.unparse(call.args[-1]) == "go", ast.unparse(call)[:100])
+        self.assertEqual({name: functions for name, functions in found.items() if name not in others},
+                         {"public_harness.py": {"serving", "_run_locked", "launched"}, "public_harness_queue.py": {"serves"}, "public_harness_escalate.py": {"memory_of"}, "capability_index_at_once.py": {"measured", "server"},
+                          "agent_tasks.py": {"_server"}, "public_harness_tau2.py": {"customer"}})
+
+    def test_a_person_is_warned_with_the_number_that_is_started(self):
+        said, memory = [], [dict(TAKES)]
+        gate = index.Gate("metal", None, memory, False, False, said.append)
+        self.room = lambda: 9000.0
+        go = gate.ask(4, 40960)
+        self.assertEqual((go.at_once, go.capped), (4, None))
+        self.assertIn("4 questions at once, the number that was chosen, need about 12.9 GB with the model, and 7.9 GB can be used. The run starts all the same, with 4 at once.", said[0])
+        gate.ask(4, 40960)
+        self.assertEqual(len(said), 1)
+        self.room = lambda: SHORT
+        gate.ask(1, 40960)
+        self.assertIn("one question at a time needs about 6.9 GB with the model, and 5.0 GB can be used. The run starts all the same, one at a time.", said[1])
 
     def test_a_reason_fits_what_the_hub_keeps(self):
         with contextlib.ExitStack() as stack:

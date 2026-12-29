@@ -84,6 +84,10 @@ class Lane(unittest.TestCase):
         return lane._load(self.out / "rungs" / str(limit) / name)
 
 
+def index_asked(folder):
+    return [attempt for path in folder.glob("**/run.json") for attempt in lane._load(path)["attempts"] if attempt.get("asked")]
+
+
 class RequestTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -687,20 +691,43 @@ class EscalationTests(Lane):
             self.out = self.work / "by-hand"  # a number given by hand: every limit asks that many
             self.assertEqual([rung["at_once"] for rung in self.run_lane({**self.request(), "concurrency": 2})["escalation"]["rungs"]], [2, 2, 2])
 
-    def test_a_later_limit_is_not_started_without_room_and_goes_on_from_the_earlier_ones(self):
+    def gate(self, room):
+        """The memory gate for a run at two at once. `room(at_once, context)` says how many may start. What was asked for and what was started, in order."""
         asked = []
 
-        def no_room(request):
-            asked.append((request["limits"]["output_tokens_per_item"], request.get("concurrency", 1)))
-            return "too little" if asked[-1][0] == 1024 else None
+        def ask(at_once, context, begun):
+            fits = room(at_once, context)
+            asked.append((at_once, context, begun))
+            if not fits:
+                raise lane.NoRoom("too little")
+            return lane.Go(fits, context, mock.Mock(side_effect=AssertionError("it was just read")), ask, {"memory": {"free_mib": 1}} if fits < at_once else None)
+        return ask(2, 4096, False), asked
 
-        with self.assertRaisesRegex(escalate.NoRoom, "^too little$"):
-            self.run_lane({**self.request(), "concurrency": 2}, no_room=no_room)
-        self.assertEqual(asked, [(512, 1), (1024, 1)])  # the first limit is its caller's to look for
+    def test_a_later_limit_is_not_started_without_room_and_goes_on_from_the_earlier_ones(self):
+        go, asked = self.gate(lambda _at_once, context: 0 if context > 4096 + 256 else 2)
+        with lane.every_start_needs_an_answer(), self.assertRaisesRegex(lane.NoRoom, "^too little$"):
+            self.run_lane({**self.request(), "concurrency": 2}, go=go)
+        self.assertEqual(asked, [(2, 4096, False), (2, 4096 + 256, False), (2, 4096 + 768, False)])
         self.assertEqual(sorted(path.name for path in (self.out / "rungs").iterdir()), ["256", "512"])
         kept = (self.out / "rungs/512/report.json").read_bytes()
-        report = self.run_lane({**self.request(), "concurrency": 2}, resume=True, no_room=lambda _request: None)
+        with lane.every_start_needs_an_answer():
+            report = self.run_lane({**self.request(), "concurrency": 2}, resume=True, go=self.gate(lambda at_once, _context: at_once)[0])
         self.assertEqual((report["state"], [rung["at_once"] for rung in report["escalation"]["rungs"]], (self.out / "rungs/512/report.json").read_bytes()), ("complete", [2, 2, 2], kept))
+
+    def test_a_later_limit_is_started_with_as_many_as_there_is_room_for_and_says_so(self):
+        go, _ = self.gate(lambda at_once, context: 1 if context > 4096 + 256 else at_once)
+        with lane.every_start_needs_an_answer():
+            report = self.run_lane({**self.request(), "concurrency": 2}, go=go)
+        self.assertEqual([(rung["at_once"], (rung.get("at_once_chosen") or {}).get("capped")) for rung in report["escalation"]["rungs"]],
+                         [(2, None), (2, None), (1, {"from": 2, "to": 1, "because": "less_memory_was_free_at_the_start"})])
+        self.assertEqual(self.rung(1024)["reported_server"]["slots"], 1)
+
+    def test_the_lane_starts_no_server_of_an_index_run_without_an_answer_for_it(self):
+        for go, words in ((None, "without a look at the memory"), (lane.Go(1, 4096, None), "looked at for 1 at once"), (lane.Go(2, 512, None), "with 512 tokens each")):
+            self.out = self.work / ("refused-%s" % words[-9:].strip())
+            with lane.every_start_needs_an_answer(), self.assertRaisesRegex(lane.NotCleared, words):
+                self.run_lane({**self.request(), "concurrency": 2}, go=go)
+            self.assertFalse(index_asked(self.out))
 
     def test_a_server_that_cannot_load_for_as_many_is_tried_with_one_fewer_and_the_report_says_so(self):
         real, tried = lane._run_locked, []

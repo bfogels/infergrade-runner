@@ -243,17 +243,21 @@ def _taken(port: int) -> bool:
 
 @contextlib.contextmanager
 def customer(request: Mapping[str, Any], panel: Mapping[str, Any], port: int, private: Path, attempt: Dict[str, Any],
-             wait: Callable[[str, Any], None]) -> Iterator[Customer]:
+             wait: Callable[[str, Any], None], go: Any = None) -> Iterator[Customer]:
     """Start the customer's server for one start of the harness, and stop it with it.
 
     `attempt` gets what the server said of itself, and at the end what its log says of this attempt. `wait` is the run's own
-    wait for a server, with its deadline and its stop.
+    wait for a server, with its deadline and its stop. `go`: the memory gate's answer for the model under test, which also says whether there is room beside it.
     """
     log, base = private / "customer.log", "http://127.0.0.1:%d/v1" % port
     start = log.stat().st_size if log.is_file() else 0
     try:
         if _taken(port):
             raise lane.HarnessError(_PORT_TAKEN % port)
+        if go is not None:
+            go.beside(Path(request["customer"]["path"]))
+        elif lane._HELD:
+            raise lane.NotCleared("a model server was to be started without a look at the memory")
         with lane.leashed(server_command(request, port), lane._base_env({"HOME": str(private / "home")}), log, private) as process:
             try:
                 wait(base[:-3] + "/health", process)
