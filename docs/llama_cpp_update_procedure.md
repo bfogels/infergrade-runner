@@ -107,6 +107,10 @@ stay in the table so that their results are still known as made on a pinned buil
 share, and two builds may word a reply differently, so results from both sides of a move are not pooled. An index definition does not name the
 build, so a new definition is no reason to move it, and a move needs no new definition.
 
+A run folder stays with the server that made it: the digests of `llama-server` and of the libraries beside it, as each benchmark's own record has
+them. Opened again under another one, it is refused before anything is fetched or written, and the message names the build. That build goes on
+with it by `--server-binary`. `report`, `compare`, `pool` and `migrate` read any folder and name the build that asked, whatever is pinned.
+
 1. **Choose a release.** The newest that has been out for at least three days without a reported fault in what the index uses: chat templates and
    the parsing of thinking and tool calls, sampling, the KV cache with several slots, Metal and CUDA. Any `bNNNNN` build will do; it need not be a
    `vX.Y.Z` release. Compare `tools/server/README.md` and `common/arg.cpp` of the two builds for the options in `public_harness._plain_command`.
@@ -121,8 +125,8 @@ build, so a new definition is no reason to move it, and a move needs no new defi
    of the server and of its libraries inside each archive, by which a report names what ran. A report is tied to a build by both together:
    `llama-server` only loads its libraries, and b13368 and b13714 have the very same one.
 
-3. **Linux.** InferGrade builds its own archives, because upstream's CUDA build does not start on Ubuntu 22.04. Until they are published, a run on
-   Linux stops and says that the build has no server for the machine. Push the branch, run the workflow on it (about two hours), publish both
+3. **Linux.** InferGrade builds its own archives, because upstream's CUDA build does not start on Ubuntu 22.04. Until they are published, a worker
+   on Linux does not offer the index, `plan` and `run` end at once, and each of them and `infergrade doctor` say that the build has no server for the machine. Push the branch, run the workflow on it (about two hours), publish both
    archives and run the script again, which adds them:
 
    ```bash

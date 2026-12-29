@@ -33,7 +33,7 @@ import sys
 import urllib.parse
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, metal_memory, pinned_files, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane
 from .atomic_json import write_json_atomic
 from .paths import runner_root
 
@@ -185,8 +185,9 @@ def not_carried() -> Optional[str]:
 
 
 def offer_problem(setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine()) -> Optional[str]:
-    """Why a worker with these setups does not offer the capability index, or None."""
-    return not_carried() or (None if machine.model_fetch or any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
+    """Why a worker with these setups does not offer the capability index, or None. The run fetches its own server and takes none from a setup, so
+    where the pinned build has none for this machine every job would fail."""
+    return not_carried() or llama_cpp_builds.lacks() or (None if machine.model_fetch or any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
 
 
 def runnable() -> Dict[str, Dict[str, Any]]:

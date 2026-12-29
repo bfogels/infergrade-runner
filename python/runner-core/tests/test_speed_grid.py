@@ -19,6 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 import capability_index as index  # noqa: E402
+from with_linux_servers import setUpModule, tearDownModule  # noqa: E402,F401
 import speed_grid as grid  # noqa: E402
 import speed_grid_html as page_of  # noqa: E402
 from infergrade import endpoint_performance as perf  # noqa: E402

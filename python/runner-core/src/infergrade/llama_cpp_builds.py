@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+import platform
 import posixpath
 import re
+import subprocess
 import tarfile
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from .paths import runner_root
 
@@ -70,6 +72,43 @@ def programs_in(archive: Path) -> Dict[str, str]:
         folder = posixpath.dirname(servers[0])
         beside = sorted(posixpath.basename(name) for name in members if posixpath.dirname(name) == folder and re.search(r"\.(dylib|metallib|so(\.[\d.]+)?)$", name))
         return {"server_sha256": digest(servers[0]), "beside_server_sha256": lane._digest([[name, digest(posixpath.join(folder, name))] for name in beside])}
+
+
+def by_programs(server: Any, libraries: Any) -> Optional[str]:
+    """The runtime whose archive holds this llama-server with these libraries beside it, or None. Both digests decide, and no name does."""
+    if not server or not libraries:
+        return None
+    return next((runtime_id(machine, build) for build, one in table()["builds"].items() for machine, held in one["archives"].items()
+                 if (held["server_sha256"], held["beside_server_sha256"]) == (server, libraries)), None)
+
+
+def programs_of(runtime: Any) -> Optional[Tuple[str, str]]:
+    """The two digests of the archive with this runtime id, or None where the table has no such archive."""
+    return next(((held["server_sha256"], held["beside_server_sha256"]) for build, one in table()["builds"].items() for machine, held in one["archives"].items()
+                 if runtime_id(machine, build) == runtime), None)
+
+
+def has_nvidia_card() -> bool:
+    try:
+        return bool(subprocess.run(("nvidia-smi", "--query-gpu=index", "--format=csv,noheader"), capture_output=True, text=True, timeout=30).stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def lacks(machine: Optional[str] = None) -> Optional[str]:
+    """Why the index cannot fetch a server on this kind of machine, or None. Without a kind it is this machine's, which is looked at only as far as it matters."""
+    if machine is None:
+        system = platform.system(), platform.machine()
+        if system not in (("Darwin", "arm64"), ("Linux", "x86_64")):
+            return "the capability index runs on Linux x86_64 and on Apple Silicon Macs"
+        kinds = ["metal"] if system[0] == "Darwin" else ["cuda", "cpu"]
+        without = [kind for kind in kinds if archive(kind) is None]
+        if not without:
+            return None
+        machine = kinds[0] if len(kinds) == 1 else "cuda" if has_nvidia_card() else "cpu"
+    if archive(machine) is not None:
+        return None
+    return "the pinned llama.cpp build, %s, has no server for this kind of machine yet (%s)" % (current(), MACHINES[machine])
 
 
 def pinned(words: Any) -> Optional[str]:

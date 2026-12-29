@@ -479,11 +479,10 @@ RUNTIMES = {kind: llama_cpp_builds.runtime_id(kind) for kind in llama_cpp_builds
 
 
 def runtime_pin(kind: str) -> Dict[str, Any]:
-    found = llama_cpp_builds.archive(kind)
-    if found is None:
-        raise IndexError_("the pinned llama.cpp build, %s, has no server for this kind of machine yet (%s). --server-binary takes one of your own" % (
-            llama_cpp_builds.current(), llama_cpp_builds.MACHINES[kind]))
-    return found
+    lacking = llama_cpp_builds.lacks(kind)
+    if lacking:
+        raise IndexError_("%s. `run --server-binary` takes one of your own" % lacking)
+    return dict(llama_cpp_builds.archive(kind) or {})
 
 
 def sha256_of(path: Path) -> str:
@@ -633,24 +632,37 @@ def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[s
         path = Path(binary).expanduser().resolve()
         if not path.is_file():
             raise IndexError_("there is no server binary at %s" % path)
-        return {"server": str(path), "server_sha256": sha256_of(path), "runtime": batches.CUSTOM_SERVER}
+        return {"server": str(path), "server_sha256": sha256_of(path), "beside_binary_sha256": lane._libraries_digest(path), "runtime": batches.CUSTOM_SERVER}
     pin = runtime_pin(kind)
     archive = fetched(pin["url"], files / (RUNTIMES[kind] + ".tar.gz"), pin["sha256"], pin["size_bytes"], say, SERVER)
-    server = unpacked_server(archive, files / RUNTIMES[kind], pin["sha256"])
-    return {"server": str(server), "server_sha256": sha256_of(server), "runtime": RUNTIMES[kind]}
+    programs = (pin["server_sha256"], pin["beside_server_sha256"]) if "beside_server_sha256" in pin else None
+    server = unpacked_server(archive, files / RUNTIMES[kind], pin["sha256"], programs)
+    program, libraries = programs or (sha256_of(server), lane._libraries_digest(server))
+    return {"server": str(server), "server_sha256": program, LIBRARIES: libraries, "runtime": RUNTIMES[kind]}
 
 
-def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
+def unpacked_server(archive: Path, folder: Path, digest: str, programs: Optional[Tuple[str, str]] = None) -> Path:
     """The pinned server, unpacked once and never written over.
 
     Another run may be using the folder. macOS kills every later start of a program whose file was rewritten while it
     ran, and Linux refuses the write. So a folder that is already there is only compared with the archive, file by file.
+
+    Each time, the server and every library in its folder are read and held to the digests that the table has for this archive (`programs`;
+    without them they are read from the archive, which takes longer). The note in the folder only says where the server lies and saves the
+    comparison with the archive. It proves nothing: a file can change after it was written, and size and time can stay the same.
     """
+    programs = programs or tuple(llama_cpp_builds.programs_in(archive).values())  # type: ignore[assignment]
+
+    def checked(server: Path) -> Path:
+        if (sha256_of(server), lane._libraries_digest(server)) != programs:
+            raise IndexError_("%s holds another or a damaged copy of the server. Remove that folder when no run is using it, and run this again" % folder)
+        return server
+
     marker = folder / ".infergrade-unpacked.json"
     if marker.is_file():
         note = json.loads(marker.read_text(encoding="utf-8"))
         if note.get("archive_sha256") == digest and (folder / note["server"]).is_file():
-            return folder / note["server"]
+            return checked(folder / note["server"])
     if folder.exists():
         with tarfile.open(archive) as bundle:
             for member in bundle.getmembers():
@@ -668,6 +680,7 @@ def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
         inside = packet.unpack_server(archive, fresh).relative_to(fresh)
         fresh.rename(folder)
         server = folder / inside
+    checked(server)
     write_json_atomic(str(marker), {"archive_sha256": digest, "server": str(server.relative_to(folder))})
     return server
 
@@ -876,6 +889,91 @@ def left_out_words(gone: Sequence[str], kept: Iterable[str]) -> str:
     still = {COMPONENTS[name]["category"] for name in kept if name not in gone and not COMPONENTS[name].get("diagnostic")}
     lost = [label.lower() for category, label in CATEGORIES.items() if category not in still and any(COMPONENTS[name]["category"] == category for name in counted)]
     return "%s is left out and %s" % (listed, "%s is not measured" % " and ".join(lost) if lost else "the index is an estimate without it")
+
+
+# Which server made a run ------------------------------------------------------------------------------------
+
+def servers_of(output: Path, setup: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The llama-servers that asked the benchmarks in this run folder, by the benchmarks' own records: runtime, both digests and the benchmarks.
+    Where none has begun, or none says, it is what the folder's setup holds."""
+    found: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
+    for name in setup["panels"]:
+        for record in ("report.json", "run.json"):
+            try:
+                identity = json.loads((output / "runs" / name / record).read_text(encoding="utf-8")).get("identity") or {}
+                programs = batches.programs_of(identity)
+            except (OSError, ValueError, AttributeError):
+                continue
+            if None not in programs:
+                one = found.setdefault(programs, {"runtime": batches.runtime_of(identity, setup), "server_sha256": programs[0], "beside_binary_sha256": programs[1], "benchmarks": []})
+                one["benchmarks"].append(name)
+                break
+    return list(found.values()) or [{"runtime": setup.get("runtime"), "server_sha256": setup.get("server_sha256"), "beside_binary_sha256": setup.get(LIBRARIES), "benchmarks": []}]
+
+
+LIBRARIES = "beside_binary_sha256"  # in the setup that a run folder keeps, beside `server_sha256`. A report's setup does not have it: its readers know every field by name
+
+
+def libraries_in(found: Mapping[str, Any]) -> Dict[str, Any]:
+    return {LIBRARIES: found[LIBRARIES]} if found.get(LIBRARIES) else {}
+
+
+def as_it_was_made(output: Path, setup: Mapping[str, Any]) -> Dict[str, Any]:
+    """The setup of a report: its server is the one that asked, whatever this version of the command pins or an earlier call wrote into the folder."""
+    made = servers_of(output, setup)
+    told = made[0]["runtime"] if len(made) == 1 else " and ".join("%s (%s)" % (one["runtime"], ", ".join(COMPONENTS[name]["name"] if name in COMPONENTS else name for name in one["benchmarks"])) for one in made)
+    return {**{name: value for name, value in setup.items() if name != LIBRARIES}, **({"runtime": told} if told is not None else {})}
+
+
+def another_server(made: Sequence[Mapping[str, Any]], now: Mapping[str, Any], by_name: bool = False) -> Optional[str]:
+    """Why a folder that these servers made must not go on with the server of `now`, or None. Both digests decide. llama-server alone does not: it is
+    the same file in several builds. Where a digest is not known, the builds' names have to be the same.
+
+    `by_name` is for the look before anything is fetched: a pinned server of the same name is held to its digests once it is here."""
+    def same(one: Mapping[str, Any]) -> bool:
+        mine, other = ((server.get("server_sha256"), server.get(LIBRARIES)) for server in (one, now))
+        named_alike = batches.build_of(one.get("runtime")) == batches.build_of(now.get("runtime"))
+        if None not in mine and mine == other:
+            return True
+        if by_name and now.get("runtime") != batches.CUSTOM_SERVER:
+            return named_alike
+        return None in (*mine, *other) and named_alike and (None in (mine[0], other[0]) or mine[0] == other[0])
+
+    others = [one for one in made if not same(one)]
+    if not others:
+        return None
+    if len(made) > 1:
+        return "It has benchmarks of %d servers: %s. It cannot be continued. `report` reads it as it is; ask again in a new folder" % (len(made), ", ".join(str(one["runtime"]) for one in made))
+    name = str(others[0]["runtime"])
+    return "It was made with %s, and this run would use %s. Nothing in it was changed. `report`, `compare` and `pool` read it as it is. To go on with it, name %s; to ask with the other one, choose a new --output" % (
+        "the llama.cpp server %s" % name if name != batches.CUSTOM_SERVER else "a server %s" % name,
+        now["runtime"] if now["runtime"] != batches.CUSTOM_SERVER else "the one %s" % now["runtime"],
+        "the same file again with --server-binary" if name == batches.CUSTOM_SERVER else "the llama-server of that build with --server-binary")
+
+
+def refuse_another_server(output: Path, kind: str, binary: Optional[str], record: str = "index-run.json") -> None:
+    """Before anything is prepared, fetched or written: can the server be had, and may a run folder that is there already go on with it?
+    `record`: the file in which the folder keeps its setup. The scripts beside this command keep theirs under other names."""
+    if not binary:
+        runtime_pin(kind)  # a build without a server for this machine ends the call here
+    try:
+        before = json.loads((output / record).read_text(encoding="utf-8"))["setup"]
+        made = servers_of(output, before) if record == "index-run.json" else [before]
+    except (OSError, ValueError, KeyError, TypeError):
+        return  # no run, or none that can be read: what comes later says which
+    if binary:
+        path = Path(binary).expanduser().resolve()
+        if not path.is_file():
+            return
+        now = {"runtime": batches.CUSTOM_SERVER, "server_sha256": sha256_of(path), LIBRARIES: lane._libraries_digest(path)}
+    else:
+        pin = runtime_pin(kind)
+        now = {"runtime": RUNTIMES[kind], "server_sha256": pin["server_sha256"], LIBRARIES: pin["beside_server_sha256"]}
+    if not all(one.get("runtime") == batches.CUSTOM_SERVER or llama_cpp_builds.pinned(one.get("runtime")) for one in made):
+        return  # a name that says nothing: the digests decide, once the server is here
+    why = another_server(made, now, by_name=True)
+    if why:
+        raise IndexError_("%s holds a finished or begun run of another server. %s" % (output, why))
 
 
 def finished_here(output: Path) -> List[str]:
@@ -2716,7 +2814,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    setup = {**setup, "tier": tier_here(setup)}  # the same word for a run of this definition
+    setup = {**as_it_was_made(output, setup), "tier": tier_here(setup)}  # the same word for a run of this definition
     every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"], setup)
              for component in COMPONENTS if component in setup["panels"]]
     # Each row names the machine that asked it, by its own record. A folder can be continued on another machine: then the setup lists them all.
@@ -3274,6 +3372,7 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
 
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
+    runtime_pin(kind)  # what `run` would fetch first has to be there
     ceilings, ladders = reply_ceilings(args), reply_ladders(args)
     choose_batch(args, model, limits, print)
     most = memory_decides(args, kind)
@@ -3530,7 +3629,9 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     choose_batch(args, model, limits, say)
     output = Path(args.output or batch_folder(args, model)).resolve()
     done = finished_here(output)  # what an earlier call finished here keeps its score, also where this machine could not ask it today
-    kind, panels = accelerator(), chosen(args, say, left, done)
+    kind = accelerator()
+    refuse_another_server(output, kind, args.server_binary)
+    panels = chosen(args, say, left, done)
     lane._check_sampler(model["sampler"])  # before anything is fetched
     panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left, bool(args.share_machine), done)
     by_memory, usual = memory_decides(args, kind), args.slots or default_slots(kind, model)
@@ -3571,6 +3672,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
+             **libraries_in(found),
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
@@ -3625,8 +3727,12 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             setup["customer"] = before["customer"]
         moved = before.get("machine") and another_machine(before["machine"], setup["machine"]) and any(
             (output / "runs" / name / "report.json").is_file() or asked_before(output / "runs" / name) for name in before["panels"])
+        made = servers_of(output, before)
+        other = another_server(made, found)
+        changed += ["llama-server"] if other and "server_sha256" not in changed else []
         if changed:
-            raise IndexError_("%s holds a run with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
+            raise IndexError_("%s holds a run with another setup (%s). Choose another --output, or the same options as before%s" % (output, ", ".join(changed), ". " + other if other else ""))
+        setup["runtime"] = made[0]["runtime"]  # the name that the folder has for this very server
         if moved:
             say("this folder was begun on another machine (%s; this one is %s). Scores do not depend on it; each row names its own machine" % tuple(
                 capability_index_html.machine_of(seen) for seen in (before["machine"], setup["machine"])))
@@ -3948,6 +4054,8 @@ def note_words(note: Mapping[str, Any]) -> str:
             runs, name, *values, note["shared_questions"], unit_of(note["component"]))
     if note["what"] == "at_once":
         return "%s asked other numbers of questions at once (%s; %s). That leaves nothing out" % (runs, *map(batches.at_once_words, values))
+    if note["what"] == "server_build":
+        return "%s were made with other llama-servers (%s; %s). That can change a reply, and leaves nothing out" % (runs, *values)
     if note["what"] == "reasoning_history" and note["done"] == "noted":
         return "In %s, %s differ in whether the model got its own earlier reasoning back (%s; %s). That can change a score, and leaves nothing out" % (
             name, runs, *(batches.HISTORY_WORDS[value] for value in values))
@@ -3979,7 +4087,7 @@ def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], mad
     """What the runs of a comparison differ in, one line for each cause. With two runs that is each note's own sentence. With more, a
     sentence for each pair would say one thing many times, so a cause is said once, with the runs that each value holds for.
 
-    `names` are the runs, and `made` has for `at_once`, `reasoning_history` and `sampling_place` what each run did, by benchmark."""
+    `names` are the runs, and `made` has for `at_once`, `reasoning_history`, `sampling_place` and `server_build` what each run did, by benchmark."""
     def who(held: Mapping[int, str]) -> str:
         """"32,768: a, b; 65,536: c", in the order of the runs."""
         return "; ".join("%s: %s" % (value, ", ".join(names[at] for at in sorted(held) if held[at] == value)) for value in dict.fromkeys(held[at] for at in sorted(held)))
@@ -3994,6 +4102,7 @@ def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], mad
             told = who({at: batches.by_benchmark(found) for at, found in made[what].items() if found})
             lines.append({"at_once": "The runs asked other numbers of questions at once (%s). That leaves nothing out",
                           "reasoning_history": "In tau2 retail, the runs differ in whether the model got its own earlier reasoning back (%s). That can change a score, and leaves nothing out",
+                          "server_build": "The runs were made with other llama-servers (%s). That can change a reply, and leaves nothing out",
                           "sampling_place": "The runs sampled in other places (%s). With these samplers both count as the processor, and that leaves nothing out"}[what] % told)
             continue
         values: Dict[str, Dict[int, str]] = {}  # for each benchmark, what each run that a note names had
@@ -4120,6 +4229,9 @@ def compare(args: argparse.Namespace) -> int:
         if numbers[0] != numbers[1]:  # no part of what has to be the same, and always said
             apart = [name for name in numbers[0] if numbers[0][name] != numbers[1][name]]
             notes.append({"component": None, "name": None, "runs": list(both), "at": (a, b), "what": "at_once", "values": [{name: held[name] for name in apart} for held in numbers], "done": "noted"})
+        made_with = [str(side.get("runtime")) for side in (one, other)]
+        if batches.build_of(made_with[0]) != batches.build_of(made_with[1]):
+            notes.append({"component": None, "name": None, "runs": list(both), "at": (a, b), "what": "server_build", "values": made_with, "done": "noted"})
         if sampled[0]:
             notes.append({"component": None, "name": None, "runs": list(both), "at": (a, b), "what": "sampling_place", "values": list(sampled), "done": "noted"})
     for note in notes:  # one line for all benchmarks of which the same is to be said
@@ -4133,6 +4245,7 @@ def compare(args: argparse.Namespace) -> int:
         "at_once": {at: {"": "%d" % min(numbers) if len(set(numbers)) == 1 else "%d to %d" % (min(numbers), max(numbers))}
                     for at, numbers in enumerate([number for row in rows.values() for number in batches.at_once_of(row)] for rows in scored) if numbers},
         "reasoning_history": {at: {name: batches.HISTORY_WORDS[batches.history_sent(row["reasoning_history"])] for name, row in rows.items() if row["component"] == "tau2_retail"} for at, rows in enumerate(scored)},
+        "server_build": {at: {"": str(summary["setup"].get("runtime"))} for at, summary in enumerate(summaries)},
         "sampling_place": {at: {name: str((row.get("sampling") or {}).get("ran_on")) for name, row in rows.items()} for at, rows in enumerate(scored)}})
     for note in notes:
         note.pop("at")  # these two only for the lines

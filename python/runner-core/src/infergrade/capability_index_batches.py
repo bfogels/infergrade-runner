@@ -21,6 +21,7 @@ import re
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from infergrade import llama_cpp_builds
 from infergrade import public_harness as lane
 from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_tau2 as tau2
@@ -335,17 +336,35 @@ def build_of(runtime: Any) -> Any:
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
+def programs_of(identity: Mapping[str, Any]) -> Tuple[Any, Any]:
+    """The digests of the llama-server that asked a benchmark and of the libraries beside it, from the benchmark's own record. An agent's record has them elsewhere."""
+    server = identity.get("server") or (identity.get("request") or {}).get("server") or {}
+    return server.get("binary_sha256"), server.get("beside_binary_sha256") or identity.get("beside_binary_sha256")
+
+
+def runtime_of(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Any:
+    """Which server asked a benchmark: by the two digests in its own record, and by the setup's word only where those name no pinned build.
+
+    A folder's setup is no proof. llama-server is the same file in several builds, and an earlier version of this command wrote the build of the day
+    into a finished folder that was opened again. A setup that names an archive of the table while the record has other programs is not believed."""
+    programs, said = programs_of(identity), setup.get("runtime")
+    found = llama_cpp_builds.by_programs(*programs)
+    if found:
+        return said if build_of(said) == build_of(found) else found
+    return CUSTOM_SERVER if None not in programs and llama_cpp_builds.programs_of(said) else said
+
+
 def server_of(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Any:
     """The build of a pinned server, the same on two machines. For one given by --server-binary, its file and the libraries beside it."""
-    if setup.get("runtime") != CUSTOM_SERVER:
-        return build_of(setup.get("runtime"))
-    server = identity.get("server") or {}
-    return {"custom binary": server.get("binary_sha256"), "libraries": server.get("beside_binary_sha256")}
+    runtime = runtime_of(identity, setup)
+    if runtime != CUSTOM_SERVER:
+        return build_of(runtime)
+    return dict(zip(("custom binary", "libraries"), programs_of(identity)))
 
 
 def server_in_doubt(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Optional[str]:
     """Why it is not known which server given by --server-binary a benchmark was asked with, or None."""
-    if setup.get("runtime") != CUSTOM_SERVER:
+    if runtime_of(identity, setup) != CUSTOM_SERVER:
         return None
     held = server_of(identity, setup)
     if not all(isinstance(digest, str) and _SHA256.fullmatch(digest) for digest in held.values()):

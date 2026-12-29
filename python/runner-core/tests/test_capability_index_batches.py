@@ -17,9 +17,11 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "scripts"), str(Path(__file__).resolve().parent)]
 import capability_index as index  # noqa: E402
+from with_linux_servers import setUpModule, tearDownModule  # noqa: E402,F401
 import capability_index_definition as definition  # noqa: E402
 import capability_index_panels as panel_files  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402
+from infergrade import llama_cpp_builds  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_card_sampling as card_sampling  # noqa: E402
 from infergrade import public_harness_escalate as escalate  # noqa: E402
@@ -1404,8 +1406,12 @@ class PoolTests(made.MadeUpRuns):
         # Two records with the same blank where a digest belongs name no build, and neither is pooled.
         code, said, found = self.pool(self.served("blank", 1, seven, libraries=""), self.served("blank-too", 2, seven, libraries=""))
         self.assertEqual((found["pooled_runs"], sorted(one["run"] for one in found["separated"])), ([], ["blank", "blank-too"]), said)
-        # A pinned build is one build on two machines, whatever its files are there.
-        code, said, found = self.pool(self.served("cuda", 1, seven, cuda), self.served("metal", 2, eight, metal, libraries="b" * 64))
+        # A pinned build is one build on two machines, whatever its files are there. The name of an archive that the table of builds has is believed
+        # only with that archive's own programs.
+        program, libraries = llama_cpp_builds.programs_of(metal)
+        code, said, found = self.pool(self.served("cuda", 1, seven, cuda), self.served("by-name", 2, eight, metal, libraries="b" * 64))
+        self.assertEqual((found["pooled_runs"], [one["run"] for one in found["separated"]]), (["cuda"], ["by-name"]), said)
+        code, said, found = self.pool(self.root / "cuda", self.served("metal", 2, program, metal, libraries=libraries))
         self.assertEqual((code, found["separated"], found["components"][0]["questions"], found["components"][0]["setup"]["server build"]), (0, [], 100, "b13368"), said)
         # Side by side they are still shown and compared, as other servers are.
         code, said = self.said("compare", ours, self.served("theirs", 1, eight))

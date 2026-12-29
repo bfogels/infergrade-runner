@@ -206,8 +206,9 @@ def not_the_same(index: Any, name: str, row: Mapping[str, Any], identity: Mappin
     check("scoring version", (identity.get("runner") or {}).get("scoring_version"), held.get("scoring_version", scoring.version(lane.load_panel(panel)["benchmark"])))
     if "reasoning_history" in held:
         check("the model's own earlier reasoning", batches.history_sent(row.get("reasoning_history") or {}), held["reasoning_history"])
-    if setup.get("runtime") != batches.CUSTOM_SERVER:  # a server of one's own has to be named again, and is then the same file
-        check("server build", batches.build_of(setup.get("runtime")), batches.build_of(index.RUNTIMES["cuda"]))
+    runtime = batches.runtime_of(identity, setup)
+    if runtime != batches.CUSTOM_SERVER:  # a server of one's own has to be named again, and is then the same file
+        check("server build", batches.build_of(runtime), batches.build_of(index.RUNTIMES["cuda"]))
     counts = (row.get("sampling") or {}).get("counts_as")
     check("sampling", counts, batches.AS_THE_PROCESSOR, counts == batches.AS_THE_PROCESSOR or settings(found, name, panel, tier)["samples on the card with any sampler"] and counts is not None)
     if spec.get("needs_customer"):
