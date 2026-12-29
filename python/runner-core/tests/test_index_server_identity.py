@@ -239,6 +239,22 @@ class Reopened(TwoBuilds, made.CandidateFiveRunTests):
             self.pin(build)
             self.refused(folder, "It has benchmarks of 2 servers")
 
+    def test_a_folder_of_a_server_given_by_hand_is_not_continued_once_only_the_libraries_beside_it_are_others(self):
+        """The very same llama-server, other libraries, and benchmarks that the folder has not asked yet: nothing there could tell one benchmark from the other."""
+        server = self.server(OLD)
+        (server.parent / "libllama.0.dylib").write_bytes(b"built at home")  # with these it is no pinned build
+        folder = self.made_with(NEW, "--server-binary", server, "--components", "gpqa_diamond", output="custom")
+        program, before = lane._sha256_file(server), lane._libraries_digest(server)
+        library = Path(server).resolve().parent / "libllama.0.dylib"
+        library.write_bytes(library.read_bytes() + b", changed")
+        self.assertEqual((lane._sha256_file(server) == program, lane._libraries_digest(server) == before), (True, False))
+        for components in ("ifbench,livecodebench", "gpqa_diamond"):
+            self.refused(folder, "It was made with a server given by --server-binary", by=("--server-binary", server, "--components", components))
+        rest = self.made_with(NEW, "--server-binary", server, "--components", "ifbench,livecodebench", output="rest")  # and in another folder it is another setup, also for `pool`
+        for order in ((folder, rest), (rest, folder)):
+            code, said = self.said("pool", *order)
+            self.assertEqual((code, "server build (libraries: " in said, "INDEX" in said), (2, True, False), said)
+
     def test_reading_a_run_names_the_build_that_made_it_whatever_is_pinned(self):
         old, new = self.made_with(OLD, output="old"), self.made_with(NEW, output="new")
         record = json.loads((old / "index-run.json").read_text())
@@ -252,6 +268,7 @@ class Reopened(TwoBuilds, made.CandidateFiveRunTests):
             self.said("compare", old, new, "--json", self.root / "compare.json")
             note = next(one for one in json.loads((self.root / "compare.json").read_text())["notes"] if one["what"] == "server_build")
             self.assertEqual((note["values"], note["done"]), ([builds.runtime_id("metal", OLD), builds.runtime_id("metal", NEW)], "noted"))
+            self.assertFalse([one for one in json.loads((self.root / "compare.json").read_text())["notes"] if one["what"] == "settings" and "server build" in one["differs_in"]])  # and not twice
             self.said("pool", old, new, "--json", self.root / "pool.json")
             found = json.loads((self.root / "pool.json").read_text())
             self.assertEqual([one["differs_in"] for one in found["separated"]], [["server build (%s and %s)" % (OLD, NEW)]] * 4)

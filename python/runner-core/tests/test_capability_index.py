@@ -99,6 +99,13 @@ def sampled(report, request):
         report["sampling"] = {"asked": True, "ran_on": "card", "because": "asked", "requests": {}}
 
 
+def served(folder, kind="f16"):
+    """What a benchmark's server leaves beside its record: the line of its log that names the types of its KV cache. Returns the record's attempts, which say where to read."""
+    (folder / "private").mkdir(parents=True, exist_ok=True)
+    (folder / "private/server.log").write_text("0.00.284.356 I llama_kv_cache: size =  480.00 MiB ( 40960 cells,   6 layers,  1/1 seqs), K (%s):  240.00 MiB, V (%s):  240.00 MiB\n" % (kind, kind))
+    return [{"asked": True, "server": {}, "server_log_start": 0}]
+
+
 def left_by_the_lane(target, report, regrade=True, authors=None):
     """One component's folder as the lane leaves it: the report with the digest of its settings, which every report of the lane
     carries, and a regrade of that report. `regrade` says whether it gave the same grades; None leaves the folder without one."""
@@ -2491,7 +2498,6 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
 
         self.assertEqual(run_of(described, "named")[0], 0)
         record = json.loads((self.root / "named/index-run.json").read_text())
-        source = {**source, "known_from": "fetched"}
         self.assertEqual(record["setup"]["model"]["source"], source)
         summary = json.loads((self.root / "named/index-report.json").read_text())
         self.assertEqual((summary["setup"]["model"]["source"], summary["version"]), (source, index.VERSION))  # an added optional field: the format keeps its name
@@ -3222,6 +3228,52 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             REAL_SERVER_FILES(folder, "metal", None, lambda line: None)
         self.assertEqual(asked.call_args[0][-1], "fetching_server")
 
+    def test_a_source_counts_as_fetched_only_by_the_note_that_runner_wrote_while_it_fetched_the_file(self):
+        import hashlib
+        whole = b"the file that is wanted"
+        sha, size, commit = hashlib.sha256(whole).hexdigest(), len(whole), "c" * 40
+        link = "https://huggingface.co/org/repo/resolve/%s/m.gguf" % commit
+        place = {"repository": "org/repo", "revision": commit, "provider": "org"}
+
+        def urlopen(request, timeout=None):
+            self.assertFalse({"authorization", "cookie"} & {name.lower() for name in request.headers})  # no token goes along, whatever this machine holds
+            have = int((request.headers.get("Range") or "bytes=0-")[6:-1])
+            answer = io.BytesIO(whole[have:have + 9] if breaks and not have else whole[have:])
+            answer.status, answer.headers = (206, {"Content-Range": "bytes %d-%d/%d" % (have, size - 1, size)}) if have else (200, {})
+            if breaks and have:
+                raise KeyboardInterrupt
+            return answer
+
+        def get(folder, url=link):
+            file = index.fetched(url, folder / "m.gguf", sha, size, lambda line: None)
+            return index.source_of({"url": url}, file, sha)
+        breaks = False
+        with mock.patch.dict(index.os.environ, {"HF_TOKEN": "secret", "HUGGING_FACE_HUB_TOKEN": "secret"}), mock.patch.object(index.urllib.request, "urlopen", urlopen):
+            folder = self.root / "fresh"
+            self.assertEqual(get(folder), {**place, "known_from": "fetched"})
+            self.assertEqual(json.loads((folder / ("m.gguf" + index.FETCHED_FROM)).read_text()), {"state": "fetched", "url": link, "sha256": sha, "size_bytes": size})
+            self.assertEqual(get(folder), {**place, "known_from": "fetched"})  # an earlier fetch, by the note of it
+            other = link.replace("org/repo", "org/copy")  # the same file, named at another place: from there nobody fetched it
+            self.assertNotIn("known_from", get(folder, other))
+            (folder / "m.gguf").write_bytes(b"x" * size)
+            self.assertNotIn("known_from", index.source_of({"url": link}, folder / "m.gguf", hashlib.sha256(b"x" * size).hexdigest()))
+            there = self.root / "there"  # a file that was there already may be from anywhere
+            there.mkdir()
+            (there / "m.gguf").write_bytes(whole)
+            self.assertEqual(get(there), place)
+            self.assertNotIn("known_from", get(self.root / "branch", link.replace(commit, "main")))
+            part = self.root / "part"  # so may a part of one
+            part.mkdir()
+            index.pinned_files.partial_of(part / "m.gguf", sha).write_bytes(whole[:5])
+            self.assertEqual(get(part), place)
+            stopped = self.root / "stopped"  # a download that this Runner began goes on, and all of it is from there
+            breaks = True
+            with self.assertRaises(KeyboardInterrupt):
+                get(stopped)
+            breaks = False
+            self.assertEqual(get(stopped), {**place, "known_from": "fetched"})
+        self.assertEqual(index.source_of({"url": link, "path": "m.gguf"}, folder / "m.gguf", sha), {**place, "known_from": "stated"})
+
     def test_a_download_writes_over_no_other_file_and_continues_only_its_own(self):
         import hashlib
         whole, folder, asked = b"the file that is wanted", self.root / "files", []
@@ -3252,7 +3304,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         (folder / ("m-%s.gguf.partial" % sha[:12])).write_bytes(whole[:5])
         self.assertEqual((get(), asked), (third, ["bytes=5-"]))
         self.assertEqual({name: (folder / name).read_bytes() for name in others}, others)
-        self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*others, "m-%s-2.gguf" % sha[:12], third]))
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*others, "m-%s-2.gguf" % sha[:12], third, third + index.FETCHED_FROM]))
         self.assertEqual((get(), len(asked)), (third, 1))  # it is there now, and nothing is fetched
         # A file of another program that appears under the name while it is fetched is left alone too.
         (folder / third).unlink()
@@ -4403,7 +4455,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         for target, name, value in (
                 (index, "accelerator", lambda: "metal"), (index, "commit", lambda: "abc"), (index, "MOST_BREAKDOWNS", 1),
                 (index, "prepare", lambda panels, say, cache=None, python=None: dict(self.unprepared)), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
-                (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "llama"}),
+                (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": index.RUNTIMES[kind]}),
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64 if "path" in model else "3" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
                 (index, "MEASURED_ON", ()),  # and none to see how fast it is with so many at once

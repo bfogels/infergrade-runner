@@ -287,33 +287,58 @@ def limits_path(identity: Mapping[str, Any]) -> Optional[List[Any]]:
     return list(steps)
 
 
+CACHE = "KV cache"  # its types change what is computed. By the server's log, so a folder without one does not record it, and then it is alike only with another that does not
+# What of a setup holds for a whole run, whichever benchmarks it asked, by the names of `setup_of`. The rest is a benchmark's own: its limit, context, tools and scoring version.
+RUN_WIDE = ("mode", "sampler", "sampling counts", "asked", "reasoning", "server build", CACHE)
+
+
+def recorded_setup(setup: Mapping[str, Any]) -> Dict[str, Any]:
+    """The run-wide part of a setup (`RUN_WIDE`) by the run folder's own record, before a benchmark's record is read: by the very function that reads one, `setup_of`.
+    `server build` is None where the record names no server. The types of the KV cache are there only where the setup has a word on them, which can be that they are not recorded."""
+    place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
+    ran = (setup.get("server_build") or {}).get("ran") or {}  # a report's setup has both digests, a folder's own record that of the program
+    server = {"binary_sha256": setup.get("server_sha256") or ran.get("server_sha256"), "beside_binary_sha256": setup.get("beside_binary_sha256") or ran.get("beside_binary_sha256")}
+    whole = setup_of({"server": server, "one_queue": setup.get("one_queue")}, setup, {}, counts_as(place, setup["model"].get("sampler_sent")))
+    return {**{name: whole[name] for name in RUN_WIDE if name != CACHE}, "server build": whole["server build"] if setup.get("runtime") else None, **({CACHE: setup["kv_cache"]} if "kv_cache" in setup else {})}
+
+
+def run_wide_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
+    """The names of what differs between two runs' run-wide setups. `pool`, `compare` and `--batch next` all go by this. A server that one side does not name is no difference, and neither is a
+    KV cache of which one side has no word yet. One that a finished run did not record is another than one that is known."""
+    def apart(mine: Any, theirs: Any, name: str) -> bool:
+        if name == "server build":
+            if mine is None or theirs is None:
+                return False
+            if isinstance(mine, dict) and isinstance(theirs, dict):
+                return any(None not in (mine.get(key), theirs.get(key)) and mine.get(key) != theirs.get(key) for key in {*mine, *theirs})
+        return bool(mine != theirs) and not (name == CACHE and not (CACHE in one and CACHE in other))
+    return [name for name in RUN_WIDE if apart(one.get(name), other.get(name), name)]
+
+
+def _limits_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    return any(planned_limits(one, name) != planned_limits(other, name) for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {}))
+
+
 def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
-    """Whether two run folders hold the same setup, as far as their own records say before anything is asked: the model by its
-    label, the sampler, the mode, what the sampling that they ask for counts as, whether they ask in one queue, and the reply limits of each benchmark that both name, in order. `pool` checks more, from what the lane recorded of each run."""
-    limits = [name for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {})]
-    def held(setup: Mapping[str, Any]) -> Tuple[Any, ...]:
-        place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
-        return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")), way_asked(setup.get("one_queue"), setup), level_of(setup))
-    return held(one) == held(other) and all(
-        planned_limits(one, name) == planned_limits(other, name) for name in limits)
+    """Whether two run folders hold the same setup, as far as their own records say before anything is asked: the model by its label, all that holds for a whole run
+    (`run_wide_apart`), and the reply limits of each benchmark that both name, in order. `pool` checks more, from what the lane recorded of each run."""
+    return one["model"]["label"] == other["model"]["label"] and not run_wide_apart(recorded_setup(one), recorded_setup(other)) and not _limits_apart(one, other)
 
 
 def other_setup(mine: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
     """What keeps a run of this model from being a batch of this setup, by what `same_run_setup` holds the two to, in words about the other run."""
-    def place(setup: Mapping[str, Any]) -> str:
-        return counts_as(card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR, setup["model"].get("sampler_sent"))  # type: ignore[return-value]
-    settings, ways = [(setup["model"].get("sampler") or {}).get("settings") for setup in (mine, other)], [way_asked(setup.get("one_queue"), setup) for setup in (mine, other)]
-    limits = [name for name in mine.get("reply_limits", {}) if name in other.get("reply_limits", {})]
-    return [*([level_words(level_of(other))] if level_of(mine) != level_of(other) else []), *(["another sampler"] if settings[0] != settings[1] else []),
-            *(["another mode"] if mine.get("protocol") != other.get("protocol") else []), *([ways[1]] if ways[0] != ways[1] else []),
-            *(["other reply limits"] if any(planned_limits(mine, name) != planned_limits(other, name) for name in limits) else []), *(["sampled in another way"] if place(mine) != place(other) else [])]
+    theirs = recorded_setup(other)
+    words = {"mode": "another mode", "sampler": "another sampler", "sampling counts": "sampled in another way", "asked": theirs["asked"], "reasoning": level_words(level_of(other)), "server build": "another server",
+             CACHE: "its KV cache is not recorded" if theirs.get(CACHE) is None else "another KV cache"}
+    apart = run_wide_apart(recorded_setup(mine), theirs)
+    return [words[name] for name in ("reasoning", "sampler", "mode", "asked", "sampling counts", "server build", CACHE) if name in apart] + (["other reply limits"] if _limits_apart(mine, other) else [])
 
 
 def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mapping[str, str]], finished: Callable[[Path], Sequence[str]],
-              skip: Optional[Path] = None, declared: Optional[Mapping[str, Any]] = None, round_: int = 1) -> Dict[str, Dict[int, str]]:
+              skip: Optional[Path] = None, declared: Optional[Mapping[str, Any]] = None, round_: int = 1, recorded: Callable[[Path, Mapping[str, Any]], Mapping[str, Any]] = lambda folder, setup: setup) -> Dict[str, Dict[int, str]]:
     """The batches that the run folders in `folders` hold for this setup, with a score: for each benchmark, batch number to folder name.
     `skip` is this run's own folder: what it holds already is continued, and is no reason to leave anything out. `round_` is
-    which asking of the batches is looked for: 1 for the first, 2 for the runs that asked them again with another seed."""
+    which asking of the batches is looked for: 1 for the first, 2 for the runs that asked them again with another seed. `recorded` adds to a folder's setup what its files show."""
     found: Dict[str, Dict[int, str]] = {}
     batches = plan(tiers, declared)
     for saved in sorted(folders.glob("*/index-run.json")) if folders.is_dir() else ():
@@ -321,7 +346,7 @@ def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mappi
             continue
         try:
             other = json.loads(saved.read_text(encoding="utf-8"))["setup"]
-            if not same_run_setup(setup, other) or other.get("round", 1) != round_:
+            if not same_run_setup(setup, recorded(saved.parent, other)) or other.get("round", 1) != round_:
                 continue
             done = finished(saved.parent)
             for component, panel in other["panels"].items():
@@ -502,6 +527,8 @@ def differs_in(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
             continue
         if name == "reply limits":
             found.append("%s (%s; %s tokens)" % (name, limits_words(mine), limits_words(theirs or [None])))
+        elif name == CACHE:
+            found.append("%s (%s)" % (name, "; ".join("keys %s, values %s" % (one.get("k"), one.get("v")) if one else "not recorded" for one in (mine, theirs))))
         elif isinstance(mine, dict) and isinstance(theirs, dict):
             inside = sorted(key for key in {*mine, *theirs} if mine.get(key) != theirs.get(key))
             sent = [(part.get("generate") or {}).get("reasoning_history", "none") for part in (mine, theirs)]
@@ -529,12 +556,89 @@ def distance(mine: Sequence[float], others: Sequence[float]) -> Optional[float]:
     return (a - b) / error if error > 1e-12 else None
 
 
+def _copies(folders: Sequence[Path], names: Sequence[str]) -> Dict[str, str]:
+    """The folders that are copies of another one named, by their own record and every benchmark's report, byte for byte: each with the one that stands for them, the first by name."""
+    held: Dict[str, List[str]] = {}
+    for folder, name in zip(folders, names):
+        files = [folder / "index-run.json", *sorted(folder.glob("runs/*/report.json"))]
+        held.setdefault(digest([[path.relative_to(folder).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest()] for path in files]), []).append(name)
+    return {name: min(same) for same in held.values() for name in same if name != min(same)}
+
+
+def _limit_by_hand(index: Any, component: str, summary: Mapping[str, Any], asked: Sequence[Any]) -> Optional[str]:
+    """Whether a benchmark was asked with the reply limits of the index that its run was asked under, or with one given by hand, in words. None where nothing tells.
+
+    A limit given by hand for one benchmark makes the whole run another setup than the index's: a pool of it with other benchmarks at the index's own limits is of no setup."""
+    own, by_hand = "the index's own", "%s tokens for a benchmark" % limits_words(list(asked))
+    setup, known = summary["setup"], (summary.get("asked_under") or {}).get("index") == index.INDEX
+    steps = index.definition.ladder(index.DEFINITION, component, setup["tier"]) if known else []
+    if known and list(asked) in (list(steps), [steps[-1]]):  # also where a line named the very number
+        return own
+    if "overrides" in setup:
+        return by_hand if any(one["name"] == "reply_limit" and component in one["value"] for one in setup["overrides"]) else own
+    return by_hand if known and not setup.get("escalation") else None
+
+
+def _whole_run(entries: Sequence[Mapping[str, Any]], one_limit: bool) -> Tuple[Dict[str, Any], List[str]]:
+    """(the run-wide setup of one run by its benchmarks' own records, what of it they do not agree on)."""
+    found: Dict[str, Any] = {}
+    mixed: List[str] = []
+    for name in RUN_WIDE:
+        values = {digest(one["setup"][name]): one["setup"][name] for one in entries if name not in ("sampling counts", CACHE) or one["setup"][name] is not None}
+        if name == "sampling counts" and len(values) > 1:  # a benchmark with tools samples on the processor also where the others do on the card
+            values = {"": CARD_NOT_PLAIN}
+        if len(values) > 1:
+            mixed.append("%s (%s)" % (name, _two(*list(values.values())[:2])))
+        found[name] = next(iter(values.values()), None)
+    sent = {digest(value): value for value in ({key: one["generation"].get(key) for key in ("temperature", "extra_body")} for one in entries if one["generation"].get("extra_body")) if value}
+    found["request settings"] = next(iter(sent.values())) if len(sent) == 1 else None
+    limits = sorted({one["by_hand"] for one in entries if one["by_hand"]})
+    found["reply limits by hand"] = ", ".join(limits) or None
+    # Where every question is asked once, all benchmarks that are asked several at once share one context: the room beside the reply limit is the run's.
+    room = {one["setup"]["context"] - one["setup"]["reply limits"][-1] for one in entries if one_limit and not one["one_at_a_time"] and one["setup"]["context"] and one["setup"]["reply limits"][-1]}
+    found["context beside the reply limit"] = room.pop() if len(room) == 1 else None
+    return found, mixed
+
+
+def _one_setup_each(names: Sequence[str], wide: Mapping[str, Mapping[str, Any]]) -> List[List[str]]:
+    """The runs by their run-wide setup, each set in the order named. What a record does not say parts two runs only where others show that it can be two things."""
+    sets: Dict[str, List[str]] = {}
+    for name in names:
+        sets.setdefault(digest({key: wide[name][key] for key in RUN_WIDE if key != "sampling counts"}), []).append(name)
+    found = list(sets.values())
+    for key in ("sampling counts", "request settings", "reply limits by hand", "context beside the reply limit"):
+        parted: List[List[str]] = []
+        for one in found:
+            held: Dict[Optional[str], List[str]] = {}
+            for name in one:
+                held.setdefault(None if wide[name][key] is None else digest(wide[name][key]), []).append(name)
+            parted += [one] if len(set(held) - {None}) < 2 else list(held.values())
+        found = parted
+    return found
+
+
+def _differs(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
+    return differs_in({key: value for key, value in one.items() if value is not None or key in RUN_WIDE}, other)
+
+
+def _alike(entries: Sequence[Dict[str, Any]], whole: bool) -> List[Dict[str, Any]]:
+    """Of one benchmark's scores the ones that are pooled: the largest set asked and graded alike (`setup_of`), of two such sets the one with more questions, and of two alike in
+    that too the one whose run comes first by name. Where nothing is pooled in the end (`whole` false) the first named stands."""
+    sets: Dict[str, List[Dict[str, Any]]] = {}
+    for at, one in enumerate(entries):  # one that is not known to have sampled as others did is alike with none
+        sets.setdefault(digest(one["setup"]) if one["setup"]["sampling counts"] is not None else "unknown %d" % at, []).append(one)
+    if not sets:
+        return []
+    return list(sets.values())[0] if not whole else min(sets.values(), key=lambda held: (-len(held), -sum(one["row"]["questions"] for one in held), min(one["run"] for one in held)))
+
+
 def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     """Several run folders of one setup as one report: each question counts once, whichever run asked it.
 
     `index` is the index run's module, which reads each folder as `report` would. Folders of two model files or two modes are
-    refused, whatever they asked: an index is one model's. Beyond that the first folder named says what the setup is. A benchmark's run in a later folder that was asked with another setup is left out, with the parts that
-    differ, and so is one without a counted score. Nothing is written into the folders.
+    refused, whatever they asked: an index is one model's. Beyond that the runs have to be of one setup as a whole, also where they asked different benchmarks: the largest set of
+    runs that agree on it is pooled, in whatever order they are named, and two sets of one size are refused (`tied`). Within that set each benchmark is held to its own part of the setup.
+    What is left out is named with the parts that differ, and so is a run without a counted score. Nothing is written into the folders.
     """
     summaries = [(folder, index.read_run(folder)) for folder in folders]
     names = [folder.name for folder in folders]
@@ -549,45 +653,66 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     batches = plan(index.TIERS, index.DEFINITION.get("batches"))
     components: List[Dict[str, Any]] = []
     separated: List[Dict[str, Any]] = []
+    entries: List[Dict[str, Any]] = []  # every score that could be pooled, in the order of the index and then of the names
+    copies = _copies(folders, names)
     for component, spec in index.COMPONENTS.items():
-        members: List[Dict[str, Any]] = []
         for name, (folder, summary) in zip(names, summaries):
             row = next((one for one in summary["components"] if one["component"] == component), None)
             if row is None:
                 continue
+            about = {"run": name, "component": component, "name": spec["name"]}
             if spec.get("agent"):
-                separated.append({"run": name, "component": component, "name": spec["name"], "why": "its tasks are not pooled in this prototype"})
+                separated.append({**about, "why": "its tasks are not pooled in this prototype"})
                 continue
             if row["score"] is None or not (row["counted"] or row["diagnostic"]):  # a score that is only shown is pooled too, and stays shown
                 why = row.get("problem") or row.get("why_not_counted") or "it has no score there"
-                separated.append({"run": name, "component": component, "name": spec["name"], "why": "it has no counted score there: %s" % why})
+                separated.append({**about, "why": "it has no counted score there: %s" % why})
                 continue
             if row.get("disputed"):  # also where it was only shown for its few questions: more of them do not settle a grade
-                separated.append({"run": name, "component": component, "name": spec["name"], "why": "its grades are in doubt, so it is not counted: %s" % next(
+                separated.append({**about, "why": "its grades are in doubt, so it is not counted: %s" % next(
                     why["words"] for why in row["not_verified"] if why["reason"] in ("regrade_differs", "regrade_contradicted"))})
                 continue
-            report = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8"))
-            if members and None in ((one.get("sampling") or {}).get("counts_as") for one in (row, members[0]["row"])):
-                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["sampling counts"],
-                                  "why": "it is not known to have sampled as %s did (%s; %s)" % (members[0]["run"], place_words(members[0]["row"]), place_words(row))})
+            if name in copies:  # a folder that was copied would count its replies, and itself, twice
+                separated.append({**about, "why": "it is a copy of %s: the same saved replies" % copies[name]})
                 continue
-            if limits_path(report.get("identity") or {}) is None:  # also the first run named: it is pooled with nothing
-                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["reply limits"],
-                                  "why": "it asked again what ran out, and its record does not say with which reply limits"})
+            identity = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8")).get("identity") or {}
+            if limits_path(identity) is None:  # it is pooled with nothing
+                separated.append({**about, "differs_in": ["reply limits"], "why": "it asked again what ran out, and its record does not say with which reply limits"})
                 continue
-            doubt = server_in_doubt(report.get("identity") or {}, summary["setup"])
+            doubt = server_in_doubt(identity, summary["setup"])
             if doubt:
-                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": ["server build"], "why": doubt})
+                separated.append({**about, "differs_in": ["server build"], "why": doubt})
                 continue
-            key = setup_of(report.get("identity") or {}, summary["setup"], spec, (row.get("sampling") or {}).get("counts_as"))
-            if members and key != members[0]["setup"]:
-                separated.append({"run": name, "component": component, "name": spec["name"], "differs_in": differs_in(members[0]["setup"], key),
-                                  "why": "another setup than %s: %s" % (members[0]["run"], "; ".join(differs_in(members[0]["setup"], key)))})
-                continue
-            points = index._points(folder, component)
-            members.append({"run": name, "row": row, "setup": key, "points": points, "panel": row["panel"], "round": summary["setup"].get("round", 1),
-                            "lane_sha256": ((report.get("identity") or {}).get("runner") or {}).get("lane_sha256"),
+            key = {**setup_of(identity, summary["setup"], spec, (row.get("sampling") or {}).get("counts_as")), CACHE: (row.get("server") or {}).get("kv_cache")}
+            entries.append({"run": name, "about": about, "row": row, "setup": key, "folder": folder, "panel": row["panel"], "round": summary["setup"].get("round", 1), "one_at_a_time": bool(spec.get("one_at_a_time")),
+                            "generation": identity.get("generation") or {}, "by_hand": _limit_by_hand(index, component, summary, key["reply limits"]), "lane_sha256": (identity.get("runner") or {}).get("lane_sha256"),
                             "batches": covers(batches[component], row["panel"]) if component in batches else None})
+    # One setup for the whole pool, before any benchmark is filled: runs that asked different benchmarks have nothing in common by which one benchmark's check could tell them apart.
+    wide = {name: _whole_run([one for one in entries if one["run"] == name], index.definition.asks_once(index.DEFINITION, summary["setup"]["tier"])) for name, (_, summary) in zip(names, summaries)}
+    for name, (_, mixed) in wide.items():
+        if mixed:  # one folder whose own benchmarks were asked in two ways
+            separated += [{**one["about"], "differs_in": mixed, "why": "its own benchmarks were not all asked with one setup: %s" % "; ".join(mixed)} for one in entries if one["run"] == name]
+    entries = [one for one in entries if not wide[one["run"]][1]]
+    sets = _one_setup_each([name for name in names if any(one["run"] == name for one in entries)], {name: found for name, (found, _) in wide.items()})
+    most = max(map(len, sets), default=0)
+    largest = [one for one in sets if len(one) == most]
+    tied = [sorted(one) for one in largest] if most > 1 and len(largest) > 1 else []
+    chosen = sorted(largest[0]) if sets else []  # of single runs the first that was named, which only gives the reasons something to be about: nothing is pooled then
+    for component, spec in index.COMPONENTS.items():
+        here = [one for one in entries if one["about"]["component"] == component]
+        members = _alike([one for one in here if one["run"] in chosen], whole=most > 1)
+        for one in here:
+            if one in members:
+                one["points"] = index._points(one["folder"], component)
+                continue
+            other = next(iter(members), None)
+            apart = [] if one["run"] in chosen else _differs(wide[chosen[0]][0], wide[one["run"]][0])
+            if other and None in (one["setup"]["sampling counts"], other["setup"]["sampling counts"]):
+                separated.append({**one["about"], "differs_in": ["sampling counts"], "why": "it is not known to have sampled as %s did (%s; %s)" % (other["run"], place_words(other["row"]), place_words(one["row"]))})
+                continue
+            told = differs_in(other["setup"], one["setup"]) if other else []
+            told += [words for words in apart if words.split(" (")[0] not in {part.split(" (")[0] for part in told}]
+            separated.append({**one["about"], "differs_in": told, "why": "another setup than %s: %s" % (other["run"] if other else chosen[0], "; ".join(told))})
         if not members:
             continue
         # Each question once. One that several runs asked has the mean of its points, so that it weighs no more than any other.
@@ -638,6 +763,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             "verified": all(member["row"].get("verified") for member in members),
             **({index.ONCE_DIFFERED: True} if any("earlier_regrade_differed_on" in member["row"] or member["row"].get("regrade") == "differs" for member in members) else {}),
             "not_verified": [{"run": member["run"], **why} for member in members for why in member["row"].get("not_verified") or []]})
+    separated.sort(key=lambda one: (list(index.COMPONENTS).index(one["component"]), names.index(one["run"])))
     found = index.index_of(components)
     asked_names = {one["component"] for one in components}
     found["not_measured"] = [index.COMPONENTS[name]["name"] for name in index.expected() if name not in asked_names or not any(
@@ -663,7 +789,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     return {"version": POOL_VERSION, "experimental": True, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
             "asked_under": {name: {**summary["asked_under"], "words": index.asked_under_words(summary["asked_under"])} for name, (_, summary) in zip(names, summaries)},
-            "pooled_runs": [name for name, _ in used], **index.tiers_of_drafts(names, [summary for _, summary in summaries]), "state": index.DEFINITION["state"], "index_words": index.definition.index_words(index.DEFINITION), "index": found, "components": components, "separated": separated,
+            "pooled_runs": [] if tied else [name for name, _ in used], **({"tied": tied} if tied else {}), **index.tiers_of_drafts(names, [summary for _, summary in summaries]), "state": index.DEFINITION["state"], "index_words": index.definition.index_words(index.DEFINITION), "index": found, "components": components, "separated": separated,
             "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
             "pooled_all_the_same": {name: values for name, values in varies.items() if len({json.dumps(value, sort_keys=True) for value in values}) > 1},
             "many_empty_replies": hollow, "many_empty_replies_words": {counted: index.empty_words([
@@ -694,6 +820,9 @@ def left_out_lines(found: Mapping[str, Any]) -> List[str]:
 
 def not_pooled(found: Mapping[str, Any]) -> Optional[str]:
     """Why these runs make no pool, or None: fewer than two of them are of one setup."""
+    if found.get("tied"):
+        return "nothing was pooled: the runs named are of %d setups with %d runs each, and nothing says which is meant: %s. Name the runs of one of them" % (
+            len(found["tied"]), len(found["tied"][0]), "; ".join("%s and %s" % (", ".join(one[:-1]), one[-1]) for one in sorted(found["tied"])))
     if len(found["pooled_runs"]) >= 2:
         return None
     return "nothing was pooled: %s" % ("a pool takes two runs of one setup or more, and one was named" if len(found["runs"]) < 2 else
