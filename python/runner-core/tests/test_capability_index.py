@@ -4335,6 +4335,47 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         return self.said("run", "--model", self.file, "--sampler", "temperature=0.6,top_p=0.95", "--sampler-source", self.SOURCE, "--tier", tier,
                          "--output", self.root / output, "--files", self.root / "files", *extra)
 
+    def test_a_run_that_ended_abruptly_says_so_and_one_that_ended_in_order_does_not(self):
+        import shutil
+        asks, left = lane.run, self.root / "left"
+
+        def dies(request, folder, *given, **more):  # what a death leaves is a copy of the folder from the middle of the run
+            if folder.name == "ifbench":
+                shutil.copytree(self.root / "run", left)
+            return asks(request, folder, *given, **more)
+
+        with mock.patch.object(lane, "run", dies):
+            _code, said = self.run_tier("quick")
+        read = lambda name: json.loads((self.root / name / "index-report.json").read_text())["index"]["read_before"]  # noqa: E731
+        self.assertNotIn("abruptly", said + "".join(read("run")))
+        self.assertNotIn(index.RUNNING_SINCE, json.loads((self.root / "run/index-run.json").read_text()))
+        for path in left.rglob("*"):
+            if path.is_file():
+                __import__("os").utime(path, (1_798_500_000, 1_798_500_000))  # the last sign of it: 2026-12-28 23:20 UTC
+        del self.asked[:]
+        with mock.patch.object(index.time, "time", lambda: 1_798_500_000 + 8 * 3600):
+            _code, said = self.run_tier("quick", output="left")
+        self.assertEqual(self.asked, ["ifbench", "livecodebench", "tau2_retail"], "what had finished is not asked again")
+        self.assertIn("the last call in this folder ended abruptly", said)
+        self.assertRegex(read("left")[0], "^INTERRUPTED: this run ended abruptly once .*last at about 2026-12-28 23:20 UTC.* It stood still for about 8.0 h, which is in no time or speed here$")
+        self.assertIn("INTERRUPTED: this run ended abruptly once", (self.root / "left/index-report.txt").read_text())
+        _code, said = self.run_tier("quick", output="left")
+        self.assertNotIn("ended abruptly. This one goes on", said)
+        self.assertIn("abruptly once", read("left")[0], "it stays said, and is not counted again")
+
+    def test_a_benchmark_that_broke_off_and_went_on_says_so_beside_its_score(self):
+        self.run_tier("quick")
+        path = self.root / "run/runs/ifbench/report.json"
+        report = json.loads(path.read_text())
+        for attempts, words in (([], None), ([{"outcome": "killed", "wall_seconds": 5.0}], None),  # it died while the model was loading: nothing was asked
+                                ([{"outcome": "killed", "asked": True, "wall_seconds": 5.0}], "interrupted once and continued from the saved replies"),
+                                ([{"outcome": "killed", "asked": True}, {"outcome": "interrupted", "asked": True}], "interrupted 2 times and continued from the saved replies")):
+            left_by_the_lane(path.parent, {**report, "attempts": [*attempts, *report["attempts"]]})
+            self.said("report", "--output", self.root / "run")
+            row = next(one for one in json.loads((self.root / "run/index-report.json").read_text())["components"] if one["component"] == "ifbench")
+            self.assertEqual([line.split(". Only")[0] for line in row["remarks"] if line.startswith("interrupted")], [words] if words else [])
+            self.assertEqual((row["counted"], row["score"] is None), (True, False), "a mark, and no reason to hide a score")
+
     def test_a_quick_run_asks_the_four_anchors_and_ends_complete_with_an_estimated_index(self):
         code, said = self.run_tier("quick")
         self.assertEqual((code, self.asked), (0, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"]))

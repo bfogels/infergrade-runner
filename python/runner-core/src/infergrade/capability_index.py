@@ -1739,7 +1739,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result["items_sha256"] = questions_digest(item["item_id"] for item in report["items"])
         result.update(measured=True, not_verified=unverified(result))
         result["verified"] = not result["not_verified"]
-        result["remarks"] = remarks(result)
+        result["remarks"] = remarks(result) + interrupted_words(report["attempts"])
         # Not counted: a regrade that gave other grades for the same answers or found that the report is not what its own saved files
         # say, because then the number itself is in doubt, and a diagnostic. Everything else is said beside a score that stays counted: a regrade that failed, is missing or is of another
         # run, thinking text in answers, and a regrade of programs that differs, which says nothing against the run's own grade.
@@ -2312,6 +2312,48 @@ def text_report(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def interrupted_words(attempts: Any) -> List[str]:
+    """For a benchmark whose asking or testing broke off and went on later. The lane keeps every such attempt; a report without this line would hide it."""
+    broken = sum(bool(attempt.get("asked")) and attempt.get("outcome") in ("killed", "interrupted") for attempt in attempts)
+    return ["interrupted %s and continued from the saved replies. Only questions without a saved reply were asked again, each from its beginning. "
+            "This row's time holds the parts in which it ran, and not the pause%s" % ("once" if broken == 1 else "%d times" % broken, "" if broken == 1 else "s")] if broken else []
+
+
+RUNNING_SINCE, BROKEN_OFF = "running_since", "broken_off"  # in index-run.json: a call is working in this folder, and the calls that ended without a word
+
+
+def last_sign(output: Path) -> Optional[float]:
+    """When anything was last written for this run. While a benchmark is asked, its record is written every few seconds."""
+    seen = []
+    for path in output.rglob("*"):
+        with contextlib.suppress(OSError):
+            if path.is_file():
+                seen.append(path.stat().st_mtime)
+    return max(seen, default=None)
+
+
+def broken_off(record: Mapping[str, Any], output: Path) -> List[Dict[str, Any]]:
+    """The calls in this folder that ended without a word, the latest included: a killed Runner, a crashed or restarted computer, a power cut."""
+    known = list(record.get(BROKEN_OFF) or [])
+    if record.get(RUNNING_SINCE):  # an orderly end takes it out
+        known.append({"last_sign_unix": int(last_sign(output) or record[RUNNING_SINCE]), "continued_unix": int(time.time())})
+    return known
+
+
+def broken_off_words(output: Path) -> List[str]:
+    try:
+        known = json.loads((output / "index-run.json").read_text(encoding="utf-8")).get(BROKEN_OFF) or []
+        if not known:
+            return []
+        stamp = lambda at: time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at))  # noqa: E731
+        paused = sum(max(0, one["continued_unix"] - one["last_sign_unix"]) for one in known)
+        return ["INTERRUPTED: this run ended abruptly %s (Runner or the computer was stopped, or crashed; last at about %s) and was continued. Its finished benchmarks and saved replies "
+                "were kept. It stood still for %s, which is in no time or speed here" % ("once" if len(known) == 1 else "%d times" % len(known), stamp(known[-1]["last_sign_unix"]),
+                                                                                      "less than a minute" if paused < 60 else "about %s" % duration(paused).strip())]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
     every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"], setup)
@@ -2387,6 +2429,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         "unfinished": ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one))) for one in beyond if one["score"] is None],
         "left_out": {name: why for name, why in (setup.get("left_out") or {}).items() if name in COMPONENTS and COMPONENTS[name].get("extension")}}
     first_things(summary)
+    summary["index"]["read_before"] = broken_off_words(output) + summary["index"]["read_before"]
     return summary
 
 
@@ -3040,6 +3083,18 @@ def run(args: argparse.Namespace) -> int:
         return _run(args, held)
 
 
+@contextlib.contextmanager
+def _said_when_it_ends(saved: Path) -> Iterator[None]:
+    """Takes the note that a call is working out of the run's record, however the call ends. Only a death leaves it there."""
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            record = json.loads(saved.read_text(encoding="utf-8"))
+            if record.pop(RUNNING_SINCE, None):
+                write_json_atomic(str(saved), record, durable=True)
+
+
 def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     def say(text: str) -> None:
         print(text, flush=True)
@@ -3068,6 +3123,12 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     if no_python:
         raise IndexError_(no_python)
     output.mkdir(parents=True, exist_ok=True)
+    alone = True
+    try:
+        with file_lock(output / RUNNING, blocking=False):  # a call beside this one works here, so its note is no sign of a death
+            pass
+    except RuntimeError:
+        alone = False
     held.enter_context(file_lock(output / RUNNING, shared=True))  # shared: it keeps no other run out, and never did
     say("capability index: %s, tier %s, %s, %s -> %s" % (model["label"], args.tier, kind, at_once_words({"slots": slots, "at_once": by_memory}), output))
     unprepared = prepare(panels, say, cache, python=args.python)
@@ -3161,7 +3222,18 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     for name in setup["panels"]:
         if earlier and (output / "runs" / name / "run.json").is_file() and not notes.get(name, {}).get("commit"):
             notes.setdefault(name, {})["commit"] = earlier
-    write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
+    left_behind = json.loads(saved.read_text(encoding="utf-8")) if saved.is_file() else {}
+    if not alone:
+        left_behind.pop(RUNNING_SINCE, None)
+    broken = broken_off(left_behind, output)
+
+    def keep() -> None:
+        write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes, RUNNING_SINCE: began, **({BROKEN_OFF: broken} if broken else {})}, durable=True)
+    began = int(time.time())
+    held.enter_context(_said_when_it_ends(saved))
+    keep()
+    if left_behind.get(RUNNING_SINCE):
+        say("the last call in this folder ended abruptly. This one goes on from what it saved: finished benchmarks and saved replies are not asked again")
     memory: List[Optional[Dict[str, float]]] = []  # what the model's server takes, once it was looked at in this call
     heard = lane._Stop.heard
     started = time.monotonic()
@@ -3178,7 +3250,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             if unclear(folder):  # neither continued nor begun again: either could cost the replies that it may hold
                 say("   not asked: %s" % kept_words(folder))
                 notes[component] = {"outcome": None, "regrade": None, "problem": kept_words(folder), **({"commit": asked_by} if asked_by else {})}
-                write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
+                keep()
                 summary = write_report(output, setup, notes)
                 continue
             if settled_slots(folder):  # an earlier call found that the cards hold fewer at once
@@ -3249,7 +3321,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                 asked_by = setup["commit"]
             if asked_by:
                 notes[component]["commit"] = asked_by
-        write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
+        keep()
         summary = write_report(output, setup, notes)
         one = next(item for item in (*summary["components"], *summary["extension"]["components"]) if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
