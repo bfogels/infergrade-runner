@@ -846,12 +846,13 @@ class StandInRun(Worker):
         progress, panel = index_job.Progress(self.said.append), index.TIERS["quick"]["gpqa_diamond"]
         heard = []
         for line in ("[1 of 4] GPQA Diamond, %s" % panel, "   looking at the free memory for 45 seconds", "   loading the model once to see how much memory a question needs",
+                     "   looking at the free memory again, now that the model was loaded once",
                      "   9 at once (memory estimate, by this Mac's free memory)", "   measuring how many at once this server writes fastest: 1, 2, 3, 4, 7, 8, 9. A setup measurement, not a result about the model",
                      "   9 at once was 18.6% slower than 8 with every place busy, so 8. Tokens a second: 8 at once 361 (81 s)", "   loading the model", "   3 of 50 items answered"):
             progress(line)
             heard.append(progress.now.get("stage") or (progress.now["component"], progress.now["answered"]))
-        self.assertEqual(heard, [("gpqa_diamond", 0), *["preparing"] * 5, ("gpqa_diamond", 0), ("gpqa_diamond", 3)])
-        self.assertEqual(len(self.said), 8)  # and the worker's own output has every line
+        self.assertEqual(heard, [("gpqa_diamond", 0), *["preparing"] * 6, ("gpqa_diamond", 0), ("gpqa_diamond", 3)])
+        self.assertEqual(len(self.said), 9)  # and the worker's own output has every line
         progress("   looking at the free memory for 45 seconds: this run goes on with 8 at once")
         self.assertEqual(progress.now, {"stage": "preparing"})
         for line in ("   measuring how many at once this server writes fastest: 7. A", "[2 of 4] MMLU-Pro, %s" % index.TIERS["quick"]["mmlu_pro"]):  # one that ended there takes nothing along

@@ -158,8 +158,8 @@ class Pairings(worker.RealRunHere):
     def test_a_job_that_names_no_slots_runs_with_the_measured_number_and_the_hub_reads_why(self):
         measured, escalate, lane, heard, bursts = index.at_once_measured, index.escalate, index.lane, [], []
         plain = lane.run
-        seen = {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0, "before_mib": 15200.0, "before_lowest": 14000.0, "before_middle": 15200.0,
-                "before_highest": 15300.0, "before_seconds": 45.0}
+        seen = {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0, "settled_mib": 15200.0, "settled_lowest": 14000.0, "settled_middle": 15200.0,
+                "settled_highest": 15300.0, "settled_seconds": 45.0, "others_mib": 9000.0, "decided_by": "after_the_load", "looks_before": [9000], "looks_after": [15200]}
 
         class Heard(index_job.Progress):
             def __call__(self, line):

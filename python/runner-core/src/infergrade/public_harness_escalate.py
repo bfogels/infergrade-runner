@@ -80,6 +80,7 @@ MAC_SETTLES_SECONDS = 2.0  # macOS takes about this long to count a stopped serv
 # One look can fall into a moment in which another program borrows gigabytes: macOS's own on-device model was seen to wire 2 GB for 5 to 30 seconds,
 # about once a minute. So the figure is the middle of many looks. PROVISIONAL: longer than such a moment, and short against a run of hours.
 MAC_LOOKS, MAC_LOOK_SECONDS = 45, 1.0
+BEFORE_THE_LOAD, AFTER_THE_LOAD = "before_the_load", "after_the_load"  # which looks decided
 _KV = re.compile(rb"llama_kv_cache: size = +([\d.]+) MiB \( *(\d+) cells, +\d+ layers, +\d+/(\d+) seqs\)")
 _BUFFER = re.compile(rb"(\w+) (?:model|compute) buffer size = +([\d.]+) MiB")
 # "- MTL0    : Apple M1 Pro (12124 MiB, 12123 MiB free)": the first figure is the working set that Metal recommends for this Mac. The second
@@ -212,62 +213,101 @@ def free_gpu_mib() -> Optional[float]:
     return math.fsum(free) if free else None
 
 
-def not_needed_mac_mib() -> Optional[float]:
-    """Megabytes of this Mac's memory that nobody needs now, less what is kept for everything else (MAC_KEPT_SHARE, MAC_KEPT_MIB). Can be below 0.
+def kept_mac_mib() -> Optional[float]:
+    """Megabytes of this Mac's memory that are left to everything else, whatever is free (MAC_KEPT_SHARE, MAC_KEPT_MIB). None where macOS does not say how much it has."""
+    total = lane._output("sysctl", "-n", "hw.memsize").strip()
+    return max(MAC_KEPT_MIB, int(total) / 2 ** 20 * MAC_KEPT_SHARE) if total.isdigit() else None
 
-    Only empty pages and pages of files count: macOS can drop a file's page and read it again (`man vm_stat`). What programs hold themselves does not count,
-    even if it was not touched for long, because macOS could only compress it or write it to swap. It is what Linux calls MemAvailable: what a new
-    program can have without swapping. The percentage that `memory_pressure` prints is no such figure, as it counts pages that would have to be compressed,
-    and the pressure level says only that memory is short now. One look at one moment, see `mac_memory`. None where macOS does not say."""
-    pages, total = lane._output("vm_stat"), lane._output("sysctl", "-n", "hw.memsize").strip()
-    found = [re.search(words, pages) for words in (r"page size of (\d+) bytes", r"Pages free: +(\d+)", r"File-backed pages: +(\d+)")]
-    if not all(found) or not total.isdigit():
+
+def mac_look() -> Optional[Dict[str, float]]:
+    """One look at this Mac's memory, in megabytes: `free`, what macOS can give without compressing or swapping anything, less what is kept for everything
+    else, which can be below 0; and `others`, what programs hold. None where macOS does not say.
+
+    `free` is the empty pages, the pages of files ("can be evicted and refetched under pressure and do not need to be compressed", `man vm_stat`), and the pages of programs
+    that they have marked as not needed: purgeable ("the system may reclaim without preserving contents", `man meminfo`) and reusable ("can be reused (by anyone)",
+    sys/mman.h). A process that took 3 GB in steps got all of these kinds, with the pressure level at normal and no swapping. It also got memory that macOS compressed for it. That is not
+    counted: whoever it belongs to can want it back in the next moment, and nothing says beforehand who will.
+    On Linux this is MemAvailable. `kern.memorystatus_level`, the percentage that `memory_pressure` prints, is another figure: everything that is neither wired nor compressed
+    already, also what programs are using. The pressure level says only that memory is short now."""
+    pages, kept = lane._output("vm_stat"), kept_mac_mib()
+    size = re.search(r"page size of (\d+) bytes", pages)
+    found = {name: int(count) for name, count in re.findall(r"^(Pages free|Pages purgeable|File-backed pages|Anonymous pages|Pages occupied by compressor): +(\d+)", pages, re.M)}
+    if not size or kept is None or not {"Pages free", "File-backed pages"} <= set(found):
         return None
-    size, empty, files = (int(one.group(1)) for one in found if one)
-    return (empty + files) * size / 2 ** 20 - max(MAC_KEPT_MIB, int(total) / 2 ** 20 * MAC_KEPT_SHARE)
+    reusable = lane._output("sysctl", "-n", "vm.page_reusable_count").strip()
+    unneeded = found.get("Pages purgeable", 0) + (int(reusable) if reusable.isdigit() else 0)
+    each = int(size.group(1)) / 2 ** 20
+    return {"free": (found["Pages free"] + found["File-backed pages"] + unneeded) * each - kept,
+            "others": max(0.0, (found.get("Anonymous pages", 0) + found.get("Pages occupied by compressor", 0) - unneeded) * each)}
 
 
-def mac_memory(enough: Optional[float] = None) -> Optional[Dict[str, float]]:
-    """`mib`: what `not_needed_mac_mib` says over MAC_LOOKS looks, with the `lowest`, `middle` and `highest` of them and the `seconds` they took.
+def falling(looks: List[float]) -> bool:
+    """Whether what is free goes down all the time: every look of the last third is below every one of the first, and the middle third lies between them.
+    So it is while programs take back what a load of ours, or a server that just ended, had pushed out of memory. A moment's dip at the end is not that."""
+    third = len(looks) // 3
+    if not third:
+        return False
+    first, between, last = looks[:third], statistics.median(looks[third:-third]), looks[-third:]
+    return max(last) < min(first) and statistics.median(last) < between < statistics.median(first)
 
-    The middle one, because a moment in which another program borrows memory is what the part that is kept for everything else is there for, and one look at such a
+
+def mac_memory(within: Optional[Tuple[float, float]] = None) -> Optional[Dict[str, Any]]:
+    """`mib`: what can be used, from MAC_LOOKS looks, with the `looks`, the `lowest`, `middle` and `highest` of them, the `seconds` they took, and what `others` hold.
+
+    The middle look, because a moment in which another program borrows memory is what the part that is kept for everything else is there for, and one look at such a
     moment would take it off twice. But never more than the lowest look and that kept part together: then the model still fits when such a moment comes again.
-    `enough`: end early, with `reached`, once three looks in a row found this much. None where macOS does not say."""
-    total, began, looks = lane._output("sysctl", "-n", "hw.memsize").strip(), time.monotonic(), []
+    The lowest look where they are `falling`. `within` (lowest, highest): end early, with `early`, once three looks in a row were in there. None where macOS does not say."""
+    began, looks, last, early = time.monotonic(), [], None, False
     for number in range(MAC_LOOKS):
         if number:
             time.sleep(MAC_LOOK_SECONDS)
-        look = not_needed_mac_mib()
-        if look is None:
+        last = mac_look()
+        if last is None:
             return None
-        looks.append(look)
-        if enough is not None and len(looks) >= 3 and min(looks[-3:]) >= enough:
-            return {"reached": enough}
+        looks.append(last["free"])
+        early = within is not None and len(looks) >= 3 and all(within[0] <= look <= within[1] for look in looks[-3:])
+        if early:
+            break
     middle = statistics.median(looks)
-    return {"mib": min(middle, min(looks) + max(MAC_KEPT_MIB, int(total) / 2 ** 20 * MAC_KEPT_SHARE)), "lowest": min(looks), "middle": middle, "highest": max(looks),
-            "seconds": round(time.monotonic() - began, 1)}
+    return {"mib": min(looks) if falling(looks) else min(middle, min(looks) + (kept_mac_mib() or 0.0)), "lowest": min(looks), "middle": middle, "highest": max(looks),
+            "seconds": round(time.monotonic() - began, 1), "looks": [round(look) for look in looks], "others": last["others"] if last else 0.0, "early": early}
 
 
-def free_mac_mib(seen: Optional[Mapping[str, float]]) -> Optional[float]:
+def settled_mac_memory(before: Mapping[str, Any], after: Mapping[str, Any]) -> Tuple[Mapping[str, Any], float, str]:
+    """(the looks that decide, what can be used, "before_the_load" or "after_the_load"), from the looks before the model was loaded once and after.
+
+    A load shows what macOS gives back only when something large asks. But it also pushes other programs out, and what they lost looks free until they want it back. So the
+    looks after it count for more only where every one of them is above the figure from before, and they do not fall: then in all that time nobody wanted it back. And of
+    them the lowest counts. Unless even that is above every look before, a moment as bad as the worst one before has to fit as well, with the part kept for everything else used up.
+    Where they are lower the lower figure counts, and otherwise the one from before."""
+    if not after["early"] and after["lowest"] > before["mib"] and not falling(after["looks"]):
+        worst = math.inf if after["lowest"] > before["highest"] else before["lowest"] + (kept_mac_mib() or 0.0)
+        if min(after["lowest"], worst) > before["mib"]:
+            return after, min(after["lowest"], worst), AFTER_THE_LOAD
+    if not after["early"] and after["mib"] < before["mib"]:
+        return after, after["mib"], AFTER_THE_LOAD
+    return before, before["mib"], BEFORE_THE_LOAD
+
+
+def free_mac_mib(seen: Optional[Mapping[str, Any]]) -> Optional[float]:
     """Megabytes that a model server's Metal buffers may take on this Mac now, by what `memory_of` or `memory_seen` found. The smaller of two:
 
     - the working set that Metal recommends. More than that is not refused: macOS then moves memory about and the Mac slows down;
-    - the memory that nobody needs, less the server's buffers on the processor. Never more than before `memory_of` loaded the model: on a full
-      Mac that load itself pushes other programs into swap, and what they lost would look free.
+    - the memory that can be used without swapping, less the server's buffers on the processor. Never more than `memory_of` settled on.
 
     None where Metal or macOS does not say: then nothing is guessed."""
     if not seen or not seen.get("working_set_mib"):
         return None
     time.sleep(MAC_SETTLES_SECONDS)
-    # Within what the looks before the load found, nothing says that other programs have taken more since: then that figure stands.
-    now = mac_memory(enough=seen.get("before_lowest"))
+    # Not below what the looks at the beginning found: then nothing says that other programs have taken more since, and that figure stands.
+    now = mac_memory((seen["settled_lowest"], math.inf) if "settled_lowest" in seen else None)
     if now is None:
         return None
-    left = seen["before_mib"] if "reached" in now else min(now["mib"], seen.get("before_mib", now["mib"]))
+    left = seen["settled_mib"] if now["early"] else min(now["mib"], seen.get("settled_mib", now["mib"]))
     return max(0.0, min(seen["working_set_mib"], left - seen["processor_mib"]))
 
 
-def slots_that_fit(wanted: int, context_tokens: int, seen: Optional[Mapping[str, float]], free_mib: Optional[float]) -> Tuple[int, Dict[str, Any]]:
+def slots_that_fit(wanted: int, context_tokens: int, seen: Optional[Mapping[str, Any]], free_mib: Optional[float]) -> Tuple[int, Dict[str, Any]]:
     """(how many items at once a rung asks, why): as many as the first rung where nothing is known of the memory, and
     otherwise as many contexts of this rung's size as the cards hold beside the model, at least one and at most `wanted`."""
     if wanted < 2 or not seen or free_mib is None:
@@ -284,7 +324,7 @@ def needed_and_usable(at_once: int, memory: Mapping[str, float]) -> Tuple[float,
     return (memory["model_and_buffers_mib"] + at_once * memory["each_mib"]) / 1024, max(0.0, memory["free_mib"] * (1 - MARGIN_SHARE) - MARGIN_MIB) / 1024
 
 
-def first_slots(most: int, usual: int, context_tokens: int, seen: Optional[Mapping[str, float]], free_mib: Optional[float]) -> Tuple[int, Dict[str, Any]]:
+def first_slots(most: int, usual: int, context_tokens: int, seen: Optional[Mapping[str, Any]], free_mib: Optional[float]) -> Tuple[int, Dict[str, Any]]:
     """(how many items at once a first asking begins with, why): as `slots_that_fit`, up to `most`. Where nothing is known of the memory, the `usual` number."""
     if not seen or free_mib is None:
         return usual, {"asked": most, "used": usual, "because": NO_FIGURES}
@@ -292,26 +332,30 @@ def first_slots(most: int, usual: int, context_tokens: int, seen: Optional[Mappi
     return used, {**why, "because": BY_MEMORY if used < most else THE_MOST}
 
 
-def mac_slots(most: int, context_tokens: int, seen: Optional[Mapping[str, float]]) -> Tuple[int, Dict[str, Any]]:
+def mac_slots(most: int, context_tokens: int, seen: Optional[Mapping[str, Any]]) -> Tuple[int, Dict[str, Any]]:
     """(how many items at once this Mac's memory holds, why): at most `most`, and one where nothing is known. A server on a Mac that takes too much
     does not end while it loads, as on a card. It pushes the machine into swap, so a number that was not worked out is never tried.
     It is a ceiling: how fast a server is with so many is another matter (capability_index_at_once.py)."""
     used, why = first_slots(most, 1, context_tokens, seen, free_mac_mib(seen))
     if "memory" in why and seen:
-        why["memory"] = {**why["memory"], "working_set_mib": round(seen["working_set_mib"]), **{"looks_" + name: round(seen["before_" + name]) for name in ("lowest", "middle", "highest", "seconds") if "before_" + name in seen}}
+        why["memory"] = {**why["memory"], "working_set_mib": round(seen["working_set_mib"]), **{"looks_" + name: round(seen["settled_" + name]) for name in ("lowest", "middle", "highest", "seconds") if "settled_" + name in seen},
+                         **{name: seen[name] for name in ("decided_by", "looks_before", "looks_after") if name in seen}}
+        if "others_mib" in seen:  # what would fit if nothing else held any memory, by the same arithmetic
+            closed = max(0.0, min(seen["working_set_mib"], seen["settled_mib"] + seen["others_mib"] - seen["processor_mib"]))
+            why["memory"].update(others_hold_mib=round(seen["others_mib"]), fit_with_others_closed=slots_that_fit(most, context_tokens, seen, closed)[0])
     return used, {**why, "used": used, "chosen_by": BY_THIS_MAC}
 
 
-def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None]) -> Optional[Dict[str, float]]:
+def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None]) -> Optional[Dict[str, Any]]:
     """`memory_seen` of this request's own server, started once for a single item and stopped again. Asks nothing.
     Without sampling on the card, which takes little memory and which a server may not know: the figures must not depend on it.
-    On a Mac with `before_mib`, what `mac_memory` said before the load, and its looks.
+    On a Mac with what `settled_mac_memory` made of the looks at its memory before the load and after, and every look.
     None where the server does not load or logs no cache. A stop meanwhile is the lane's own "interrupted" error."""
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with lane.file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."), \
             tempfile.TemporaryDirectory(prefix="ig-memory-") as folder:
         log, port = Path(folder) / "server.log", lane._free_port()
-        if not_needed_mac_mib() is not None:
+        if mac_look() is not None:
             say("looking at the free memory for %d seconds" % (MAC_LOOKS * MAC_LOOK_SECONDS))
         before = mac_memory()
         say("loading the model once to see how much memory a question needs")
@@ -323,7 +367,16 @@ def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None
                 raise
             return None
         seen = memory_seen(log.read_bytes())
-        return {**seen, **{"before_" + name: value for name, value in before.items()}} if seen and "working_set_mib" in seen and before is not None else seen
+        if not seen or "working_set_mib" not in seen or before is None:
+            return seen
+        time.sleep(MAC_SETTLES_SECONDS)
+        say("looking at the free memory again, now that the model was loaded once")
+        after = mac_memory((before["lowest"], before["mib"]))  # no more than was found before: then there is nothing higher to learn
+        if after is None:
+            return seen
+        decides, mib, by = settled_mac_memory(before, after)
+        return {**seen, "settled_mib": mib, **{"settled_" + name: decides[name] for name in ("lowest", "middle", "highest", "seconds")}, "decided_by": by, "others_mib": before["others"],
+                "looks_before": before["looks"], "looks_after": after["looks"]}
 
 
 def _first_log(output: Path, limits: List[int]) -> bytes:

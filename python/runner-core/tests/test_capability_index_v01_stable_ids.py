@@ -471,8 +471,8 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
     def test_in_what_one_queue_and_the_measured_number_print_and_write(self):
         run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
         measured, escalate, plain, together = index.at_once_measured, index.escalate, lane.run, []
-        seen = {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0, "before_mib": 15200.0, "before_lowest": 14000.0, "before_middle": 15200.0,
-                "before_highest": 15300.0, "before_seconds": 45.0}
+        seen = {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0, "settled_mib": 15200.0, "settled_lowest": 14000.0, "settled_middle": 15200.0,
+                "settled_highest": 15300.0, "settled_seconds": 45.0, "others_mib": 9000.0, "decided_by": "after_the_load", "looks_before": [9000], "looks_after": [15200]}
 
         def queued(asked, folder, cache, *, say, beside_others=False):
             together.append((len(asked), asked[0][1]["concurrency"]))
@@ -507,7 +507,9 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
         for more in ((), ("--ceiling", "16"), ("--ceiling", "9")):
             not_now["found"] = None
             said.append(self.said("measure-at-once", "--model", self.root / "model.gguf", "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE, "--files", self.root / "files", *more)[1])
-        for sentence in ("slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "was not measured (another local", "How many at once was given for this run", "does not fit in memory now"):
+        with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(escalate, "mac_look", lambda: {"free": 5000.0, "others": 20000.0}):
+            said += [self.said("plan", "--index", STABLE, "--tier-name", tier, "--model", "spark-x2.6-4b")[1] for tier in ("standard", "complete")]
+        for sentence in ("With them closed about 16 would fit", "GB can be used now, and other programs hold", "slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "was not measured (another local", "How many at once was given for this run", "does not fit in memory now"):
             self.assertTrue(any(sentence in text for text in said), sentence)
         self.assertEqual([line for text in said for line in self.ids_in(text)], [])
 

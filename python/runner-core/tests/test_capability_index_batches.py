@@ -565,7 +565,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         """The setup measurement on a stand-in server with these speeds."""
         self.bursts, measured = [], index.at_once_measured
 
-        def burst(_base, request, count, tokens, _timeout):
+        def burst(_base, request, count, tokens, _timeout, _texts):
             self.bursts.append((count, tokens, request["server"]["context_tokens"]))
             return table[count] * (1 + 0.002 * (len(self.bursts) % 3))
         patches = contextlib.ExitStack()
@@ -589,7 +589,8 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.assertNotIn("Fewer at once than 16", said)
             # Paid once: the next run of this model uses what was kept, until a person asks for it afresh.
             before = len(self.bursts)
-            looked = {**self.SPARK, "working_set_mib": 27648.0, "processor_mib": 300.0, "before_mib": 15000.0, "before_lowest": 11264.0, "before_middle": 15360.0, "before_highest": 16384.0, "before_seconds": 45.0}
+            looked = {**self.SPARK, "working_set_mib": 27648.0, "processor_mib": 300.0, "settled_mib": 15000.0, "settled_lowest": 11264.0, "settled_middle": 15360.0,
+                      "settled_highest": 16384.0, "settled_seconds": 45.0, "decided_by": "before_the_load"}
             self.assertIn("looked at for 45 s before the run, beside what is kept for everything else: 11.0 to 16.0 GB, 15.0 in the middle.", self.on_a_mac("looked", free=15200.0, memory=looked)[1])
             self.assertEqual(self.on_a_mac("next", free=15200.0)[3], [(8, 32768)] * 4)
             self.assertEqual((len(self.bursts), self.read("next")["components"][0]["at_once_chosen"]["measurement"]["kept"]), (before, True))
@@ -634,6 +635,45 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertIn("left out, because memory does not hold them now: 16 at once", said)
         code, said = self.by_hand(16, "--one-server-each", free=4500.0)
         self.assertEqual((code, self.bursts), (2, []), said)
+
+    def test_what_other_programs_hold_is_said_with_figures_and_their_names_stay_on_the_terminal(self):
+        looked = {**self.SPARK, "working_set_mib": 27648.0, "processor_mib": 300.0, "settled_mib": 9000.0, "settled_lowest": 9000.0, "settled_middle": 9000.0, "settled_highest": 9100.0, "settled_seconds": 45.0,
+                  "others_mib": 14336.0, "decided_by": "after_the_load", "looks_before": [5000, 5001], "looks_after": [9000, 9100]}
+        words = "Memory: 4 at once fit now. Other programs hold 14.0 GB. With them closed about 15 would fit"
+        listed = " 3145728 /Applications/Secret Diary.app/Contents/MacOS/Secret Diary\n 1048576 /Applications/Secret Diary.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper\n 900000 /usr/local/bin/quiet-tool\n"
+        real = lane._output
+        for output, terminal, more in (("piped", False, {}), ("seen", True, {}), ("queue", True, {"mac": True})):
+            with mock.patch.object(index, "at_a_terminal", lambda terminal=terminal: terminal), \
+                    mock.patch.object(lane, "_output", side_effect=lambda *command: listed if command[0] == "ps" else real(*command)):
+                code, said, _, _ = (self.queued if more else self.on_a_mac)(output, free=8700.0, memory=looked, **more)
+            self.assertEqual((code, said.count(words), said.count("The largest now: Secret Diary 4.0 GB, quiet-tool 0.9 GB")), (0, 1, int(terminal)), said)
+            folder = self.root / "runs" / output
+            text = (folder / "index-report.txt").read_text()
+            self.assertIn("Memory: 4 at once fit when the run began. Other programs hold 14.0 GB. With them closed about 15 would fit.", text)
+            self.assertIn("looked at for 45 s after the model was loaded once,", text)
+            for path in [path for path in (*folder.rglob("*"), *(self.root / "cache").rglob("*")) if path.is_file()]:
+                self.assertNotIn(b"Secret Diary", path.read_bytes(), path)
+            memory = self.read(output)["components"][0]["at_once_chosen"]["memory"]
+            self.assertEqual((memory["others_hold_mib"], memory["fit_with_others_closed"], memory["looks_before"], memory["looks_after"]), (14336, 15, [5000, 5001], [9000, 9100]))
+
+    def test_nothing_is_said_of_other_programs_where_closing_them_changes_little(self):
+        said = [index.closing_words(fits, {"others_hold_mib": 2048, "fit_with_others_closed": closed}) for fits, closed in ((4, 7), (8, 8), (9, 15), (16, 16), (4, 0))]
+        self.assertEqual(said, [None] * 5)
+        self.assertIn("1 at once fits now. Other programs hold 2.0 GB. With them closed about 2 would fit", index.closing_words(1, {"others_hold_mib": 2048, "fit_with_others_closed": 2}))
+
+    def test_plan_says_what_fits_now_and_without_other_programs(self):
+        def plan(*words):
+            with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(index.lane, "default_cache", lambda: self.root / "cache"), \
+                    mock.patch.object(escalate, "mac_look", lambda: {"free": 9000.0, "others": 14336.0}):
+                return self.said("plan", "--model", "spark-x2.6-4b", *words)[1]
+        self.assertIn("Memory: 8.8 GB can be used now, and other programs hold 14.0 GB. How many at once fit is known once this model was loaded here.\n", plan())
+        kept = self.root / "cache" / index.at_once_measured.KEPT
+        kept.mkdir(parents=True)
+        (kept / (index.TAKES % index.MODELS["spark-x2.6-4b"]["sha256"][:32])).write_text(json.dumps({**self.SPARK, "working_set_mib": 27648.0, "processor_mib": 300.0}))
+        said = plan()
+        self.assertIn("Memory: 4 at once fit now. Other programs hold 14.0 GB. With them closed about 15 would fit, with 40,960 tokens of context each.\n", said)
+        self.assertNotIn("The largest now", said)
+        self.assertNotIn("Memory:", plan("--slots", "4"))
 
     def test_a_number_given_for_the_run_is_said_to_be_that(self):
         words = "How many at once was given for this run (--slots 6). Whether memory holds that many was not looked at, and which number is fastest was not measured."

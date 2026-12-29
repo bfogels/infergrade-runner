@@ -1124,6 +1124,42 @@ def run_agent(folder: Path, request: Dict[str, Any], cards: Optional[str], say: 
 
 # Where a number that memory decided is only a ceiling, and a short measurement chooses below it. NVIDIA cards are not here because nobody has tried it on one.
 MEASURED_ON = ("metal",)
+TAKES = "takes-%s.json"  # beside the kept measurements: what a model file's server took when it was last looked at here, for `plan`
+
+
+def closing_words(fits: int, memory: Mapping[str, Any]) -> Optional[str]:
+    """What a person can do where other programs keep a run from asking more at once, or None: said only where a number that engines are
+    fast with, a power of two, would come within reach. From what the machine reports, without a word of which programs they are."""
+    closed = memory.get("fit_with_others_closed") or 0
+    if not closed or 2 ** (closed.bit_length() - 1) <= fits:
+        return None
+    return "Memory: %d at once fit%s now. Other programs hold %.1f GB. With them closed about %d would fit" % (fits, "s" if fits == 1 else "", memory["others_hold_mib"] / 1024, closed)
+
+
+def at_a_terminal() -> bool:
+    """Whether a person reads what is printed. Not so where a worker takes it in, or a file."""
+    return bool(getattr(sys.stdout, "isatty", lambda: False)())
+
+
+def largest_programs(most: int = 3) -> str:
+    """The programs with the most in memory, for the terminal alone. Which programs a person uses is their own business: this goes into no file, no report and no message."""
+    held: Dict[str, int] = {}
+    for line in lane._output("ps", "-axo", "rss=,comm=").splitlines():
+        size, _, path = line.strip().partition(" ")
+        if size.isdigit() and path:
+            name = next((part[:-len(".app")] for part in path.split("/") if part.endswith(".app")), path.strip().rsplit("/", 1)[-1])
+            held[name] = held.get(name, 0) + int(size)
+    return ", ".join("%s %.1f GB" % (name, size / 2 ** 20) for name, size in sorted(held.items(), key=lambda one: -one[1])[:most])
+
+
+def say_what_closing_would_do(fits: int, why: Mapping[str, Any], say: Callable[[str], None], said: List[bool], indent: str = "   ") -> None:
+    """Once in a run, before anything is asked. The names of programs only where a person is looking at a terminal: what a worker or a file takes in has the figures alone."""
+    words = None if said else closing_words(fits, why.get("memory") or {})
+    if words:
+        said.append(True)
+        say(indent + words)
+        if at_a_terminal():
+            print("%sThe largest now: %s" % (indent, largest_programs()), flush=True)
 
 
 def fastest_under(kind: str, ceiling: int, why: Mapping[str, Any], request: Mapping[str, Any], seen: Mapping[str, Any], cache: Path, say: Callable[[str], None],
@@ -1159,6 +1195,10 @@ def look_at_memory(memory: List[Optional[Dict[str, float]]], request: Dict[str, 
     if held:
         return gave_up(held)
     memory.append(seen)
+    if seen and "settled_mib" in seen:
+        with contextlib.suppress(OSError):
+            (cache / at_once_measured.KEPT).mkdir(exist_ok=True, mode=0o700)
+            write_json_atomic(str(cache / at_once_measured.KEPT / (TAKES % request["model"]["sha256"][:32])), {name: seen[name] for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib")})
     return None
 
 
@@ -2622,10 +2662,16 @@ def text_report(summary: Mapping[str, Any]) -> str:
         told_of.setdefault("%d of at most %d that memory held. %s (tokens a second: %s)" % (why["used"], why["measurement"]["ceiling"], why["measurement"]["words"], at_once_measured.tried_words(why["measurement"]["tried"])), []).append(one["name"])
     if setup.get("slots_given"):
         lines += ["", GIVEN_BY_HAND % setup["slots"]]
+    closing = next(filter(None, (closing_words((one["at_once_chosen"].get("measurement") or {}).get("ceiling") or one["at_once_chosen"]["used"], one["at_once_chosen"].get("memory") or {})
+                                 for one in summary["components"] if one.get("at_once_chosen"))), None)
     looks = next((why["memory"] for one in summary["components"] for why in [one.get("at_once_chosen") or {}] if "looks_middle" in (why.get("memory") or {})), None)
     if looks:
         lines += ["", "Memory that no program needed, looked at for %d s before the run, beside what is kept for everything else: %.1f to %.1f GB, %.1f in the middle." % (
             looks["looks_seconds"], *(max(0, looks["looks_" + name]) / 1024 for name in ("lowest", "highest", "middle")))]
+        if looks.get("decided_by") == escalate.AFTER_THE_LOAD:
+            lines[-1] = lines[-1].replace(" before the run,", " after the model was loaded once,")
+    if closing:
+        lines += ["", closing.replace(" now.", " when the run began.") + "."]
     if told_of:
         lines += ["", "How many at once was measured on this machine, on the model's server alone. That sets up the run and is no result about the model:"]
         lines += ["  %s: %s" % (", ".join(names), words) for words, names in told_of.items()]
@@ -3201,6 +3247,27 @@ def workload_lines(found: Mapping[str, Any]) -> List[str]:
             "To select this tier again: %s" % " ".join(found["tier"]["arguments"])]
 
 
+def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]]) -> List[str]:
+    """For `plan` on a Mac: how many questions at once fit now, by one look, and how many with other programs closed. A model that was never loaded here has no figures yet."""
+    look, seen = escalate.mac_look(), None
+    several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
+    if look is None or not several:
+        return []
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        seen = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % str(model.get("sha256"))[:32]))
+    known = isinstance(seen, dict) and all(type(seen.get(name)) in (int, float) for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib"))
+    context = max(context_for((ladders.get(name) or [limits[name]])[-1], lane.load_panel(panels[name])) for name in several)
+    if not known:
+        words = "Memory: %.1f GB can be used now, and other programs hold %.1f GB. How many at once fit is known once this model was loaded here" % (max(0.0, look["free"]) / 1024, look["others"] / 1024)
+    else:
+        free = max(0.0, min(seen["working_set_mib"], look["free"] - seen["processor_mib"]))
+        fits, why = escalate.slots_that_fit(most, context, seen, free)
+        closed = escalate.slots_that_fit(most, context, seen, max(0.0, min(seen["working_set_mib"], look["free"] + look["others"] - seen["processor_mib"])))[0]
+        words = closing_words(fits, {**why.get("memory", {}), "others_hold_mib": look["others"], "fit_with_others_closed": closed}) or "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else "")
+        words += ", with %s tokens of context each" % format(context, ",")
+    return [words + ".", *(["The largest now: %s" % largest_programs()] if at_a_terminal() else [])]
+
+
 def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
     ceilings, ladders = reply_ceilings(args), reply_ladders(args)
@@ -3230,6 +3297,9 @@ def plan(args: argparse.Namespace) -> int:
     expected = time_line(args, panels, model, kind)
     if expected:
         print(expected)
+    if most and kind == "metal":
+        for line in plan_memory_lines(most, panels, model, limits, ladders):
+            print(line)
     print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limits", "tokens, rough guess"))
     total, guessed = 0, []
     for component, panel in panels.items():
@@ -3582,6 +3652,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     started = time.monotonic()
     together_: Dict[str, Dict[str, Any]] = {}
     afresh = [True] if getattr(args, "measure_again", False) else []
+    closing_said: List[bool] = []
     if getattr(args, "one_queue", False):
         def asks_with(component: str, at_once: int, context: Optional[int] = None) -> Dict[str, Any]:
             """What this benchmark asks in one queue: once, with its last limit, and with the context that all benchmarks of the queue share."""
@@ -3595,7 +3666,9 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             unseen = None if memory else look_at_memory(memory, asks_with(able[0], 1), cards, say, cache, shared)
             if unseen:
                 return unseen, 0, None
-            return (None, *(escalate.mac_slots(slots, context, memory[0]) if on_mac else escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))))
+            held, why = escalate.mac_slots(slots, context, memory[0]) if on_mac else escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
+            say_what_closing_would_do(held, why, say, closing_said, "")
+            return None, held, why
 
         def fastest(ceiling: int, context: int, why: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:
             return fastest_under(kind, ceiling, why, asks_with(able[0], 1, context), setup["machine"], cache, say, afresh)
@@ -3673,6 +3746,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                     say("   %s" % MAC_NOT_KNOWN)
                 else:
                     say("   %d at once (%s%s)" % (at_once, chosen_by["because"].replace("_", " "), ", by this Mac's free memory" if on_mac else ""))
+                    say_what_closing_would_do(at_once, chosen_by, say, closing_said)
                     limit = ladder[-1] if once and ladder else limits[component]
                     try:
                         at_once, chosen_by = fastest_under(kind, at_once, chosen_by, request_for(component, panel, model, found, kind, 1, args.seed, limit, args.hours), setup["machine"], cache, say, afresh)
@@ -4459,6 +4533,7 @@ def measure_at_once(args: argparse.Namespace) -> int:
     if why["because"] == escalate.NO_FIGURES:
         raise IndexError_("the free memory of this machine could not be learned, so nothing was measured: a server that takes too much would push it into swap")
     say("memory holds %d at once with %s tokens of context each" % (fits, format(args.context, ",")))
+    say_what_closing_would_do(fits, why, say, [], "")
     ceiling = args.ceiling or fits
     if ceiling > fits:
         left_out = [count for count in at_once_measured.counts_to_try(ceiling, at_once_measured.EVERY if args.every_number else at_once_measured.POWERS) if count > fits]

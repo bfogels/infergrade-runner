@@ -1,7 +1,7 @@
 """How many questions at once: a short measurement of the model server on this machine, below the ceiling that memory sets.
 
 This is a setup measurement. It says how fast this server build writes this model file on this machine with so many requests at once,
-and nothing about the model: one fixed neutral prompt, a fixed number of tokens with the end of the text ignored, no answer read,
+and nothing about the model: neutral prompts of its own, a fixed number of tokens with the end of the text ignored, no answer read,
 kept, graded or shown. It is made on a server of its own before a benchmark's server is started. No benchmark's request is touched.
 
 Why measure: memory says how many fit, not how many are fast. An engine can have other code for small batches than for larger ones, so
@@ -13,6 +13,9 @@ that one more place makes every step much slower. Where that happens depends on 
   less than the ceiling when full, and less than the ceiling does with one place idle.
 - **How** (`readings_of`). A burst for each number, in neighbouring places; the first round is thrown away; then rounds in turn, every
   other one backwards, so that a drift of the machine falls on all numbers alike.
+- **What is written.** Each place has another prompt and another seed, and each round others again, as the places of a run write different texts. For
+  a model with experts that matters: with one text in every place they all use the same few. In a round every number gets the same texts in
+  its first places, so that the numbers are compared on the same work. All of it follows from one fixed seed (`first_seed`), so a measurement can be repeated exactly.
 - **Which wins** (`choice`). From the smallest on, a larger number has to write more when full, by more than the repeats of this same measurement
   differ (two standard errors of a difference), and with one place idle still as much as the smaller one when full: a run is not full all the time.
 - **When it ends.** When two rounds after each other give the same number, after three rounds or more. If that does not happen the machine
@@ -24,6 +27,7 @@ See "How many at once on a Mac" in docs/capability_index_run.md.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import math
 from pathlib import Path
 import statistics
@@ -38,7 +42,7 @@ from infergrade import public_harness_card_sampling as card_sampling
 from infergrade.atomic_json import write_json_atomic
 from infergrade.process_locks import file_lock
 
-VERSION = "infergrade.at_once_measurement.v1"
+VERSION = "infergrade.at_once_measurement.v2"  # v1 gave every place the same prompt and seed
 KEPT = "at-once"  # the folder in the harness cache
 NOT_FASTER, ONE_IDLE = "not_faster_when_full", "slower_with_one_place_idle"  # what was said against a larger number
 MEASURED, THIS_MACHINE = "fastest_measured", "measured_on_this_machine"  # a row's `because` and `chosen_by`
@@ -52,8 +56,27 @@ SETTINGS: Dict[str, Any] = {
     "tokens": 128,           # that each request of a burst writes: how long a reading has to be before the order of the numbers stops changing
     "servers": ONE_SERVER,   # whether some places of a larger server read like a server with only so many places
     "rounds": 3, "most_rounds": 6,
+    "texts": "another_prompt_and_seed_for_each_place_and_round", "first_seed": 1,
     "seconds": 300}          # for the whole measurement, loading included. Then what is there decides, or the memory rule
-PROMPT = "Write a long, plain description of an ordinary day in a small town by the sea. Go through the day hour by hour."
+# One for each place that a run can have. Of several kinds, because a text's kind decides which experts a model with experts uses. They are ours, are part of no
+# benchmark, and nobody reads what is written to them.
+PROMPTS = (
+    "Write a long, plain description of an ordinary day in a small town by the sea. Go through the day hour by hour.",
+    "Explain step by step how to repair a flat bicycle tyre, and what can go wrong at each step.",
+    "Write a small program that keeps a list of books and prints it sorted by author. Explain every part of it.",
+    "Add the whole numbers from 1 to 60 one after another and write down the sum after each step.",
+    "Write a conversation between two neighbours who plan a garden together.",
+    "Make a long table of kitchen tools, with what each one is for and how to clean it.",
+    "Describe how water moves from the sea to the mountains and back, in as much detail as you can.",
+    "Write a letter to a friend about moving to another city, and what you will miss.",
+    "List arguments for and against starting school later in the morning, and weigh them.",
+    "Schreibe eine lange Beschreibung eines Marktes am Samstagmorgen.",
+    "Explain what a prime number is, and check every number from 2 to 80.",
+    "Write a story about a lighthouse keeper who finds an old map.",
+    "Draw up a detailed plan for painting a room, with materials, order and times.",
+    "Escribe una explicación larga de cómo se hace el pan en casa.",
+    "Compare trains, buses and bicycles for getting to work, point by point.",
+    "Write a function that turns a date into the day of the week, test it with ten dates and show the working.")
 # A server that was just stopped can leave the memory pressure raised for a while. The benchmark that follows waits for the same look, and much longer.
 GRACE_SECONDS = 120
 
@@ -113,21 +136,32 @@ class _Over(Exception):
 
 # One burst ------------------------------------------------------------------------------------------
 
-def _body(request: Mapping[str, Any], tokens: int, place: int) -> Dict[str, Any]:
+def _drawn(*parts: Any) -> int:
+    """A number that follows from these alone, the same on every machine and in every version of Python."""
+    return int.from_bytes(hashlib.sha256("/".join(map(str, parts)).encode()).digest()[:4], "big") % lane.MAX_SEED
+
+
+def texts(first_seed: int, turn: int) -> List[Tuple[str, int]]:
+    """(prompt, seed) of each place in this round: every prompt once, in an order of the round's own."""
+    order = sorted(range(len(PROMPTS)), key=lambda number: _drawn(first_seed, turn, "prompt", number))
+    return [(PROMPTS[number], _drawn(first_seed, turn, "seed", place)) for place, number in enumerate(order)]
+
+
+def _body(request: Mapping[str, Any], tokens: int, place: int, text: Tuple[str, int]) -> Dict[str, Any]:
     config = lane.generation_config(request)
-    return {"prompt": PROMPT, "n_predict": tokens, "ignore_eos": True, "id_slot": place, "cache_prompt": False, "seed": config["seed"],
+    return {"prompt": text[0], "n_predict": tokens, "ignore_eos": True, "id_slot": place, "cache_prompt": False, "seed": text[1],
             "temperature": config["temperature"], **{name: value for name, value in config["extra_body"].items() if name != "chat_template_kwargs"}}
 
 
-def burst(base: str, request: Mapping[str, Any], count: int, tokens: int, timeout: float) -> float:
-    """Tokens a second of `count` requests at once in the first `count` places: each place's own speed by the server's timings, added up."""
+def burst(base: str, request: Mapping[str, Any], count: int, tokens: int, timeout: float, written: Sequence[Tuple[str, int]]) -> float:
+    """Tokens a second of `count` requests at once in the first `count` places, each with its own of the texts to be `written`: each place's own speed by the server's timings, added up."""
     found: List[Optional[float]] = [None] * count
     together = threading.Barrier(count)
 
     def ask(place: int) -> None:
         with contextlib.suppress(threading.BrokenBarrierError, OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
             together.wait(10)
-            timings = lane._http_json(base + "/completion", _body(request, tokens, place), timeout=timeout)["timings"]
+            timings = lane._http_json(base + "/completion", _body(request, tokens, place, written[place]), timeout=timeout)["timings"]
             if timings["predicted_n"] == tokens:
                 found[place] = 1000 * tokens / timings["predicted_ms"]
     threads = [threading.Thread(target=ask, args=(place,), daemon=True) for place in range(count)]
@@ -148,25 +182,25 @@ def readings_of(request: Mapping[str, Any], candidates: Sequence[int], settings:
     readings: Dict[int, List[float]] = {count: [] for count in counts}
     picks: List[int] = []
 
-    def ask(base: str, count: int, tokens: int) -> float:
+    def ask(base: str, count: int, tokens: int, turn: int) -> float:
         left = deadline - time.monotonic()
         if left <= 0 or stopped():
             raise _Over()
-        return burst(base, request, count, tokens, left)
+        return burst(base, request, count, tokens, left, texts(settings["first_seed"], turn))
 
     with contextlib.ExitStack() as stack, contextlib.suppress(_Over):
         lent = stack.enter_context(server(max(counts))) if settings["servers"] == ONE_SERVER else None
         for count in counts if lent else ():
-            ask(lent, count, max(16, settings["tokens"] // 4))
+            ask(lent, count, max(16, settings["tokens"] // 4), 0)
         for turn in range(settings["most_rounds"]):
             taken = {}
             for count in counts if turn % 2 else reversed(counts):
                 if lent:
-                    taken[count] = ask(lent, count, settings["tokens"])
+                    taken[count] = ask(lent, count, settings["tokens"], turn + 1)
                 else:  # one after another: together they would share the machine and its memory
                     with server(count) as base:
-                        ask(base, count, max(16, settings["tokens"] // 4))
-                        taken[count] = ask(base, count, settings["tokens"])
+                        ask(base, count, max(16, settings["tokens"] // 4), 0)
+                        taken[count] = ask(base, count, settings["tokens"], turn + 1)
             for count, speed in taken.items():  # whole rounds only
                 readings[count].append(speed)
             picks.append(choice(readings, candidates)[0])
@@ -183,7 +217,7 @@ def key_of(request: Mapping[str, Any], machine: Mapping[str, Any], settings: Map
     return {"version": VERSION, "machine": {name: machine.get(name) for name in ("accelerator", "system", "machine", "os", "chip", "gpus", "cpu_count", "memory_bytes")},
             "model_sha256": request["model"]["sha256"], "server_sha256": server["binary_sha256"], "beside_server_sha256": lane._libraries_digest(Path(server["binary"])),
             "context_tokens": server["context_tokens"], "gpu_layers": server["gpu_layers"], "sampler": lane.sampler(request), "sampled_on_card": card_sampling.asked(request),
-            "settings": dict(settings), "prompt": PROMPT}
+            "settings": dict(settings), "prompts_sha256": lane._digest(PROMPTS)}
 
 
 def _place(folder: Path, key: Mapping[str, Any]) -> Path:
@@ -237,7 +271,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
             if problem:
                 return {"not_measured": problem}
             cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-            say("measuring how many at once this server writes fastest: %s. A setup measurement, not a result about the model" % ", ".join(map(str, needed(trying))))
+            say("measuring how many at once this server writes fastest: %s. Each place writes a text of its own, with its own seed. A setup measurement, not a result about the model" % ", ".join(map(str, needed(trying))))
             with contextlib.ExitStack() as stack:
                 if not locked:
                     stack.enter_context(file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."))
@@ -267,7 +301,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
         readings = {count: found["readings"][count] for count in needed(counts)}
         used, apart, against = choice(readings, counts)
         return {"used": used, "ceiling": ceiling, "tried": shown(readings), "told_apart_from": round(apart, 4), "against": against, "words": against_words(used, against), "seconds": found["seconds"], "measured": found["measured"], "kept": not trying,
-                "context_tokens": request["server"]["context_tokens"]}
+                "context_tokens": request["server"]["context_tokens"], "texts": settings["texts"], "first_seed": settings["first_seed"]}
     except lane.HarnessError as error:
         if str(error).startswith("interrupted"):
             raise
