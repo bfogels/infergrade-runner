@@ -313,7 +313,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said = self.said("compare", self.root / "runs/short", self.root / "runs/every", "--json", self.root / "compare.json")
         found = json.loads((self.root / "compare.json").read_text())
         self.assertEqual((code, [(note["what"], note["done"], note["values"]) for note in found["notes"]], found["components_left_out"], found["pairs"], len(found["runs"])),
-                         (0, [("reply_limit", "left_out", [[8192, 32768], [8192, 16384, 32768]])] * 4, QUICK, [], 2), said)
+                         (0, [*[("reply_limit", "left_out", [[8192, 32768], [8192, 16384, 32768]])] * 4, ("settings", "noted", [{"seed": "1"}, {"seed": "2"}])], QUICK, [], 2), said)
         self.assertEqual(said.count("GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6 are left out of the differences: model (short) and model (every) had other reply limits (8,192 then 32,768; 8,192 then 16,384 then 32,768 tokens)"), 1, said)
         code, said = self.said("pool", self.root / "runs/short", self.root / "runs/every", "--json", self.root / "pool.json")
         pooled = json.loads((self.root / "pool.json").read_text())
@@ -935,7 +935,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             code, said = self.said("compare", *(self.root / "runs" / name for name in order), "--json", self.root / "compare.json")
             found = json.loads((self.root / "compare.json").read_text())
             self.assertEqual((code, len(found["pairs"]), found["components_left_out"], {(note["what"], note["done"]) for note in found["notes"]}),
-                             (0, 1, [], {("at_once", "noted"), ("sampling_place", "noted")}), said)
+                             (0, 1, [], {("at_once", "noted"), ("sampling_place", "noted"), ("settings", "noted")}), said)  # their seeds
         self.assertTrue(batches.same_run_setup(*(self.read(name, "index-run.json")["setup"] for name in ("old", "new"))))
 
     def test_how_many_at_once_goes_by_each_benchmarks_own_context(self):
@@ -972,7 +972,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said = self.said("compare", self.root / "runs/card", self.root / "runs/processor", "--json", self.root / "compare.json")
         found = json.loads((self.root / "compare.json").read_text())
         note = found["notes"][0]
-        self.assertEqual((code, len(found["pairs"]), found["components_left_out"], len(found["notes"]), note["what"], note["done"], note["values"][1]["IFBench"]), (0, 1, [], 1, "sampling_place", "noted", "processor"), said)
+        self.assertEqual((code, len(found["pairs"]), found["components_left_out"], len(found["notes"]), note["what"], note["done"], note["values"][1]["IFBench"]), (0, 1, [], 2, "sampling_place", "noted", "processor"), said)
         self.assertEqual(said.count("model (card) and model (processor) sampled in other places (card; processor). With these samplers both count as the processor, and that leaves nothing out."), 1, said)
         # With a top-k and a penalty the card is another matter: said once for all benchmarks, each run keeps its own index, and none is named as higher.
         kept = {}
@@ -983,7 +983,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             (self.root / "runs" / name / "index-run.json").write_text(json.dumps(saved))
         code, said = self.said("compare", self.root / "runs/card", self.root / "runs/processor", "--json", self.root / "compare.json")
         found = json.loads((self.root / "compare.json").read_text())
-        self.assertEqual((code, found["pairs"], found["components_left_out"], {note["what"] for note in found["notes"]}), (0, [], QUICK[:4], {"sampling"}), said)
+        self.assertEqual((code, found["pairs"], found["components_left_out"], {note["what"] for note in found["notes"]}), (0, [], QUICK[:4], {"sampling", "settings"}), said)
         self.assertEqual((said.count("left out of the differences"), "is higher" in said, index.NOT_MATCHED in said, index.OWN_INDEX in said), (1, False, True, True), said)
         self.assertEqual(found["runs"][0]["index"]["value"], 48.3)
         for name in ("card", "processor"):

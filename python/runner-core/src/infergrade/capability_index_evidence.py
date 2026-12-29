@@ -263,6 +263,9 @@ def overrides(setup: Mapping[str, Any], *, tier: Mapping[str, str], own_limits: 
     thinking = setup.get("reasoning") or {}
     if thinking and thinking.get("asked") != "highest":
         given("thinking", thinking["asked"])
+        without = (model.get("reasoning") or {}).get("off_settings")
+        if thinking["asked"] == batches.OFF and without and without != model["sampler"]["settings"]:  # nobody gave this by hand: it is what the maker names for the way that was asked for
+            found[-1][FOLLOWS] = [{"name": "sampler", "value": {"settings": dict(without), "source": model["reasoning"]["source"]}, "instead_of": {"settings": dict(model["sampler"]["settings"]), "source": model["sampler"].get("source")}}]
     if thinking and model.get("reasoning") and model["reasoning"] != (listed or {}).get("reasoning"):
         given("thinking_levels", {"levels": list(model["reasoning"]["levels"]), "source": model["reasoning"]["source"]})
     if model["sampler"]["settings"] != ((listed or {}).get("sampler") or {}).get("settings"):
@@ -285,6 +288,35 @@ def overrides(setup: Mapping[str, Any], *, tier: Mapping[str, str], own_limits: 
     return found + [dict(one) for one in earlier if one["name"] == "python" and not python]
 
 
+FOLLOWS = "follows"  # on an entry of `overrides`: what else changed with it, which nobody gave by hand
+
+
+def thinking_words(level: str, follows: Sequence[Mapping[str, Any]] = ()) -> str:
+    """How a run was asked to think, and the sampler that came with it where the maker names another one for that."""
+    changed = next((one for one in follows if one["name"] == "sampler"), None)
+    return batches.level_words(level) + ("" if not changed else ", and with it the maker's sampler for answering without thinking: %s; with thinking the maker gives %s" % (
+        _settings(changed["value"]["settings"]), _settings(changed["instead_of"]["settings"])))
+
+
+def way_words(setup: Mapping[str, Any]) -> str:
+    """The same for the setup's line, by the setup's own record."""
+    level = batches.level_of(setup) if setup.get("reasoning") else batches.ON
+    follows = next((one[FOLLOWS] for one in setup.get("overrides") or [] if one["name"] == "thinking" and one.get(FOLLOWS)), ())
+    return thinking_words(str(level), follows) if follows else "%s, the makers' sampler" % batches.level_words(level)
+
+
+def sampler_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> Optional[Dict[str, List[Any]]]:
+    """The sampler settings in which two setups differ, by name, each with both values. Empty where the sampler is the same, None where a setup does not say."""
+    models = one.get("model") or {}, other.get("model") or {}
+    key = "sampler_sent" if all(model.get("sampler_sent") for model in models) else "sampler"
+    held = [(model.get(key) or {}) if key == "sampler_sent" else (model.get(key) or {}).get("settings") or {} for model in models]
+    return {name: [side.get(name) for side in held] for name in dict.fromkeys([*held[0], *held[1]]) if held[0].get(name) != held[1].get(name)} if all(held) else None
+
+
+def apart_in_words(found: Mapping[str, Sequence[Any]]) -> str:
+    return ", ".join("%s (%s)" % (name.replace("_", " "), "; ".join("not named" if value is None else str(value) for value in values)) for name, values in found.items())
+
+
 def _settings(value: Mapping[str, Any]) -> str:
     return ", ".join("%s %s" % (name.replace("_", " "), setting) for name, setting in value.items())
 
@@ -293,7 +325,7 @@ def override_words(one: Mapping[str, Any], name_of: Callable[[str], str]) -> str
     """One entry of `overrides` for a reader, with every benchmark by its name."""
     name, value = one["name"], one["value"]
     return {"reply_limit": lambda: "reply limit of %s" % ", ".join("%s %s tokens" % (name_of(part), format(limit, ",")) for part, limit in value.items()),
-            "thinking": lambda: batches.level_words(value),
+            "thinking": lambda: thinking_words(value, one.get(FOLLOWS) or ()),
             "thinking_levels": lambda: "the model's levels of reasoning (%s)" % (", ".join(value["levels"]) or "none"),
             "sampler": lambda: "the sampler, quoted from the model's card (%s)" % _settings(value["settings"]),
             "components": lambda: "%s not asked" % ", ".join(map(name_of, value["not_asked"])),

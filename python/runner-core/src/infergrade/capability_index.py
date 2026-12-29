@@ -2956,8 +2956,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
                  setup["model"]["source"]["provider"], setup["model"]["source"]["repository"]) if (setup["model"].get("source") or {}).get("provider") else ""),
              "Machine%s" % ("s  %d: see each row" % len(setup["machines"]) if setup.get("machines") else "   %s" % (
                  ", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"])),
-             "Setup     tier %s · %s, the makers' sampler · seed %s · %s · cards %s · %s%s" % (
-                 tier_shown(setup["tier"]), level_words(level_of(setup)) if setup.get("reasoning") else "thinking on", setup["seed"], at_once_words(setup), setup["cards"] or "-", setup["runtime"],
+             "Setup     tier %s · %s · seed %s · %s · cards %s · %s%s" % (
+                 tier_shown(setup["tier"]), evidence.way_words(setup), setup["seed"], at_once_words(setup), setup["cards"] or "-", setup["runtime"],
                  " · customer %s" % setup["customer"]["label"] if setup.get("customer") else ""),
              "Runner    %s" % (setup["commit"] or "unknown")]
     if summary.get("batch"):
@@ -4645,6 +4645,22 @@ def asked_by_both(component: str, one: str, other: str) -> List[str]:
     return [name for name, digest in first.items() if name in second and second[name] == digest]
 
 
+def settings_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> Dict[str, List[str]]:
+    """What else two runs of one model file were asked with that is not the same, in words, by what it is: only what both setups record."""
+    def build(setup: Mapping[str, Any]) -> Optional[str]:
+        ran = (setup.get("server_build") or {}).get("ran") or {}
+        return "%s, sha256 %s..." % (ran.get("build") or ran.get("runtime"), str(ran["server_sha256"])[:8] + "/" + str(ran.get("beside_binary_sha256"))[:8]) if ran.get("server_sha256") else None
+
+    def context(setup: Mapping[str, Any]) -> Optional[str]:
+        held = {COMPONENTS[name]["name"]: size for name, size in (setup.get("context_tokens") or {}).items() if name in COMPONENTS and name in one["panels"] and name in other["panels"]}
+        return (", ".join("%s %s" % (name, format(size, ",")) for name, size in held.items()) if len(set(held.values())) > 1 else format(next(iter(held.values())), ",")) if held and all(held.values()) else None
+
+    def cache(setup: Mapping[str, Any]) -> Optional[str]:
+        return "keys %(k)s, values %(v)s" % setup["kv_cache"] if setup.get("kv_cache") else None
+    found = {what: [read(one), read(other)] for what, read in (("context in tokens", context), ("KV cache", cache), ("server build", build), ("seed", lambda setup: str(setup["seed"])))}
+    return {what: [str(value) for value in pair] for what, pair in found.items() if None not in pair and pair[0] != pair[1]}
+
+
 def note_words(note: Mapping[str, Any]) -> str:
     """One thing in which two runs of a comparison differ beyond their model, and what the comparison did about it, as a sentence."""
     runs, name, values = "%s and %s" % tuple(note["runs"]), note["name"], note["values"]
@@ -4659,7 +4675,14 @@ def note_words(note: Mapping[str, Any]) -> str:
         return "In %s, %s differ in whether the model got its own earlier reasoning back (%s; %s). That can change a score, and leaves nothing out" % (
             name, runs, *(batches.HISTORY_WORDS[value] for value in values))
     if note["what"] == "reasoning" and note["done"] == "noted":
-        return "%s were asked with other reasoning (%s; %s) on %s. The difference is also that of the two ways of asking, and that leaves nothing out" % (runs, *map(level_words, values), name)
+        said, sampler = "%s were asked with other reasoning (%s; %s) on %s" % (runs, *map(level_words, values), name), note["sampler"]
+        if sampler:
+            return "%s, and with another sampler: %s. The difference is that of the two ways of asking and of the two samplers together, and nothing here tells them apart" % (said, evidence.apart_in_words(sampler))
+        return "%s. %s. The difference is also that of the two ways of asking, and that leaves nothing out" % (said, "Whether their sampler is the same is not recorded" if sampler is None else "Their sampler is the same")
+    if note["what"] == "sampler":
+        return "%s asked one model file with another sampler: %s. The difference is also that of the two samplers" % (runs, evidence.apart_in_words(note["sampler"]))
+    if note["what"] == "settings":
+        return "%s asked one model file with other settings: %s" % (runs, "; ".join("%s (%s; %s)" % (what, *pair) for what, pair in note["differs_in"].items()))
     if note["what"] == "sampling_place":
         return "%s sampled in other places (%s; %s). With these samplers both count as the processor, and that leaves nothing out" % (runs, *map(batches.by_benchmark, values))
     if note["what"] == "sampling":
@@ -4698,7 +4721,7 @@ def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], mad
     lines: List[str] = []
     for what, done in dict.fromkeys((note["what"], note["done"]) for note in notes):
         same = [note for note in notes if (note["what"], note["done"]) == (what, done)]
-        if len({note["at"] for note in same}) == 1 or what in ("customer", "terminal_bench_turns"):
+        if len({note["at"] for note in same}) == 1 or what in ("customer", "terminal_bench_turns", "sampler", "settings") or (what, done) == ("reasoning", "noted"):
             lines += dict.fromkeys(note["words"] for note in same)
             continue
         if done == "noted":
@@ -4771,6 +4794,8 @@ def compare(args: argparse.Namespace) -> int:
         both = (labels[a], labels[b])
         if one.get("protocol") != other.get("protocol"):
             raise IndexError_("%s and %s differ in their mode (%s and %s), so their scores cannot be set side by side." % (*both, one.get("protocol"), other.get("protocol")))
+        same_file = one["model"].get("sha256") is not None and one["model"].get("sha256") == other["model"].get("sha256")
+        sampler = evidence.sampler_apart(one, other)
         numbers: Tuple[Dict[str, List[int]], Dict[str, List[int]]] = ({}, {})  # how many each run asked at once, by benchmark
         sampled: Tuple[Dict[str, str], Dict[str, str]] = ({}, {})  # and where each sampled, for benchmarks that count as sampled alike in two places
         for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not COMPONENTS[name].get("extension")]:
@@ -4818,9 +4843,8 @@ def compare(args: argparse.Namespace) -> int:
             if levels[0] != levels[1]:
                 # Two models have the levels that their makers gave them. One file at two levels is a comparison of the levels, and is said to be one. Where one run does not
                 # record its level, nothing tells what such a difference would be of.
-                same_file = one["model"].get("sha256") == other["model"].get("sha256")
                 if same_file or None in levels or OFF in levels:
-                    notes.append({**about, "what": "reasoning", "values": levels, "done": "left_out" if same_file and None in levels else "noted", "shown": list(map(level_words, levels))})
+                    notes.append({**about, "what": "reasoning", "values": levels, "done": "left_out" if same_file and None in levels else "noted", "shown": list(map(level_words, levels)), "sampler": sampler})
             graded = [row.get("lane_sha256") if row.get("scoring_version") is None else row["scoring_version"] for row in pair]
             if graded[0] != graded[1]:
                 notes.append({**about, "what": "scoring_version", "values": graded, "done": "left_out", "shown": ["unknown" if value is None else str(value)[:16] for value in graded]})
@@ -4841,6 +4865,12 @@ def compare(args: argparse.Namespace) -> int:
             notes.append({"component": None, "name": None, "runs": list(both), "at": (a, b), "what": "at_once", "values": [{name: held[name] for name in apart} for held in numbers], "done": "noted"})
         if sampled[0]:
             notes.append({"component": None, "name": None, "runs": list(both), "at": (a, b), "what": "sampling_place", "values": list(sampled), "done": "noted"})
+        about_both = {"component": None, "name": None, "runs": list(both), "at": (a, b), "done": "noted"}
+        if same_file and sampler and not any(note["what"] == "reasoning" and note["at"] == (a, b) and note["done"] == "noted" for note in notes):  # two models have the samplers that their makers gave them
+            notes.append({**about_both, "what": "sampler", "sampler": sampler, "values": [{key: pair[side] for key, pair in sampler.items()} for side in (0, 1)]})
+        others = settings_apart(one, other) if same_file else {}
+        if others:
+            notes.append({**about_both, "what": "settings", "differs_in": others, "values": [{key: pair[side] for key, pair in others.items()} for side in (0, 1)]})
     for note in notes:  # one line for all benchmarks of which the same is to be said
         alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version", "reply_limit", "one_queue", "reasoning") else [note["name"]]
         note["words"] = note_words({**note, "name": ", ".join(alike) if note["name"] else None})

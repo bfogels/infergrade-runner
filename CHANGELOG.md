@@ -20,6 +20,8 @@ incremental changes only — see the git history.
   that nobody documents, no longer counts. For a model with a switch, thinking on and off have to render two prompts, and every plain question is checked to have reached the model the selected way. The report names the kind of proof.
 - **`plan` and the first lines of `run` name every setting that was given by hand,** with what the index would do, and say that the run then counts as other settings. How the model is asked to think, and what showed it, is said before the first
   question, for thinking off as for a level.
+- **Thinking off names the sampler that comes with it.** Where a model's maker gives other settings for answering without thinking, they were used and not mentioned. `plan`, `run` and the report now print both samplers. The report's JSON has the
+  second one under the override that it follows from (`follows`). `compare` names every sampler setting in which two runs differ, and for two runs of one file also their context, KV cache, server build and seed.
 - **No run is called "thinking off" that a model's template asks at a level.** Off has to render another prompt than thinking on and than every documented level. Otherwise the run is refused with what the template does.
 - **The worker starts no index run that the memory estimate has no room for,** not even with one question at a time. The job fails with `memory estimate exceeded available budget, run not attempted`, and
   has no score. A run by hand still starts, with a warning, and its report says so. The memory is looked at before every later start too: a job that has no room for its next benchmark stops there, goes back
