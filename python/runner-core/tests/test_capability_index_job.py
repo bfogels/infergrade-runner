@@ -933,8 +933,9 @@ class StandInRun(Worker):
         bodies = self.sent(hub)
         self.assertEqual(self.once(hub), {"claimed": True, "job_id": "job-00000001", "status": "completed", "stop": False})
         written = json.loads((self.folder / "index" / "index-report.json").read_text())
-        self.assertEqual(bodies, [{"claim_id": bodies[0]["claim_id"], "report_sha256": lane._digest(written), "report": written}])
-        self.assertEqual((hub.status, hub.digest), ("completed", lane._digest(written)))
+        marked = {**written, "publishable": False}
+        self.assertEqual(bodies, [{"claim_id": bodies[0]["claim_id"], "report_sha256": lane._digest(marked), "report": marked}])
+        self.assertEqual((hub.status, hub.digest), ("completed", lane._digest(marked)))
         self.assertEqual((written["experimental"], written["publishable"]), (True, False))  # without these two the Hub takes no report
         self.assertEqual(json.loads((self.folder / "result.json").read_text()), written)
 
@@ -1464,8 +1465,10 @@ class RealRun(RealRunHere):
         with mock.patch.dict(os.environ, {"USER": "runner", "LOGNAME": "quick"}):  # a user whose name is a word of the report changes nothing in it
             self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
         report = bodies[0]
-        self.assertEqual(report, json.loads((self.folder / "index" / "index-report.json").read_text()))
-        self.assertEqual((report["version"], report["experimental"], report["publishable"]), (index.VERSION, True, False))
+        kept = json.loads((self.folder / "index" / "index-report.json").read_text())
+        self.assertNotIn("publishable", {**kept, **json.loads((self.folder / "result.json").read_text())})  # what stays here says nothing of whether a run is public
+        self.assertEqual(report, {**kept, "publishable": False})
+        self.assertEqual((report["version"], report["experimental"], report["publishable"]), (index.VERSION, True, False))  # on the way out, or the Hub refuses it
         setup, tier = report["setup"], index.TIERS["quick"]
         # It is the run that the job asked for, as the Hub's reader compares it: index, tier, protocol, sampler and time limit.
         self.assertEqual((report["index"]["index"], setup["tier"], setup["protocol"], setup["model"]["sampler"], 3600 * setup["hours"]),
@@ -1732,7 +1735,7 @@ class DeliverTests(RealRunHere):
         self.assertIn("the Hub keeps the report: result xjob-00000001\nto see it, sign in to the Hub and open /capability-index.html?job=xjob-00000001\n", out)
         self.assertEqual(self.files(), before)  # it only reads the folder
         body = self.bodies[0]
-        self.assertEqual(body["report"], json.loads(before["index-report.json"]))
+        self.assertEqual(body["report"], {**json.loads(before["index-report.json"]), "publishable": False})  # the mark that the Hub asks for
         setup = body["report"]["setup"]
         self.assertEqual(body["run"], {"index": CURRENT, "tier": "quick", "protocol": "reference_v1", "sampler": JOB["sampler"], "slots": setup["slots"],
                                        "limits": {"component_wall_seconds": 9000}, "model": {"label": "some-model-q4", "sha256": setup["model"]["sha256"]}})
@@ -1841,7 +1844,7 @@ class DeliverTests(RealRunHere):
                 body, report = self.bodies[0], json.loads(json.dumps(index.read_run(self.output)))
                 # The reason stands in three places of a report. All else is what the records say, byte for byte.
                 expected = json.loads(json.dumps(report).replace(json.dumps(why)[1:-1], json.dumps(sent or why)[1:-1]))
-                self.assertEqual({**body["report"], "written": None}, {**expected, "written": None})
+                self.assertEqual({**body["report"], "written": None}, {**expected, "written": None, "publishable": False})
                 self.assertGreaterEqual(json.dumps(body["report"]).count(json.dumps(sent or why)[1:-1]), 3)
                 text = json.dumps(body)
                 for private in (str(self.work), "/Volumes", "Drive", "private/project", "models/x", "somebody", "box-of", "a.log", self.TOKEN):

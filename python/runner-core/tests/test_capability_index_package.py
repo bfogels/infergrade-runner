@@ -385,7 +385,7 @@ class Installed(unittest.TestCase):
         self.assertIn("Runner    v" + __version__, (self.work / "by-hand" / "index-report.txt").read_text())
         # The job: claimed with the offer, run in its own folder, and its report sent as the run wrote it.
         self.assertEqual(said["job"], {"claimed": True, "job_id": "job-00000001", "status": "completed", "stop": False})
-        self.assertEqual(said["sent"], json.loads((self.work / "state" / "job-00000001" / "index" / "index-report.json").read_text()))
+        self.assertEqual(said["sent"], {**json.loads((self.work / "state" / "job-00000001" / "index" / "index-report.json").read_text()), "publishable": False})
         self.assertEqual((said["sent"]["setup"]["commit"], said["sent"]["setup"]["model"]["sampler"], said["sent"]["index"]["index"]), ("v" + __version__, JOB["sampler"], JOB["index"]))
         self.assertIn(index_job.JOB_TYPE, said["types"])
         options = said["claim"]["capability_index"].pop("options")  # the copy carries the panel of every batch

@@ -1419,10 +1419,11 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   `infergrade.capability_index_pool.candidate_1`. `report`, `compare` and `pool` read the run folders again, so a
   folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
-  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. A report
+  (`"experimental": true`: the index is new, and its method can still change), and the text report and the page end with that line. A report
   leaves the machine in two ways only: the experimental worker sends it when the run was a job from a Hub
   (`docs/experimental_worker.md`), and [`deliver`](#send-a-finished-run-to-the-hub) sends it when you say so. Both send
-  `index-report.json` with this machine's folder names removed.
+  `index-report.json` with this machine's folder names removed. Whether a delivered run is public is decided by the Hub and stated by the notice that both show, never by a field of the report. Reports before
+  this format said `"publishable": false`, which was no promise that a run stays private. On its way to the Hub a report still gets that mark, because the Hub's queue refuses a report of any kind without it.
 
 ### What shows how a run was asked
 

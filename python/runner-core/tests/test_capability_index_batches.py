@@ -1213,7 +1213,7 @@ class PoolTests(made.MadeUpRuns):
         second = self.batch("second", 2, 0.5)
         before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         code, said, found = self.pool(first, second)
-        self.assertEqual((code, found["version"], found["experimental"], found["publishable"], found["pooled_runs"], found["separated"], found["rounds"]),
+        self.assertEqual((code, found["version"], found["experimental"], "publishable" in found, found["pooled_runs"], found["separated"], found["rounds"]),
                          (0, "infergrade.capability_index_pool.candidate_1", True, False, ["first", "second"], [], [1]))
         gpqa = found["components"][0]
         self.assertEqual((gpqa["component"], gpqa["questions"], gpqa["batches"], gpqa["of_batches"], gpqa["of_questions"], gpqa["asked_more_than_once"]), ("gpqa_diamond", 100, [1, 2], 4, 198, 0))

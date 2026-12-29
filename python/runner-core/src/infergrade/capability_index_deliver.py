@@ -141,7 +141,7 @@ def send(api_url: str, body: Mapping[str, Any], index: Any) -> Dict[str, Any]:
 def prepared(output: Path, index: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """What is sent for this folder, and the report as it stays here."""
     report = finished(output, index)
-    sent = without_this_machine(report, output)
+    sent = index_job.for_the_hub(without_this_machine(report, output))
     return {"run": described(sent, index), "report": sent, "report_sha256": lane._digest(sent)}, report
 
 

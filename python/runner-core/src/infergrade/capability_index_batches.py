@@ -613,7 +613,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
               # For an audit: runs with one scoring version are pooled whatever the digest of the lane's code that asked them.
               "lane code": [sorted({each["lane_sha256"] for one in components for each in one["runs"] if each["run"] == name and each["lane_sha256"]}) for name, _ in used]}
     first_setup = summaries[0][1]["setup"]
-    return {"version": POOL_VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    return {"version": POOL_VERSION, "experimental": True, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
             "asked_under": {name: {**summary["asked_under"], "words": index.asked_under_words(summary["asked_under"])} for name, (_, summary) in zip(names, summaries)},
             "pooled_runs": [name for name, _ in used], **index.tiers_of_drafts(names, [summary for _, summary in summaries]), "state": index.DEFINITION["state"], "index_words": index.definition.index_words(index.DEFINITION), "index": found, "components": components, "separated": separated,

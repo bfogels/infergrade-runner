@@ -737,6 +737,13 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
     return sendable(value, "")
 
 
+def for_the_hub(report: Mapping[str, Any]) -> Dict[str, Any]:
+    """An index report as it is sent. The Hub's queue takes a report of any kind only with `publishable: false`, its mark for what is none of its older, verified result
+    bundles, and refuses every other one with HTTP 400. So the mark is put on here, on the way out. The report itself does not have it, because there it says nothing true:
+    a run that is sent is public by the Hub's own rule, as WORKER_NOTICE and DELIVER_NOTICE say. It can go when no Hub asks for it any more."""
+    return {**report, "publishable": False}
+
+
 def local_folders(folder: Path, setup: Mapping[str, Any], machine: Machine = Machine()) -> List[Path]:
     """The folders of this machine that a report's reasons can name, for the accounts in them: the home folder, the jobs, what the run fetches, this checkout,
     the harnesses, and where the model file is. A model file can be a link, as in Hugging Face's cache, and the run names the file it leads to."""

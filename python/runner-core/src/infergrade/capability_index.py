@@ -160,6 +160,8 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # has its own `server` and `harness`. Since 2026-12-29, before anything read candidate_8, the setup's `one_queue`, `slots_given` and `asked_once` are true or false and `batch`,
 # `at_once`, `customer`, `reasoning`, `terminal_bench_turns` and `model.source` null where there is none, and a run of a batch has its `round` also when that is 1. A report without one of these
 # is of a folder that an earlier version began: there it is not known, and it does not mean false. New too: `time_per_task`, on each row and for the run. Nothing of candidate_7 is gone or means something else.
+# `publishable` is gone, which was false in every report before: it was written when no index report left the machine, and read as a promise that a run stays private.
+# Nothing here read it. `experimental` stays: the index is, and its method can still change. Whether a run is public no field says (capability_index_job.for_the_hub).
 VERSION = "infergrade.capability_index_run.candidate_8"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -3153,7 +3155,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     setup, spent = evidence.of_setup(setup, every), times_of(output, every)
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
     # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
-    summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "asked_under": asked_under(output, setup),
+    summary = {"version": VERSION, "experimental": True, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "asked_under": asked_under(output, setup),
                "index": index_of(results), "components": results, "projected_hours": {} if setup.get("machines") else projections(results, setup["tier"]), "projection_lacks": projection_lacks(results), "time_per_task": None if setup.get("machines") else evidence.of_run(results, spent)}
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
     # Only counted components are parts of the index. Diagnostics are named apart, so that no count of the index holds one.
@@ -4976,7 +4978,7 @@ def compare(args: argparse.Namespace) -> int:
                       "index": {key: summary["index"].get(key) for key in ("value", "interval", "estimated", "components_counted")},  # as in the table, see `index_column`
                       "scores": {name: {key: row.get(key) for key in ("score", "interval", "questions", "counted", "reply_limits_asked", "reply_limits_count_as")}
                                  for name, row in rows[at].items() if row["score"] is not None}} for at, (folder, summary) in enumerate(zip(folders, summaries))]
-        write_json_atomic(args.json, {"version": VERSION, "experimental": True, "publishable": False, "runs": described, "tier": tiers[0] if len(tiers) == 1 else None, "tiers": tiers,
+        write_json_atomic(args.json, {"version": VERSION, "experimental": True, "runs": described, "tier": tiers[0] if len(tiers) == 1 else None, "tiers": tiers,
                                       "components_used": usable, "components_left_out": left_out, "index_column": "each_runs_own" if own else "over_components_used",
                                       "notes": notes, "pairs_tested": pairs, "pairs_not_compared": [{"first": labels[a], "second": labels[b]} for a, b in alone],
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,

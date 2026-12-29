@@ -550,5 +550,6 @@ A job that names its model by a link has no field for the model's levels of reas
 For the other job types, the lane's own report: the model label, digests of the model and server files, context
 size and GPU layers, all settings, counts, timings, item ids and a memory summary. For an
 attached server it includes its loopback address. It holds no questions, replies or file
-paths. Reports must be marked experimental and not publishable, or the Hub refuses them.
+paths. The Hub takes a report of this queue only with the marks `"experimental": true` and `"publishable": false`. They keep it apart from the Hub's older, verified results, and do not say whether it is
+shown: index results are public. An index report gets the second mark only as it is sent.
 When something fails, only a short fixed reason is sent.

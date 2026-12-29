@@ -2189,7 +2189,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
             self.save(folder, {**self.setup(components=("ifbench",)), "protocol": "reference_v1"})
             saved = json.loads((folder / "index-report.json").read_text())
-            self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
+            self.assertEqual((saved["version"], saved["experimental"], "publishable" in saved), (index.VERSION, True, False))
             # Whether an estimated number may travel is not decided here: the field stays, and stays true.
             self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
             words = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, and there it is public."
@@ -2198,7 +2198,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)
             code, _ = self.compared(folder, folder, "--json", folder / "pairs.json", "--html", folder / "pairs.html")
             pairs = json.loads((folder / "pairs.json").read_text())
-            self.assertEqual((code, pairs["experimental"], pairs["publishable"]), (0, True, False))
+            self.assertEqual((code, pairs["experimental"], "publishable" in pairs), (0, True, False))
             self.assertIn("<li>Experimental. This comparison stays on this machine: nothing uploads it.</li>", (folder / "pairs.html").read_text())
 
     def test_a_folder_reported_under_the_older_format_name_is_still_reported_and_compared(self):

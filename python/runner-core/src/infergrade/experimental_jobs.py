@@ -576,6 +576,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             return "lost", None
         if job["type"] == index_job.JOB_TYPE:
             queue.say_public(say)
+            report = index_job.for_the_hub(report)
         if queue.complete(job_id, claim_id, report):
             return "completed", None
         say("the Hub did not confirm the result; it is saved and will be sent again")
