@@ -357,13 +357,13 @@ class WhatIsStoredAndShown(v01.Runs):
                                  server={"context_tokens": request["server"]["context_tokens"]}, concurrency=request.get("concurrency", 1))
             for item in report["items"]:
                 item["seconds"] = 12.0
-            (folder / "run.json").write_text(json.dumps({"state": "complete", "identity": {}, "attempts": [{"asked": True}]}))
+            (folder / "run.json").write_text(json.dumps({"state": "complete", "identity": {}, "attempts": made.served(folder)}))
             made.left_by_the_lane(folder, report, regrade=None)
             return report
 
         for target, name, value in (
                 (index, "accelerator", lambda: "metal"), (index, "prepare", lambda panels, say, cache=None, python=None: {}), (index, "harness_python_problem", lambda *_: None),
-                (index, "server_files", lambda *_: {"server": "/s", "server_sha256": "1" * 64, "runtime": v01.RUNTIME}), (index, "model_file", lambda model_, *_: (str(model), ("2" if "path" in model_ else "3") * 64)),
+                (index, "server_files", lambda files, kind, *_: {"server": "/s", "server_sha256": "1" * 64, "runtime": index.RUNTIMES[kind]}), (index, "model_file", lambda model_, *_: (str(model), ("2" if "path" in model_ else "3") * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
                 (index, "MEASURED_ON", ()), (index.escalate, "memory_of", lambda request, cache, say, go=None: None), (index.escalate, "mac_memory", lambda enough=None: None),  # no server is started to see what a model takes or how fast it is
                 (lane, "run", lane_run), (lane, "rescore", lambda folder, cache, model_code_on_this_machine=None: made.regraded(folder))):

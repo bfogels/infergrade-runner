@@ -193,7 +193,10 @@ that holds `--output`). A folder counts for this setup when its model label, sam
 this run's. For each benchmark it notes the batches that such folders hold with a score, a standard run's
 included. The batch asked is the lowest of which something is still to be asked, and what is held already is
 left out with the folder's name. A run that was stopped is continued by the same command. When nothing is left,
-the command says so and names `pool`. `pool` begins with the runs that it left out, and where fewer than two runs of one setup remain it prints no index, says why and ends with
+the command says so and names `pool`. `pool` holds the runs to one setup as a whole, also where they asked different benchmarks: mode, sampler, what the sampling counts as, level of reasoning, server build or the digests
+of a server given by hand, the types of the KV cache, a reply limit given by hand, and the context. A folder whose server log does not show the
+cache types does not record them. It is alike only with another such folder, and the reason says `not recorded`. It pools the largest set of runs that agree, in whatever order they are named, and refuses where two sets are of one size. A benchmark's own part (its limit, tools, sandbox
+and scoring version) is checked within that benchmark. `compare` and `--batch next` go by the same function. `pool` begins with the runs that it left out, and where fewer than two runs of one setup remain it prints no index, says why and ends with
 exit code 2. This first check is by label; `pool` then checks the whole setup from
 what the lane recorded.
 

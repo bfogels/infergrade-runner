@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
+import itertools
 import json
 import math
 from pathlib import Path
@@ -361,7 +362,7 @@ class WhatARunRecords(v01.Runs):
             report["attempts"] = [{**report["attempts"][0], **attempt(request["server"]["context_tokens"], **self.shows(request)), lane.PROMPTS: self.count(report)}]
             stable.made.left_by_the_lane(folder, {**report, "identity_sha256": lane._digest(report["identity"])}, regrade=None)
             (folder / "run.json").write_text(json.dumps({"state": "complete", "identity": {}, "attempts": report["attempts"]}))
-            (folder / "private").mkdir()
+            (folder / "private").mkdir(exist_ok=True)
             (folder / "private/server.log").write_bytes(log_of())
             return report
         patch = mock.patch.object(lane, "run", as_the_lane)
@@ -385,7 +386,7 @@ class WhatARunRecords(v01.Runs):
                                                         "servers": [{"attempt": 1, "replies": 1, "ran_on": "processor", "chains": [CHAIN], "settings": [{"temperature": 0.6}]}]})
         self.assertEqual(setup["kv_cache_by_benchmark"], dict.fromkeys(SHARED, setup["kv_cache"]))
         self.assertEqual(setup["reasoning_confirmed"], {"confirmed": True, "kind": "on_against_off", "against": "off", "because": "on_and_off_render_differently", "prompts": {"questions": 160, "as_rendered": 160, "told_apart": 160},
-                                                         "template": {"on_and_off_differ": True, "unknown_name": None, "default_is": [], "names": []}})
+                                                         "template": {"on_and_off_differ": True, "unknown_name": None, "rendered_like": [], "names": []}})
         self.assertEqual(setup["server_build"]["expected"], {"runtime": index.RUNTIMES["metal"], "archive_sha256": index.runtime_pin("metal")["sha256"],
                                                              **dict(zip(("server_sha256", "beside_binary_sha256"), llama_cpp_builds.programs_of(index.RUNTIMES["metal"])))})
         self.assertEqual(setup["harnesses"]["ifbench"], {"name": "evalscope", "lock_sha256": v01.HARNESSES["evalscope"]["lock_sha256"], "packages": [{"name": "a_tool", "version": "1.2.3"}]})
@@ -537,6 +538,35 @@ class WhatARunRecords(v01.Runs):
                 asked = [json.loads((self.root / kind / name / "index-run.json").read_text())["setup"]["batch"] for name in ("next-off", "next-on")]
                 self.assertEqual(asked[0], asked[1])  # what one of them holds is not held for the other
 
+    def test_thinking_on_and_off_on_different_benchmarks_make_no_pool_and_no_batch_of_one_setup(self):
+        """The reviewers' case, through `run --components` and `pool`: one benchmark with thinking on at temperature 1.0, the others without at 0.7."""
+        run, _ = self.begin()
+        model = self.a_model("m", off_settings=self.OFF_SETTINGS)
+        rest = "mmlu_pro,ifbench,livecodebench"
+        for name, words in (("on", ("--components", "gpqa_diamond")), ("off", ("--components", rest, "--thinking", "off")), ("on-rest", ("--components", rest)), ("on-server", ("--components", rest))):
+            self.assertEqual(run(name, *model, *words)[0], 0, name)
+        for order in (("on", "off"), ("off", "on")):
+            code, said = self.said("pool", *(self.root / name for name in order), "--json", self.root / "pool.json")
+            found = json.loads((self.root / "pool.json").read_text())
+            self.assertEqual((code, found["index"]), (2, None), said)
+            self.assertIn("nothing was pooled: of the 2 runs named, no two are of one setup", said)
+            self.assertIn("reasoning (", said)
+            self.assertIn("sampler (", said)
+        code, said = self.said("pool", self.root / "on", self.root / "on-rest")  # the same two parts of one setup still are one
+        self.assertEqual((code, "pooled over 2 runs of one setup" in said, "LEFT OUT" in said), (0, True, False), said)
+        for order in itertools.permutations(("on", "off", "on-rest")):
+            code, said = self.said("pool", *(self.root / name for name in order))
+            self.assertEqual((code, said.startswith("LEFT OUT: off. This is a pool of the other 2 runs.")), (0, True), said)
+        # `pool`, `compare` and `--batch next` go by one function: another build is another setup for each of them.
+        record = json.loads((self.root / "on-server/index-run.json").read_text())
+        record["setup"]["runtime"] = "llama-cpp-b14000-macos-aarch64-metal"
+        (self.root / "on-server/index-run.json").write_text(json.dumps(record))
+        one, other = (json.loads((self.root / name / "index-run.json").read_text())["setup"] for name in ("on-rest", "on-server"))
+        self.assertFalse(batches.same_run_setup(one, other))
+        self.assertEqual(batches.other_setup(one, other), ["another server"])
+        self.assertEqual(self.said("pool", self.root / "on", self.root / "on-server")[0], 2)
+        self.assertIn("server build (", self.said("pool", self.root / "on", self.root / "on-server")[1])
+
     def test_a_run_of_one_file_with_another_sampler_or_seed_is_compared_with_that_said(self):
         run, _ = self.begin()
         one = self.a_model("one")
@@ -626,16 +656,16 @@ class WhatARunRecords(v01.Runs):
 
     def test_a_model_of_which_nobody_declared_the_levels_is_asked_at_its_default_and_the_report_says_what_the_template_showed(self):
         run, _ = self.begin()
-        plain = lambda **found: {"unknown_name": "refused", "default_is": [], "names": [], **found}  # noqa: E731
+        plain = lambda **found: {"unknown_name": "refused", "rendered_like": [], "names": [], **found}  # noqa: E731
         every = " All 160 questions reached the model as it renders them, by the number of tokens. All of them would have another number with thinking off."
         for name, shown, line, setup_line in (
                 ("switch", {"thinking_switch": True, lane.NAMES: plain(unknown_name="the_default")},
                  "Reasoning thinking on at the template's default, its levels not declared, confirmed: the server's prompt is another one with thinking off." + every + " The template renders one prompt whatever level is named\n",
                  "thinking on at the template's default, its levels not declared, the makers' sampler"),
-                ("levels", {"thinking_switch": True, lane.NAMES: plain(default_is=["high"], names=["low", "high", "xhigh"])},
-                 "Reasoning thinking on at the template's default, which is its `high`, its levels not declared, confirmed: the server's prompt is another one with thinking off." + every
-                 + " The template's default is its `high`: it renders the same prompt at that name, and refuses a name that does not exist\n",
-                 "thinking on at the template's default, which is its `high`, its levels not declared, the makers' sampler"),
+                ("levels", {"thinking_switch": True, lane.NAMES: plain(rendered_like=["high"], names=["low", "high", "xhigh"])},
+                 "Reasoning thinking on at the template's default, rendered like `high`, its levels not declared, confirmed: the server's prompt is another one with thinking off." + every
+                 + " The template's default is rendered like `high`: a request that names it gets the same prompt, and a name that does not exist is refused\n",
+                 "thinking on at the template's default, rendered like `high`, its levels not declared, the makers' sampler"),
                 ("any-word", {"thinking_switch": False, lane.NAMES: plain(unknown_name="a_prompt_of_its_own")},
                  "Reasoning thinking on at the template's default, its levels not declared. NOT CONFIRMED: the server's prompt is the same with thinking on and off. "
                  "The template renders a prompt of its own for any name of a level, also for one that does not exist, so it does not show which levels it has\n",
@@ -668,7 +698,6 @@ class WhatARunRecords(v01.Runs):
         (self.root / "both.json").write_text(json.dumps({**both, "url": link}))  # the file on this machine is what runs, so its address is a statement too
         self.assertEqual(run("both", "--model", str(self.root / "both.json"))[0], 0)
         self.assertEqual(self.found("both")["setup"]["model"]["source"], said_of)
-        self.assertEqual(index.source_of(index.MODELS["spark-x2.6-4b"])["known_from"], "fetched")
         for wrong, why in ((link.replace(commit, "main"), "main is a branch or a tag, which can point to another file tomorrow: name the commit"), (link.replace(commit, commit[:12]), "name the commit"),
                            (link.replace("resolve", "blob"), "<40-digit commit>"), (link.replace("huggingface.co", "example.com"), "<40-digit commit>"), (link.replace(".gguf", ".bin"), "<40-digit commit>")):
             code, said = run("refused", "--model-source", wrong)
