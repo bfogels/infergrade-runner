@@ -1256,12 +1256,57 @@ MEASURED_ON = ("metal",)
 TAKES = "takes-%s.json"  # beside the kept measurements: what a model file's server took when it was last looked at here, for `plan`
 
 
+# What the worker gives back, word for word, for a job that the memory estimate has no room for. It is an observation of this machine at that moment, and says
+# nothing of the model or of whether the file can run here.
+OVER_BUDGET = "memory estimate exceeded available budget, run not attempted"
+
+
+def over_budget(why: Mapping[str, Any]) -> Optional[str]:
+    """In words, where by the memory rule's own figures not even one question at a time fits. None where one does, or where nothing is known."""
+    memory = why.get("memory") or {}
+    if not memory.get("estimate_exceeded"):
+        return None
+    return "one question at a time needs about %.1f GB with the model, and %.1f GB can be used" % escalate.needed_and_usable(1, memory)
+
+
+def warn_over_budget(why: Mapping[str, Any], say: Callable[[str], None], said: List[str], indent: str = "   ") -> None:
+    """For a run that a person started: it goes on, and they are told once."""
+    words = over_budget(why)
+    if words and not said:
+        said.append(words)
+        say("%sWARNING: the memory estimate was exceeded: %s. The run starts all the same, one at a time. Its memory guard, which stops it when memory pressure is critical, is the protection" % (indent, words))
+
+
+def over_budget_before(model: Mapping[str, Any], kind: str, context: int) -> Optional[str]:
+    """`over_budget` before anything is fetched or started, on a Mac. By what this model's server took when it was last loaded here. Where that is not known, by the
+    size of the model file alone, which is the least that has to be in memory: every part of it is counted, also what is only mapped. None elsewhere: on a
+    card a server that finds no room ends by itself while it loads."""
+    found = escalate.mac_memory() if kind == "metal" else None
+    if found is None:
+        return None
+    seen: Dict[str, Any] = {}
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+        kept = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % str(model.get("sha256"))[:32]))
+        seen = {name: float(kept[name]) for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib")}
+    free = max(0.0, found["mib"])
+    if seen:
+        free = max(0.0, min(seen["working_set_mib"], free - seen["processor_mib"]))
+    else:
+        seen = {"cache_mib_per_token": 0.0, "other_mib": bytes_of(model) / 2 ** 20}
+        if escalate.needed_and_usable(0, {"free_mib": free, "model_and_buffers_mib": seen["other_mib"], "each_mib": 0})[1] * 1024 >= seen["other_mib"]:
+            return None
+        return "the model file alone is %.1f GB, and %.1f GB can be used" % escalate.needed_and_usable(0, {"free_mib": free, "model_and_buffers_mib": seen["other_mib"], "each_mib": 0})
+    return over_budget(escalate.slots_that_fit(2, context, seen, free)[1])
+
+
 def closing_words(fits: int, memory: Mapping[str, Any]) -> Optional[str]:
     """What a person can do where other programs keep a run from asking more at once, or None: said only where a number that engines are
     fast with, a power of two, would come within reach. From what the machine reports, without a word of which programs they are."""
     closed = memory.get("fit_with_others_closed") or 0
     if not closed or 2 ** (closed.bit_length() - 1) <= fits:
         return None
+    if memory.get("estimate_exceeded"):
+        return "Memory: not even one at a time fits now. Other programs hold %.1f GB. With them closed about %d would fit" % (memory["others_hold_mib"] / 1024, closed)
     return "Memory: %d at once fit%s now. Other programs hold %.1f GB. With them closed about %d would fit" % (fits, "s" if fits == 1 else "", memory["others_hold_mib"] / 1024, closed)
 
 
@@ -2513,6 +2558,7 @@ ENDINGS = {
     automation.SERVER_FAILED: "the model's server failed on one reply every time it was asked: no connection, a time-out or another error of the server. The same command continues and asks that one again",
     "the_customers_server_kept_failing_on_one_reply": "the customer model's server failed on one reply every time it was asked. The same command continues and asks that conversation again",
     tau2.TOO_MANY: "more conversations came to nothing that can be trusted than a score can stand beside, so nothing was scored: this is not a score of 0%. " + CANNOT_CONTINUE,
+    "memory_pressure_critical": "started, stopped at the memory guard, because memory pressure was critical. That does not say that the file cannot run on this machine. The same command continues",
     "customer_server_exited": "the customer model's server went away. The same command continues",
     # Any benchmark's. The lane says how many, and of which kind, in the report's `no_score`: see `ending_in_words`.
     lane.TOO_MANY_WITHOUT_A_GRADE: "more questions have no grade than a score can stand beside, so nothing was scored: this is not a score of 0%",
@@ -2827,6 +2873,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
             looks["looks_seconds"], *(max(0, looks["looks_" + name]) / 1024 for name in ("lowest", "highest", "middle")))]
         if looks.get("decided_by") == escalate.AFTER_THE_LOAD:
             lines[-1] = lines[-1].replace(" before the run,", " after the model was loaded once,")
+    exceeded = next(filter(None, map(over_budget, (one.get("at_once_chosen") or {} for one in summary["components"]))), None)
+    if exceeded:
+        lines += ["", "The memory estimate was exceeded when the run began: %s. A person started it all the same." % exceeded]
     if closing:
         lines += ["", closing.replace(" now.", " when the run began.") + "."]
     if told_of:
@@ -3448,7 +3497,8 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
         free = max(0.0, min(seen["working_set_mib"], look["free"] - seen["processor_mib"]))
         fits, why = escalate.slots_that_fit(most, context, seen, free)
         closed = escalate.slots_that_fit(most, context, seen, max(0.0, min(seen["working_set_mib"], look["free"] + look["others"] - seen["processor_mib"])))[0]
-        words = closing_words(fits, {**why.get("memory", {}), "others_hold_mib": look["others"], "fit_with_others_closed": closed}) or "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else "")
+        words = closing_words(fits, {**why.get("memory", {}), "others_hold_mib": look["others"], "fit_with_others_closed": closed}) or (
+            "Memory: this model does not fit this machine now at this tier: %s" % over_budget(why) if over_budget(why) else "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else ""))
         words += ", with %s tokens of context each" % format(context, ",")
     return [words + ".", *(["The largest now: %s" % largest_programs()] if at_a_terminal() else [])]
 
@@ -3735,6 +3785,16 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     cache = cache_for(cards, shared)
     panels = with_a_sandbox(panels, cache, bool(args.components), say, left, done)
     with_customer = [name for name in panels if COMPONENTS[name].get("needs_customer")]
+    unattended = bool(getattr(args, "unattended", False))
+    to_ask = [name for name in panels if name not in done and not COMPONENTS[name].get("agent")]
+    if unattended and to_ask and kind == "metal":  # nobody is there to stop it: a start that the estimate has no room for is refused, before anything is fetched
+        busy = wait_until_free(say, shared)
+        if busy:
+            raise IndexError_("%s: %s" % (STAYED_BUSY, busy))
+        needs = max(place_context(name, (ladders.get(name) or [limits[name]])[-1], lane.load_panel(panels[name])) for name in to_ask)
+        no_room_for_one = over_budget_before(model, kind, needs)
+        if no_room_for_one:
+            raise IndexError_("%s: %s" % (OVER_BUDGET, no_room_for_one))
     # Before a folder is made or anything is fetched: can the benchmark tools be installed here at all?
     no_python = harness_python_problem({COMPONENTS[name]["harness"] for name in panels}, args.python, cache)
     if no_python:
@@ -3868,6 +3928,19 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     together_: Dict[str, Dict[str, Any]] = {}
     afresh = [True] if getattr(args, "measure_again", False) else []
     closing_said: List[bool] = []
+    warned: List[str] = []
+    if unattended and to_ask and kind in ("metal", "cuda"):  # and again by what its server says that it takes, with --slots too, before the first question
+        largest = max(to_ask, key=lambda name: request_for(name, panels[name], model, found, kind, 1, args.seed, (ladders.get(name) or [limits[name]])[-1], args.hours)["server"]["context_tokens"])
+        asks = request_for(largest, panels[largest], model, found, kind, 1, args.seed, (ladders.get(largest) or [limits[largest]])[-1], args.hours)
+        unseen = look_at_memory(memory, asks, cards, say, cache, shared)
+        if unseen:
+            if unseen.get("outcome") == "interrupted":
+                say("stopped. The same command continues.")
+                return 3
+            raise IndexError_("%s: %s" % (STAYED_BUSY, unseen["problem"]))
+        by_figures = escalate.mac_slots(2, asks["server"]["context_tokens"], memory[0]) if kind == "metal" else escalate.first_slots(2, 1, asks["server"]["context_tokens"], memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
+        if over_budget(by_figures[1]):
+            raise IndexError_("%s: %s" % (OVER_BUDGET, over_budget(by_figures[1])))
     if getattr(args, "one_queue", False):
         def asks_with(component: str, at_once: int, context: Optional[int] = None) -> Dict[str, Any]:
             """What this benchmark asks in one queue: once, with its last limit, and with the context that all benchmarks of the queue share."""
@@ -3883,6 +3956,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                 return unseen, 0, None
             held, why = escalate.mac_slots(slots, context, memory[0]) if on_mac else escalate.first_slots(slots, usual, context, memory[0], packet.on_gpus(cards, escalate.free_gpu_mib))
             say_what_closing_would_do(held, why, say, closing_said, "")
+            warn_over_budget(why, say, warned, "")
             return None, held, why
 
         def fastest(ceiling: int, context: int, why: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -3965,6 +4039,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                 else:
                     say("   %d at once (%s%s)" % (at_once, chosen_by["because"].replace("_", " "), ", by this Mac's free memory" if on_mac else ""))
                     say_what_closing_would_do(at_once, chosen_by, say, closing_said)
+                    warn_over_budget(chosen_by, say, warned)
                     limit = ladder[-1] if once and ladder else limits[component]
                     try:
                         at_once, chosen_by = fastest_under(kind, at_once, chosen_by, request_for(component, panel, model, found, kind, 1, args.seed, limit, args.hours), setup["machine"], cache, say, afresh)
@@ -4700,6 +4775,8 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
             sub.add_argument("--one-queue", action="store_true", help="Experimental. Ask the benchmarks that take several questions at once in one queue at one server, each question once "
                                                                       "with the tier's last reply limit, so that the server stays busy until the last question. %s" % (
                                                                           "It is the same setup as an ordinary run." if definition.asks_once(DEFINITION, definition.first_tier(DEFINITION)) else "Such a run is not pooled or paired with an ordinary one."))
+            sub.add_argument("--unattended", action="store_true", help="For a run that nobody watches, as the worker starts it: where the memory estimate has no room for even one question at a time, "
+                                                                       "nothing is started. Without it such a run starts with a warning.")
             sub.add_argument("--share-machine", action="store_true", help="Start although another index run is using other cards. Give each run its own --cards. "
                                                                           "Times measured this way are no timing evidence.")
     again = commands.add_parser("measure-at-once", help="Measure how fast a model's server is with several requests at once on this machine. A setup measurement: no question is asked.")

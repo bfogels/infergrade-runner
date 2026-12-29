@@ -149,7 +149,7 @@ class RequestTests(unittest.TestCase):
             with self.subTest(context=context, wanted=wanted):
                 used, why = escalate.slots_that_fit(wanted, context, seen, 24564.0)
                 self.assertEqual((used, why["asked"], why["used"], why["because"]), (fits, wanted, fits, escalate.AS_ASKED if fits == wanted else escalate.BY_MEMORY))
-                self.assertEqual(why["memory"], {"free_mib": 24564, "model_and_buffers_mib": 3000, "each_mib": round(0.125 * context)})
+                self.assertEqual(why["memory"], {"free_mib": 24564, "model_and_buffers_mib": 3000, "each_mib": round(0.125 * context), **({"estimate_exceeded": True} if context == 1_000_000 else {})})  # one that not even one place is there for
         # Never more than the first rung asked, and never fewer than one: a context that fits nowhere is tried with one, and the server says so.
         self.assertEqual(escalate.slots_that_fit(4, 40960, seen, 2000.0)[0], 1)
         # Where nothing is known of the memory, as many as the first rung: no nvidia-smi, or a server that logged no cache.
@@ -427,7 +427,7 @@ class RequestTests(unittest.TestCase):
             for most, context, fits, because in ((16, 40960, 8, escalate.BY_MEMORY), (4, 40960, 4, escalate.THE_MOST), (16, 16384, 16, escalate.THE_MOST), (16, 1_000_000, 1, escalate.BY_MEMORY)):
                 used, why = escalate.mac_slots(most, context, seen)
                 self.assertEqual((used, why["asked"], why["used"], why["because"], why["chosen_by"]), (fits, most, fits, because, "this_macs_free_memory"))
-            self.assertEqual(why["memory"], {"free_mib": 19098, "model_and_buffers_mib": 2568, "each_mib": 45703, "working_set_mib": 27648})
+            self.assertEqual(why["memory"], {"free_mib": 19098, "model_and_buffers_mib": 2568, "each_mib": 45703, "estimate_exceeded": True, "working_set_mib": 27648})
         self.assertEqual(escalate.mac_slots(16, 40960, None), (1, {"asked": 16, "used": 1, "because": escalate.NO_FIGURES, "chosen_by": "this_macs_free_memory"}))
 
     def test_each_rung_gets_the_context_its_limit_needs_and_a_later_one_as_many_at_once_as_it_is_given(self):

@@ -441,7 +441,7 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
     model = {**setup["model"], "sampler": job["sampler"]}
     # A job holds the tier's id. The line says it in the one form that can mean no other tier: in every candidate that is --tier and the id.
     words = ["run", "--model", str(folder / "index-model.json"), *definition.tier_arguments(index_run().DEFINITION, job["tier"]), "--hours", repr(hours_of(job["limits"]["component_wall_seconds"])),
-             "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
+             "--unattended", "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
     for option in ("batch", "slots"):
         words += ["--" + option, str(job[option])] if option in job else []
     # A job names its index. The line does too where that index goes on from another one: there a tier's word alone can be refused as unclear.
@@ -800,6 +800,8 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
         raise InterruptedError
     if err.refusal is not None and err.refusal.startswith(getattr(index, "STAYED_BUSY", "\0")):  # it could not even prepare beside another run
         raise lane.HarnessError("not started: this machine stayed busy with another benchmark or model server")
+    if err.refusal is not None and err.refusal.startswith(getattr(index, "OVER_BUDGET", "\0")):  # what this machine could give at that moment, and no word on the model
+        raise lane.HarnessError(index.OVER_BUDGET)
     if err.refusal is not None:
         raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start", known), err.refusal))
     try:

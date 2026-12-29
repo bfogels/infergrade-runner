@@ -318,14 +318,15 @@ def free_mac_mib(seen: Optional[Mapping[str, Any]]) -> Optional[float]:
 
 def slots_that_fit(wanted: int, context_tokens: int, seen: Optional[Mapping[str, Any]], free_mib: Optional[float]) -> Tuple[int, Dict[str, Any]]:
     """(how many items at once a rung asks, why): as many as the first rung where nothing is known of the memory, and
-    otherwise as many contexts of this rung's size as the cards hold beside the model, at least one and at most `wanted`."""
+    otherwise as many contexts of this rung's size as the cards hold beside the model, at least one and at most `wanted`. `memory` has `estimate_exceeded` where
+    not even one fits by these figures."""
     if wanted < 2 or not seen or free_mib is None:
         return wanted, {"asked": wanted, "used": wanted, "because": AS_ASKED}
     each = seen["cache_mib_per_token"] * context_tokens
     room = free_mib * (1 - MARGIN_SHARE) - MARGIN_MIB - seen["other_mib"]
     used = max(1, min(wanted, int(room // each) if each > 0 else wanted))
     return used, {"asked": wanted, "used": used, "because": BY_MEMORY if used < wanted else AS_ASKED,
-                  "memory": {"free_mib": round(free_mib), "model_and_buffers_mib": round(seen["other_mib"]), "each_mib": round(each)}}
+                  "memory": {"free_mib": round(free_mib), "model_and_buffers_mib": round(seen["other_mib"]), "each_mib": round(each), **({"estimate_exceeded": True} if room < each else {})}}
 
 
 def needed_and_usable(at_once: int, memory: Mapping[str, float]) -> Tuple[float, float]:
