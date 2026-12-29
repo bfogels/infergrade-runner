@@ -8,6 +8,7 @@ from __future__ import annotations
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import errno
 import io
+import itertools
 import json
 from pathlib import Path
 import shutil
@@ -109,10 +110,15 @@ def served(folder, kind="f16"):
     return [{"asked": True, "server": {}, "server_log_start": 0}]
 
 
+STARTS = itertools.count(1766000000)  # when an attempt began, as the lane records it: no two runs that were asked have one attempt
+
+
 def left_by_the_lane(target, report, regrade=True, authors=None):
     """One component's folder as the lane leaves it: the report with the digest of its settings, which every report of the lane
     carries, and a regrade of that report. `regrade` says whether it gave the same grades; None leaves the folder without one."""
     target.mkdir(parents=True, exist_ok=True)
+    for attempt in report["attempts"] if isinstance(report.get("attempts"), list) else ():
+        attempt.setdefault("started_unix", next(STARTS))
     report.setdefault("identity_sha256", lane._digest(report.get("identity")))
     (target / "report.json").write_text(json.dumps(report), encoding="utf-8")
     if regrade is not None and report["state"] == "complete":
