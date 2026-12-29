@@ -223,9 +223,9 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
         self.assertEqual(run("draft", "--index", DRAFT, "--slots", "1")[0], 0)
         _, found = self.pooled("now", "smaller", code_is=2)  # a limit by hand makes the whole run another setup
         self.assertEqual({(one["run"], one["component"]) for one in found["separated"]}, {("smaller", one) for one in SHARED})
-        _, found = self.pooled("now", "smaller", "again", "draft")  # the two that asked again what ran out are the largest set of one setup
+        _, found = self.pooled("now", "smaller", "again", "draft", code_is=2)  # and each of the others was asked under another definition
         apart = {(one["run"], one["component"]): one["differs_in"] for one in found["separated"]}
-        self.assertEqual((found["pooled_runs"], set(apart)), (["again", "draft"], {(name, one) for name in ("now", "smaller") for one in SHARED}))
+        self.assertEqual(set(apart), {(name, one) for name in ("smaller", "again", "draft") for one in SHARED})
         self.assertTrue(all(any(part.startswith("reply limits") for part in parts) for parts in apart.values()), apart)
         row = next(one for one in self.ran("smaller")[1]["components"] if one["component"] == "gpqa_diamond")
         self.assertIn("asked with a reply limit of 8,192 tokens, where the definition asks once with 32,768: another measurement than the definition's", [one["words"] for one in row["caveats"]])
@@ -601,6 +601,7 @@ class Migrating(v01.Runs):
             older = self.run_of(name, asked, "quick", limits, label="m", change={"gpqa_diamond": change} if change else None)
             self.at_level(older, index.TEMPLATES_OWN)
             state = self.told(older, "--to", "v0.2")[1]["run"]["benchmarks"][0]["state"]
+            v01.as_one_definition(older, now)  # `pool` takes no two definitions together, and what else it goes by is what carries over
             self.said("pool", now, older, "--json", self.root / "pool.json")
             together = len(json.loads((self.root / "pool.json").read_text())["components"][0]["runs"]) == 2
             self.assertEqual((state == "carries over", together), (same, same), (name, state))

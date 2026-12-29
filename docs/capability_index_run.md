@@ -321,10 +321,11 @@ one that counts; that a reply limit is the first of several; the batches of each
 only with an option of its own, on one panel or on a choice of several.
 
 The files of `candidate.3` to `candidate.6` are still there, unchanged, for the reports that name them. A folder
-that was begun under one of them is still reported, compared and pooled, by today's definition. For a quick run of
+that was begun under one of them is still reported and compared, by today's definition. It is in no pool: its record does not name the
+definition, and `pool` takes only runs that were asked under one. For a quick run of
 `candidate.5` that means: its 12 tau2 retail conversations are shown and not counted, it has no MMLU-Pro, and each
 score that had one fixed reply limit says that this is another measurement than today's. A quick or standard run of
-`candidate.6` asked with other reply limits than today's, so it is compared and pooled only with runs that had
+`candidate.6` asked with other reply limits than today's, so it is compared only with runs that had
 the same ones. Start a run of another index in a new folder: a folder keeps the setup it began with.
 
 Such a report is no run of today's definition, and says so: `asked_under` names the definition the run was asked under,
@@ -1473,7 +1474,7 @@ These fields say how the run was asked, and every new run writes them, also wher
 | `escalation.one_limit_where_it_fits` | true or false, where limits escalate |
 
 A report without one of them is of a folder that an earlier version began: what it did not record is not known, and a missing field does not mean false or none. Runner leaves it out there too when it
-continues such a folder, and matches it for `--batch next` and `pool` as before. The format is still `candidate_8`, which no release had written when this was added.
+continues such a folder, and matches it for `--batch next` and `pool` as before, except that a run whose record does not name the definition that it was asked under is in no pool. The format is still `candidate_8`, which no release had written when this was added.
 
 A folder that an earlier version began has no `overrides`, and `expected` and `pinned` are null: what was set then is not known. On a row the same stands as `server` and `harness`.
 The level itself, the levels that the maker documents and the page that says so are in `setup.reasoning` (`asked`, `level`, `levels`, `source`).

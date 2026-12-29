@@ -3636,7 +3636,7 @@ def setup_to_ask(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     given = getattr(args, "server_binary", None)
     server = {"runtime": batches.CUSTOM_SERVER, "server_sha256": sha256_of(Path(given).expanduser()) if Path(given).expanduser().is_file() else None} if given else {
         "runtime": RUNTIMES.get(accelerator()), "kv_cache": {"k": "f16", "v": "f16"}}  # an index run names no types, and these are the pinned server's own. Of another server nobody knows them before it runs
-    return {**server, "model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
+    return {**server, "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
             "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
             "asked_once": definition.asks_once(DEFINITION, args.tier), **({"reasoning": model["thinking"]} if model.get("thinking") else {}),
             "sampling_on_card": card_for_sampling(args.tier, accelerator(), model), queue.FIELD: bool(getattr(args, "one_queue", False))}
