@@ -4323,7 +4323,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         for target, name, value in (
                 (index, "accelerator", lambda: "metal"), (index, "commit", lambda: "abc"), (index, "MOST_BREAKDOWNS", 1),
                 (index, "prepare", lambda panels, say, cache=None, python=None: dict(self.unprepared)), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
-                (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "llama"}),
+                (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": index.RUNTIMES[kind]}),
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64 if "path" in model else "3" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
@@ -5194,6 +5194,7 @@ class DefinitionTests(MadeUpRuns):
         index.use(definition.load(earlier))
         try:
             recorded, unrecorded, silent = (self.made(name, "quick")[0] for name in ("recorded", "unrecorded", "silent"))
+            again = self.made("again", "quick", seed=2)[0]
         finally:
             index.use(definition.load())
         for folder in (unrecorded, silent):  # as every run before this was recorded
@@ -5222,8 +5223,10 @@ class DefinitionTests(MadeUpRuns):
         code, said = self.said("compare", recorded, today, "--json", self.root / "compare.json")
         self.assertIn("recorded: This run was asked under %s and is read here" % earlier, said)
         self.assertEqual([one["asked_under"]["index"] for one in json.loads((self.root / "compare.json").read_text())["runs"]], [earlier, index.INDEX])
-        code, said = self.said("pool", recorded, "--json", self.root / "pool.json")
-        self.assertIn("recorded: This run was asked under %s" % earlier, said)
+        code, said = self.said("pool", recorded, recorded, "--json", self.root / "pool.json")
+        self.assertEqual((code, said), (2, "capability index: nothing was pooled: a pool takes two runs of one setup or more, and one was named\n"))  # one folder named twice is one run
+        code, said = self.said("pool", recorded, again, "--json", self.root / "pool.json")  # two runs of one earlier definition are a pool, which says so of each
+        self.assertEqual((code, said.count(": This run was asked under %s" % earlier)), (0, 2), said)
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["asked_under"]["recorded"]["index"], earlier)
 
     def test_the_definition_asks_and_counts_what_the_one_before_it_did(self):

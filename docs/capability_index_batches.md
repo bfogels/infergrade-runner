@@ -278,9 +278,13 @@ A pooled index is compared only with a pooled index of the same batches.
 - The batch is in `index-run.json` (`setup.batch`), in `index-report.json` (`batch`, and `batch` on each row)
   and in the text report. The page is unchanged.
 - `pool RUN...` prints one report over the folders and writes nothing into them; `--json` writes it to a file.
-  The first folder says what the setup is. A benchmark's run with another setup is left out with the parts that
-  differ, for example `reply limits (16,384; 32,768 tokens)`. So is one without a counted score. It ends with 0 when
-  there is a pooled index and 2 when there is none.
+  All runs have to be of one setup as a whole, also where they asked different benchmarks: the definition they were
+  asked under, the mode, the sampler and its settings as sent, what the sampling counts as, the server, and a reply
+  limit given by `--reply-limit`. The largest set of runs that agree is pooled, in whatever order they are named, and
+  two sets of one size are refused. What is left out is named with the parts that differ, for example
+  `reply limits (16,384; 32,768 tokens)`. So is a run without a counted score, a copy of another folder, and a benchmark
+  whose sampling is not known. It ends with 0 when there is a pooled index and 2 when there is none. With fewer than
+  two runs of one setup nothing is pooled, and the file of `--json` has `index: null` and the reason in `not_pooled`.
 - `scripts/capability_index_panels.py --only gpqa-diamond-batch` writes and checks the three GPQA Diamond batch
   panels from the complete panel's file.
 - Code: `python/runner-core/src/infergrade/capability_index_batches.py`, and small additions in
