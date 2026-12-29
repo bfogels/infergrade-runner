@@ -11,7 +11,7 @@ endpoint-performance run on a fresh pinned llama-server: unmodified AIPerf sends
 workload, and this command only chooses the cell, reads the report and sets it beside what the memory
 estimate of context_capacity had said. The same command again continues a stopped run. Nothing is
 uploaded, and nothing here says anything about how capable the model is.
-See docs/speed_grid.md.
+See docs/speed-and-capacity.md.
 """
 
 from __future__ import annotations

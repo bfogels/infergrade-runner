@@ -22,7 +22,7 @@ from . import public_harness_kv_cache as kv_cache
 from . import public_harness_vllm as on_vllm
 from . import statistical_bounds as bounds
 
-# docs/public_harness_lane.md lists what changed. Still version 2 with KV cache types: `differs_in` and `kv_cache` are added only
+# Still version 2 with KV cache types: `differs_in` and `kv_cache` are added only
 # where both sides name their types, which no earlier comparison could, and every other field keeps its name and meaning.
 # The curve check and the load check add `kv_cache` in the same way. Engine qualification records this version as part of
 # what it ran, and nothing it runs has changed.
@@ -582,7 +582,7 @@ def method_check(answer: Mapping[str, Any], questions: int, alpha: float) -> Dic
     """How far to trust the statements and the plans of one metric, for exactly this many questions. Null means not computed, and says so."""
     margin, checked = answer["margin"], {"questions": questions, "margin": answer["margin"], "nominal_error_per_statement": alpha / 2}
     if "gains" not in answer:  # whole questions were resampled
-        return {**checked, "worst_error": None, "worst_error_from": "not computed for these %d questions: their scores were resampled. docs/paired_difference.md has simulated cases, which guarantee nothing for other data" % questions,
+        return {**checked, "worst_error": None, "worst_error_from": "not computed for these %d questions: their scores were resampled. scripts/study_paired_difference.py simulates such cases, which guarantees nothing for other data" % questions,
                 "plans": None}
     worst = paired.worst_errors(questions, margin, alpha)
     rate, real = paired.plausible_flip_rate(answer["gains"] + answer["losses"], questions), {}
@@ -592,7 +592,7 @@ def method_check(answer: Mapping[str, Any], questions: int, alpha: float) -> Dic
         real[plan] = chances[place] if chances else None
     return {**checked, "worst_error": dict(worst) if worst else None,
             "worst_error_from": "not computed for %d questions: over 1,000" % questions if not worst else
-            "exact enumeration for %d questions over a grid of shares of changed answers up to 50%%, for questions drawn at random from one population. A fixed set of unequal questions can do worse, see docs/paired_difference.md. Not a proven maximum" % questions,
+            "exact enumeration for %d questions over a grid of shares of changed answers up to 50%%, for questions drawn at random from one population. A fixed set of unequal questions can do worse, see docs/comparing-setups.md. Not a proven maximum" % questions,
             "plans": {"method": "normal approximation", "aimed_at": 0.8, "assumed_share_of_changed_answers": rate, "exact_chance_if_nothing_really_changed": real}}
 
 

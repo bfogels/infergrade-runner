@@ -240,7 +240,7 @@ When you want to prepare the pinned release path instead of a repo-local develop
 ./scripts/build_release_bundle.sh
 ```
 
-That release bundle is what the Hub should import and pin. See [docs/release_process.md](../../docs/release_process.md).
+That release bundle is what the Hub should import and pin. See [docs/contributing/releasing.md](../../docs/contributing/releasing.md).
 
 Each run directory now includes `progress.json`. InferGrade will refuse to overwrite a non-empty output directory unless you explicitly opt into resuming with `--resume`.
 
@@ -267,7 +267,7 @@ PYTHONPATH=python/runner-core/src python3 -m infergrade worker \
 
 For the known-good first-user path, use:
 
-- [docs/first_user_quickstart.md](../../docs/first_user_quickstart.md)
-- [docs/apple_silicon_private_beta_runbook.md](../../docs/apple_silicon_private_beta_runbook.md)
-- [docs/release_process.md](../../docs/release_process.md)
+- [docs/first-run.md](../../docs/first-run.md)
+- [docs/hub-jobs.md](../../docs/hub-jobs.md)
+- [docs/contributing/releasing.md](../../docs/contributing/releasing.md)
 - [schemas/examples/run_config.tinyllama_preview_demo.json](../../schemas/examples/run_config.tinyllama_preview_demo.json)

@@ -6,7 +6,7 @@
 
 Downloads what the table pins, computes every size and SHA-256 from the files themselves, compares them with GitHub's own digests, adds the
 digests of the programs inside that a report names, makes the build the current one, keeps the builds before it, and prints the checks that must follow. Nothing that it downloads is unpacked or run.
-It qualifies nothing. When the pin may move at all is in docs/llama_cpp_update_procedure.md.
+It qualifies nothing. When the pin may move at all is in docs/contributing/runtime-updates.md.
 """
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ def checks(tag: str, before: str, found: Dict[str, Any], today: datetime.datetim
                   "    gh workflow run portable-linux-runtime.yml --repo %s --ref <branch> -f index_build=%s" % (OURS, tag),
                   "    gh release create managed-llama-cpp-%s-glibc228-<yyyymmdd> --repo %s --prerelease llama-%s-bin-glibc228-*-x64.tar.gz" % (tag, OURS, tag),
                   "    python3 scripts/propose_llama_cpp_pin.py %s" % tag]
-    return lines + ["  Then the checks on real machines, old build against new: docs/llama_cpp_update_procedure.md, \"The capability index's own pin\"."]
+    return lines + ["  Then the checks on real machines, old build against new: docs/contributing/runtime-updates.md, \"Move the capability index's build\"."]
 
 
 def main(argv: Optional[List[str]] = None, table: Path = TABLE) -> int:

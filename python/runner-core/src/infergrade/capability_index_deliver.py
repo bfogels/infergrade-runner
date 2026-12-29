@@ -6,7 +6,7 @@ report in the job's place: what a job would have asked, and what a job cannot as
 limit, a batch asked again with another seed). The Hub reads the report against that description as it reads a job's result.
 
 The report is built again from the folder's own records, as `report` builds it, and nothing is written into the folder.
-A reason that names a path or an account is left out whole, as in a job's report. See docs/capability_index_run.md.
+A reason that names a path or an account is left out whole, as in a job's report. See docs/capability-index.md.
 """
 from __future__ import annotations
 

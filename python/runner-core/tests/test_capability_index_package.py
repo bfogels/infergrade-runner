@@ -218,9 +218,10 @@ class Files(unittest.TestCase):
         pins = lane.load_pins()["harnesses"]
         locks = {files.LANE + pins[spec["harness"]]["lock_file"] for name, spec in index.DEFINITION["components"].items()}
         self.assertLessEqual(locks, set(needed))
-        # Where the model's programs are tested, and what an agent works on: every file of those folders, named one by one.
+        # Where the model's programs are tested, and what an agent works on: every file of those folders, named one by one,
+        # but the README, which no run reads.
         for folder, names in (*files.FOLDERS.values(), files.AGENT_TASKS):
-            self.assertEqual(sorted(names), sorted(path.name for path in (ROOT / files.LANE / folder).iterdir() if path.is_file()), folder)
+            self.assertEqual(sorted(names), sorted(path.name for path in (ROOT / files.LANE / folder).iterdir() if path.is_file() and path.name != "README.md"), folder)
             self.assertEqual({name for name in needed if name.startswith(files.LANE + folder + "/")}, {files.LANE + "%s/%s" % (folder, name) for name in names})
         self.assertTrue({name for name in tiers if "/livecodebench/" in name} and {name for name in needed if "/scicode/" in name})
         # The task lists of the extension are carried for a run by hand and not for a job, which asks a tier, and so are the batch panels that only `run --batch` asks.

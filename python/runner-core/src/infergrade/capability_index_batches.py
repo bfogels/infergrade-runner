@@ -7,7 +7,7 @@ as batches are added. Two models that asked the same batch are still compared qu
 
 Since capability-index-v1.0-candidate.6 the index's definition names the batches of each benchmark (`batches`), and its
 tiers are numbers of batches. For an older definition they are read off its quick and full tiers, as the prototype did.
-docs/capability_index_batches.md has the design, the statistics and what real runs showed. Nothing here asks a model.
+See "Add to a run in batches" in docs/capability-index.md. Nothing here asks a model.
 `infergrade.capability_index` calls it for `run --batch` and for `pool`.
 """
 

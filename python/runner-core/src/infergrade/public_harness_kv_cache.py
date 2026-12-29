@@ -5,7 +5,7 @@ attention cache. A request names both. Runner passes them on, asks for flash att
 by name, and then reads what the server logged while it loaded in this attempt: the types
 it says it allocated, their sizes, and whether flash attention stayed on. A run counts only
 if the log confirms the request. There is no prompt, parser or scorer here.
-See docs/kv_cache_precision.md.
+See docs/speed-and-capacity.md.
 """
 
 from __future__ import annotations

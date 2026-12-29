@@ -25,7 +25,7 @@ Required before a digest is reported:
 - one full model digest everywhere it is stated (root summary, ``provenance/model_artifact.json``,
   its artifact resolution when present, and each result record);
 - every embedded placement receipt equals its persisted ``artifacts/runtime-placement/<id>.json``;
-- the study commitment builds (internally consistent evidence; see docs/study_capture.md).
+- the study commitment builds (internally consistent evidence; see infergrade.study_capture).
 
 Output is one JSON object on stdout: allowlisted counts, the study digest, a disposition and the
 limitation. With ``--expected-study-digest`` (retained independently, for example from the run's

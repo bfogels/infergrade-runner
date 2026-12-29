@@ -25,7 +25,7 @@ Exit status: 0 session written (including deferred and withheld results), 2 usag
 75 memory pressure before hashing or after both models had results (nothing written), 1 a failed load after both
 models had results (nothing written), 130 interrupted, 128 + N stopped by signal N (SIGTERM, SIGHUP); in both the
 running server is stopped first and nothing is written.
-Every check and limit is documented in docs/file_choice_live.md.
+Every limit is a named constant below.
 """
 import argparse
 import hashlib

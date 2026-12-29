@@ -21,7 +21,6 @@ from infergrade import endpoint_compare
 from infergrade import endpoint_performance as perf
 from infergrade import experimental_jobs
 from infergrade import index_components
-from infergrade import paired_difference as paired
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as pair
 from infergrade import public_harness_kv_cache as kv_cache
@@ -138,10 +137,10 @@ class RequestTests(unittest.TestCase):
 
 
 class GuideTests(unittest.TestCase):
-    """docs/kv_cache_precision.md states sizes and limits. They are worked out here, not typed in."""
+    """docs/speed-and-capacity.md states sizes and limits. They are worked out here, not typed in."""
 
     def setUp(self):
-        self.text = (Path(__file__).resolve().parents[3] / "docs/kv_cache_precision.md").read_text(encoding="utf-8")
+        self.text = (Path(__file__).resolve().parents[3] / "docs/speed-and-capacity.md").read_text(encoding="utf-8")
 
     def test_the_memory_in_the_guide_follows_from_the_formula(self):
         self.assertIn("`q8_0` takes %.1f%% of\n`f16` and `q4_0` %.1f%%" % (100 * 8.5 / 16, 100 * 4.5 / 16), self.text)
@@ -154,33 +153,6 @@ class GuideTests(unittest.TestCase):
         self.assertIn("| `q4_0` | 405.0 | 30.4 | 435.4 | 1,112.6 MiB |", self.text)
         self.assertEqual(round(1548 - 435.375, 1), 1112.6)
         self.assertIn("36 such layers would take %s MiB at `f16`" % format(round(2 * kv_cache.megabytes("f16", 40960, 36, 1024)), ","), self.text)
-        # The example record: each line of the log is rounded on its own, then added up.
-        self.assertIn('"k_mib": %.2f, "v_mib": %.2f, "cells": [40960, 1024], "layers": [9, 27]' % ((round(kv_cache.megabytes("q4_0", 40960, 9, 1024), 2) + round(kv_cache.megabytes("q4_0", 1024, 27, 1024), 2),) * 2), self.text)
-
-    def test_what_the_first_experiment_can_show_is_computed(self):
-        alpha = 0.05 / 4  # four planned comparisons
-        self.assertIn("--alpha %s" % alpha, self.text)
-        open_loss = -paired.compare(0, 0, 24, 0.03, alpha)["interval"][0]
-        self.assertIn("of up to %.1f points open" % (100 * open_loss), self.text)
-        needed = next(lost for lost in range(1, 25) if paired.compare(0, lost, 24, 0.03, alpha)["verdict"] == "damage_beyond_margin")
-        self.assertIn("%d lost and none gained\n  reads as damage, and %d does not" % (needed, needed - 1), self.text)
-        self.assertIn("at least %d questions when none changes. At an error\n  rate of 0.05 it takes %d" % (paired.fewest_items(0.03, alpha), paired.fewest_items(0.03, 0.05)), self.text)
-        self.assertEqual(round(paired.items_to_clear(0.10, 0.03), -1), 870)
-
-        def twelve(change):
-            return paired.compare_groups({str(n): [change + n / 1000] for n in range(12)}, 0.03, alpha)
-
-        steady = paired.compare_groups({str(n): [0.001 if n % 2 else -0.001] for n in range(12)}, 0.03, alpha)
-        self.assertIn("widened by about %d points either way" % round(100 * steady["interval"][1]), self.text)
-        self.assertEqual([twelve(-drop)["verdict"] for drop in (0.6, 0.7)], ["unresolved", "damage_beyond_margin"])
-        self.assertIn("only a mean drop of about\n  0.7 of the score's range reads as damage", self.text)
-        self.assertEqual(twelve(0.15)["verdict"], "unresolved", "twelve better conversations still clear nothing")
-        self.assertIn("only if the `f16` run's own mean is above about 0.7", self.text)
-        panel = lane.load_panel("longbench-v2-docs-24-v1")
-        self.assertIn("passes %d of %d" % (panel["same_letter_passes"], len(panel["item_ids"])), self.text)
-        self.assertEqual((pair.MAX_CUT_OFF, lane.documents.MAX_UNREAD), (0.10, 0.10))
-        self.assertIn("than 10% of the replies of either run are cut off or empty", self.text)
-        self.assertIn("`k_mib` and `v_mib` at %s%% of the `f16` run's for `q8_0` and at\n  %s%% for `q4_0`" % (100 * 8.5 / 16, 100 * 4.5 / 16), self.text)
 
 
 class LogTests(unittest.TestCase):

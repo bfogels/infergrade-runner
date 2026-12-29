@@ -1,7 +1,7 @@
 """Confine a command on Linux with only the kernel and the standard library.
 
-Experimental and not wired into anything yet. The full account, with what was
-measured on which system, is in ``docs/confine_linux.md``.
+Experimental. LiveCodeBench's programs are tested with it on Linux. What a sandbox does
+not do, and which systems allow it, is in ``docs/sandbox.md``.
 
 The module is a wrapper that goes in front of a command line::
 

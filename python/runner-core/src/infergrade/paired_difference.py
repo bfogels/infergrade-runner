@@ -1,7 +1,7 @@
 """Experimental: does a change hurt, per capability, from paired results on identical items?
 
 Pure functions over counts and per-item values. Reads no files. Not used by any
-released score, recommendation or Hub surface. See docs/paired_difference.md.
+released score, recommendation or Hub surface. See docs/comparing-setups.md.
 
 Difference is always candidate minus reference, as a fraction. "No damage" needs the
 whole interval above a margin chosen before the run, and "damage" needs all of it below.
@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 Interval = Tuple[float, float]
 # With fewer changed groups, resampling often never sees one kind of change and its
-# interval collapses on that side. See docs/paired_difference.md for the error rates.
+# interval collapses on that side. See docs/comparing-setups.md for the error rates.
 MIN_CHANGED_GROUPS = 10
 
 
@@ -128,7 +128,7 @@ def items_to_clear(flip_rate: float, margin: float, difference: float = 0.0, alp
     """Items for "no damage" to be the answer about this often, if the true difference is `difference`.
 
     Too few for "equivalent": see items_for_equivalence. A planning estimate, and optimistic when
-    few items flip, because one flip then moves the interval a lot: docs/paired_difference.md has
+    few items flip, because one flip then moves the interval a lot: docs/comparing-setups.md has
     the real chances. None if that difference is itself at or beyond the margin: no panel would clear it.
     """
     if not 0 <= flip_rate <= 1 or not 0 < margin < 1 or not -1 <= difference <= 1:
@@ -208,7 +208,7 @@ def worst_errors(items: int, margin: float, alpha: float = 0.05) -> Optional[Dic
     flip rates from the margin (0.1 points for zero) in steps of 0.1 points to 10% and of 2 points to 50%, so
     a rate in between could be a little worse. None above 1,000 items: not computed.
     Every item has the same chances here, as if drawn at random from one population. A fixed set of unequal items can
-    do worse: see "A fixed set of questions" in docs/paired_difference.md.
+    do worse: see "A fixed set of questions" in docs/comparing-setups.md.
     """
     if items > 1000:
         return None

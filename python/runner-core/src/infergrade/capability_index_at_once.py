@@ -27,7 +27,7 @@ that one more place makes every step much slower. Where that happens depends on 
   was too unsteady, nothing is kept, and the memory rule stands. It stands too where the machine is busy or the server does not start.
 
 The result is kept beside the prepared harnesses and used again until something that it depends on changes (`key_of`).
-See "How many at once on a Mac" in docs/capability_index_run.md.
+See "Questions at once, and memory" in docs/capability-index.md.
 """
 from __future__ import annotations
 

@@ -12,7 +12,6 @@ import math
 import os
 from pathlib import Path
 import random
-import re
 import signal
 import subprocess
 import tempfile
@@ -675,18 +674,18 @@ class SpeedTests(unittest.TestCase):
             self.assertEqual(gate._same_streamed({**row, **change}, own), same, change)
 
     def test_the_documented_chances_are_what_two_looks_give(self):
-        table = (Path(gate.__file__).resolve().parents[4] / "docs/engine_qualification.md").read_text()
-        rows = {int(row[0]): [int(cell) / 100 for cell in row[1:4]] for row in re.findall(r"(?m)^\| (\d)% \| (\d+)% \| (\d+)% \| (\d+)% \| [\d.]+% \|$", table)}
-        self.assertEqual(sorted(rows), [2, 3, 4, 5, 8])
+        # Spread between pairs in %: a good build passes after six pairs, or after up to twelve; one exactly 5% slower at one
+        # thing passes; and the real slowdown in % that twelve pairs reject 4 times in 5.
+        rows = {2: (0.99, 1.00, 0.04, 6.9), 3: (0.69, 1.00, 0.04, 7.8), 4: (0.30, 0.92, 0.03, 8.8), 5: (0.12, 0.66, 0.02, 9.8), 8: (0.01, 0.12, 0.01, 12.7)}
         rng, limit, runs = random.Random(1), 1 + gate.RULES["speed_tolerance"], 1500
-        for spread, (first, ever, slow) in rows.items():
+        for spread, (first, ever, slow, rejected) in rows.items():
             good = [two_looks(rng, spread / 100, (1.0, 1.0, 1.0)) for _ in range(runs)]
             bad = [two_looks(rng, spread / 100, (limit, 1.0, 1.0)) for _ in range(runs)]
             self.assertAlmostEqual(sum(one == ("pass", 6) for one in good) / runs, first, delta=0.05, msg=spread)
             self.assertAlmostEqual(sum(one[0] == "pass" for one in good) / runs, ever, delta=0.05, msg=spread)
             self.assertAlmostEqual(sum(one[0] == "pass" for one in bad) / runs, slow, delta=0.02, msg=spread)
             self.assertLess(slow, 0.051)
-            self.assertIn("| %.1f%% |" % (100 * (gate.rejected_from(spread / 100, *gate.RULES["speed_looks"][1]) - 1)), table)
+            self.assertAlmostEqual(100 * (gate.rejected_from(spread / 100, *gate.RULES["speed_looks"][1]) - 1), rejected, delta=0.051)
         for pairs, threshold in gate.RULES["speed_looks"]:
             self.assertAlmostEqual(gate.chance_above(threshold, pairs, 0), 0.025, delta=0.0005)
 

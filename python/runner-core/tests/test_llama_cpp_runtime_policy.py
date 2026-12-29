@@ -218,7 +218,7 @@ class LlamaCppRuntimePolicyTests(unittest.TestCase):
                         "--stable-releases-json", str(folder / "stable.json"),
                         "--issue-markdown", str(issue)]), 0)
                 self.assertEqual(issue.exists(), expected)
-            self.assertIn("llama_cpp_update_procedure.md", issue.read_text(encoding="utf-8"))
+            self.assertIn("docs/contributing/runtime-updates.md", issue.read_text(encoding="utf-8"))
 
     def test_stable_pin_age_triggers_review_without_forcing_latest(self):
         report = self.module.build_report(

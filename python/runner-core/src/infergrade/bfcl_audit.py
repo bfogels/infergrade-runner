@@ -3,8 +3,8 @@
 Draws failed conversations from finished runs by a fixed rule, writes one review sheet
 for each, records what people decide, and computes the share of checker errors with an
 interval. It judges nothing itself, and it never opens a run for writing, so no score
-can change. Sheets hold private text and stay on this machine. The protocol and the
-reasons for its numbers are in docs/bfcl_multi_turn.md.
+can change. Sheets hold private text and stay on this machine. See
+runtime/public_harness/bfcl/README.md for the benchmark.
 
   python3 -m infergrade.bfcl_audit draw --run runs/a --run runs/b --output audit
   python3 -m infergrade.bfcl_audit next --audit audit --reviewer r1

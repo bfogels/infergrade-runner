@@ -1,0 +1,66 @@
+# The desktop app
+
+InferGrade Runner for macOS, Windows and Linux. On a Mac, keep one copy, in `/Applications`: two copies share the
+same pairing, and the system may open the wrong one.
+
+## Connect to the Hub
+
+**Home → Connect**, or **Settings → Connect in browser**, shows a short code and opens the Hub, where you approve the
+machine. A pasted pairing code works too. The machine's token is kept in the system's credential store.
+
+- **Machine name:** Settings shows the name that the Hub uses and lets you change it, up to 120 characters.
+- **Disconnect** removes the pairing from this machine.
+
+## Run queued benchmarks
+
+While Runner listens, it takes the runs that you queue for this machine.
+
+- **Pause new jobs** lets the current run finish and takes no other. **Stop listening** interrupts it.
+- **Activity** lists the last 100 Hub jobs of this machine: Now, Up next, Needs attention and Finished.
+- **View results** on a finished job shows the accepted results and opens them in the Hub: in the comparison where the
+  result can be drawn there, and otherwise as a report.
+- **Finish notifications** are off until you switch them on. They never name a model, a score or a job.
+
+## Run in the background
+
+Both options are in Settings and off by default.
+
+- **Keep running in background:** closing the window hides it, and the tray icon brings it back. While work is running,
+  Quit is refused. On Linux this needs a desktop with a tray.
+- **Open at login** opens the app. It does not start a benchmark by itself. If you move the app, remove the old login
+  entry in the system's settings first.
+
+## Models
+
+- **Found models:** the app looks in the usual folders of LM Studio, Hugging Face and Ollama. You can add up to 16
+  folders. *Stop scanning* forgets a folder and leaves its files alone. The list is not
+  sent to the Hub, but the results of a Hub run [can contain folder paths](hub-jobs.md#what-is-sent).
+- A listed file has a GGUF header. Whether it loads and fits is only known when it runs.
+- **Private benchmark:** scores a local file without pairing, download or upload. See
+  [what it asks](first-run.md#3-run).
+
+## Disk space
+
+Models that Runner downloaded show their size. You can keep or delete each one, or clear all that are not marked
+*Keep* with **Clear unkept downloads**. Files from other programs and partial downloads are never touched. You can set a limit of 25, 50, 100 or
+200 GiB. Lowering it asks before the oldest downloads are removed. Nothing is deleted automatically.
+
+## Hugging Face access
+
+For gated or private models, save a personal access token in Settings. It is kept in the system's credential store,
+used for Hugging Face, and not sent to the Hub. A token in the environment takes precedence. You
+still have to accept a gated model's licence on its page. A change takes effect when the listener starts again.
+
+## llama.cpp and GPUs
+
+The app installs a pinned llama.cpp build when you ask it to and never switches it silently. See
+[the managed runtime](runtimes.md). With several NVIDIA cards, Settings lets you choose which ones to
+use. See [choosing cards](runtimes.md#choose-nvidia-cards).
+
+## Updates
+
+Use **Check for updates**, **Install update** and **Relaunch**. On Linux this works for the AppImage in a folder that
+you can write to; a `.deb` is updated with your package manager. App updates and llama.cpp updates are separate.
+
+If macOS says that the app "is damaged and can't be opened", delete it and download it again from the release page. Do
+not work around Gatekeeper. When something else fails, see [troubleshooting](troubleshooting.md).

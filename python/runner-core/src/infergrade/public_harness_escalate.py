@@ -24,7 +24,7 @@ continued. With several at once, or on a server that somebody else started, the 
 else the server is doing, so a re-ask is another draw. A report says `continued` only where the setup makes it so and
 every re-asked reply was read and begins with the reply that ran out. Anything else is `asked_again`.
 
-See "Escalating reply limits" in docs/public_harness_lane.md.
+See "Escalating reply limits" in runtime/public_harness/README.md.
 """
 from __future__ import annotations
 

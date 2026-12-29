@@ -24,7 +24,7 @@ a pool have to be of one size, because `largest` is fixed before the draw.
 **The stakes.** The best stake depends on how many answers change, which nobody knows before the run. Half of the weight is on the stake
 for the plan's guess. The other half is spread over four fixed stakes, so a wrong guess costs questions but not the whole panel.
 
-**What it costs.** About 1.9 to 2.2 times the questions that a random draw needs, see docs/planned_comparison.md.
+**What it costs.** About 1.9 to 2.2 times the questions that a random draw needs, see docs/comparing-setups.md.
 """
 
 from __future__ import annotations
