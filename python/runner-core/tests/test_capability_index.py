@@ -3365,6 +3365,43 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             return re.sub(r"[^a-z0-9]", "", said.lower())
         return plain(self.KEY) in plain(text if isinstance(text, str) else json.dumps(text))
 
+    def test_a_key_in_a_model_files_address_is_shown_and_kept_and_sent_nowhere(self):
+        for number, url in enumerate(("https://huggingface.co/org/repo/resolve/main/m.gguf?download=true&token=%s" % self.KEY, "https://bucket.example.com/m.gguf?X-Amz-Signature=%s#%s" % (self.KEY, self.KEY),
+                                      "https://example.com/m.gguf#%s" % self.KEY)):
+            with self.subTest(url):
+                output, files = "run-%d" % number, "files-%d" % number
+                code, said = self.with_an_address(url, output, files)
+                body, _ = delivery.prepared(self.root / output, index)
+                self.assertEqual((self.KEY in said, self.places_of_the_key(output, files), self.KEY in json.dumps(body)), (False, [], False), said)
+                self.assertEqual((sorted(path.name for path in (self.root / files).glob("m*")), body["report"]["setup"]["model"]["file"]), (["m.gguf"], "m.gguf"))
+        self.assertNotIn(self.KEY, self.with_an_address("https://example.com/m.gguf?token=%s" % self.KEY, "named", "named-files", file="m.gguf?token=%s" % self.KEY)[1])  # copied into `file` by hand
+        self.assertEqual(self.places_of_the_key("named", "named-files"), [])
+
+    def test_an_address_with_a_password_or_that_is_none_is_refused_and_not_repeated(self):
+        for url in ("https://user:%s@huggingface.co/org/repo/resolve/main/m.gguf", "https://%s@example.com/m.gguf", "https://example.com:%s/m.gguf", "%s", "file:///%s", "https://example.com/m.gguf?token=%s x"):
+            with self.subTest(url):
+                code, said = self.with_an_address(url % self.KEY, "refused")
+                self.assertEqual((code, self.KEY in said, (self.root / "refused").exists()), (2, False, False), said)
+
+    def test_what_an_earlier_version_left_in_a_folder_is_not_reported_or_sent(self):
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
+        place = self.root / "run/index-run.json"
+        record = json.loads(place.read_text())
+        record["setup"]["model"]["file"] = "m.gguf?download=true&token=%s" % self.KEY
+        place.write_text(json.dumps(record))
+        for name in ("index-report.json", "index-report.txt", "index-report.html"):
+            (self.root / "run" / name).write_text(self.KEY)
+        body, _ = delivery.prepared(self.root / "run", index)
+        self.assertNotIn(self.KEY, json.dumps(body))
+        self.again()
+        self.assertEqual(self.places_of_the_key("run"), ["run/index-run.json"])  # the run's own record is not rewritten
+        for name in ("download?file=m.gguf&key=%s", "m.gguf#%s", "?%s"):  # wherever in the name it stands
+            record["setup"]["model"]["file"] = name % self.KEY
+            place.write_text(json.dumps(record))
+            self.assertNotIn(self.KEY, json.dumps(delivery.prepared(self.root / "run", index)[0]))
+            self.again()
+            self.assertEqual(self.places_of_the_key("run"), ["run/index-run.json"])
+
     def test_the_name_is_from_the_path_alone_also_where_a_query_has_a_slash_and_a_suffix(self):
         for number, tail in enumerate(("?sig=%s/part.gguf", "?sig=%s/.gguf", "#%s/x.gguf", "?a=b/%s.gguf")):
             with self.subTest(tail):

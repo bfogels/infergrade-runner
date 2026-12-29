@@ -6,6 +6,8 @@ from contextlib import suppress
 from typing import Any, Callable, Dict, Optional
 
 from infergrade import one_benchmark, progress, transport
+from infergrade.artifact_address import cleaned, download_address
+from infergrade.artifacts import download_credentials
 from infergrade.cache_control import cache_lease_stack, cache_read_lease, request_cache_lease
 from infergrade.cuda_job_choices import apply_job_choice
 from infergrade.doctor import run_doctor
@@ -125,6 +127,11 @@ class _ClaimedJob:
             run_token=self.run_token,
             **fields,
         )
+
+    def _clean(self, said: Any) -> Any:
+        """What this run says to Hub and on the terminal, without the parts of an address and the credentials that it was given."""
+        address = download_address(self.request) if self.request is not None else None
+        return cleaned(said, [self.run_token, self.runner.api_token, *download_credentials(address)])
 
     def _timing(self) -> Optional[Dict[str, Any]]:
         output_dir = getattr(self.request, "output_dir", None)
@@ -249,6 +256,7 @@ class _ClaimedJob:
 
     def report_progress(self, message: str) -> None:
         """Fan out best-effort updates. One failed destination must not stop the others."""
+        message = self._clean(message)
         reporting_failed = False
         if self.emit_progress:
             try:
@@ -405,7 +413,7 @@ class _ClaimedJob:
 
     def fail(self, exc: Exception) -> Dict[str, Any]:
         """Report a failed attempt and return control to the polling loop."""
-        failure = classify_worker_failure(exc, doctor_report=self.doctor_report)
+        failure = self._clean(classify_worker_failure(exc, doctor_report=self.doctor_report))
         self._report_failure(failure)
         with suppress(Exception):
             self.runner.report_job("Runner recovered and is listening for more work.")
@@ -424,7 +432,7 @@ class _ClaimedJob:
                     "Run %s completion unconfirmed. Check its status in Hub before retrying." % self.run_id
                 )
             else:
-                self.emit_progress("Run %s failed: %s" % (self.run_id, exc))
+                self.emit_progress("Run %s failed: %s" % (self.run_id, self._clean(str(exc))))
         return {
             "claimed": True,
             "completed": False,
