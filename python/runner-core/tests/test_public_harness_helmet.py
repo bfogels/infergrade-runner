@@ -264,6 +264,24 @@ class Cases:
                 self.assertEqual([item["scores"]["substring_exact_match"] for item in report["items"]], [1.0, 1.0])
                 self.assertNotIn("someone", json.dumps(report))
 
+    def test_a_death_just_before_the_first_record_got_its_name_leaves_a_folder_that_can_begin(self):
+        from infergrade import atomic_json
+        left, replace, request = self.work / "left", atomic_json._replace, self.request(self.server(), GOOD[:1])
+
+        def named(temporary, target):
+            if Path(target).name == "run.json" and not left.exists():
+                shutil.copytree(self.work / "out", left)
+            return replace(temporary, target)
+
+        with mock.patch.object(atomic_json, "_replace", named):
+            self.run_it(request)
+        self.assertRegex(" ".join(sorted(str(path.relative_to(left)) for path in left.rglob("*"))), r"^\.lock \.run\.json\.[a-z0-9_]{8}\.tmp private$")
+        (left / "private/unknown.data").write_text("somebody's")
+        with self.assertRaisesRegex(lane.HarnessError, "not empty and holds no earlier run"):
+            self.run_it(request, "left")
+        (left / "private/unknown.data").unlink()
+        self.assertEqual(self.run_it(request, "left")["outcome"], "finished")
+
     def test_run_does_not_continue_on_another_model(self):
         rows = [row("find g%d" % n, ["g%d" % n]) for n in range(40)]
         server = self.server(delay=1.0)

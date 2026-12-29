@@ -57,7 +57,7 @@ from infergrade import public_harness_sandbox as sandbox
 from infergrade import public_harness_scicode as scicode
 from infergrade import public_harness_scoring as scoring
 from infergrade import public_harness_tau2 as tau2
-from infergrade.atomic_json import write_json_atomic
+from infergrade.atomic_json import is_unfinished_write, write_json_atomic
 from infergrade.paths import runner_root
 from infergrade.process_locks import file_lock
 from infergrade.statistical_bounds import wilson_score_interval
@@ -1816,6 +1816,16 @@ def _without_lengths(evidence: Mapping[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in evidence.items() if key != "lengths"}
 
 
+def never_begun(folder: Path, made_before: Sequence[str] = ()) -> bool:
+    """Whether a run's folder without a run.json holds nothing but what is there before its first record: the lock, and that record itself
+    where Runner died before it got its name. `made_before` are the empty folders that the caller makes earlier. Anything else is somebody's, or a run that cannot be told."""
+    def known(path: Path) -> bool:
+        if path.is_dir() and not path.is_symlink():
+            return str(path.relative_to(folder)) in made_before and all(map(known, path.iterdir()))
+        return path.parent == folder and (path.name == ".lock" or is_unfinished_write(path, "run.json"))
+    return all(map(known, folder.iterdir()))
+
+
 def _to_disk(path: Path) -> None:
     """What another program has written to this file so far, out of the system's memory. A power cut or a reset loses what is only there, a kill does not."""
     with contextlib.suppress(OSError):
@@ -1844,7 +1854,7 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
     if request["panel"] == IFBENCH_PILOT:
         raise HarnessError("plan only: the pilot requires audited forwarding and attempt accounting")
     output = output.resolve()
-    if output.exists() and not (output / "run.json").is_file() and any(p.name != ".lock" for p in output.iterdir()):
+    if output.exists() and not (output / "run.json").is_file() and not never_begun(output):
         raise HarnessError("the output folder is not empty and holds no earlier run")
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     output.mkdir(parents=True, exist_ok=True)

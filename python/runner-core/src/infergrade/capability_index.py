@@ -884,7 +884,8 @@ def unclear(folder: Path) -> Optional[str]:
     """Why it cannot be told whether anything was asked in this folder, or None where that is known either way.
 
     Known to be asked: an attempt says so, in the folder's own record or in that of one of its reply limits. Known not to be: every record
-    can be read, none says so, and nothing lies there that only asking leaves. A model that could not be loaded leaves that.
+    can be read, none says so, and nothing lies there that only asking leaves. A model that could not be loaded leaves that. So does a
+    death in the moment before a reply limit's first record got its name: then its folder holds that unfinished file and nothing else.
     """
     def holds_files(path: Path) -> bool:
         return path.is_file() or path.is_dir() and any(one.is_file() for one in path.rglob("*"))
@@ -898,7 +899,7 @@ def unclear(folder: Path) -> Optional[str]:
                 asked = asked or any(attempt.get("asked") for attempt in json.loads(record.read_text(encoding="utf-8")).get("attempts") or [])
             except (OSError, ValueError, AttributeError, TypeError):
                 return "%s cannot be read" % (name / "run.json")
-        elif place != folder and holds_files(place) or place == folder and any(map(holds_files, limits)):
+        elif place != folder and holds_files(place) and not lane.never_begun(place) or place == folder and any(map(holds_files, limits)):
             left.append("%s holds files and no run.json" % name)
         # Beside those, whatever this version does not know. Names that begin with a dot are locks and half-written records.
         others = sorted(one.name for one in place.glob("[!.]*") if one.name not in ("run.json", "private", escalate.RUNGS, *AFTER_ASKING))

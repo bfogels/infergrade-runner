@@ -492,7 +492,7 @@ def run(payload: Any, output: Path, cache: Path, *, resume: bool = False, say: C
     if os.name != "posix":
         raise lane.HarnessError("this experimental command supports macOS and Linux only")
     request, output = validate_request(payload), output.resolve()
-    if output.exists() and not (output / "run.json").is_file() and any(path.name != ".lock" for path in output.iterdir()):
+    if output.exists() and not (output / "run.json").is_file() and not lane.never_begun(output, ("private",)):
         raise lane.HarnessError("the output folder is not empty and holds no earlier run")
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     output.mkdir(parents=True, exist_ok=True)

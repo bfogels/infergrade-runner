@@ -51,13 +51,14 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import secrets
 import stat
 import tempfile
 import time
 from typing import Any, Optional
 
-__all__ = ["dumps_like_write_json", "write_json_atomic"]
+__all__ = ["dumps_like_write_json", "is_unfinished_write", "write_json_atomic"]
 
 _DIRECTORY_SYNC_UNSUPPORTED = {errno.EINVAL, errno.EBADF, errno.EACCES, errno.EPERM,
                                getattr(errno, "ENOTSUP", errno.EINVAL), getattr(errno, "EOPNOTSUPP", errno.EINVAL)}
@@ -151,6 +152,21 @@ def _bundle_mode(path: str, directory: str, replacement_gid: int) -> int:
             return (mode & 0o700) | (shared << 3) | shared
         return mode
     return _umask_mode(directory)  # absent target or a symlink (replaced, never followed)
+
+
+def is_unfinished_write(path: "os.PathLike[str]", name: str) -> bool:
+    """Whether this is a temporary file that ``write_json_atomic`` left for the target ``name`` in the same folder, when it was killed before the replace.
+
+    Known by the exact name that it gives one (``tempfile.mkstemp`` puts eight characters between prefix and suffix), and only if it is a
+    regular file. What is in it was never the document, so nobody may read it as one.
+    """
+    path = os.fspath(path)
+    if not re.fullmatch(re.escape("." + name + ".") + r"[a-z0-9_]{8}\.tmp", os.path.basename(path)):
+        return False
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def write_json_atomic(path: str, payload: Any, *, durable: bool = False, mode: Optional[int] = 0o600) -> None:

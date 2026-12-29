@@ -674,6 +674,53 @@ class EscalationTests(Lane):
             report = self.run_lane(request, resume=True)
             self.assertEqual((report["state"], [attempt["rung"] for attempt in report["attempts"]]), ("complete", [256, 512, 1024]))
 
+    def before_the_first_record_of(self, request):
+        """{where: a copy of the run's folder from the moment before that record got its name}, for each record that this run writes for the first time."""
+        from infergrade import atomic_json
+        found, replace, whole = {}, atomic_json._replace, self.out.resolve()
+
+        def named(temporary, target):
+            place = str(Path(target).parent.relative_to(whole))
+            if Path(target).name == "run.json" and not Path(target).exists() and place not in found:
+                found[place] = self.work / ("%s-before-%d" % (whole.name, len(found)))
+                shutil.copytree(whole, found[place])
+            return replace(temporary, target)
+
+        with mock.patch.object(atomic_json, "_replace", named):
+            self.assertEqual(self.run_lane(request)["state"], "complete")
+        return found
+
+    def test_a_death_just_before_a_first_record_gets_its_name_leaves_a_folder_that_goes_on(self):
+        """The writer's own unfinished file is then all that the place holds. It is not read, and it is no sign that anything was asked."""
+        escalating = self.request()
+        fixed = {name: value for name, value in escalating.items() if name != "escalation"}
+        for kind, request, places in (("escalating", escalating, [".", "rungs/256", "rungs/512", "rungs/1024"]), ("fixed", fixed, ["."])):
+            self.out = self.work / kind
+            found = self.before_the_first_record_of(request)
+            self.assertEqual(list(found), places)
+            for place, left in found.items():
+                with self.subTest(kind=kind, place=place):
+                    held = [path for path in (left / place).iterdir() if path.name != ".lock"]
+                    self.assertRegex([path.name for path in held][0], r"^\.run\.json\.[a-z0-9_]{8}\.tmp$")
+                    held[0].write_text('{"attempts": [{"asked": true}]}')  # were it read, it would change the answer
+                    self.assertEqual((len(held), index.unclear(left), index.asked_before(left)), (1, None, place in ("rungs/512", "rungs/1024")))
+                    for stranger in ("unknown.data", ".run.json.tmp", ".run.json.abcdefgh.tmp.bak", ".report.json.abcdefgh.tmp"):
+                        (left / place / stranger).write_text("somebody's")
+                        self.out = left
+                        if place != ".":  # after a limit that has asked, it is known that the run has, and it goes on as before
+                            self.assertEqual(index.unclear(left), "%s/%s holds files and no run.json" % (left.name, place) if place == "rungs/256" else None, stranger)
+                        else:
+                            with self.assertRaisesRegex(lane.HarnessError, "not empty and holds no earlier run"):
+                                self.run_lane(request)
+                        (left / place / stranger).unlink()
+                    linked = left / place / ".run.json.linked00.tmp"
+                    linked.symlink_to(self.home / "scorers/ifbench/data.jsonl")
+                    self.assertFalse(lane.never_begun(left / place))
+                    linked.unlink()
+                    self.out = left
+                    report = self.run_lane(request, resume=(left / "run.json").is_file())
+                    self.assertEqual((report["state"], len(report["attempts"])), ("complete", len(places) - (kind == "escalating")))
+
     def test_what_a_run_is_continued_by_reaches_the_disk_and_the_servers_log_first(self):
         """No power can be cut here. This holds the order of the writes that a cut would find."""
         wrote, write, flush = [], lane.write_json_atomic, lane._to_disk

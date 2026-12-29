@@ -4368,6 +4368,23 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertNotIn("ended abruptly. This one goes on", said)
         self.assertIn("abruptly once", read("left")[0], "it stays said, and is not counted again")
 
+    def test_a_death_just_before_the_runs_first_record_got_its_name_leaves_a_folder_that_goes_on(self):
+        import shutil
+        from infergrade import atomic_json
+        left, replace = self.root / "left", atomic_json._replace
+
+        def named(temporary, target):
+            if Path(target).name == "index-run.json" and not left.exists():
+                shutil.copytree(self.root / "run", left)
+            return replace(temporary, target)
+
+        with mock.patch.object(atomic_json, "_replace", named):
+            self.run_tier("quick")
+        self.assertRegex(" ".join(sorted(path.name for path in left.iterdir())), r"^\.index-run\.json\.[a-z0-9_]{8}\.tmp \.running\.lock$")
+        del self.asked[:]
+        code, _said = self.run_tier("quick", output="left")
+        self.assertEqual((code, len(self.asked)), (0, 4))
+
     def test_a_benchmark_that_broke_off_and_went_on_says_so_beside_its_score(self):
         self.run_tier("quick")
         path = self.root / "run/runs/ifbench/report.json"

@@ -1343,7 +1343,7 @@ def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Call
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(output / ".lock", blocking=False, busy_message="This output folder is in use."):
-        if not resume and any(path.name != ".lock" for path in output.iterdir()):
+        if not resume and not lane.never_begun(output, ("private", "private/home")):
             raise lane.HarnessError("choose an empty output folder for a new run")
         if any((output / name).is_symlink() for name in ("run.json", "report.json", "private", "private/home", "private/server.log")):
             raise lane.HarnessError("refusing linked run files")

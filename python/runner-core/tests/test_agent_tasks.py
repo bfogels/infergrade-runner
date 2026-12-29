@@ -671,6 +671,27 @@ class AccountingTests(unittest.TestCase):
             _ran, again = self.whole_runs_resumed(docker={"emulated": True})
         self.assertFalse(again["docker"]["emulated"])
 
+    def test_a_death_just_before_the_first_record_got_its_name_leaves_a_folder_that_can_begin(self):
+        from infergrade import atomic_json
+        out, left, replace = self.work / "out", self.work / "left", atomic_json._replace
+
+        def named(temporary, target):
+            if Path(target).name == "run.json" and not left.exists():
+                shutil.copytree(out, left)
+            return replace(temporary, target)
+
+        with mock.patch.object(atomic_json, "_replace", named):
+            self.whole_runs(self.attached(), [], 1)
+        shutil.rmtree(out)
+        left.rename(out)
+        self.assertRegex(" ".join(sorted(str(path.relative_to(out)) for path in out.rglob("*"))), r"^\.lock \.run\.json\.[a-z0-9_]{8}\.tmp private private/home$")
+        for stranger in ("unknown.data", "private/unknown.data", "private/home/.run.json.abcdefgh.tmp"):
+            (out / stranger).write_text("somebody's")
+            with self.subTest(stranger), self.assertRaisesRegex(lane.HarnessError, "choose an empty output folder"):
+                agents.run(self.attached(), out, self.work / "cache")
+            (out / stranger).unlink()
+        self.assertEqual(self.whole_runs(self.attached(), [], 1)[1][0]["state"], "complete")
+
     def test_a_killed_runner_leaves_its_try_on_record(self):
         out = self.work / "out"
         on_disk, real = [], agents.write_json_atomic
