@@ -244,6 +244,9 @@ class Turn:
                        "n": timings.get("predicted_n"), "ms": timings.get("predicted_ms"), "prompt_n": timings.get("prompt_n"), "prompt_ms": timings.get("prompt_ms")})
 
 
+KINDS = ("application/json", "application/json; charset=utf-8", "text/plain", "text/plain; charset=utf-8", "text/html", "text/html; charset=utf-8")  # what llama-server answers with
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     """Passes a harness's request on and the server's answer back, both unchanged."""
 
@@ -256,7 +259,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def reply(self, code: int, body: bytes, kind: str = "application/json") -> None:
         with contextlib.suppress(OSError):  # the harness may have given up on this request
             self.send_response(code)
-            self.send_header("Content-Type", kind)
+            self.send_header("Content-Type", next((known for known in KINDS if known == kind), "application/octet-stream"))  # never the text of another program in a header
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

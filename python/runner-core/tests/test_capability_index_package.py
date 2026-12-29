@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 from infergrade import __version__, capability_index_files as files, capability_index_job as index_job, cli
-from infergrade import public_harness as lane
+from infergrade import llama_cpp_builds, public_harness as lane
 from test_experimental_jobs import EXAMPLES
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -37,7 +37,7 @@ work, given = Path(sys.argv[2]), json.loads(Path(sys.argv[3]).read_text())
 from infergrade import capability_index_files as files, capability_index_job as index_job, cli, experimental_jobs as jobs, public_harness as lane
 from infergrade.paths import runner_root
 
-said = {"root": str(runner_root()), "missing": files.missing(), "not_carried": index_job.not_carried(), "types": jobs.offer_now(given["setups"])[0],
+said = {"root": str(runner_root()), "missing": files.missing(), "not_carried": index_job.not_carried(), "why_not_offered": index_job.offer_problem(given["setups"]), "types": jobs.offer_now(given["setups"])[0],
         "offer": index_job.offer(jobs.offer_now(given["setups"])[0], given["setups"])}
 if given["what"] == "refusal":
     said["describe"] = cli.main(["capability-index", "describe"])
@@ -46,7 +46,7 @@ if given["what"] == "refusal":
         index_job.run(given["job"], work / "state" / "job-00000001", given["setups"], print)
     except lane.HarnessError as error:
         said["job"] = str(error)
-else:
+elif given["what"] == "run":
     index, asked = index_job.index_run(), []
 
     def run(request, folder, cache, resume=False, say=None, beside_others=False, go=None, by_this_macs_memory=False):
@@ -388,6 +388,8 @@ class Installed(unittest.TestCase):
         self.assertEqual(said["job"], {"claimed": True, "job_id": "job-00000001", "status": "completed", "stop": False})
         self.assertEqual(said["sent"], {**json.loads((self.work / "state" / "job-00000001" / "index" / "index-report.json").read_text()), "publishable": False})
         self.assertEqual((said["sent"]["setup"]["commit"], said["sent"]["setup"]["model"]["sampler"], said["sent"]["index"]["index"]), ("v" + __version__, JOB["sampler"], JOB["index"]))
+        # This kind of machine has a server in the pinned build, so the copy offers the index. One without is in the test after this.
+        self.assertIsNone(said["why_not_offered"])
         self.assertIn(index_job.JOB_TYPE, said["types"])
         options = said["claim"]["capability_index"].pop("options")  # the copy carries the panel of every batch
         self.assertEqual((options["batch"], options["slots"], options["model_fetch"], sorted(options["builtin_models"])), (10, 16, False, sorted(index.MODELS)))
@@ -400,6 +402,18 @@ class Installed(unittest.TestCase):
         self.assertEqual(said["sent"]["version"], said["claim"]["capability_index"]["report_format"])  # the report is in the format the claim named
         self.assertEqual(said["offer"], {"capability_index": said["claim"]["capability_index"]})
         self.assertNotIn(str(self.resources), json.dumps(said["sent"]))  # no folder of the installed Runner in what is sent
+
+    def test_a_copy_whose_pinned_build_has_no_server_for_this_machine_offers_no_index_and_says_why(self):
+        without = self.work / "Without" / "Resources"
+        shutil.copytree(self.resources, without)
+        place = without / llama_cpp_builds.TABLE
+        table = json.loads(place.read_text())
+        table["builds"][table["current"]]["archives"] = {}  # the earlier builds keep theirs, and no run fetches one of those
+        place.write_text(json.dumps(table))
+        said, _ = self.probe("offer", without / "runner-core/src")
+        self.assertEqual((said["root"], said["not_carried"]), (str(without), None))  # nothing else is missing
+        self.assertEqual((said["types"], said["offer"]), (["endpoint-performance", "public-benchmark"], {}))
+        self.assertIn("the pinned llama.cpp build, %s, has no server for this kind of machine yet" % table["current"], said["why_not_offered"])
 
     def test_a_copy_that_lacks_a_file_of_a_tier_says_so_and_offers_no_index(self):
         lacking = self.work / "Lacking" / "Resources"

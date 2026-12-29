@@ -210,7 +210,8 @@ waits for your yes. `--yes` gives it in advance, for a script. A result can be r
 - **For public runs** InferGrade may ask Hugging Face about the model's repository in your report.
 
 The machine has to be paired, and the Hub must have its experimental index queue switched on for your account. Sending the same run twice
-changes nothing. A run that you do not deliver sends nothing.
+changes nothing. A run that you do not deliver sends nothing. A folder that an earlier version began is sent without the model
+file's name, unless Runner lists that file.
 
 ## Exit status
 

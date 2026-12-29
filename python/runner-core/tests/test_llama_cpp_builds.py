@@ -17,7 +17,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "python/runner-core/src"))
-from infergrade import capability_index as index, llama_cpp_builds as builds, packet_a_machine as machine, packet_a_verifier as packet, public_harness as lane  # noqa: E402
+from infergrade import capability_index as index, capability_index_job as index_job, llama_cpp_builds as builds, packet_a_machine as machine, packet_a_verifier as packet, public_harness as lane  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location("propose_llama_cpp_pin", ROOT / "scripts/propose_llama_cpp_pin.py")
 pin = importlib.util.module_from_spec(SPEC)
@@ -112,6 +112,27 @@ class Table(unittest.TestCase):
         table["builds"][table["current"]]["archives"].pop("cuda", None)
         with mock.patch.object(builds, "table", return_value=table), self.assertRaisesRegex(index.IndexError_, "has no server for this kind of machine yet .*--server-binary"):
             index.runtime_pin("cuda")
+
+    def test_a_worker_offers_the_index_where_the_current_build_has_a_server(self):
+        """What the table says and no more: that a server is there to fetch. Whether it runs on a card is seen on a machine that has one."""
+        def why(system, machine, card, table):
+            with mock.patch.object(builds.platform, "system", return_value=system), mock.patch.object(builds.platform, "machine", return_value=machine), \
+                    mock.patch.object(builds, "has_nvidia_card", return_value=card), mock.patch.object(builds, "table", return_value=table):
+                self.assertEqual(index_job.offer_problem({}, index_job.Machine(model_fetch=True)), builds.lacks())
+                return builds.lacks()
+        now = builds.table()
+        self.assertEqual({kind for kind in builds.MACHINES if builds.archive(kind)}, set(builds.MACHINES))
+        for kind in ("cuda", "cpu"):
+            self.assertRegex(builds.archive(kind)["url"], r"/managed-llama-cpp-%s-glibc228-\d{8}/llama-%s-bin-glibc228-%s-x64\.tar\.gz$" % (now["current"], now["current"], kind))
+        for one in (("Darwin", "arm64", False), ("Linux", "x86_64", True), ("Linux", "x86_64", False)):
+            self.assertIsNone(why(*one, now))
+        for one in (("Linux", "aarch64", True), ("Darwin", "x86_64", False), ("Windows", "AMD64", True)):
+            self.assertEqual(why(*one, now), "the capability index runs on Linux x86_64 and on Apple Silicon Macs")
+        for missing, card, kind in (("cuda", True, "cuda"), ("cpu", False, "cpu")):  # only one of the two is there: each machine is told of its own
+            table = copy.deepcopy(now)
+            del table["builds"][table["current"]]["archives"][missing]
+            self.assertIn("has no server for this kind of machine yet (%s)" % builds.MACHINES[kind], why("Linux", "x86_64", card, table))
+            self.assertIsNone(why("Linux", "x86_64", not card, table))
 
 
 class Programs(unittest.TestCase):

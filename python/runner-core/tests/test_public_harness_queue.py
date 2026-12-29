@@ -3,6 +3,7 @@ import own_folders  # noqa: F401 - first, so that no test touches the folders of
 import contextlib
 import hashlib
 import http.client
+import io
 import json
 from pathlib import Path
 import signal
@@ -175,6 +176,15 @@ class DoorTests(unittest.TestCase):
         self.assertEqual((row["n"], row["ms"], sorted(row)), (7, 12.345, ["at_server", "began", "ended", "ms", "n", "prompt_ms", "prompt_n", "waited"]))
         with contextlib.closing(self.ask(0, b'{"messages": [], "stream": true}')) as connection:
             self.assertEqual(connection.getresponse().status, 400)
+
+    def test_only_a_known_kind_of_answer_is_named_in_the_header(self):
+        for kind, sent in ((queue.KINDS[1], queue.KINDS[1]), ("text/plain\r\nX-Made-Up: 1", "application/octet-stream")):
+            door = queue._Handler.__new__(queue._Handler)
+            door.request_version, door.requestline, door.wfile = "HTTP/1.1", "", io.BytesIO()
+            door.reply(200, b"{}", kind)
+            head = door.wfile.getvalue().split(b"\r\n\r\n")[0].decode()
+            self.assertIn("\r\nContent-Type: %s\r\n" % sent, head)
+            self.assertNotIn("X-Made-Up", head)
 
     def test_waiting_longer_than_the_harness_waits_for_a_silence_ends_no_request(self):
         first = self.ask(0)

@@ -694,6 +694,20 @@ def _reason(text: str, names: Iterable[str]) -> str:
     return (begins.group(0) if begins else "") + _fixed(text, LEFT_OUT, _ABOUT)
 
 
+def is_a_pinned_link(text: str) -> bool:
+    """Whether this is a file of a Hugging Face repository at a full commit, and nothing more: the only link that a sampler may quote."""
+    return bool(_SOURCE.fullmatch(text))
+
+
+def is_a_repository(text: str) -> bool:
+    return bool(_REPOSITORY.fullmatch(text))
+
+
+def is_a_field(key: str) -> bool:
+    """Whether a value under this name is read by a program, and is no sentence for a person."""
+    return key in _FIELDS or key in _CODES or key.endswith("sha256")
+
+
 def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[Optional[str]] = ()) -> Any:
     """The report as it may leave this machine: no path, no account's name and no machine's name in any reason that another program gave.
 
