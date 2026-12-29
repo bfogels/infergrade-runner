@@ -361,7 +361,7 @@ def _setup(summary: Mapping[str, Any]) -> str:
     model, sampler = setup["model"], setup["model"].get("sampler") or {}
     rows = [("Model file", "%s%s" % (escape(model["label"]), " (%s)" % escape(model["file"]) if model.get("file") else "")),
             ("Its sha256", '<span class="mono">%s</span>' % escape(model["sha256"])),
-            *([("Quant by", "%s <span class=\"meta\">%s at %s</span>" % (escape(model["source"]["provider"]), escape(model["source"].get("repository") or ""),
+            *([("Quant by", "%s <span class=\"meta\">%s at %s</span>" % (escape(maker_words(model)), escape(model["source"].get("repository") or ""),
                                                                       escape(str(model["source"].get("revision") or "")[:12])))] if provider_of(model) else []),
             ("Machines", escape("; ".join(machine_words(seen, setup["machines"]) for seen in setup["machines"]))) if setup.get("machines") else
             ("Machine", escape(machine_of(setup["machine"]) + (" · %s" % setup["machine"]["os"] if setup["machine"].get("os") else ""))),
@@ -422,6 +422,11 @@ def how_to_read(items: Sequence[str]) -> str:
     return closed("How to read this", notes(items))
 
 
+def maker_words(model: Mapping[str, Any]) -> str:
+    """`provider_of` for a reader. A repository that a person named for a local file is said to be that: nobody here checked it."""
+    return provider_of(model) + (" (as stated, not checked)" if provider_of(model) and model["source"].get("known_from") == "stated" else "")
+
+
 def provider_of(model: Optional[Mapping[str, Any]]) -> str:
     """Who made a model file, where its report says where the file came from. Nothing where it does not: no guess from a file's name."""
     return ((model or {}).get("source") or {}).get("provider") or ""
@@ -466,7 +471,7 @@ def _read_before(summary: Mapping[str, Any]) -> List[Tuple[str, List[str]]]:
 
 def page(summary: Mapping[str, Any]) -> str:
     index, setup, components = summary["index"], summary["setup"], summary["components"]
-    label, maker = setup["model"]["label"], provider_of(setup["model"])
+    label, maker = setup["model"]["label"], maker_words(setup["model"])
     out: List[str] = [head("Capability index: %s" % label, "InferGrade %s · %s" % (NAME, STATE), label,
                            "Measured on this model file, on %s · %s · %s tier%s" % (
                                "%d machines: see each row under All figures" % len(setup["machines"]) if setup.get("machines") else "this machine: %s" % machine_of(setup["machine"]), day(summary["written"]), TIER_NAMES.get(setup["tier"], setup["tier"]), " · quant by %s" % maker if maker else ""))]
@@ -601,7 +606,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
         out.append('<p class="note said">%s</p>' % escape(about_index.rstrip(".") + "."))
     out.append('<div class="rows">')
     for one, name, colour in zip(summaries, names, colours):
-        index, maker = one["index"], provider_of(one["setup"]["model"])
+        index, maker = one["index"], maker_words(one["setup"]["model"])
         value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
         out.append(_row(name, ("its own index" if about_index else "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial")
                         + (" · quant by %s" % maker if maker else ""),

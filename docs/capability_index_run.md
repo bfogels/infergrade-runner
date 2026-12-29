@@ -209,7 +209,7 @@ notes that one level is not recorded.
 | Levels, such as low and high | the highest: the server is started with `--reasoning-effort high` | `high` |
 | Thinking on and off, no levels | thinking on | `on` |
 | It does not think | as it is | `does_not_think` |
-| Nothing | thinking on at the default of its chat template | `the_templates_default` |
+| Nothing | thinking on at the default of its chat template. What the template shows is said beside it, and no level is chosen by it | `the_templates_default` |
 | one whose template has an off, with `--thinking off` | thinking off | `off` |
 
 - **What reaches the server.** llama-server gets the level as an option when Runner starts it. Before the first question it has to render a prompt that shows that the model's template took the level, or the
@@ -217,6 +217,9 @@ notes that one level is not recorded.
 - **Off has to be off.** Some templates ignore the switch, and some turn off into one of their levels. So without thinking the server has to render another prompt than with it, and another one than at each documented level. Otherwise the
   benchmark is not asked, and the reason is said: `this model's template has no off: it asks at low`. Where no levels are declared, the usual names (low, medium, high, xhigh, max) are tried. Two different prompts for on and off prove nothing
   by themselves: the one for off can be that of a level. Each server's report has it in `thinking_off_proof`.
+- **Where nobody declared the levels,** thinking on is confirmed where it renders another prompt than off (`on_against_off`). `reasoning_confirmed.template` has what else the server's template was seen to do with the names low, medium, high, xhigh and max, and
+  with one that no template has. If it refuses that one, a name with the default's very prompt is the default's (`default_is`), and the report says "the template's default, which is its `high`". If that one renders the default too, or gets a prompt of its own, the
+  name of the default cannot be told, and the report says only what was seen. The run asks at the default all the same: nothing here chooses a level.
 - **What is said before the first question.** After `loading the model`, each benchmark has a line such as `asked with thinking off. Shown before the first question: the server's prompt is another one than with thinking on`, for off as for on and for a level.
 - **Where the levels come from.** Each listed model has them in its entry with the link to its maker's page: LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have on and off, Spark X2.6 4B has low and high. For another file say
   `--thinking-levels low,high` (the lowest first), `on` or `none`, with `--thinking-source` and the link at a fixed revision. A model file in JSON has the same in `reasoning`. A line that says nothing is not refused: the model is asked
@@ -1313,7 +1316,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     (a listed model, or a model JSON file with a `url`), the title line ends in "· quant by <owner>", and Setup
     has the repository and revision. It is `setup.model.source` in the JSON: `repository`, `revision` and
     `provider`. A local GGUF file has no source and the page says nothing: a file's name is no evidence of who
-    made it. The source is no part of what makes two runs the same setup, which the file's sha256 is.
+    made it. `--model-source https://huggingface.co/ORG/REPO/resolve/<40-digit commit>/FILE.gguf` states it, and the page then says "as stated, not checked". A link to a branch is refused, because it can point to another file tomorrow. The source is no part of what makes two runs the same setup, which the file's sha256 is.
   - *Units.* A row of tau2 retail counts conversations and says so; the extension counts tasks.
   - The look is `runtime/capability_index/report.css`, which the page writers of the index report, its
     comparison, the setup effects, the speed grid and the reply budget all inline. It holds the design system's
@@ -1465,7 +1468,8 @@ These fields say how the run was asked, and every new run writes them, also wher
 | `batch`, `round` | The batch and which asking of it this is, from 1. Without a batch `batch` is null and there is no `round` |
 | `customer`, `terminal_bench_turns` | The second model of a conversation, and the turns set for agent tasks. Null where there is none |
 | `reasoning` | The level and how it was asked. Null under an index that says nothing of levels |
-| `model.source` | The repository of the file, where its address says so, otherwise null |
+| `model.source` | The `repository`, `revision` and `provider` of the file, and `known_from`: `fetched` where the run fetched it from there and checked its digest, `stated` where a person said it of a local file (`--model-source`, or a model file in JSON with both `path` and `url`), which nobody here checked. Null where nothing says it. Where the report says which Hugging Face repository and revision the model file came from, InferGrade looks the file up there, by its digest and size, to show its name. |
+| `model.size_bytes` | The size of the file that ran, measured. `report` adds it to an earlier folder where the file is still where the server loaded it from and has the run's digest, and leaves it out otherwise |
 | `escalation.one_limit_where_it_fits` | true or false, where limits escalate |
 
 A report without one of them is of a folder that an earlier version began: what it did not record is not known, and a missing field does not mean false or none. Runner leaves it out there too when it
@@ -1752,7 +1756,7 @@ the Hub must have its capability index queue switched on for the owner's account
 
 - **Index results are public.** Before anything is sent, `deliver` says so and waits for a yes. `--yes` says it in advance, for a script. Without a terminal and without
   `--yes` nothing is sent. It says: "This sends the report to InferGrade, where index results are public. Anyone can read its scores, the model file, how it was asked and the kind of
-  machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown. It cannot be deleted there, only retracted. To keep it to yourself, stop here:
+  machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown. Where the report says which Hugging Face repository and revision the model file came from, InferGrade looks the file up there, by its digest and size, to show its name. It cannot be deleted there, only retracted. To keep it to yourself, stop here:
   nothing was sent, and a run that is not delivered sends nothing."
 - **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and
   nothing is written into the folder. Only its time of writing is kept, if everything else in it is what the records say.

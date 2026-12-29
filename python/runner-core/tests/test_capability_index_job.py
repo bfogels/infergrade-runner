@@ -1559,7 +1559,8 @@ class RealRun(RealRunHere):
             self.assertEqual((kept.read_bytes(), sorted(path.name for path in place.glob("*.gguf*"))), (content, [kept.name]))
             named = bodies[0]["setup"]["model"]
             self.assertEqual((named["label"], named["sha256"], named["sampler"], named["source"]),
-                             (model["label"], model["sha256"], JOB["sampler"], {"repository": "example-org/example-model-GGUF", "revision": model["url"].split("/")[6], "provider": "example-org"}))
+                             (model["label"], model["sha256"], JOB["sampler"], {"repository": "example-org/example-model-GGUF", "revision": model["url"].split("/")[6], "provider": "example-org", "known_from": "fetched"}))
+            self.assertEqual(named["size_bytes"], model["size_bytes"])
             self.assertEqual({request["model"]["path"] for _, _, request in self.asked}, {str(kept)})
             self.assertNotIn(str(place), json.dumps(bodies[0]))
             # How far the download was, as heartbeats would have said it, and then the first benchmark without a stage.
@@ -1760,7 +1761,7 @@ class DeliverTests(RealRunHere):
         self.assertEqual(body["report"], {**json.loads(before["index-report.json"]), "publishable": False})  # the mark that the Hub asks for
         setup = body["report"]["setup"]
         self.assertEqual(body["run"], {"index": CURRENT, "tier": "quick", "protocol": "reference_v1", "sampler": JOB["sampler"], "slots": setup["slots"],
-                                       "limits": {"component_wall_seconds": 9000}, "model": {"label": "some-model-q4", "sha256": setup["model"]["sha256"]}})
+                                       "limits": {"component_wall_seconds": 9000}, "model": {"label": "some-model-q4", "sha256": setup["model"]["sha256"], "size_bytes": self.model.stat().st_size}})
         code, out, err = self.deliver("--api-url", self.URL)
         self.assertEqual((code, err, self.bodies[1]), (0, "", body))
         self.assertIn("the Hub has this report already: result xjob-00000001\n", out)
@@ -1780,6 +1781,7 @@ class DeliverTests(RealRunHere):
             self.assertIn(words, index_job.DELIVER_NOTICE)
         for notice in (index_job.DELIVER_NOTICE, index_job.WORKER_NOTICE):  # `passed_by_question` is in every report that is sent
             self.assertIn("The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown.", notice)
+            self.assertIn("Where the report says which Hugging Face repository and revision the model file came from, InferGrade looks the file up there, by its digest and size, to show its name.", notice)
 
     def test_the_report_is_built_from_the_records_and_never_taken_from_the_file(self):
         self.by_hand()

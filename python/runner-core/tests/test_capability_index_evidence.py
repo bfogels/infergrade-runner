@@ -143,9 +143,12 @@ class TheServersOwnWord(unittest.TestCase):
                 ("on", [{"thinking_switch": True}], (None, None, None, "the_benchmarks_requests_were_not_rendered")), ("on", [{"thinking_switch": True, lane.PRODUCTION: False}], (False, None, None, "the_benchmarks_requests_render_another_prompt")),
                 ("on", [{**asked, "thinking_switch": False}], (False, None, None, "on_and_off_render_alike")), ("on", [{**asked, "thinking_switch": None}], (None, None, None, evidence.NOT_SHOWN)),
                 (batches.ALWAYS, [{**asked, lane.FIXED_SHOWN: True}], (None, "fixed_mode", None, evidence.AS_EXPECTED)), (batches.NO_THINKING, [{lane.FIXED_SHOWN: False}], (False, None, None, "another_prompt_than_the_fixed_mode_has")),
-                (batches.NO_THINKING, [asked], (None, None, None, "no_fixed_mode_is_declared")), (batches.NO_THINKING, [{**asked, lane.FIXED_SHOWN: None}], (None, None, None, evidence.NOT_SHOWN)), (batches.TEMPLATES_OWN, [{**asked, "thinking_switch": True}], (None, None, None, "its_levels_are_not_declared"))):
+                (batches.NO_THINKING, [asked], (None, None, None, "no_fixed_mode_is_declared")), (batches.NO_THINKING, [{**asked, lane.FIXED_SHOWN: None}], (None, None, None, evidence.NOT_SHOWN)), (batches.TEMPLATES_OWN, [{**asked, "thinking_switch": True}], (True, "on_against_off", "off", "on_and_off_render_differently")),
+                (batches.TEMPLATES_OWN, [{**asked, "thinking_switch": False}], (None, None, None, "its_levels_are_not_declared"))):
             with self.subTest((name, servers)):
-                self.assertEqual(tuple(evidence._confirmed(servers, name).values()), (*said, None))
+                found = evidence._confirmed(servers, name)
+                self.assertEqual(name == batches.TEMPLATES_OWN, found.pop("template", None) is not None)
+                self.assertEqual(tuple(found.values()), (*said, None))
 
     def test_a_kind_stands_only_where_every_start_and_every_row_has_it_in_whatever_order(self):
         asked = {lane.PRODUCTION: True}
@@ -381,7 +384,8 @@ class WhatARunRecords(v01.Runs):
         self.assertEqual(setup["sampling"]["ifbench"], {"ran_on": "processor", "chains": [CHAIN], "settings": {"temperature": 0.6},
                                                         "servers": [{"attempt": 1, "replies": 1, "ran_on": "processor", "chains": [CHAIN], "settings": [{"temperature": 0.6}]}]})
         self.assertEqual(setup["kv_cache_by_benchmark"], dict.fromkeys(SHARED, setup["kv_cache"]))
-        self.assertEqual(setup["reasoning_confirmed"], {"confirmed": None, "kind": None, "against": None, "because": "its_levels_are_not_declared", "prompts": {"questions": 160, "as_rendered": 160, "told_apart": 160}})
+        self.assertEqual(setup["reasoning_confirmed"], {"confirmed": True, "kind": "on_against_off", "against": "off", "because": "on_and_off_render_differently", "prompts": {"questions": 160, "as_rendered": 160, "told_apart": 160},
+                                                         "template": {"on_and_off_differ": True, "unknown_name": None, "default_is": [], "names": []}})
         self.assertEqual(setup["server_build"]["expected"], {"runtime": index.RUNTIMES["metal"], "archive_sha256": index.runtime_pin("metal")["sha256"],
                                                              **dict(zip(("server_sha256", "beside_binary_sha256"), llama_cpp_builds.programs_of(index.RUNTIMES["metal"])))})
         self.assertEqual(setup["harnesses"]["ifbench"], {"name": "evalscope", "lock_sha256": v01.HARNESSES["evalscope"]["lock_sha256"], "packages": [{"name": "a_tool", "version": "1.2.3"}]})
@@ -620,6 +624,81 @@ class WhatARunRecords(v01.Runs):
         self.assertEqual((shown()["confirmed"], shown()["because"]), (None, "off_was_not_held_against_the_levels"))  # a run from before it was looked at
         self.assertIs(evidence._confirmed([start], "off")["confirmed"], True)  # such a run of a model without levels stands as it did
 
+    def test_a_model_of_which_nobody_declared_the_levels_is_asked_at_its_default_and_the_report_says_what_the_template_showed(self):
+        run, _ = self.begin()
+        plain = lambda **found: {"unknown_name": "refused", "default_is": [], "names": [], **found}  # noqa: E731
+        every = " All 160 questions reached the model as it renders them, by the number of tokens. All of them would have another number with thinking off."
+        for name, shown, line, setup_line in (
+                ("switch", {"thinking_switch": True, lane.NAMES: plain(unknown_name="the_default")},
+                 "Reasoning thinking on at the template's default, its levels not declared, confirmed: the server's prompt is another one with thinking off." + every + " The template renders one prompt whatever level is named\n",
+                 "thinking on at the template's default, its levels not declared, the makers' sampler"),
+                ("levels", {"thinking_switch": True, lane.NAMES: plain(default_is=["high"], names=["low", "high", "xhigh"])},
+                 "Reasoning thinking on at the template's default, which is its `high`, its levels not declared, confirmed: the server's prompt is another one with thinking off." + every
+                 + " The template's default is its `high`: it renders the same prompt at that name, and refuses a name that does not exist\n",
+                 "thinking on at the template's default, which is its `high`, its levels not declared, the makers' sampler"),
+                ("any-word", {"thinking_switch": False, lane.NAMES: plain(unknown_name="a_prompt_of_its_own")},
+                 "Reasoning thinking on at the template's default, its levels not declared. NOT CONFIRMED: the server's prompt is the same with thinking on and off. "
+                 "The template renders a prompt of its own for any name of a level, also for one that does not exist, so it does not show which levels it has\n",
+                 "thinking on at the template's default, its levels not declared, the makers' sampler")):
+            with self.subTest(name):
+                sent, build = [], index.request_for
+                self.shows = lambda request: shown  # noqa: B023
+                with mock.patch.object(index, "request_for", side_effect=lambda *given, **more: sent.append(build(*given, **more)) or sent[-1]):  # noqa: B023
+                    self.assertEqual(run(name)[0], 0)
+                self.assertFalse([one for one in sent if {lane.EFFORT, lane.LEVELS} & set(one["server"])])  # whatever was seen, no level is chosen
+                text = (self.root / name / "index-report.txt").read_text()
+                self.assertIn(line, text)
+                self.assertIn("· %s ·" % setup_line, text)
+                self.assertEqual(self.found(name)["setup"]["reasoning_confirmed"]["template"], {"on_and_off_differ": shown["thinking_switch"], **shown[lane.NAMES]})
+
+    def test_a_local_files_source_is_a_statement_and_its_size_is_measured(self):
+        run, _ = self.begin()
+        commit = "c" * 40
+        link = "https://huggingface.co/org/repo-GGUF/resolve/%s/sub/m.gguf" % commit
+        said_of = {"repository": "org/repo-GGUF", "revision": commit, "provider": "org", "known_from": "stated"}
+        self.assertEqual(run("stated", "--model-source", link)[0], 0)
+        record = json.loads((self.root / "stated/index-run.json").read_text())["setup"]["model"]
+        self.assertEqual((record["source"], record["size_bytes"], type(record["size_bytes"])), (said_of, (self.root / "model.gguf").stat().st_size, int))
+        self.assertEqual(self.found("stated")["setup"]["model"], record)
+        self.assertIn("quant by org (as stated, not checked)", (self.root / "stated/index-report.txt").read_text())
+        self.assertIn("quant by org (as stated, not checked)", (self.root / "stated/index-report.html").read_text())
+        self.assertEqual(run("nothing")[0], 0)
+        self.assertIsNone(self.found("nothing")["setup"]["model"]["source"])
+        both = json.loads(Path(self.a_model("both")[1]).read_text())
+        (self.root / "both.json").write_text(json.dumps({**both, "url": link}))  # the file on this machine is what runs, so its address is a statement too
+        self.assertEqual(run("both", "--model", str(self.root / "both.json"))[0], 0)
+        self.assertEqual(self.found("both")["setup"]["model"]["source"], said_of)
+        self.assertEqual(index.source_of(index.MODELS["spark-x2.6-4b"])["known_from"], "fetched")
+        for wrong, why in ((link.replace(commit, "main"), "main is a branch or a tag, which can point to another file tomorrow: name the commit"), (link.replace(commit, commit[:12]), "name the commit"),
+                           (link.replace("resolve", "blob"), "<40-digit commit>"), (link.replace("huggingface.co", "example.com"), "<40-digit commit>"), (link.replace(".gguf", ".bin"), "<40-digit commit>")):
+            code, said = run("refused", "--model-source", wrong)
+            self.assertEqual((code, why in said, (self.root / "refused").exists()), (2, True, False), said)
+        (self.root / "both.json").write_text(json.dumps({**both, "url": link.replace(commit, "main")}))
+        self.assertIn("name the commit", run("refused", "--model", str(self.root / "both.json"))[1])
+        self.assertIn("--model-source goes with a GGUF file given by its path", run("refused", "--model", "spark-x2.6-4b", "--model-source", link)[1])
+
+    def test_report_measures_the_file_of_an_earlier_folder_only_where_it_is_still_that_file(self):
+        run, _ = self.begin()
+        self.assertEqual(run("one")[0], 0)
+        place = self.root / "one/index-run.json"
+        record, file = json.loads(place.read_text()), self.root / "a model.gguf"
+        file.write_bytes(b"the model's bytes")
+        del record["setup"]["model"]["size_bytes"]
+        for log in (self.root / "one").rglob("server.log"):
+            log.write_bytes(b"0.00.076.047 I srv    load_model: loading model '%s'\n" % str(file).encode() + log.read_bytes())
+
+        def size(sha256):
+            record["setup"]["model"]["sha256"] = sha256
+            place.write_text(json.dumps(record))
+            self.said("report", "--output", self.root / "one")
+            self.assertNotIn("size_bytes", json.loads(place.read_text())["setup"]["model"])  # the run's own record stays
+            return self.found("one")["setup"]["model"].get("size_bytes")
+        self.assertEqual(size(index.sha256_of(file)), 17)
+        self.assertIsNone(size("9" * 64))  # another file is there now
+        digest = index.sha256_of(file)
+        file.unlink()
+        self.assertIsNone(size(digest))
+
     def test_the_level_stands_beside_what_was_shown_of_it(self):
         run, _ = self.begin()
         words = ("--thinking-levels", "low,high", "--thinking-source", SOURCE)
@@ -724,7 +803,7 @@ class WhatARunRecords(v01.Runs):
             text = (self.root / "one/index-report.txt").read_text()
             self.assertIn("By hand   not recorded\n", text)
             self.assertIn("not recorded whether it is the build that Runner pins", text)
-        self.assertEqual(self.said("compare", self.root / "one", self.root / "one")[0], self.said("pool", self.root / "one")[0])
+        self.assertEqual((self.said("compare", self.root / "one", self.root / "one")[0], self.said("pool", self.root / "one")[0]), (0, 2))  # one run is no pool
 
     def test_nothing_of_it_is_changed_or_left_out_on_its_way_to_the_hub(self):
         run, _ = self.begin()

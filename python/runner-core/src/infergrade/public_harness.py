@@ -95,6 +95,7 @@ EFFORT_CONFIRMED, EFFORT_PROOF = "reasoning_effort_confirmed", "reasoning_effort
 EXPECTED, FIXED_SHOWN = "reasoning_expected", "fixed_mode"
 OFF_PROOF = "thinking_off_proof"  # whether the prompt without thinking is another one than every prompt with it
 USUAL_LEVELS = ("low", "medium", "high", "xhigh", "max")  # what templates call their levels, for a model whose levels nobody declared
+NO_LEVEL, NAMES = "nosuchlevel", "level_names"  # a name that no template has, and what this server's template makes of the usual ones beside it (`_level_names`)
 PRODUCTION = "production_render_matches"  # whether a request as the harness sends it, with every field, renders the prompt that was selected
 PROMPTS = "prompts_as_rendered"  # of an attempt: how many of the questions reached the model as long as the server renders them so
 ONE_WORD = [{"role": "user", "content": "x"}]
@@ -1308,6 +1309,8 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
             wanted = request["server"][EXPECTED]
             seen[FIXED_SHOWN] = None if on is None or off is None else (
                 wanted["template_sha256"] == seen["chat_template_sha256"] and on == off and hashlib.sha256(on.encode()).hexdigest() == wanted["render_sha256"])
+        if production and request["protocol"] == "reference_v1" and THINKING not in request and not {EFFORT, EXPECTED} & set(request["server"]):  # asked at the template's own default
+            seen[NAMES] = _level_names(rendered, on)
         if production and request["protocol"] == "reference_v1":
             asks = generation_config(request)
             sent = rendered(**{name: asks[name] for name in ("temperature", "seed", "max_tokens")}, **asks["extra_body"])
@@ -1400,6 +1403,37 @@ def _took_the_level(rendered: Callable[..., Optional[str]], asked: Optional[str]
                            "another_level_could_not_be_rendered" if None in others.values() else "every_documented_level_renders_alike"}
 
 
+def _level_names(rendered: Callable[..., Optional[str]], on: Optional[str]) -> Optional[Dict[str, Any]]:
+    """What a template makes of the usual names of a level, and which of them its default is. A fact about the template: no level is chosen by it.
+
+    `unknown_name` is what it makes of a name that no template has. Where it refuses that one, a name that it renders is one it knows, and the default is a name with the
+    default's very prompt (`default_is`). Where that one renders the default, a usual name that does so too may be just as unknown, so only the names that render something
+    else are known (`names`). Where that one gets a prompt of its own, the template takes any word, and nothing is known. Null where the default could not be rendered."""
+    if on is None:
+        return None
+    prompts = {name: rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name}) for name in (*USUAL_LEVELS, NO_LEVEL)}
+    control = prompts.pop(NO_LEVEL)
+    unknown = "refused" if control is None else "the_default" if control == on else "a_prompt_of_its_own"
+    return {"unknown_name": unknown, "default_is": [name for name, prompt in prompts.items() if prompt == on] if unknown == "refused" else [],
+            "names": [] if control not in (None, on) else [name for name, prompt in prompts.items() if prompt is not None and (control is None or prompt != on)]}
+
+
+def level_names_words(found: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """What `_level_names` found, for a reader. None where nothing was looked at."""
+    if not found:
+        return None
+    if found["unknown_name"] == "a_prompt_of_its_own":
+        return "The template renders a prompt of its own for any name of a level, also for one that does not exist, so it does not show which levels it has"
+    if found["default_is"]:
+        return "The template's default is its %s: it renders the same prompt at %s, and refuses a name that does not exist" % (
+            " and ".join("`%s`" % name for name in found["default_is"]), "that name" if len(found["default_is"]) == 1 else "those names")
+    if not found["names"]:
+        return "The template %s" % ("takes none of the usual names of a level" if found["unknown_name"] == "refused" else "renders one prompt whatever level is named")
+    named = ", ".join("`%s`" % name for name in found["names"])
+    return "The template has %s, and its default is none of these" % named if found["unknown_name"] == "refused" else \
+        "The template renders another prompt than its default at %s. What its default is called cannot be told, because a name that does not exist renders it too" % named
+
+
 def _has_an_off(rendered: Callable[..., Optional[str]], on: Optional[str], off: Optional[str], documented: Sequence[str]) -> Dict[str, Any]:
     """Whether this server's prompt without thinking is another one than every prompt with it: `apart`, `asks_at` and `because`.
 
@@ -1445,7 +1479,8 @@ def setting_shown(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Option
     why = "" if shown else (proof.get("because") or ("on_and_off_render_alike" if seen["thinking_switch"] is False else "not_shown_by_the_server")).replace("_", " ")
     if shown and seen.get(PRODUCTION) is not True:
         shown, why = None, "the benchmark's own requests %s" % ("render another prompt" if seen.get(PRODUCTION) is False else "were not rendered")
-    return "asked with %s. Shown before the first question: %s" % (asked, shown) if shown else "asked with %s. NOT SHOWN before the first question: %s" % (asked, why)
+    names = level_names_words(seen.get(NAMES))
+    return ("asked with %s. Shown before the first question: %s" % (asked, shown) if shown else "asked with %s. NOT SHOWN before the first question: %s" % (asked, why)) + (". %s" % names if names else "")
 
 
 def longest_conversation(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], rows: List[Mapping[str, Any]], renders: bool) -> Optional[int]:

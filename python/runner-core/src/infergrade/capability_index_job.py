@@ -43,7 +43,8 @@ SETUP_KEY = "capability_index"  # a setup with this entry may run the index
 FILES = "capability_index_files"  # beside the job folders, for all of them. No job id has an underscore
 # Said before anything can be sent. True for every account: a Hub can have private results enabled for some, which Runner cannot know.
 SHOWN = ("Anyone can read its scores, the model file, how it was asked and the kind of machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. "
-         "The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown.")
+         "The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown. "
+         "Where the report says which Hugging Face repository and revision the model file came from, InferGrade looks the file up there, by its digest and size, to show its name.")
 WORKER_NOTICE = ("Index results are public. This worker sends each finished index run to InferGrade. " + SHOWN + " A run that is started and brings no result can be listed too, without numbers. "
                  "To keep a run to yourself, run it by hand: `infergrade capability-index run` sends nothing.")
 DELIVER_NOTICE = ("This sends the report to InferGrade, where index results are public. " + SHOWN + " It cannot be deleted there, only retracted. To keep it to yourself, stop here: nothing was sent, "
