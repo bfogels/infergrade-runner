@@ -24,6 +24,9 @@ if [ "$package_version" != "$expected_version" ]; then
   exit 1
 fi
 
+# Only the package verifier uses the host interpreter. Keep it off the app's PATH.
+verifier_python="$(command -v python3)"
+verifier="$(dirname "$0")/prepare_desktop_python_runtime.py"
 work_dir="$(mktemp -d)"
 mkdir -p "$work_dir/python-block"
 cat > "$work_dir/python-block/python" <<'SH'
@@ -46,6 +49,7 @@ cleanup() {
 trap cleanup EXIT
 
 dpkg-deb --extract "$deb_path" "$work_dir/deb"
+"$verifier_python" "$verifier" --check-packaged-ca "$work_dir/deb"
 deb_executable="$(find "$work_dir/deb" -type f -perm -u+x -name 'infergrade_desktop_runner' -print -quit)"
 deb_sidecar="$(find "$work_dir/deb" -type f -perm -u+x -name 'infergrade-sidecar*' -print -quit)"
 deb_runner_core="$(find "$work_dir/deb" -type d -path '*/runner-core/src/infergrade' -print -quit)"
@@ -103,6 +107,7 @@ mkdir -p "$work_dir/appimage"
   cd "$work_dir/appimage"
   "$appimage_path" --appimage-extract >/dev/null
 )
+"$verifier_python" "$verifier" --check-packaged-ca "$work_dir/appimage/squashfs-root"
 appimage_sidecar="$(find "$work_dir/appimage/squashfs-root" -type f -perm -u+x -name 'infergrade-sidecar*' -print -quit)"
 if [ -z "$appimage_sidecar" ]; then
   echo "AppImage is missing the packaged sidecar." >&2

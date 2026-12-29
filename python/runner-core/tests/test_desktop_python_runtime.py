@@ -149,6 +149,29 @@ class DesktopPythonRuntimeTests(unittest.TestCase):
             "bc4d809b15189d78db3e1d8cf4f9726a795da1643ca5f1358e1ddb0edc0d7eb3": "emSign ECC Root CA - C3",
         }.items(), MODULE._distrusted_roots().items())
 
+    def test_both_packaged_trust_files_must_match_the_reviewed_list(self):
+        manifest, _ = MODULE._load_manifest(MODULE.DEFAULT_MANIFEST)
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "Extracted app"
+            target = "aarch64-apple-darwin"
+            rel = Path("python-runtime") / manifest["targets"][target]["ca_bundle"]
+            primary = package / "Contents/Resources" / rel
+            secondary = package / "Contents/Resources/native-ifeval" / rel
+            for path in (primary, secondary):
+                path.parent.mkdir(parents=True)
+                path.write_text(EMSIGN_G1, encoding="ascii")
+            manifest["ca_bundle_sha256"] = MODULE._sha256(primary)
+            MODULE.check_packaged_ca(package, manifest, target)
+            for path in (primary, secondary):
+                for changed in (EMSIGN_ECC_G3, EMSIGN_G1 + EMSIGN_G1):
+                    path.write_text(changed, encoding="ascii")
+                    with self.assertRaises(ValueError):
+                        MODULE.check_packaged_ca(package, manifest, target)
+                path.unlink()
+                with self.assertRaises(ValueError):
+                    MODULE.check_packaged_ca(package, manifest, target)
+                path.write_text(EMSIGN_G1, encoding="ascii")
+
     def test_ca_bundle_with_a_distrusted_root_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             bundle = Path(temporary) / "cacert.pem"

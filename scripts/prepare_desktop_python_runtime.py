@@ -84,6 +84,22 @@ def check_ca_bundle(path, distrusted=None):
     return len(blocks)
 
 
+def check_packaged_ca(package, manifest, target):
+    """Check the two files in the finished package against the reviewed CA list."""
+    package = Path(package).resolve(strict=True)
+    runtimes = list(package.rglob("python-runtime"))
+    desktop = [runtime for runtime in runtimes if runtime.parent.name != "native-ifeval"]
+    if len(runtimes) != 2 or len(desktop) != 1 or desktop[0].parent / "native-ifeval/python-runtime" not in runtimes:
+        raise ValueError("expected exactly one desktop and one native IFEval Python runtime")
+    for runtime in runtimes:
+        path = runtime / manifest["targets"][target]["ca_bundle"]
+        if not path.is_file() or path.resolve() != path or not path.is_relative_to(package):
+            raise ValueError("missing or misplaced packaged CA bundle: %s" % path)
+        check_ca_bundle(path)
+        if _sha256(path) != manifest.get("ca_bundle_sha256"):
+            raise ValueError("packaged CA bundle differs from the reviewed trust list: %s" % path)
+
+
 def _safe_member(member):
     if "\\" in member.name:
         raise ValueError("runtime archive member uses a non-POSIX path: %s" % member.name)
@@ -392,8 +408,14 @@ def main(argv=None):
         action="append",
         help="Only check this CA bundle, for example one in a built app, for distrusted roots. Can be given more than once.",
     )
+    parser.add_argument("--check-packaged-ca", metavar="ROOT", help="Verify both trust files after packaging.")
     args = parser.parse_args(argv)
     try:
+        if args.check_packaged_ca:
+            manifest, _ = _load_manifest(args.manifest)
+            check_packaged_ca(args.check_packaged_ca, manifest, args.target or _target_triple())
+            print("packaged_ca_bundles=verified desktop native-ifeval")
+            return 0
         if args.check_ca_bundle:
             for bundle in args.check_ca_bundle:
                 print("ca_bundle_status=clean certificates=%d path=%s" % (check_ca_bundle(bundle), bundle))
