@@ -10,10 +10,11 @@ import errno
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
-from contextlib import nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -67,6 +68,7 @@ class WithCandidateFive(WithTheEarlierDefinition):
 
 
 REAL_SERVER_FILES = index.server_files  # the runs of these tests have a stand-in for it
+REAL_MODEL_FILE, REAL_FETCH = index.model_file, index.fetch
 
 
 def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1, wall=100.0, thinking_left=0, unread=0, thought=None):
@@ -459,7 +461,6 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         # As with Docker: left out with a line when the tier brings it, refused when it was asked for by name.
         def planned(memory, *words, kind="metal"):
             out = io.StringIO()
-            from contextlib import redirect_stderr
             with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "docker_ready", return_value=True), mock.patch.object(index, "accelerator", return_value=kind), \
                     mock.patch.object(index, "memory_gb", return_value=memory):
                 return index.main(["plan", "--model", "minicpm5-15b-a2.5b", *words]), out.getvalue()
@@ -2466,9 +2467,9 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         url = "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF/resolve/%s/Spark-X2.6-4B-Q4_K_M.gguf" % revision
         source = {"repository": "Xylolabs/Spark-X2.6-4B-GGUF", "revision": revision, "provider": "Xylolabs"}
         self.assertEqual((index.model_source(url), index.model_source(index.MODELS["spark-x2.6-4b"]["url"])["provider"]), (source, "Xylolabs"))
-        self.assertEqual(index.model_source("https://huggingface.co/org/repo/resolve/main/sub/folder/file.gguf"), {"repository": "org/repo", "revision": "main", "provider": "org"})
+        self.assertEqual(index.model_source("https://huggingface.co/org/repo/resolve/%s/sub/folder/file.gguf" % revision), {"repository": "org/repo", "revision": revision, "provider": "org"})
         # Nothing is guessed: a page of the repository, another host, a local path, a file's name, and no address at all have no source.
-        for other in ("https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF/blob/%s/README.md" % revision, "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF",
+        for other in ("https://huggingface.co/org/repo/resolve/main/file.gguf", url + "?download=true", url + "#x", url.replace("//", "//me@"), "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF/blob/%s/README.md" % revision, "https://huggingface.co/Xylolabs/Spark-X2.6-4B-GGUF",
                       "https://example.com/Xylolabs/Spark/resolve/main/file.gguf", "http://huggingface.co/a/b/resolve/main/file.gguf", "/models/bartowski/Model-Q4_K_M.gguf",
                       "bartowski_Model-Q4_K_M.gguf", "", None, 7):
             self.assertIsNone(index.model_source(other), other)
@@ -2820,7 +2821,6 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
 
     def test_a_machine_too_small_for_the_customer_leaves_tool_use_out_and_says_why(self):
         def call(*extra):
-            from contextlib import redirect_stderr
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(out):
                 code = index.main(["run", "--model", str(self.file), "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--tier", "quick",
@@ -3226,14 +3226,15 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             REAL_SERVER_FILES(folder, "metal", None, lambda line: None)
         self.assertEqual(asked.call_args[0][-1], "fetching_server")
 
-    def test_a_source_counts_as_fetched_only_by_the_note_that_runner_wrote_while_it_fetched_the_file(self):
+    def test_a_source_counts_as_fetched_only_where_this_runner_received_the_file(self):
         import hashlib
         whole = b"the file that is wanted"
         sha, size, commit = hashlib.sha256(whole).hexdigest(), len(whole), "c" * 40
         link = "https://huggingface.co/org/repo/resolve/%s/m.gguf" % commit
-        place = {"repository": "org/repo", "revision": commit, "provider": "org"}
+        place, asked, breaks = {"repository": "org/repo", "revision": commit, "provider": "org"}, [], []
 
         def urlopen(request, timeout=None):
+            asked.append(request.full_url)
             self.assertFalse({"authorization", "cookie"} & {name.lower() for name in request.headers})  # no token goes along, whatever this machine holds
             have = int((request.headers.get("Range") or "bytes=0-")[6:-1])
             answer = io.BytesIO(whole[have:have + 9] if breaks and not have else whole[have:])
@@ -3242,35 +3243,109 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                 raise KeyboardInterrupt
             return answer
 
-        def get(folder, url=link):
-            file = index.fetched(url, folder / "m.gguf", sha, size, lambda line: None)
+        def get(folder, url=link, name="m.gguf"):
+            file = index.fetched(url, folder / name, sha, size, lambda line: None)
             return index.source_of({"url": url}, file, sha)
-        breaks = False
+        fetched = {**place, "known_from": "fetched"}
         with mock.patch.dict(index.os.environ, {"HF_TOKEN": "secret", "HUGGING_FACE_HUB_TOKEN": "secret"}), mock.patch.object(index.urllib.request, "urlopen", urlopen):
             folder = self.root / "fresh"
-            self.assertEqual(get(folder), {**place, "known_from": "fetched"})
-            self.assertEqual(json.loads((folder / ("m.gguf" + index.FETCHED_FROM)).read_text()), {"state": "fetched", "url": link, "sha256": sha, "size_bytes": size})
-            self.assertEqual(get(folder), {**place, "known_from": "fetched"})  # an earlier fetch, by the note of it
-            other = link.replace("org/repo", "org/copy")  # the same file, named at another place: from there nobody fetched it
-            self.assertNotIn("known_from", get(folder, other))
-            (folder / "m.gguf").write_bytes(b"x" * size)
-            self.assertNotIn("known_from", index.source_of({"url": link}, folder / "m.gguf", hashlib.sha256(b"x" * size).hexdigest()))
-            there = self.root / "there"  # a file that was there already may be from anywhere
+            self.assertEqual(get(folder), fetched)
+            self.assertEqual(sorted(path.name for path in folder.iterdir()), [index.RECEIPTS, "m.gguf"])  # nothing beside the model but one folder of Runner's own
+            receipt = json.loads((folder / index.RECEIPTS / (sha + ".json")).read_text())
+            self.assertEqual((receipt["receipt"], receipt["state"], receipt["url"], receipt["file"], receipt["size_bytes"]), (index.RECEIPT, "fetched", link, "m.gguf", size))
+            self.assertEqual((get(folder), len(asked)), (fetched, 1))  # the very file of that download
+            self.assertNotIn("known_from", get(folder, link.replace("org/repo", "org/copy")))  # nobody fetched it from there
+            (folder / "m.gguf").rename(folder / "aside")  # a copy with the same bytes is another file, and may be from anywhere
+            (folder / "m.gguf").write_bytes(whole)
+            self.assertEqual((get(folder), len(asked)), (place, 1))
+
+            there = self.root / "there"  # a file that was there already, before anything or just after the download was about to begin
             there.mkdir()
             (there / "m.gguf").write_bytes(whole)
-            self.assertEqual(get(there), place)
-            self.assertNotIn("known_from", get(self.root / "branch", link.replace(commit, "main")))
-            part = self.root / "part"  # so may a part of one
-            part.mkdir()
-            index.pinned_files.partial_of(part / "m.gguf", sha).write_bytes(whole[:5])
-            self.assertEqual(get(part), place)
+            self.assertEqual((get(there), len(asked)), (place, 1))
+            late, real = self.root / "late", index.fetch
+            late.mkdir()
+
+            def arrives(url, target, *given):
+                target.write_bytes(whole)
+                return real(url, target, *given)
+            with mock.patch.object(index, "fetch", arrives):
+                self.assertEqual((get(late), len(asked)), (place, 1))
+            self.assertFalse(index.os.path.lexists(index._receipt_at(late, sha)))
+            self.assertEqual(get(late), place)  # and a later look upgrades nothing
+
+            part = self.root / "part"  # so may a part of one be, or the whole of it that only waits for its name
+            for held in (whole[:5], whole):
+                shutil.rmtree(part, ignore_errors=True)
+                part.mkdir()
+                index.pinned_files.partial_of(part / "m.gguf", sha).write_bytes(held)
+                self.assertEqual(get(part), place)
             stopped = self.root / "stopped"  # a download that this Runner began goes on, and all of it is from there
-            breaks = True
+            breaks.append(True)
             with self.assertRaises(KeyboardInterrupt):
                 get(stopped)
-            breaks = False
-            self.assertEqual(get(stopped), {**place, "known_from": "fetched"})
+            breaks.clear()
+            self.assertEqual(get(stopped), fetched)
+
+            for name, build in (("a file", lambda at: at.write_text("somebody's own notes")), ("json", lambda at: at.write_text('{"state": "fetched", "url": "%s"}' % link)), ("a folder", lambda at: at.mkdir()),
+                                ("a link", lambda at: at.symlink_to(self.root / "elsewhere"))):  # what Runner does not know as its own stays, and then nothing is known of the origin
+                own = self.root / ("own " + name)
+                at = index._receipt_at(own, sha)
+                at.parent.mkdir(parents=True)
+                build(at)
+                before = (index.os.readlink(at) if at.is_symlink() else at.read_text() if at.is_file() else "folder")
+                self.assertEqual(get(own), place, name)
+                self.assertEqual((index.os.readlink(at) if at.is_symlink() else at.read_text() if at.is_file() else "folder"), before, name)
+                self.assertFalse((self.root / "elsewhere").exists())
+            taken = self.root / "taken"  # also where the folder's name is
+            taken.mkdir()
+            (taken / index.RECEIPTS).write_text("mine")
+            self.assertEqual((get(taken), (taken / index.RECEIPTS).read_text()), (place, "mine"))
         self.assertEqual(index.source_of({"url": link, "path": "m.gguf"}, folder / "m.gguf", sha), {**place, "known_from": "stated"})
+
+    def test_an_address_that_is_no_public_locator_is_written_nowhere(self):
+        import hashlib
+        whole, commit = b"gguf", "c" * 40
+        sha = hashlib.sha256(whole).hexdigest()
+
+        def urlopen(request, timeout=None):
+            answer = io.BytesIO(whole)
+            answer.status, answer.headers = 200, {}
+            return answer
+        described = self.root / "described.json"
+
+        def called(url, output):
+            described.write_text(json.dumps({"label": "model", "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95}, "source": self.SOURCE}, "url": url, "sha256": sha, "bytes": len(whole)}))
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(index, "fetch", REAL_FETCH), \
+                    mock.patch.object(index.urllib.request, "urlopen", urlopen):
+                code = index.main(["run", "--model", str(described), "--tier", "quick", "--components", "ifbench", "--output", str(self.root / output), "--files", str(self.root / ("files-" + output))])
+            return code, out.getvalue()
+        for number, url in enumerate(("https://huggingface.co/org/repo/resolve/%s/m.gguf?download=true&token=SECRET" % commit, "https://bucket.example.com/SECRET/m.gguf?X-Amz-Signature=SECRET#SECRET",
+                                      "https://huggingface.co/org/repo/resolve/main/m.gguf", "http://huggingface.co/org/repo/resolve/%s/m.gguf" % commit)):
+            code, said = called(url, "run-%d" % number)
+            folder = self.root / ("run-%d" % number)
+            model = json.loads((folder / "index-report.json").read_text())["setup"]["model"]
+            self.assertEqual((model["file"], model["source"]), ("m.gguf", index.NOT_PUBLIC), said)
+            everything = [path for place in (folder, self.root / ("files-run-%d" % number)) for path in place.rglob("*")]
+            self.assertFalse([path for path in everything if "SECRET" in path.name or path.is_file() and b"SECRET" in path.read_bytes()])
+            self.assertFalse([path for path in everything if path.name == index.RECEIPTS])
+            self.assertNotIn("SECRET", said)
+            self.assertNotIn("example.com", "".join(path.read_text(errors="replace") for path in everything if path.is_file()))
+        for url in ("https://user:SECRET@huggingface.co/org/repo/resolve/%s/m.gguf" % commit, "https://huggingface.co:SECRET/m.gguf", "SECRET", "file:///SECRET", "https://example.com/a SECRET.gguf"):
+            code, said = called(url, "refused")
+            self.assertEqual((code, "SECRET" in said, (self.root / "refused").exists()), (2, False, False), said)
+        # What an earlier version left in a folder is not repeated either.
+        place = self.root / "run-0/index-run.json"
+        record = json.loads(place.read_text())
+        record["setup"]["model"].update(file="m.gguf?download=true&token=SECRET", source={"repository": "org/repo", "revision": "main", "provider": "org"})
+        place.write_text(json.dumps(record))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(index.main(["report", "--output", str(self.root / "run-0")]), 0)
+        for name in ("index-report.json", "index-report.txt", "index-report.html"):
+            self.assertNotIn("SECRET", (self.root / "run-0" / name).read_text())
+        model = json.loads((self.root / "run-0/index-report.json").read_text())["setup"]["model"]
+        self.assertEqual((model["file"], model["source"]), ("m.gguf", index.NOT_PUBLIC))
 
     def test_a_download_writes_over_no_other_file_and_continues_only_its_own(self):
         import hashlib
@@ -3302,7 +3377,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         (folder / ("m-%s.gguf.partial" % sha[:12])).write_bytes(whole[:5])
         self.assertEqual((get(), asked), (third, ["bytes=5-"]))
         self.assertEqual({name: (folder / name).read_bytes() for name in others}, others)
-        self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*others, "m-%s-2.gguf" % sha[:12], third, third + index.FETCHED_FROM]))
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*others, "m-%s-2.gguf" % sha[:12], third]))
         self.assertEqual((get(), len(asked)), (third, 1))  # it is there now, and nothing is fetched
         # A file of another program that appears under the name while it is fetched is left alone too.
         (folder / third).unlink()

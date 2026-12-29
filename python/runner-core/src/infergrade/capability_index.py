@@ -40,6 +40,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from infergrade.paths import runner_root
@@ -166,47 +167,107 @@ from infergrade.process_locks import file_lock  # noqa: E402
 VERSION = "infergrade.capability_index_run.candidate_8"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
+_PUBLIC_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([0-9a-f]{40})/(?:[\w+-][\w.+-]*/)*[\w+-][\w.+-]*\.gguf", re.ASCII)
 
 
 def model_source(url: Any) -> Optional[Dict[str, str]]:
-    """Where a model file came from, when its address says so: the Hugging Face repository, the revision and the repository's owner, who
-    made this file (for a GGUF, the quantization). Only from a huggingface.co address of a file at a revision. Anything else, and a local
-    file, has no source: a file's name is no evidence of who made it."""
-    found = _HF_FILE.fullmatch(url) if isinstance(url, str) else None
+    """Where a model file came from, when its address says so to anybody: the Hugging Face repository, the full commit and the repository's owner, who made this file (for a
+    GGUF, the quantization). Only a public locator does: huggingface.co, a repository, a full commit and a GGUF file, and nothing beside them. A branch can point to another
+    file tomorrow, and any other address can be private or carry a key. A file's name is no evidence of who made it."""
+    found = _PUBLIC_FILE.fullmatch(url) if isinstance(url, str) else None
     return {"repository": "%s/%s" % found.group(1, 2), "revision": found.group(3), "provider": found.group(1)} if found else None
 
 
-FETCHED_FROM = ".infergrade-fetched.json"  # beside a model file that this Runner fetched, with its name before it
+NOT_PUBLIC = {"locator": "not_public"}  # a setup's `model.source` for a file from any other address. The address itself stands nowhere
+RECEIPTS, RECEIPT = ".infergrade-receipts", "infergrade.model_fetch.1"  # a folder of Runner's own among the files that it fetches, and what each of its receipts begins with
 
 
-def _note_of_fetching(file: Path) -> Dict[str, Any]:
+def _receipt_at(files: Path, sha256: str) -> Path:
+    return files / RECEIPTS / (sha256 + ".json")
+
+
+def _receipt(files: Path, sha256: str) -> Optional[Dict[str, Any]]:
+    """What Runner wrote of a download of this file: its receipt, empty where there is none, and None where something lies there that is none of Runner's."""
+    place = _receipt_at(files, sha256)
+    if place.parent.is_symlink() or place.is_symlink():
+        return None
+    if not os.path.lexists(place):
+        return None if os.path.lexists(place.parent) and not place.parent.is_dir() else {}
     try:
-        found = json.loads(file.with_name(file.name + FETCHED_FROM).read_text(encoding="utf-8"))
-        return found if isinstance(found, dict) else {}
+        found = json.loads(place.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        return None
+    return found if isinstance(found, dict) and found.get("receipt") == RECEIPT else None
+
+
+def _write_receipt(files: Path, sha256: str, **what: Any) -> None:
+    """Best effort: without a receipt a report says less, and nothing else changes. Never over something that is not Runner's."""
+    if _receipt(files, sha256) is not None:
+        with contextlib.suppress(OSError):
+            _receipt_at(files, sha256).parent.mkdir(parents=True, exist_ok=True)
+            write_json_atomic(str(_receipt_at(files, sha256)), {"receipt": RECEIPT, "sha256": sha256, **what})
+
+
+def _which_file(file: Path) -> Dict[str, Any]:
+    """What tells this very file from a copy that somebody puts in its place."""
+    seen = file.stat()
+    return {"file": file.name, "size_bytes": seen.st_size, "inode": seen.st_ino, "modified_ns": seen.st_mtime_ns}
 
 
 def source_of(model: Mapping[str, Any], file: Path, sha256: str) -> Optional[Dict[str, str]]:
     """The setup's `model.source`: where the file is from by its address, and in `known_from` how that is known.
 
-    `stated`: a person said it of a file on this machine. `fetched`: this Runner fetched this very file from that Hugging Face repository at a full commit, by the note that
-    it wrote beside the file while it did, whose address, digest and size are the file's. Without either there is no `known_from`: a file that was there already and has no
-    such note may have come from anywhere. Runner's downloads never use a token. Nothing here checks a statement: a Hub can, by the file's digest and size."""
-    found = model_source(model.get("url"))
-    if not found:
+    `stated`: a person said it of a file on this machine. `fetched`: this Runner downloaded this very file from that Hugging Face repository at that commit, by the receipt
+    that it wrote when it had received and checked it. Without either there is no `known_from`: a file that was found may have come from anywhere, also where its bytes are
+    the same. Runner's downloads never use a token. Nothing here checks a statement: a Hub can, by the file's digest and size. An address that is no public locator is not
+    recorded, only that it is none (`NOT_PUBLIC`)."""
+    if not model.get("url"):
         return None
+    found = model_source(model["url"])
+    if not found:
+        return dict(NOT_PUBLIC)
     if model.get("path"):
         return {**found, "known_from": "stated"}
-    whole = {"state": "fetched", "url": model["url"], "sha256": sha256, "size_bytes": file.stat().st_size}
-    note = _note_of_fetching(file) if re.fullmatch(r"[0-9a-f]{40}", found["revision"]) else {}
-    return {**found, **({"known_from": "fetched"} if {key: note.get(key) for key in whole} == whole else {})}
+    whole = {"state": "fetched", "url": model["url"], **_which_file(file)}
+    receipt = _receipt(file.parent, sha256) or {}
+    return {**found, **({"known_from": "fetched"} if {key: receipt.get(key) for key in whole} == whole else {})}
+
+
+def without_an_address(setup: Mapping[str, Any]) -> Dict[str, Any]:
+    """The setup of an earlier version's folder without what an address left in it. The file's name was once taken from the whole address, with the key that a query can
+    hold, and a source could name a branch."""
+    model = dict(setup["model"])
+    if isinstance(model.get("file"), str):
+        model["file"] = re.sub(r"(\.gguf)[?#].*", r"\1", model["file"], flags=re.IGNORECASE | re.DOTALL)
+    held = model.get("source")
+    if held and held.get("repository") and not re.fullmatch(r"[0-9a-f]{40}", str(held.get("revision"))):
+        model["source"] = dict(NOT_PUBLIC)
+    return {**setup, "model": model}
+
+
+def _name_in(address: str) -> str:
+    """The file's name in an address, without its query, its fragment and all else that is no name."""
+    return Path(urllib.parse.unquote(urllib.parse.urlsplit(address).path)).name or "model.gguf"
+
+
+def _usable(address: Any) -> str:
+    """An address that a model file can be fetched from. The refusal does not repeat it."""
+    try:
+        parts = urllib.parse.urlsplit(address if isinstance(address, str) else "")
+        whole = parts.scheme in ("https", "http") and bool(parts.hostname) and (parts.port or True)
+    except ValueError:
+        parts, whole = None, False
+    if not whole or parts is None or any(ord(mark) <= 32 or ord(mark) == 127 for mark in str(address)):
+        raise IndexError_("the model file's url is no address that a file can be fetched from")
+    if "@" in parts.netloc:
+        raise IndexError_("the model file's url has a user name or a password in it. Runner fetches with neither, and does not write such an address anywhere. Take it out, or fetch the file yourself and name its path")
+    return str(address)
 
 
 def stated_source(link: Any) -> str:
     """A link that can say where a local file came from: one GGUF file at one commit."""
     found = _HF_FILE.fullmatch(link) if isinstance(link, str) else None
-    if not found or not re.fullmatch(r"[0-9a-f]{40}", found.group(3)) or not link.endswith(".gguf"):
+    if not model_source(link):
         raise IndexError_("the source of a local model file is a link such as https://huggingface.co/ORG/REPO/resolve/<40-digit commit>/FILE.gguf%s" % (
             ". %s is a branch or a tag, which can point to another file tomorrow: name the commit" % found.group(3) if found and not re.fullmatch(r"[0-9a-f]{40}", found.group(3)) else ""))
     return str(link)
@@ -604,18 +665,20 @@ def watched(listener: Callable[[Optional[str], int, int], None]) -> Iterator[Non
         watching = before
 
 
-def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None], tell: Callable[[int], None] = lambda there: None) -> None:
+def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None], tell: Callable[[int], None] = lambda there: None) -> bool:
     """Get one pinned file. A broken connection continues where it stopped. The digest decides. `tell` hears how many bytes of it are there.
 
     No more than `size` bytes are ever written, whatever the server sends. An answer that cannot be the file is refused, and what was fetched
     is removed. A file at `target` with other content is refused and left as it is: `pinned_files.place_for` finds a free name first.
+
+    True where this call received the end of the file from the address, checked the whole and put it in its place. False where the file was simply there.
     """
     if pinned_files.is_this_file(target, sha256, size):
-        return
+        return False
     if os.path.lexists(target):
         raise IndexError_("there is another file named %s where it should go. It was left as it is; move it away, or choose another folder" % target.name)
     target.parent.mkdir(parents=True, exist_ok=True)
-    partial, tries = pinned_files.partial_of(target, sha256), 0
+    partial, tries, received = pinned_files.partial_of(target, sha256), 0, 0
     if os.path.lexists(partial) and (partial.is_symlink() or not partial.is_file()):
         raise IndexError_("%s is no file that a download could continue. It was left as it is; move it away" % partial.name)
     say("fetching %s, %.1f GB" % (target.name, size / 1e9))
@@ -639,11 +702,13 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                             if not block:
                                 break
                             handle.write(block)
-                            left -= len(block)
+                            left, received = left - len(block), received + len(block)
                             tell(handle.tell())
                             if time.monotonic() - shown > 30:
                                 shown = time.monotonic()
                                 say("  %s: %.1f of %.1f GB" % (target.name, handle.tell() / 1e9, size / 1e9))
+            except http.client.InvalidURL:  # its words quote the address
+                raise _Refused("could not fetch %s: its url is no address that a file can be fetched from" % target.name) from None
             except (OSError, http.client.HTTPException) as failed:
                 error = failed
             # A pass that left no more of the file than there was is a failed try, whatever the server answered: one that ignores the
@@ -663,6 +728,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
         partial.unlink(missing_ok=True)
         raise IndexError_("%s%s What was fetched of it was removed; run the command again" % (refused, "" if str(refused).endswith("?") else ".")) from None
     _put_in_place(partial, target, sha256, size)
+    return received > 0
 
 
 def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str], None], stage: str = MODEL) -> Path:
@@ -676,21 +742,21 @@ def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str],
         if target.name != wished.name and os.path.lexists(wished):
             say("%s holds other data and is left as it is, so the file gets the name %s. Remove it only if you have made sure that it is left from a copy that broke off" % (wished, target.name))
         listener = watching or (lambda stage, there, whole: None)
-        # Which address every byte is from is noted before the first one, so that a download that goes on later is known to be of one address too.
-        begun, partial = {"url": url, "sha256": sha256, "size_bytes": size}, pinned_files.partial_of(target, sha256)
-        if stage == MODEL:
-            earlier = _note_of_fetching(target)
-            known = not os.path.lexists(partial) or {key: earlier.get(key) for key in begun} == begun and earlier.get("state") == "begun"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            write_json_atomic(str(target.with_name(target.name + FETCHED_FROM)), {"state": "begun" if known else "of_unknown_origin", **begun})
+        # A public address is noted before the first byte, so that a download that goes on later is known to be of one address too. No other address is written down.
+        public, partial = stage == MODEL and model_source(url) is not None, pinned_files.partial_of(target, sha256)
+        earlier = _receipt(target.parent, sha256) or {}
+        one_address = public and (not os.path.lexists(partial) or (earlier.get("state"), earlier.get("url")) == ("begun", url))
+        if one_address:
+            _write_receipt(target.parent, sha256, state="begun", url=url)
+        received = False
         try:
-            fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
+            received = fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
         finally:
             listener(None, 0, 0)
-            if stage == MODEL and not os.path.lexists(target) and not os.path.lexists(partial):  # it was refused, and nothing of it is left
-                target.with_name(target.name + FETCHED_FROM).unlink(missing_ok=True)
-        if stage == MODEL and known:
-            write_json_atomic(str(target.with_name(target.name + FETCHED_FROM)), {"state": "fetched", **begun})
+            if one_address and not received and not os.path.lexists(partial) and (_receipt(target.parent, sha256) or {}).get("state") == "begun":  # nothing of a download is left
+                _receipt_at(target.parent, sha256).unlink(missing_ok=True)
+        if one_address and received:
+            _write_receipt(target.parent, sha256, state="fetched", url=url, **_which_file(target))
     return target
 
 
@@ -881,7 +947,9 @@ def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] 
     if missing or not ("path" in model or all(key in model for key in ("url", "sha256", "bytes"))):
         raise IndexError_("the model file needs label, sampler, and either path or url with sha256 and bytes")
     model.setdefault("cards", "0")
-    model.setdefault("file", Path(model.get("path") or model["url"]).name)
+    if "path" not in model:
+        _usable(model["url"])
+    model.setdefault("file", Path(model["path"]).name if "path" in model else _name_in(model["url"]))
     return model
 
 
@@ -3223,7 +3291,7 @@ def name_of(component: str) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    setup = {**setup, "tier": tier_here(setup)}  # the same word for a run of this definition
+    setup = {**without_an_address(setup), "tier": tier_here(setup)}  # the same word for a run of this definition
     every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"], setup)
              for component in COMPONENTS if component in setup["panels"]]
     # Each row names the machine that asked it, by its own record. A folder can be continued on another machine: then the setup lists them all.
