@@ -110,8 +110,7 @@ For the Python tests:
 
 For the Rust and desktop checks as well:
 
-- Rust through [rustup](https://rustup.rs), which installs the version, clippy
-  and rustfmt named in `rust-toolchain.toml`.
+- Stable Rust through [rustup](https://rustup.rs), with clippy and rustfmt.
 - Node 22 (`.nvmrc`).
 - On Linux, the system packages in the "Install Linux build dependencies" step
   of `.github/workflows/ci.yml`.
