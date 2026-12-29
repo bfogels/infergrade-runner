@@ -156,6 +156,8 @@ class Case(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
+        for one in update.STOPPING:  # a test that calls a step by itself leaves them switched off
+            self.addCleanup(signal.signal, one, signal.getsignal(one))
         self.site, self.notarized, self.sealed, self.running = Site(self), True, True, []
         real_run = update.run
 
