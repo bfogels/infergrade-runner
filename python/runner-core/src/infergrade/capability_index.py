@@ -335,7 +335,7 @@ MOST_FIRST = 3  # how many caveats stand with the index number. The rest is unde
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
-STAYS_HERE = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, and there it is public."
+STAYS_HERE = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, which can become public there."
 SHARED_ONLY = ("Where two runs asked other panels of a benchmark, the index and the scores in the table are each run's own, over all the questions it asked, "
                "and the differences are over the questions that both asked. So such a difference is not the difference of the two numbers in the table")
 NOT_MATCHED = "No benchmark was asked and graded under the same conditions in any two of these runs, so no difference is given and no run is named as higher"
@@ -5582,7 +5582,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
     sent = commands.add_parser("deliver", help="Send the report of a finished run to the paired Hub.")
     sent.add_argument("--output", required=True, help="Folder of the finished run.")
     sent.add_argument("--api-url", help="Defaults to the paired Hub.")
-    sent.add_argument("--yes", action="store_true", help="Send it without asking: index results are public on the Hub.")
+    sent.add_argument("--yes", action="store_true", help="Send it without asking: index results are public on the Hub once its public index is open.")
     both = commands.add_parser("compare", help="Set the reports of several models side by side, with paired differences.")
     both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits, or the index-report.json of such runs by themselves.")
     both.add_argument("--json", help="Also write the differences to this file.")

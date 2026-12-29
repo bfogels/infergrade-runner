@@ -45,7 +45,7 @@ incremental changes only — see the git history.
   comparison used that count. The report also says whether the number at once was measured by this run or kept from before it, and when.
 - **`capability-index plan` says what holds on this machine.** Its hours are at a speed and it says whose, this model's own on this machine where a run beside it measured it, and they are no longer called the most.
   It names the number at once that `run` would take from a kept measurement, and only the downloads that are still missing (`--files` as for `run`).
-- **Index results are public, and Runner says so.** `capability-index deliver` says it before anything is sent and waits for a yes (`--yes` for scripts), and a worker that offers
+- **Index results are public once the Hub's public index is open, and Runner says so.** Until then only the account that sent them can see them. `capability-index deliver` says it before anything is sent and waits for a yes (`--yes` for scripts), and a worker that offers
   the index says it when it starts, or at the latest before it sends an index report. A run that is not delivered sends nothing.
 - **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
   16, where it asked one at a time. It counts only memory that no program needs, keeps an eighth of the Mac's memory

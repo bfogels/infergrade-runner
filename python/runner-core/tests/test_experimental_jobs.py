@@ -530,7 +530,7 @@ class ExperimentalJobTests(unittest.TestCase):
             said, _ = self.start([], label=None)
         self.assertEqual(said, ["worker started: Hub 127.0.0.1:1, this machine is %s" % jobs.socket.gethostname(), "offers 1 setup for endpoint-performance, public-benchmark, capability-index",
                                 "servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files"), jobs.index_job.WORKER_NOTICE])
-        self.assertIn("Index results are public.", jobs.index_job.WORKER_NOTICE)
+        self.assertIn("Index results are public there once its public index is open; until then only your account can see it.", jobs.index_job.WORKER_NOTICE)
 
     def test_an_idle_worker_says_the_same_thing_only_every_few_minutes(self):
         idle, busy = {"claimed": False}, {"claimed": False, "status": "busy", "reason": "another benchmark is running"}
