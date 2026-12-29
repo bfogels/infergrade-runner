@@ -336,7 +336,7 @@ class WhatWasSelected(v01.Runs):
         run, _ = WhatIsStoredAndShown.run_with_stand_ins(self)
         with mock.patch.object(index, "prepare", lambda panels, say, cache=None, python=None: say("preparing") or {}):
             said = run("run", "--index", STABLE, "--tier-name", "standard")[1]
-        self.assertEqual([line.split()[0] for line in said.splitlines()[:6]], ["capability", "Index", "Tier", "Asks", "To", "preparing"])
+        self.assertEqual([line.split()[0] for line in said.splitlines()[:7]], ["capability", "Index", "Tier", "Asks", "To", "By", "preparing"])
         self.assertIn("Tier      Standard, stored as quick\nAsks      GPQA Diamond 50, MMLU-Pro 50, IFBench 30, LiveCodeBench v6 30: 160 questions that count\n", said)
 
 

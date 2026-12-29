@@ -213,7 +213,10 @@ notes that one level is not recorded.
 | any that thinks, with `--thinking off` | thinking off | `off` |
 
 - **What reaches the server.** llama-server gets the level as an option when Runner starts it. Before the first question it has to render a prompt that shows that the model's template took the level, or the
-  benchmark is not asked. Every request says `enable_thinking` true or false, as before, and no request names a level: the harnesses are unchanged. With `--thinking off` it says false, and a template without that switch is refused.
+  benchmark is not asked. Every request says `enable_thinking` true or false, as before, and no request names a level: the harnesses are unchanged. With `--thinking off` it says false.
+- **Off has to be off.** Some templates ignore the switch, and some turn off into one of their levels. So without thinking the server has to render another prompt than with it, and another one than at each documented level. Otherwise the
+  benchmark is not asked, and the reason is said: `this model's template has no off: it asks at low`. Where no levels are declared, the usual names (low, medium, high, xhigh, max) are tried. Each server's report has it in `thinking_off_proof`.
+- **What is said before the first question.** After `loading the model`, each benchmark has a line such as `asked with thinking off. Shown before the first question: the server's prompt is another one than with thinking on`, for off as for on and for a level.
 - **Where the levels come from.** Each listed model has them in its entry with the link to its maker's page: LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have on and off, Spark X2.6 4B has low and high. For another file say
   `--thinking-levels low,high` (the lowest first), `on` or `none`, with `--thinking-source` and the link at a fixed revision. A model file in JSON has the same in `reasoning`. A line that says nothing is not refused: the model is asked
   at its template's default, and `plan`, `run` and the report say that its levels are not declared. A job of a Hub that links a model is such a case today, because a job has no field for it.
@@ -1494,7 +1497,8 @@ shared libraries, sorted by name). Every start of a benchmark's server is held t
 says `in no table of pinned builds`, or `given by --server-binary`. `archive_sha256` is of the release archive that Runner checked against its pin and unpacked, and null for a server given by hand. Its pair is
 read when it is unpacked, and a folder that no longer holds it is refused.
 
-An override is what a person or a job set, and what can change an answer, a grade or what is asked:
+An override is what a person or a job set, and what can change an answer, a grade or what is asked. `plan`, and `run` before it fetches anything, have a line for each, such as `By hand: thinking off; the index's own is
+its highest level. This run will count as other settings, not as a reference run.`
 
 | Option of `run` | Field of a job | |
 |---|---|---|
