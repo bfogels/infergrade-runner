@@ -18,8 +18,8 @@ fast, is unproven.
    on it. Otherwise the run fails. It never continues on the CPU instead.
 
 You need Windows 10 or 11 on x86_64, and NVIDIA driver 528.33 or newer. That is NVIDIA's own minimum for CUDA 12 on Windows
-([table 2](https://docs.nvidia.com/cuda/archive/12.4.0/cuda-toolkit-release-notes/index.html)). Runner does not check the
-version: a driver that is too old can show as a missing device. To run on the CPU on purpose, set `INFERGRADE_ACCELERATOR=cpu`.
+([table 2](https://docs.nvidia.com/cuda/archive/12.4.0/cuda-toolkit-release-notes/index.html)). Runner does not enforce this
+minimum: a driver that is too old can show as a missing device. To run on the CPU on purpose, set `INFERGRADE_ACCELERATOR=cpu`.
 
 ## What Is Proven
 
