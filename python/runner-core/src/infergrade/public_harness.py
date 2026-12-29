@@ -1174,8 +1174,9 @@ def _base_env(extra: Mapping[str, str]) -> Dict[str, str]:
     return {**{key: os.environ[key] for key in keep if key in os.environ}, **extra}
 
 
-def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], log_start: int = 0) -> Dict[str, Any]:
+def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], log_start: int = 0, production: bool = False) -> Dict[str, Any]:
     """What the server itself reports. Anything it does not report stays null.
+    `production`: also whether a request as this lane's harnesses send it renders the prompt that was selected.
 
     Reads only this attempt's part of the log: an earlier attempt's GPU line proves nothing now.
     """
@@ -1216,7 +1217,7 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         elif EXPECTED in request["server"]:
             wanted = request["server"][EXPECTED]
             seen[FIXED_SHOWN] = wanted["template_sha256"] == seen["chat_template_sha256"] and on == off and hashlib.sha256(on.encode()).hexdigest() == wanted["render_sha256"]
-        if request.get("protocol") == "reference_v1" and "limits" in request and "sampler" in request:
+        if production and request["protocol"] == "reference_v1":
             asks = generation_config(request)
             sent = rendered(**{name: asks[name] for name in ("temperature", "seed", "max_tokens")}, **asks["extra_body"])
             seen[PRODUCTION] = sent == (off if request.get(THINKING) == OFF else on)
@@ -2172,7 +2173,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             else:
                 _wait_ready(base + "/models", None, stop, min(time.monotonic() + 10, deadline), tick)
             if not container:
-                seen = observe_server(base, request, server_log if managed else None, log_start)
+                seen = observe_server(base, request, server_log if managed else None, log_start, production=managed)
             if documents.load_of(request) and not managed and not container:
                 with contextlib.suppress(Exception):
                     seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])

@@ -1338,7 +1338,7 @@ class RunTests(unittest.TestCase):
                 raise urllib.error.HTTPError(url, found, "no", {}, None)
             return {"prompt": found}
         with mock.patch.object(lane, "_http_json", http), mock.patch.object(lane.time, "sleep"):
-            return lane.observe_server("http://127.0.0.1:1", {**self.AS_THE_INDEX, "server": {"mode": "managed", **({"reasoning_effort": level, "reasoning_levels": list(levels)} if level else {}), **server}}, None)
+            return lane.observe_server("http://127.0.0.1:1", {**self.AS_THE_INDEX, "server": {"mode": "managed", **({"reasoning_effort": level, "reasoning_levels": list(levels)} if level else {}), **server}}, None, production=True)
 
     AS_THE_INDEX = {"protocol": "reference_v1", "limits": {"output_tokens_per_item": 256, "request_timeout_seconds": 60}, "seed": 7, "sampler": {"source": "x", "settings": {"temperature": 0.6}}}
 
@@ -1364,7 +1364,7 @@ class RunTests(unittest.TestCase):
                 return {"prompt": prompt(payload["chat_template_kwargs"].get("enable_thinking", True) if "chat_template_kwargs" in payload else True, None)}
             request = {**self.AS_THE_INDEX, "server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, "reasoning_effort": "high", "reasoning_levels": ["high"], "reasoning_expected": expected}}
             with mock.patch.object(lane, "_http_json", http):
-                seen = lane.observe_server("http://127.0.0.1:1", request, None)
+                seen = lane.observe_server("http://127.0.0.1:1", request, None, production=True)
             self.assertEqual((seen["reasoning_effort_confirmed"], seen["reasoning_effort_proof"]["because"]), (confirmed, because))
             self.assertEqual(lane.setting_problem(request, {**seen, "context_tokens_per_slot": 1, "slots": 1}) is None, confirmed)
 
@@ -1379,7 +1379,7 @@ class RunTests(unittest.TestCase):
                 return {"prompt": rendering(payload.get("chat_template_kwargs", {}).get("enable_thinking", True))}  # noqa: B023 - called here and now
             request = {**self.AS_THE_INDEX, "server": {"mode": "managed", "reasoning_expected": {"render_sha256": hashlib.sha256(digest.encode()).hexdigest(), "template_sha256": of}}}
             with mock.patch.object(lane, "_http_json", http):
-                seen = lane.observe_server("http://127.0.0.1:1", request, None)
+                seen = lane.observe_server("http://127.0.0.1:1", request, None, production=True)
             self.assertEqual((seen["fixed_mode"], "reasoning_effort_confirmed" in seen), (shown, False))
 
     def test_what_an_entry_can_declare_of_its_template_is_held_to_its_shape(self):
