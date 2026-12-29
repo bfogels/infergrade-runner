@@ -1760,7 +1760,7 @@ class DeliverTests(RealRunHere):
             self.assertIn(words, index_job.DELIVER_NOTICE)
         for notice in (index_job.DELIVER_NOTICE, index_job.WORKER_NOTICE):  # `passed_by_question` is in every report that is sent
             self.assertIn("The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown.", notice)
-            self.assertIn("Where the report says which Hugging Face repository and revision the model file came from, InferGrade looks the file up there, by its digest and size, to show its name.", notice)
+            self.assertIn("For public runs, InferGrade may ask Hugging Face about the repository and revision in your report and check the file's digest and size to show its name.", notice)
 
     def test_the_report_is_built_from_the_records_and_never_taken_from_the_file(self):
         self.by_hand()

@@ -5386,7 +5386,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
         sub.add_argument("--sampler", metavar="SETTINGS", help="For a GGUF file: what its model card recommends, such as temperature=0.6,top_p=0.95,top_k=20.")
         sub.add_argument("--sampler-source", metavar="URL", help="The model card that names those settings: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
         sub.add_argument("--model-source", metavar="URL", help="For a GGUF file given by its path: where it is from, https://huggingface.co/ORG/REPO/resolve/<40-digit commit>/FILE.gguf. "
-                                                               "It is recorded as your statement and not checked here. If you send the report, InferGrade looks the file up there, by its digest and size, to show its name.")
+                                                               "It is recorded as your statement and not checked here. For public runs, InferGrade may ask Hugging Face about the repository and revision in your report and check the file's digest and size to show its name.")
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
         if DEFINITION.get("reasoning"):
             sub.add_argument("--thinking", metavar="LEVEL", help="How the model is asked to think: highest, the default, is the highest effort that its maker documents. off turns thinking off. "
