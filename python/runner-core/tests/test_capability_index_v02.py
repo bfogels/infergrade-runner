@@ -221,9 +221,11 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
         self.assertEqual(run("smaller", "--reply-limit", "gpqa_diamond=8192")[0], 0)
         self.assertEqual(run("again", "--index", CANDIDATE_16, "--tier", "quick", "--slots", "1")[0], 0)  # one at a time candidate.16 asks again what ran out
         self.assertEqual(run("draft", "--index", DRAFT, "--slots", "1")[0], 0)
-        _, found = self.pooled("now", "smaller", "again", "draft")
+        _, found = self.pooled("now", "smaller", code_is=2)  # a limit by hand makes the whole run another setup
+        self.assertEqual({(one["run"], one["component"]) for one in found["separated"]}, {("smaller", one) for one in SHARED})
+        _, found = self.pooled("now", "smaller", "again", "draft")  # the two that asked again what ran out are the largest set of one setup
         apart = {(one["run"], one["component"]): one["differs_in"] for one in found["separated"]}
-        self.assertEqual(set(apart), {("smaller", "gpqa_diamond"), *((name, one) for name in ("again", "draft") for one in SHARED)})
+        self.assertEqual((found["pooled_runs"], set(apart)), (["again", "draft"], {(name, one) for name in ("now", "smaller") for one in SHARED}))
         self.assertTrue(all(any(part.startswith("reply limits") for part in parts) for parts in apart.values()), apart)
         row = next(one for one in self.ran("smaller")[1]["components"] if one["component"] == "gpqa_diamond")
         self.assertIn("asked with a reply limit of 8,192 tokens, where the definition asks once with 32,768: another measurement than the definition's", [one["words"] for one in row["caveats"]])

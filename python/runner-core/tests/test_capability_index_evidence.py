@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
+import itertools
 import json
 import math
 from pathlib import Path
@@ -535,6 +536,35 @@ class WhatARunRecords(v01.Runs):
                 self.assertEqual(run(kind + "/next-on", *words, "--batch", "next")[0], 0)
                 asked = [json.loads((self.root / kind / name / "index-run.json").read_text())["setup"]["batch"] for name in ("next-off", "next-on")]
                 self.assertEqual(asked[0], asked[1])  # what one of them holds is not held for the other
+
+    def test_thinking_on_and_off_on_different_benchmarks_make_no_pool_and_no_batch_of_one_setup(self):
+        """The reviewers' case, through `run --components` and `pool`: one benchmark with thinking on at temperature 1.0, the others without at 0.7."""
+        run, _ = self.begin()
+        model = self.a_model("m", off_settings=self.OFF_SETTINGS)
+        rest = "mmlu_pro,ifbench,livecodebench"
+        for name, words in (("on", ("--components", "gpqa_diamond")), ("off", ("--components", rest, "--thinking", "off")), ("on-rest", ("--components", rest)), ("on-server", ("--components", rest))):
+            self.assertEqual(run(name, *model, *words)[0], 0, name)
+        for order in (("on", "off"), ("off", "on")):
+            code, said = self.said("pool", *(self.root / name for name in order), "--json", self.root / "pool.json")
+            found = json.loads((self.root / "pool.json").read_text())
+            self.assertEqual((code, found["index"]), (2, None), said)
+            self.assertIn("nothing was pooled: of the 2 runs named, no two are of one setup", said)
+            self.assertIn("reasoning (", said)
+            self.assertIn("sampler (", said)
+        code, said = self.said("pool", self.root / "on", self.root / "on-rest")  # the same two parts of one setup still are one
+        self.assertEqual((code, "pooled over 2 runs of one setup" in said, "LEFT OUT" in said), (0, True, False), said)
+        for order in itertools.permutations(("on", "off", "on-rest")):
+            code, said = self.said("pool", *(self.root / name for name in order))
+            self.assertEqual((code, said.startswith("LEFT OUT: off. This is a pool of the other 2 runs.")), (0, True), said)
+        # `pool`, `compare` and `--batch next` go by one function: another build is another setup for each of them.
+        record = json.loads((self.root / "on-server/index-run.json").read_text())
+        record["setup"]["runtime"] = "llama-cpp-b14000-macos-aarch64-metal"
+        (self.root / "on-server/index-run.json").write_text(json.dumps(record))
+        one, other = (json.loads((self.root / name / "index-run.json").read_text())["setup"] for name in ("on-rest", "on-server"))
+        self.assertFalse(batches.same_run_setup(one, other))
+        self.assertEqual(batches.other_setup(one, other), ["another server"])
+        self.assertEqual(self.said("pool", self.root / "on", self.root / "on-server")[0], 2)
+        self.assertIn("server build (", self.said("pool", self.root / "on", self.root / "on-server")[1])
 
     def test_a_run_of_one_file_with_another_sampler_or_seed_is_compared_with_that_said(self):
         run, _ = self.begin()

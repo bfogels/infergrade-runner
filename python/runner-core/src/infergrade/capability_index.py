@@ -3601,8 +3601,10 @@ MOST_ROUNDS = 20  # how often `--batch next` begins again at batch 1 with anothe
 
 
 def setup_to_ask(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapping[str, int]) -> Dict[str, Any]:
-    """The setup of the run that this line asks for, as far as `batches.same_run_setup` reads one."""
-    return {"model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
+    """The setup of the run that this line asks for, as far as `batches.same_run_setup` reads one. With the server: a run of another build is no batch of this one, as `pool` says too."""
+    given = getattr(args, "server_binary", None)
+    server = {"runtime": batches.CUSTOM_SERVER, "server_sha256": sha256_of(Path(given).expanduser()) if Path(given).expanduser().is_file() else None} if given else {"runtime": RUNTIMES.get(accelerator())}
+    return {**server, "model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
             "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
             "asked_once": definition.asks_once(DEFINITION, args.tier), **({"reasoning": model["thinking"]} if model.get("thinking") else {}),
             "sampling_on_card": card_for_sampling(args.tier, accelerator(), model), queue.FIELD: bool(getattr(args, "one_queue", False))}
@@ -4823,6 +4825,8 @@ def settings_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> Dict[str
     def cache(setup: Mapping[str, Any]) -> Optional[str]:
         return "keys %(k)s, values %(v)s" % setup["kv_cache"] if setup.get("kv_cache") else None
     found = {what: [read(one), read(other)] for what, read in (("context in tokens", context), ("KV cache", cache), ("server build", build), ("seed", lambda setup: str(setup["seed"])))}
+    if "server build" not in batches.run_wide_apart(*map(batches.recorded_setup, (one, other))):  # one build has other files on another kind of machine
+        del found["server build"]
     return {what: [str(value) for value in pair] for what, pair in found.items() if None not in pair and pair[0] != pair[1]}
 
 
