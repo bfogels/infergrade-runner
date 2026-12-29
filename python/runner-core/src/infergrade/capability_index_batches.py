@@ -607,7 +607,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     other_place = any(len({each["sampling_ran_on"] for each in one["runs"]}) > 1 for one in components)
     varies = {"machine": [", ".join(gpu["name"] for gpu in setup["machine"].get("gpus") or []) or setup["machine"].get("chip") or setup["machine"].get("system") for _, setup in used],
               "seed": [setup.get("seed") for _, setup in used], "at once": [int(words) if words.isdigit() else words for words in (at_once_words(at_once[name]) for name, _ in used)] if other_number else [],
-              "one queue": ["in one queue" if setup.get("one_queue") else "one after another" for _, setup in used],
+              "one queue": [{True: "in one queue", False: "one after another"}.get(setup.get("one_queue"), "not recorded") for _, setup in used],
               "where sampling ran": [by_benchmark(places[name]) for name, _ in used] if other_place else [],
               "Runner": [setup.get("commit") for _, setup in used],
               # For an audit: runs with one scoring version are pooled whatever the digest of the lane's code that asked them.

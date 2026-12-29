@@ -14,6 +14,7 @@ incremental changes only — see the git history.
   candidate as before, and jobs that name it run as before. A worker offers both.
 - **An index report shows how its run was asked.** Its setup has the context of each benchmark, the types of the KV cache, the server build beside the one that Runner pins, where and how it sampled,
   the versions of the benchmark tools, and `overrides`, a list of everything that was set otherwise than the index says. It also says how long one question took: the time that half and that nine in ten stayed within.
+  Whether a run was asked in one queue, by a given number at once, with one limit or as a batch is written for every new run, also where it was not.
   The report's format is `infergrade.capability_index_run.candidate_8`, so a Hub has to know that name before it takes such a report. Older run folders are read as before.
 - **A level of reasoning counts as confirmed only by evidence.** The server has to render another prompt for another level that the model's maker documents. A failed or refused rendering, or a level
   that nobody documents, no longer counts. For a model with a switch, thinking on and off have to render two prompts, and every plain question is checked to have reached the model the selected way. The report names the kind of proof.

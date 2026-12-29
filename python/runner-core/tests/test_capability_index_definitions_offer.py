@@ -185,7 +185,7 @@ class Pairings(worker.RealRunHere):
             for patch in patches:
                 stack.enter_context(patch)
             outcome, hub, report = self.hand_out(job(DRAFT, SHA[DRAFT]), WITH)
-            self.assertEqual((outcome["status"], hub.status, self.asked[0][2]["concurrency"], report["setup"]["tier"], "slots_given" in report["setup"]), ("completed", "completed", 8, "quick", False), self.said[-5:])
+            self.assertEqual((outcome["status"], hub.status, self.asked[0][2]["concurrency"], report["setup"]["tier"], report["setup"]["slots_given"]), ("completed", "completed", 8, "quick", False), self.said[-5:])
             why = report["components"][0]["at_once_chosen"]
             self.assertEqual((why["used"], why["because"], why["chosen_by"], why["measurement"]["words"]),
                              (8, "fastest_measured", "measured_on_this_machine", "9 at once was 0.1% slower than 8 with every place busy, so 8"))

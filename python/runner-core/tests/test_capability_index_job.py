@@ -1493,6 +1493,8 @@ class RealRun(RealRunHere):
         hub = FakeHub(dict(self.job, batch=2, slots=3))
         bodies = self.sent(hub)
         self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        self.assertEqual({name: bodies[0]["setup"][name] for name in ("one_queue", "slots_given", "asked_once", "round", "at_once", "customer")},
+                         {"one_queue": False, "slots_given": True, "asked_once": False, "round": 1, "at_once": None, "customer": None})
         setup, second = bodies[0]["setup"], index.batches.asked(index.TIERS, 2, None, index.DEFINITION["batches"])[0]
         self.assertEqual((setup["tier"], setup["batch"], setup["slots"], setup["panels"]), ("quick", 2, 3, second))
         self.assertEqual((bodies[0]["batch"]["number"], {row["panel"] for row in bodies[0]["components"]}), (2, set(second.values())))

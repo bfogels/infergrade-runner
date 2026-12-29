@@ -1438,6 +1438,23 @@ with the benchmarks' ids as its keys.
 | `harnesses` | By benchmark: `name`, `lock_sha256` and `packages`, a list of `name` and `version` | the lane's check of the installed tools |
 | `overrides` | A list of `{"name", "value"}`: what was set otherwise than the index says. Empty where nothing was | what the run does, not the words of its command line |
 
+These fields say how the run was asked, and every new run writes them, also where the value is the usual one:
+
+| In `setup` | What it says |
+|---|---|
+| `one_queue` | true where the run was asked with `--one-queue`, otherwise false. Which benchmarks then shared a server is on their rows |
+| `slots_given` | true where `--slots` or the job named the number at once, otherwise false |
+| `at_once` | Whose memory decided the number at once, and the most. Null where memory did not decide |
+| `asked_once` | true where the tier names one reply limit alone, otherwise false |
+| `batch`, `round` | The batch and which asking of it this is, from 1. Without a batch `batch` is null and there is no `round` |
+| `customer`, `terminal_bench_turns` | The second model of a conversation, and the turns set for agent tasks. Null where there is none |
+| `reasoning` | The level and how it was asked. Null under an index that says nothing of levels |
+| `model.source` | The repository of the file, where its address says so, otherwise null |
+| `escalation.one_limit_where_it_fits` | true or false, where limits escalate |
+
+A report without one of them is of a folder that an earlier version began: what it did not record is not known, and a missing field does not mean false or none. Runner leaves it out there too when it
+continues such a folder, and matches it for `--batch next` and `pool` as before. The format is still `candidate_8`, which no release had written when this was added.
+
 A folder that an earlier version began has no `overrides`, and `expected` and `pinned` are null: what was set then is not known. On a row the same stands as `server` and `harness`.
 The level itself, the levels that the maker documents and the page that says so are in `setup.reasoning` (`asked`, `level`, `levels`, `source`).
 

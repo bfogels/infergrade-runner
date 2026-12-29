@@ -185,7 +185,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
     def test_a_quick_run_of_today_asks_batch_one_without_tau2_retail_and_records_no_batch(self):
         code, said = self.run_tier("quick", output="runs/plain")
         report, record = self.read("plain"), self.read("plain", "index-run.json")
-        self.assertEqual((code, [name for name, _ in self.asked], report["version"], record["version"], "batch" in report, "batch" in record["setup"], "Batch" in said),
+        self.assertEqual((code, [name for name, _ in self.asked], report["version"], record["version"], "batch" in report, record["setup"]["batch"] is not None, "Batch" in said),
                          (0, QUICK, index.VERSION, index.VERSION, False, False, False))
         self.assertTrue(all("batch" not in one for one in report["components"]))
         self.assertEqual((report["index"]["components_counted"], report["index"]["complete"], report["index"]["estimated"]), (QUICK[:4], True, True))
@@ -209,7 +209,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             del self.requests[:]
             code, said = self.run_tier("quick", output="runs/fallback")
             report, record = self.read("fallback"), self.read("fallback", "index-run.json")
-            self.assertEqual((code, record["setup"]["escalation"], ["escalation" in request for request in self.requests]), (0, {"factor": 2, "by_the_lane": False}, [False] * 4))
+            self.assertEqual((code, record["setup"]["escalation"], ["escalation" in request for request in self.requests]), (0, {"factor": 2, "by_the_lane": False, "one_limit_where_it_fits": False}, [False] * 4))
             self.assertIn("this copy of Runner's benchmark lane does not escalate reply limits yet: GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6 are asked with the first limit alone", said)
             self.assertEqual({one["component"]: [caveat["caveat"] for caveat in one["caveats"] if caveat["caveat"] == "reply_limit_not_escalated"] for one in report["components"]},
                              {name: ["reply_limit_not_escalated"] for name in QUICK})
@@ -220,7 +220,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said = self.batch("2", "second")
         self.assertEqual((code, self.asked), (0, [(name, SECOND[name]) for name in QUICK]))
         report, record = self.read("second"), self.read("second", "index-run.json")
-        self.assertEqual((report["version"], record["version"], record["setup"]["batch"], record["setup"]["panels"], record["setup"]["tier"], "round" in record["setup"]),
+        self.assertEqual((report["version"], record["version"], record["setup"]["batch"], record["setup"]["panels"], record["setup"]["tier"], record["setup"]["round"] > 1),
                          (index.VERSION, index.VERSION, 2, SECOND, "quick", False))
         part = {"batch": 2, "of": 4, "first_question": 51, "last_question": 100, "of_questions": 198, "whole": "gpqa-diamond-198-v1"}
         self.assertEqual((report["batch"]["number"], report["batch"]["round"], report["batch"]["components"]["gpqa_diamond"], report["components"][0]["batch"], report["components"][0]["questions"]),
@@ -282,7 +282,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         # Another reply limit is another setup, and begins at batch 1.
         del self.asked[:]
         code, said = self.batch("next", "other", "--reply-limit", "gpqa_diamond=16384")
-        self.assertEqual((code, self.read("other", "index-run.json")["setup"]["batch"], "round" in self.read("other", "index-run.json")["setup"], len(self.asked)), (0, 1, False, 4))
+        self.assertEqual((code, self.read("other", "index-run.json")["setup"]["batch"], self.read("other", "index-run.json")["setup"]["round"] > 1, len(self.asked)), (0, 1, False, 4))
 
     def test_next_does_not_ask_again_what_a_standard_run_of_the_setup_holds(self):
         # Where the standard tier asks with the limits of the quick tier, as every tier did up to candidate.6, its run is of the same setup
@@ -527,7 +527,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         # A number given by hand is that number, and another setup for the folder.
         self.assertEqual(self.on_cards("many", "--slots", "16")[0], 2)
         code, said, looks, asked = self.on_cards("hand", "--slots", "6")
-        self.assertEqual((code, looks, asked[:4], "at_once" in self.read("hand", "index-run.json")["setup"]), (0, [], [(6, 32768)] * 4, False))
+        self.assertEqual((code, looks, asked[:4], self.read("hand", "index-run.json")["setup"]["at_once"] is not None), (0, [], [(6, 32768)] * 4, False))
         # How many were asked at once is no part of a setup: the two runs are pooled.
         code, said = self.said("pool", self.root / "runs/many", self.root / "runs/hand", "--json", self.root / "pool.json")
         self.assertEqual(json.loads((self.root / "pool.json").read_text())["separated"], [])
@@ -696,7 +696,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         self.assertIn(words, said)
         self.assertIn("6, given for this run and not chosen by memory", (self.root / "runs/given/index-report.html").read_text())
         code, said, _, _ = self.on_a_mac("chosen")
-        self.assertEqual(("given for this run" in said, "slots_given" in self.read("chosen", "index-run.json")["setup"]), (False, False))
+        self.assertEqual(("given for this run" in said, self.read("chosen", "index-run.json")["setup"]["slots_given"]), (False, False))
 
     def test_a_machine_that_cannot_be_measured_now_goes_by_memory_and_says_so(self):
         with self.measuring(self.STUDIO, busy="another local model server or benchmark is running"):
@@ -891,9 +891,9 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said, looks, asked = self.on_a_mac("hand", "--slots", "6", free=0.0)
         # No look, no arithmetic, also not for a larger limit, and both limits as before: a Mac's server loads whatever it is given.
         self.assertEqual((code, looks, asked, self.by_the_macs_memory), (0, [], [(6, 8192)] * 4, [False] * 4), said)
-        self.assertFalse({"at_once"} & set(self.read("hand", "index-run.json")["setup"]))
+        self.assertIsNone(self.read("hand", "index-run.json")["setup"]["at_once"])
         code, said, looks, asked = self.on_cards("cpu", kind="cpu", free=None)
-        self.assertEqual((code, looks, asked, "at_once" in self.read("cpu", "index-run.json")["setup"]), (0, [], [(1, 8192)] * 4, False), said)
+        self.assertEqual((code, looks, asked, self.read("cpu", "index-run.json")["setup"]["at_once"] is not None), (0, [], [(1, 8192)] * 4, False), said)
 
     def test_plan_on_a_mac_says_that_its_memory_decides(self):
         with mock.patch.object(index, "accelerator", lambda: "metal"):

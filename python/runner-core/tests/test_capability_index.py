@@ -2419,7 +2419,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         # A local GGUF file: the run's record and its report hold no source, and the page says nothing of a provider.
         self.assertEqual(self.call()[0], 0)
         saved = json.loads((self.root / "run/index-run.json").read_text())
-        self.assertNotIn("source", saved["setup"]["model"])
+        self.assertIsNone(saved["setup"]["model"]["source"])
         # What was sent is kept beside what the card says, with the settings that the card does not name.
         self.assertEqual(saved["setup"]["model"]["sampler"]["settings"], {"temperature": 0.6, "top_p": 0.95})
         self.assertEqual(saved["setup"]["model"]["sampler_sent"], {**lane.NEUTRAL, "temperature": 0.6, "top_p": 0.95, "top_k": 0, "min_p": 0.0})
@@ -2781,7 +2781,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((code, self.asked), (0, [("ifbench", False)]))
             self.assertIn("tau2 retail is left out and tool use is not measured: " + why, said)
             summary = json.loads((self.root / "run/index-report.json").read_text())
-            self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"], "customer" in summary["setup"]), (True, True, False))
+            self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"], summary["setup"].get("customer") is not None), (True, True, False))
             self.assertIn("Tool use (no room for the customer model: %s)" % why, summary["index"]["not_measured"])
             self.assertIn("1 of the tier's 2 counted components. Not in this run: tau2 retail", said)
             # On a machine with room the same folder goes on with the conversations.
@@ -3842,7 +3842,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         folder, summary = self.made("swapped", "quick", shares={"automation_bench": 0.75})
         row = summary["components"][-1]
         self.assertEqual((row["component"], row["counted"], row["diagnostic"], row["score"], row["passed"], row["also_reported"]), ("automation_bench", True, False, 0.75, 9, {"partial_credit": 0.875}))
-        self.assertEqual((summary["index"]["index"], summary["index"]["categories"]["tool_use"], summary["index"]["value"], "customer" in summary["setup"]),
+        self.assertEqual((summary["index"]["index"], summary["index"]["categories"]["tool_use"], summary["index"]["value"], summary["setup"].get("customer") is not None),
                          ("capability-index-v1.0-candidate.6", {"value": 75.0, "components": ["automation_bench"]}, 56.2, False))
         text = (folder / "index-report.txt").read_text()
         self.assertIn("            Tool use                    75.0   from AutomationBench\n", text)
@@ -4891,7 +4891,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual((code, self.asked), (0, ["gpqa_diamond", "ifbench"]))
         summary = json.loads((self.root / "run/index-report.json").read_text())
         self.assertEqual(sorted(summary["setup"]["left_out"]), ["livecodebench", "tau2_retail"])
-        self.assertEqual((summary["index"]["value"], summary["index"]["categories_measured"], summary["index"]["estimated"], "customer" in summary["setup"]), (55.0, 2, True, False))
+        self.assertEqual((summary["index"]["value"], summary["index"]["categories_measured"], summary["index"]["estimated"], summary["setup"].get("customer") is not None), (55.0, 2, True, False))
         self.assertEqual([line.split(" (")[0] for line in summary["index"]["not_measured"]], ["MRCR", "Coding", "Tool use"])
 
 

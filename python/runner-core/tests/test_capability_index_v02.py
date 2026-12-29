@@ -155,6 +155,66 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
         self.assertEqual(json.loads((self.root / "compare.json").read_text())["components_used"], SHARED)
         self.assertTrue(batches.same_run_setup(self.ran("queue-8")[0], self.ran("alone-4")[0]))  # by which `--batch next` finds what is held
 
+    def test_how_a_run_was_asked_is_written_also_where_it_is_the_usual_way(self):
+        run, _, _ = self.with_a_queue()
+        for name, words, said in (("alone", (), {"one_queue": False, "slots_given": False, "at_once": {"chosen_by": "this_macs_free_memory", "most": 16}}),
+                                  ("queue", ("--one-queue", "--slots", "4"), {"one_queue": True, "slots_given": True, "at_once": None})):
+            self.assertEqual(run(name, *words)[0], 0)
+            setup, report = self.ran(name)
+            expected = {**said, "asked_once": True, "batch": None, "customer": None, "terminal_bench_turns": None}
+            for one in (setup, report["setup"]):  # the folder's own record, and what a worker sends
+                self.assertEqual({key: one[key] for key in expected}, expected, name)
+                self.assertEqual((one["reasoning"]["level"], one["model"]["source"], "round" in one), ("the_templates_default", None, False))
+        self.assertEqual(run("batch", "--batch", "2")[0], 0)
+        self.assertEqual([self.ran("batch")[0][key] for key in ("batch", "round")], [2, 1])
+
+    def older(self, name):
+        """This run's folder as an earlier version left it: without the fields whose value was the usual one."""
+        place = self.root / name / "index-run.json"
+        saved = json.loads(place.read_text())
+        gone = [key for key, usual in index.USUAL.items() if key in saved["setup"] and saved["setup"][key] == usual]
+        for key in gone:
+            del saved["setup"][key]
+        del saved["setup"]["model"]["source"]
+        place.write_text(json.dumps(saved))
+        self.assertIn("one_queue", gone)
+        return gone
+
+    def test_a_folder_from_before_stays_without_them_and_matches_as_it_did(self):
+        run, _, _ = self.with_a_queue()
+        self.assertEqual(run("runs/old")[0], 0)
+        gone = self.older("runs/old")
+        shutil.rmtree(self.root / "runs/old/runs/ifbench")
+        # Continued: it goes on, and what it did not record is not said for it now, in its record or in its report.
+        code, said = run("runs/old")
+        self.assertEqual((code, "another setup" in said), (0, False), said)
+        for setup in (self.ran("runs/old")[0], self.ran("runs/old")[1]["setup"]):
+            self.assertEqual((set(gone) & set(setup), "source" in setup["model"]), (set(), False))
+        # What differs from the usual is still another setup, by the same words as before.
+        for words, named in ((("--one-queue",), "one_queue"), (("--slots", "4"), "slots, at_once"), (("--batch", "2"), "batch")):
+            code, said = run("runs/old", *words)
+            self.assertEqual((code, "holds a run with another setup (%s" % named in said), (2, True), said)
+        # `--batch next`: it holds batch 1 for a run by itself and, in this index, for one in a queue.
+        self.assertEqual(run("runs/next", "--batch", "next")[0], 0)
+        self.assertEqual(self.ran("runs/next")[0]["batch"], 2)
+        self.assertEqual(run("runs/after", "--batch", "next", "--one-queue")[0], 0)
+        self.assertEqual(self.ran("runs/after")[0]["batch"], 3)
+        # `pool`: one setup with a new run, and how the older one was asked is not guessed.
+        self.assertEqual(run("runs/new", "--one-queue")[0], 0)
+        said, found = self.pooled("runs/old", "runs/new")
+        self.assertEqual((found["separated"], [len(one["runs"]) for one in found["components"]]), ([], [2] * 4), said)
+        self.assertEqual(set(found["pooled_all_the_same"]["one queue"]), {"not recorded", "in one queue"})
+
+    def test_an_older_candidates_folder_is_told_from_a_queue_as_before(self):
+        run, _, _ = self.with_a_queue()
+        words = ("--index", CANDIDATE_16, "--tier", "quick")
+        self.assertEqual(run("runs/old", *words)[0], 0)
+        self.older("runs/old")
+        self.assertEqual(run("runs/old", *words)[0], 0)
+        self.assertEqual(run("runs/next", *words, "--batch", "next")[0], 0)
+        self.assertEqual(run("runs/queue", *words, "--batch", "next", "--one-queue")[0], 0)  # there a queue is another setup, which holds nothing yet
+        self.assertEqual([self.ran("runs/" + name)[0]["batch"] for name in ("next", "queue")], [2, 1])
+
     def test_what_was_asked_otherwise_is_not_pooled(self):
         self.with_a_queue()[0]("now")
         run = stable.WhatIsStoredAndShown.run_with_stand_ins(self)[0]

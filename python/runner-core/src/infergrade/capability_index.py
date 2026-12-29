@@ -157,7 +157,9 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # that Runner's pin `expected`, the one that `ran`, and `pinned`), `sampling` (by benchmark, where the server sampled, its chain and settings), `reasoning_confirmed`
 # (whether the server showed the level, and by what), `harnesses` (by benchmark, the packages that asked and graded) and `overrides`, a list of
 # `name` and `value`, empty where nothing was set otherwise than the definition. `overrides` is absent, and `pinned` null, where the run did not record it. A row
-# has its own `server` and `harness`. New too: `time_per_task`, on each row and for the run. Nothing of candidate_7 is gone or means something else.
+# has its own `server` and `harness`. Since 2026-12-29, before anything read candidate_8, the setup's `one_queue`, `slots_given` and `asked_once` are true or false and `batch`,
+# `at_once`, `customer`, `reasoning`, `terminal_bench_turns` and `model.source` null where there is none, and a run of a batch has its `round` also when that is 1. A report without one of these
+# is of a folder that an earlier version began: there it is not known, and it does not mean false. New too: `time_per_task`, on each row and for the run. Nothing of candidate_7 is gone or means something else.
 VERSION = "infergrade.capability_index_run.candidate_8"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
@@ -3393,6 +3395,23 @@ def memory_decides(args: argparse.Namespace, kind: str) -> Optional[int]:
     return definition.most_at_once(DEFINITION, args.tier) if kind in ("cuda", "metal") and not args.slots else None
 
 
+# What a setup says in these fields where nothing was set or chosen. Versions before 2026-12-29 left the field out then, and earlier ones did not know it.
+USUAL = {"customer": None, "terminal_bench_turns": None, "at_once": None, "slots_given": False, queue.FIELD: False, "asked_once": False, "reasoning": None, "batch": None, "round": 1}
+
+
+def as_begun(setup: Dict[str, Any], before: Mapping[str, Any]) -> None:
+    """A folder whose own record lacks such a field stays without it: what a missing field meant then is not said for it now. Only the usual value is taken out, so
+    everything that differs is still seen."""
+    for name, usual in USUAL.items():
+        if name not in before and name in setup and setup[name] == usual:
+            del setup[name]
+    if "source" not in before["model"] and setup["model"].get("source") is None:
+        setup["model"].pop("source", None)
+    rising, begun = setup.get("escalation") or {}, before.get("escalation") or {}
+    if begun and "one_limit_where_it_fits" not in begun and rising.get("one_limit_where_it_fits") is False:
+        del rising["one_limit_where_it_fits"]
+
+
 def places_needed(given: Optional[int], names: Sequence[str], context: Callable[[str, int], int], limits: Mapping[str, int], ladders: Mapping[str, Sequence[int]]) -> List[Tuple[int, int]]:
     """(how many at once, the context of each) that have to fit before a run that nobody watches begins: one question with the last reply limit, and of a number that was
     asked for (`given`) all of them with the first. `context(name, limit)` is what one question of a benchmark needs."""
@@ -3487,8 +3506,8 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     folders = named.parent if named else Path("index-runs").resolve()
     mine = {"model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
             "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
-            **({"asked_once": True} if definition.asks_once(DEFINITION, args.tier) else {}), **({"reasoning": model["thinking"]} if model.get("thinking") else {}),
-            "sampling_on_card": card_for_sampling(args.tier, accelerator(), model), **({queue.FIELD: True} if getattr(args, "one_queue", False) else {})}
+            "asked_once": definition.asks_once(DEFINITION, args.tier), **({"reasoning": model["thinking"]} if model.get("thinking") else {}),
+            "sampling_on_card": card_for_sampling(args.tier, accelerator(), model), queue.FIELD: bool(getattr(args, "one_queue", False))}
     first_seed = getattr(args, "seed", 1)
     for again in range(1, MOST_ROUNDS + 1):
         args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named, declared=declared, round_=again), declared)
@@ -4041,26 +4060,26 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
              "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": runtime_pin(kind)["sha256"], **{name: found[name] if found.get("server_archive_sha256") else None for name in ("server_sha256", "beside_binary_sha256")}}, "server_archive_sha256": found.get("server_archive_sha256"),
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
-                       **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
+                       "source": model_source(model.get("url"))},  # null for a local file or another address
              "machine": machine(kind), "commit": commit(), "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "shared_machine": shared, "hours": args.hours, "left_out": left,
-             **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],
-                               "threads": CUSTOMER["threads"]}} if with_customer else {}),
-             **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {}),
-             **({"at_once": chosen_by_memory(kind, by_memory)} if by_memory else {}),
-             **({"slots_given": True} if args.slots else {}),  # by --slots: neither memory nor a measurement had a say
-             **({queue.FIELD: True} if getattr(args, "one_queue", False) else {}),
-             **({"asked_once": True} if definition.asks_once(DEFINITION, args.tier) else {}),  # by the tier, whatever the machine holds
-             **({"reasoning": model["thinking"]} if model.get("thinking") else {}),
+             # From here on also the usual value is written (USUAL): a reader cannot tell a field that is missing because all was as usual from one that was not recorded.
+             "customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"], "threads": CUSTOMER["threads"]} if with_customer else None,
+             "terminal_bench_turns": (args.terminal_bench_turns or None) if "terminal_bench" in panels else None,
+             "at_once": chosen_by_memory(kind, by_memory) if by_memory else None,
+             "slots_given": bool(args.slots),  # by --slots: neither memory nor a measurement had a say
+             queue.FIELD: bool(getattr(args, "one_queue", False)),
+             "asked_once": definition.asks_once(DEFINITION, args.tier),  # by the tier, whatever the machine holds
+             "reasoning": model.get("thinking") or None,
              "sampling_on_card": card_for_sampling(args.tier, kind, model),
-             **({"batch": args.batch} if args.batch else {}),  # only a run that asked a batch records one
-             **({"round": args.batch_round} if args.batch and args.batch_round > 1 else {})}  # and which asking of that batch this is, from the second on
+             "batch": args.batch or None,
+             **({"round": args.batch_round} if args.batch else {})}  # which asking of that batch this is. Without a batch there is none
     rising = {name: ceilings[name] for name in panels if name in ceilings}
     if rising:  # the last limit of each benchmark whose limit escalates, and whether this copy of the lane can do that
         setup["reply_ceilings"] = rising
         setup["reply_ladders"] = {name: ladders[name] for name in rising}  # every limit in order, of which the ceiling is the last
         setup["escalation"] = {"factor": (DEFINITION.get("reply_limits") or {}).get("factor", 2), "by_the_lane": lane_escalates(),
                                # Where the cards hold it, a benchmark is asked once with its last limit and nothing again. Its row says which it was.
-                               **({"one_limit_where_it_fits": True} if definition.one_limit(DEFINITION, args.tier) and lane_escalates() else {})}
+                               "one_limit_where_it_fits": bool(definition.one_limit(DEFINITION, args.tier) and lane_escalates())}
         if not lane_escalates():
             say("this copy of Runner's benchmark lane does not escalate reply limits yet: %s asked with the first limit alone, which the report says beside each score" % (
                 ", ".join("%s is" % COMPONENTS[name]["name"] for name in rising) if len(rising) == 1 else ", ".join(COMPONENTS[name]["name"] for name in rising) + " are"))
@@ -4070,6 +4089,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
         earlier = before.get("commit")  # the version of the last call in this folder
+        as_begun(setup, before)
         same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch", "round", "at_once", queue.FIELD)
         # `sampling_on_card` is not among them: as with how many the cards' memory allows, each benchmark's row says what it was.
         # A folder from before `hours` was saved may continue. Every other key counts also when it is absent. One word for two tiers is no match either.
@@ -4093,7 +4113,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             setup["definition"] = before["definition"]
         elif any((output / "runs" / name / "run.json").is_file() for name in before["panels"]):
             del setup["definition"]
-        if before.get("customer") and "customer" not in setup:
+        if before.get("customer") and not setup.get("customer"):
             setup["customer"] = before["customer"]
         moved = before.get("machine") and another_machine(before["machine"], setup["machine"]) and any(
             (output / "runs" / name / "report.json").is_file() or asked_before(output / "runs" / name) for name in before["panels"])
