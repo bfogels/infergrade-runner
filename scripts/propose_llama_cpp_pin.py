@@ -4,8 +4,8 @@
   python3 scripts/propose_llama_cpp_pin.py b13714
   python3 scripts/propose_llama_cpp_pin.py b13714        # again, once the Linux archives are published: adds them
 
-Downloads what the table pins, computes every size and SHA-256 from the files themselves, compares them with GitHub's own digests, makes the
-build the current one, keeps the builds before it, and prints the checks that must follow. Nothing that it downloads is unpacked or run.
+Downloads what the table pins, computes every size and SHA-256 from the files themselves, compares them with GitHub's own digests, adds the
+digests of the programs inside that a report names, makes the build the current one, keeps the builds before it, and prints the checks that must follow. Nothing that it downloads is unpacked or run.
 It qualifies nothing. When the pin may move at all is in docs/llama_cpp_update_procedure.md.
 """
 from __future__ import annotations
@@ -24,6 +24,8 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python/runner-core/src"))
+from infergrade import llama_cpp_builds  # noqa: E402
 TABLE = ROOT / "runtime/llama_cpp_index_builds.json"
 API, SITE = "https://api.github.com/repos/", "https://github.com/"
 UPSTREAM, OURS = "ggml-org/llama.cpp", "bfogels/infergrade-runner"
@@ -70,10 +72,7 @@ def archive(release: Dict[str, Any], name: str, folder: Path, fetch: Callable[[s
     if not asset.get("digest"):
         raise PinError("GitHub publishes no digest for %s" % name)
     pin = measured(asset["browser_download_url"], folder, fetch, asset["digest"])
-    with tarfile.open(folder / name) as bundle:
-        if sum(member.isfile() and member.name.rsplit("/", 1)[-1] == "llama-server" for member in bundle) != 1:
-            raise PinError("%s has no single llama-server" % name)
-    return pin
+    return {**pin, **llama_cpp_builds.programs_in(folder / name)}
 
 
 def entry(tag: str, folder: Path, read: Callable[[str], Any] = read_json, fetch: Callable[[str, Path], None] = download) -> Dict[str, Any]:

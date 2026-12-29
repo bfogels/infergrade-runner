@@ -16,7 +16,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "python/runner-core/src"))
-from infergrade import capability_index as index, llama_cpp_builds as builds, packet_a_verifier as packet  # noqa: E402
+from infergrade import capability_index as index, llama_cpp_builds as builds, packet_a_machine as machine, packet_a_verifier as packet, public_harness as lane  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location("propose_llama_cpp_pin", ROOT / "scripts/propose_llama_cpp_pin.py")
 pin = importlib.util.module_from_spec(SPEC)
@@ -76,10 +76,17 @@ class Table(unittest.TestCase):
             self.assertIn("metal", one["archives"])
             self.assertLessEqual(set(one["archives"]), set(builds.MACHINES))
             for archive in one["archives"].values():
-                self.assertEqual(set(archive), {"url", "sha256", "size_bytes"})
-                self.assertRegex(archive["sha256"], r"^[0-9a-f]{64}$")
+                self.assertEqual(set(archive), {"url", "sha256", "size_bytes", "server_sha256", "beside_server_sha256"})
+                for field in ("sha256", "server_sha256", "beside_server_sha256"):
+                    self.assertRegex(archive[field], r"^[0-9a-f]{64}$")
                 self.assertGreater(archive["size_bytes"], 0)
                 self.assertRegex(archive["url"], r"^https://github\.com/(ggml-org/llama\.cpp|bfogels/infergrade-runner)/releases/download/[^/]*%s[^/]*/[^/]*%s[^/]*\.tar\.gz$" % (name, name))
+
+    def test_the_digests_of_the_programs_tell_the_builds_apart_only_together(self):
+        """llama-server is a small program that loads its libraries: b13368 and b13714 have the very same one."""
+        archives = [one for build in builds.table()["builds"].values() for one in build["archives"].values()]
+        self.assertEqual(len({(one["server_sha256"], one["beside_server_sha256"]) for one in archives}), len(archives))
+        self.assertEqual(builds.archive("metal", "b13368")["server_sha256"], builds.archive("metal", "b13714")["server_sha256"])
 
     def test_a_run_takes_the_current_build_and_nothing_else_names_one(self):
         current = builds.current()
@@ -106,6 +113,25 @@ class Table(unittest.TestCase):
             index.runtime_pin("cuda")
 
 
+class Programs(unittest.TestCase):
+    def test_the_digests_are_those_that_a_report_names_after_unpacking(self):
+        """An archive as the real ones are: a folder with the server, libraries behind one and two links, and files that are no libraries."""
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            with tarfile.open(work / "server.tar.gz", "w:gz") as bundle:
+                for name, content in (("llama-b1/llama-server", b"server"), ("llama-b1/libggml.so.1.3.0", b"ggml"), ("llama-b1/libllama.0.dylib", b"llama"),
+                                      ("llama-b1/default.metallib", b"metal"), ("llama-b1/LICENSE", b"text"), ("llama-b1/sub/libother.so", b"elsewhere")):
+                    member = tarfile.TarInfo(name)
+                    member.size = len(content)
+                    bundle.addfile(member, io.BytesIO(content))
+                for name, target in (("llama-b1/libggml.so.1", "libggml.so.1.3.0"), ("llama-b1/libggml.so", "libggml.so.1"), ("llama-b1/libllama.dylib", "libllama.0.dylib")):
+                    member = tarfile.TarInfo(name)
+                    member.type, member.linkname = tarfile.SYMTYPE, target
+                    bundle.addfile(member)
+            server = machine.unpack_server(work / "server.tar.gz", work / "unpacked")
+            self.assertEqual(builds.programs_in(work / "server.tar.gz"), {"server_sha256": lane._sha256_file(server), "beside_server_sha256": lane._libraries_digest(server)})
+
+
 class Script(unittest.TestCase):
     def test_the_entry_is_computed_from_the_files(self):
         site = GitHub(linux=True)
@@ -123,7 +149,9 @@ class Script(unittest.TestCase):
         empty.files[url] = packed("llama/readme")
         empty.upstream["assets"][0]["digest"] = "sha256:" + hashlib.sha256(empty.files[url]).hexdigest()
         unnamed.upstream["assets"] = []
-        for site, words in ((changed, "not the file whose digest"), (nothing, "no digest"), (empty, "no single llama-server"), (unnamed, "Take another release")):
+        with self.assertRaisesRegex(ValueError, "no single llama-server"):
+            empty.entry()
+        for site, words in ((changed, "not the file whose digest"), (nothing, "no digest"), (unnamed, "Take another release")):
             with self.assertRaisesRegex(pin.PinError, words):
                 site.entry()
         with self.assertRaisesRegex(pin.PinError, "name a build"):

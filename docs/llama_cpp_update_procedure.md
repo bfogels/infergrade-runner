@@ -117,7 +117,9 @@ build, so a new definition is no reason to move it, and a move needs no new defi
    python3 scripts/propose_llama_cpp_pin.py b13714
    ```
 
-   It downloads the archives, computes their digests, compares them with GitHub's and prints what is left to do.
+   It downloads the archives, computes their digests, compares them with GitHub's and prints what is left to do. It also records the digests
+   of the server and of its libraries inside each archive, by which a report names what ran. A report is tied to a build by both together:
+   `llama-server` only loads its libraries, and b13368 and b13714 have the very same one.
 
 3. **Linux.** InferGrade builds its own archives, because upstream's CUDA build does not start on Ubuntu 22.04. Until they are published, a run on
    Linux stops and says that the build has no server for the machine. Push the branch, run the workflow on it (about two hours), publish both
@@ -142,7 +144,8 @@ build, so a new definition is no reason to move it, and a move needs no new defi
    Run the second command twice on each build. A shorter limit is quicker, but then every reply of a thinking model is cut off and nothing is
    graded. With several questions at once no build repeats all of its replies, so the old build against itself is the measure; with `--slots 1`
    a build should. The new build has to start, finish and be verified, keep thinking apart from the answer, repeat its
-   own replies as well as the old one repeats its own, and be about as fast. Replies may differ between the builds. Look at each grade that changed.
+   own replies as well as the old one repeats its own, and be about as fast. Its log has to write the sampler chain as before,
+   because a reader of public results compares that line word for word. Replies may differ between the builds. Look at each grade that changed.
    [`engine-qualification`](engine_qualification.md) judges more, with written rules, and takes longer.
 
 ## What this does not cover yet

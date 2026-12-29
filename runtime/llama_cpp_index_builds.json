@@ -12,7 +12,9 @@
         "metal": {
           "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13714/llama-b13714-bin-macos-arm64.tar.gz",
           "sha256": "f5464a9d940358a7a8eb4dadb1eadcfd63af488b5f40b0dde49f20b4b6d64ca6",
-          "size_bytes": 17924245
+          "size_bytes": 17924245,
+          "server_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+          "beside_server_sha256": "196af18118af3312d8a27ee23faba032713dcf2b6879ce14c9220c49b275397d"
         }
       }
     },
@@ -26,17 +28,23 @@
         "metal": {
           "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-macos-arm64.tar.gz",
           "sha256": "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c",
-          "size_bytes": 17629551
+          "size_bytes": 17629551,
+          "server_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+          "beside_server_sha256": "eb2a0ea77c9b574e24411aa7d4d22c03c9836ecaa2500a43782491b7c3e852ec"
         },
         "cuda": {
           "url": "https://github.com/bfogels/infergrade-runner/releases/download/managed-llama-cpp-b13368-glibc228-20261219/llama-b13368-bin-glibc228-cuda-x64.tar.gz",
           "sha256": "8961bf3ad05a9692d29e415c65ac859b04d85eb8bd6b54bf5804acbe49b1ec75",
-          "size_bytes": 824626916
+          "size_bytes": 824626916,
+          "server_sha256": "d173f67e89908e8fa59edb06b7351bfd2ebeab31c5e20887c773b1d3e624b023",
+          "beside_server_sha256": "e67b66a9b1620ab610c267535ecce8d69c5445bcbd1b2fd45f5690d8b264ea82"
         },
         "cpu": {
           "url": "https://github.com/bfogels/infergrade-runner/releases/download/managed-llama-cpp-b13368-glibc228-20261219/llama-b13368-bin-glibc228-cpu-x64.tar.gz",
           "sha256": "151a514b60f2484ce2823a7e1eda4c6f7805783e7a778f6f32c0e6df599da5b7",
-          "size_bytes": 12119108
+          "size_bytes": 12119108,
+          "server_sha256": "a9169d44d9b2413dab2abe4eb02c2024094728d05cf2d489273ab3c211c36e37",
+          "beside_server_sha256": "1ae291ae6d8a255d30a36ee89dd722da9686fa53b5df76642783e37c7828e55e"
         }
       }
     }
