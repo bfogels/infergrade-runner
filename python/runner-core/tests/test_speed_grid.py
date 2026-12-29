@@ -579,11 +579,11 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("source", self.summary()["setup"]["model"])
         self.assertNotIn("quant by", (self.root / "run" / "speed-grid-report.html").read_text() + (self.root / "run" / "speed-grid-report.txt").read_text())
         # The same grid for a model whose address names its Hugging Face repository: no part of what makes the folder the same grid, so the folder continues.
-        url = "https://huggingface.co/maker/Model-GGUF/resolve/0123abcd/Model-Q4_K_M.gguf"
+        url = "https://huggingface.co/maker/Model-GGUF/resolve/%s/Model-Q4_K_M.gguf" % ("0123abcd" * 5)
         with mock.patch.object(grid, "load_model", lambda name, label=None: {"label": "stand-in", "url": url, "cards": "0"}):
             code, said = self.call()
         self.assertEqual((code, "another setup" in said), (0, False), said)
-        self.assertEqual(self.summary()["setup"]["model"]["source"], {"repository": "maker/Model-GGUF", "revision": "0123abcd", "provider": "maker"})
+        self.assertEqual(self.summary()["setup"]["model"]["source"], {"repository": "maker/Model-GGUF", "revision": "0123abcd" * 5, "provider": "maker"})
         page = (self.root / "run" / "speed-grid-report.html").read_text()
         self.assertRegex(page.split('<p class="lede">')[1].split("</p>")[0], r" · quant by maker$")
         self.assertIn('<tr><th>Quant by</th><td>maker <span class="meta">maker/Model-GGUF</span></td></tr>', page)
