@@ -161,6 +161,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # has its own `server` and `harness`. Since 2026-12-29, before anything read candidate_8, the setup's `one_queue`, `slots_given` and `asked_once` are true or false and `batch`,
 # `at_once`, `customer`, `reasoning`, `terminal_bench_turns` and `model.source` null where there is none, and a run of a batch has its `round` also when that is 1. A report without one of these
 # is of a folder that an earlier version began: there it is not known, and it does not mean false. New too: `time_per_task`, on each row and for the run. Nothing of candidate_7 is gone or means something else.
+# `passed_by_question` on a row with a score: which of its questions passed, one character each in the order of the panel, see `by_question`.
 # `publishable` is gone, which was false in every report before: it was written when no index report left the machine, and read as a promise that a run stays private.
 # Nothing here read it. `experimental` stays: the index is, and its method can still change. Whether a run is public no field says (capability_index_job.for_the_hub).
 VERSION = "infergrade.capability_index_run.candidate_8"
@@ -2445,6 +2446,22 @@ def questions_digest(names: Iterable[Any]) -> str:
     return lane._digest(sorted(str(name) for name in names))
 
 
+def by_question(component: str, panel: str, groups: Mapping[str, Tuple[float, int]]) -> Dict[str, Optional[str]]:
+    """A row's `passed_by_question`: 1 for each question that passed and 0 for each other one, in the order of the panel's own list, so that two reports of the same
+    questions (`items_sha256`) can be paired as `compare` pairs two run folders. A conversation or a task of the harness is one question here, as in the score.
+
+    Null, with the reason, where one character cannot say it: a score in parts, a problem of several steps, whose steps are the replies that the score counts, and
+    agent tasks, which `compare` pairs by their names and never in the index."""
+    spec = COMPONENTS[component]
+    why = "agent_tasks" if spec.get("agent") else "scores_in_parts" if spec.get("continuous") else "problems_of_several_steps" if spec.get("clustered") else None
+    if why:
+        return {"passed_by_question": None, "passed_by_question_because": why}
+    names = [str(name) for name in lane.load_panel(panel)["item_ids"]]
+    if set(names) != set(groups):  # its places would be of other questions
+        return {"passed_by_question": None, "passed_by_question_because": "not_the_questions_of_its_panel"}
+    return {"passed_by_question": "".join("1" if groups[name][0] >= 1.0 else "0" for name in names)}
+
+
 def scheduled(panel: Mapping[str, Any]) -> int:
     """Replies a panel asks for: its questions, or for SciCode its steps."""
     return sum(panel["steps"]) if "steps" in panel else len(panel["item_ids"])
@@ -2504,6 +2521,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     mean, error = mean_and_error({row["task"]: (float(row.get("passed") is True), 1) for row in rows})
     result.update(state="complete", score=mean, error=error, passed=passed, groups=len(rows), interval=wilson(passed, len(rows)), counted=error is not None)
     result["items_sha256"] = questions_digest(row["task"] for row in rows)
+    result.update(by_question(result["component"], result["panel"], {}))
     result.update(measured=True, not_verified=unverified(result))
     result["verified"] = not result["not_verified"]
     if result["diagnostic"]:  # the extension's: a number of its own, and never one of the index
@@ -2750,6 +2768,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
             bound = ((lost or {}).get("scores_if_all_were_right") or {}).get(spec["metric"]) or {}
             result["score_if_all_right"] = min(1.0, bound.get("rate", bound.get("mean", told)) + (held or {}).get("conversations", 0) / result["questions"])
         result["items_sha256"] = questions_digest(item["item_id"] for item in report["items"])
+        result.update(by_question(component, panel, groups))
         result.update(measured=True, not_verified=unverified(result))
         result["verified"] = not result["not_verified"]
         result["remarks"] = remarks(result)
@@ -3400,7 +3419,8 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         if one.get("other_machines"):  # its tokens over its time would be an average of several machines' speeds
             one["tokens_per_second"] = None
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
-    setup, spent = evidence.of_setup(setup, every), times_of(output, every)
+    listed = next((one for one in MODELS.values() if one["sha256"] == setup["model"].get("sha256")), {})
+    setup, spent = evidence.with_what_followed(evidence.of_setup(setup, every), listed), times_of(output, every)
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
     # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
     summary = {"version": VERSION, "experimental": True, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "asked_under": asked_under(output, setup),
@@ -4894,7 +4914,15 @@ def report(args: argparse.Namespace) -> int:
 # Comparing models ----------------------------------------------------------------------------------------
 
 def _points(folder: Path, component: str) -> Dict[str, List[float]]:
-    """The points of every graded reply, by the group it belongs to: one question, or the steps of one SciCode problem."""
+    """The points of every graded reply, by the group it belongs to: one question, or the steps of one SciCode problem. `folder` can be a report's file, which says
+    for most benchmarks which questions passed."""
+    if folder.is_file():
+        saved = json.loads(folder.read_text(encoding="utf-8"))
+        row = next((one for one in [*saved["components"], *(saved.get("extension") or {}).get("components", [])] if one["component"] == component), {})
+        marks, names = row.get("passed_by_question"), [] if COMPONENTS[component].get("agent") else lane.load_panel(row["panel"])["item_ids"]
+        if not isinstance(marks, str) or len(marks) != len(names) or set(marks) - {"0", "1"} or marks.count("1") != row.get("passed") or row.get("items_sha256") != questions_digest(names):
+            raise IndexError_("%s does not say which questions of %s passed, so it cannot be paired. Name the run folder" % (folder, COMPONENTS[component]["name"]))
+        return {str(name): [float(mark)] for name, mark in zip(names, marks)}
     report = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8"))
     if COMPONENTS[component].get("agent"):
         return {row["task"]: [float(row.get("passed") is True)] for row in report["trials"]}
@@ -5102,7 +5130,16 @@ def read_run(folder: Path) -> Dict[str, Any]:
 
     The report file in the folder is not read: it says what the version that wrote it counted, and an index that
     counted other components is another number. A folder that this version cannot read is refused, with the reason.
+    `folder` can be such a report's file by itself. It is then taken as it is, where it is of this index and in this version's format.
     """
+    if folder.is_file():
+        try:
+            found = json.loads(folder.read_text(encoding="utf-8"))
+            if found["version"] != VERSION or found["index"]["index"] != INDEX:
+                raise IndexError_("%s is a report in another format or of another index (%s, %s). Name the run folder" % (folder, found["version"], found["index"]["index"]))
+            return found
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise IndexError_("%s is not a report of a capability index run: %s" % (folder, error)) from None
     saved = folder / "index-run.json"
     if not saved.is_file():
         raise IndexError_("there is no index run in %s" % folder)
@@ -5123,7 +5160,7 @@ def read_run(folder: Path) -> Dict[str, Any]:
 
 def saved_report_digest(folder: Path) -> Optional[str]:
     try:
-        return lane._digest(json.loads((folder / "index-report.json").read_text(encoding="utf-8")))
+        return lane._digest(json.loads((folder if folder.is_file() else folder / "index-report.json").read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return None
 
@@ -5594,14 +5631,14 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
     again.add_argument("--most-rounds", type=int)
     again.add_argument("--seconds", type=int, default=at_once_measured.SETTINGS["seconds"], help="Longest time for all of it.")
     again.add_argument("--json", help="Also write the readings to this file.")
-    shown = commands.add_parser("report")
+    shown = commands.add_parser("report", help="Write the report of a run folder again, in this version's format, from its saved files. Nothing is asked again.")
     shown.add_argument("--output", required=True)
     sent = commands.add_parser("deliver", help="Send the report of a finished run to the paired Hub.")
     sent.add_argument("--output", required=True, help="Folder of the finished run.")
     sent.add_argument("--api-url", help="Defaults to the paired Hub.")
     sent.add_argument("--yes", action="store_true", help="Send it without asking: index results are public on the Hub.")
     both = commands.add_parser("compare", help="Set the reports of several models side by side, with paired differences.")
-    both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits.")
+    both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits, or the index-report.json of such runs by themselves.")
     both.add_argument("--json", help="Also write the differences to this file.")
     both.add_argument("--html", help="Also write one page with the models side by side to this file.")
     together_ = commands.add_parser("pool", help="One report over several runs of one setup that asked different batches, each question counted once.")

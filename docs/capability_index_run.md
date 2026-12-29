@@ -1523,6 +1523,19 @@ shared libraries, sorted by name). Every start of a benchmark's server is held t
 says `in no table of pinned builds`, or `given by --server-binary`. `archive_sha256` is of the release archive that Runner checked against its pin and unpacked, and null for a server given by hand. Its pair is
 read when it is unpacked, and a folder that no longer holds it is refused.
 
+**Which questions passed.** Each row with a score has `passed_by_question`, a string with one character for each question, in the order of `item_ids` in the row's panel file: `1` where it passed and `0` where it did not. A question
+without a reply or without a grade is `0`, as in the score. It is as long as `questions`, and its ones are `passed`. In tau2 retail, AutomationBench and BFCL multi-turn one character is one whole conversation or task, which passed or did not.
+It is null, with the reason in `passed_by_question_because`, where one character cannot say it: `scores_in_parts` (MRCR), `problems_of_several_steps` (SciCode) and `agent_tasks` (Terminal-Bench, whose tasks `compare` pairs by name and never
+in the index). `not_the_questions_of_its_panel` is a fault: the saved report asked other questions than its panel holds. It says which questions of a public benchmark the model got right, by their place, and nothing else: no question, no reply and no id.
+
+- **A report of an earlier version.** `infergrade capability-index report --output FOLDER` writes a finished folder's report again, in this version's format and with these fields, from its saved replies and grades. It asks nothing, starts no server and
+  leaves everything but the three `index-report` files as it was.
+- **Pairing two reports.** Rows with the same `items_sha256` have the same questions in the same order. `compare` takes `index-report.json` files in place of run folders and gives the same differences and intervals from them.
+- **The interval of one benchmark** is the score interval for paired pass or fail (Tango 1998), `score_interval` in `paired_difference.py`. It draws nothing at random. Of n questions, b passed only in the first report and c only in the second:
+  the difference is (b - c) / n, and the interval holds every d for which |b - c - n d| <= z sqrt(n (2 q + d (1 - d))). There q is the likeliest share of questions that only the second passed if the true difference is d:
+  (sqrt(B^2 - 8 n C) - B) / (4 n), with B = -b - c + (2 n - b + c) d and C = -c d (1 - d). z is 1.96 for one pair. With k pairs in one comparison it is the normal quantile at 1 - 0.05 / (2 k).
+- **The interval of the index** adds the squares: each benchmark's distance from its difference to that end of its interval, times its weight, squared and summed, and the root of that, for each end by itself (`together`).
+
 An override is what a person or a job set, and what can change an answer, a grade or what is asked. `plan`, and `run` before it fetches anything, have a line for each, such as `By hand: thinking off; the index's own is
 its highest level. This run will count as other settings, not as a reference run.`
 
