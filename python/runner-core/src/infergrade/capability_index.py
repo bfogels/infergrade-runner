@@ -488,7 +488,7 @@ MODELS: Dict[str, Dict[str, Any]] = {
         "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "min_p": 0.05},
                     "source": HF + "Mincofficial/Minico-M2.1-1.7B/blob/5da5765a1c6f0e61ff2900a25513aa1c34467612/README.md"},
         # It cannot be asked without thinking: its template turns enable_thinking=false into the level low. The prompt says "high" for medium and "max" for high.
-        "reasoning": {"switch": True, "levels": ["low", "medium", "high"], "source": HF + "Mincofficial/Minico-M2.1-1.7B/blob/5da5765a1c6f0e61ff2900a25513aa1c34467612/chat_template.jinja"}},
+        "reasoning": {"switch": True, "levels": ["low", "medium", "high"], "no_off": "low", "source": HF + "Mincofficial/Minico-M2.1-1.7B/blob/5da5765a1c6f0e61ff2900a25513aa1c34467612/chat_template.jinja"}},
     "sage-a1.5-27b": {
         "label": "sage-a1.5-27b-q4_k_m", "file": "InternScience_Sage-A1.5-27B-Q4_K_M.gguf", "bytes": 17376833728,
         "sha256": "5d013bc0a4f2776321fb82e69faea9760121b3133bb4312d6f6ca9ff5f43d92c", "cards": "0",
@@ -504,8 +504,8 @@ MODELS: Dict[str, Dict[str, Any]] = {
         "url": HF + "llm-jp/llm-jp-4.2-8b-thinking-GGUF/resolve/65a67ffcb6a89e8227fde913a473d7eeb86db184/llm-jp-4.2-8b-thinking-Q4_K_M.gguf",
         "sampler": {"settings": {"temperature": 0.8, "top_p": 1.0, "top_k": 64},
                     "source": HF + "llm-jp/llm-jp-4.2-8b-thinking/blob/505077473272386be3de44eea539cb3fbda72dc3/README.md"},
-        # The template takes any word as the level. The maker names two: medium, its default, and high, in the card. It has no way to turn thinking off.
-        "reasoning": {"switch": True, "levels": ["medium", "high"], "source": HF + "llm-jp/llm-jp-4.2-8b-thinking/blob/505077473272386be3de44eea539cb3fbda72dc3/README.md"}},
+        # The template takes any word as the level. The maker names two: medium, its default, and high, in the card. It ignores enable_thinking=false and asks at its default.
+        "reasoning": {"switch": True, "levels": ["medium", "high"], "no_off": "medium", "source": HF + "llm-jp/llm-jp-4.2-8b-thinking/blob/505077473272386be3de44eea539cb3fbda72dc3/README.md"}},
     # The card has top_k=-1, which it calls disabled. That is 0 here.
     "cascade-3-30b-a3b": {
         "label": "cascade-3-30b-a3b-q4_k_m", "file": "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf", "bytes": 24725747968,
@@ -527,8 +527,8 @@ MODELS: Dict[str, Dict[str, Any]] = {
         "url": HF + "bartowski/Muse-Glimmer-1.5-30B-GGUF/resolve/3c3ccdaf7ac7a143554f67852ad2979e7ceb3733/Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
         "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
                     "source": HF + "meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md"},
-        # Its template has no way to turn thinking off.
-        "reasoning": {"switch": True, "levels": ["low", "medium", "high", "xhigh"], "source": HF + "meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md"}},
+        # Its template ignores enable_thinking=false and asks at its default, xhigh.
+        "reasoning": {"switch": True, "levels": ["low", "medium", "high", "xhigh"], "no_off": "xhigh", "source": HF + "meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md"}},
     # For agents and tools the card names temperature 1.0. The settings here are its own for everything else, with and without thinking.
     "nanbeige4.3-3b": {
         "label": "nanbeige4.3-3b-q4_k_m", "file": "Nanbeige4.3-3B-Q4_K_M.gguf", "bytes": 2793675360,
@@ -828,7 +828,8 @@ def sampler_from(words: str, source: Optional[str]) -> Dict[str, Any]:
 # How a model is asked to think ------------------------------------------------------------------------------
 # A model's entry says it in `reasoning`: `switch`, whether its chat template has one that turns thinking on and off, `levels`, the
 # efforts it documents, the lowest first, `source`, the maker's page that says so, and `off_settings` where that page names other sampler
-# settings without thinking. A model that does not think has `switch` false.
+# settings without thinking. A model that does not think has `switch` false. `no_off` is the level that its template asks at when thinking is turned off: such a model
+# cannot be asked without thinking, and nothing is prepared for a run that wants it. A run of a model whose entry does not say so finds out by the prompts, before the first question.
 # Where rendering two ways can show nothing, the entry can declare what its pinned chat template renders, each with `template_sha256` and the `source` that was read:
 # `marker`, for exactly one documented level: words (`text`) that the prompt holds at that level alone. `fixed`, for a model without any selector: its `mode`
 # (thinks or does_not_think) and `render_sha256`, the digest of the whole prompt of one user message `x`. One example level in a card makes no fixed mode. The level that a run was asked with is in its setup.
@@ -838,11 +839,13 @@ _PINNED = re.compile(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}
 
 def reasoning_problem(found: Any) -> Optional[str]:
     """Why this is not what a model's entry says of its thinking, or None."""
-    if not isinstance(found, dict) or not {"switch", "levels", "source"} <= set(found) <= {"switch", "levels", "source", "off_settings", "marker", "fixed"} or type(found["switch"]) is not bool \
+    if not isinstance(found, dict) or not {"switch", "levels", "source"} <= set(found) <= {"switch", "levels", "source", "off_settings", "no_off", "marker", "fixed"} or type(found["switch"]) is not bool \
             or not isinstance(found["levels"], list) or not all(isinstance(level, str) and re.fullmatch(r"[a-z]{1,16}", level) for level in found["levels"]):
         return "reasoning needs switch (true or false), levels (the lowest first, each one word) and source"
     if len(set(found["levels"])) != len(found["levels"]) or set(found["levels"]) & {HIGHEST, OFF, ON, "none", "default"} or found["levels"] and not found["switch"]:
         return "reasoning.levels are the efforts that the maker names, each once, of a model that thinks"
+    if "no_off" in found and (found["no_off"] not in found["levels"] or "off_settings" in found):
+        return "reasoning.no_off is the one of the levels that the template asks at when thinking is turned off, for a model without settings for off"
     if not isinstance(found["source"], str) or not _PINNED.fullmatch(found["source"]):
         return "reasoning.source must be the Hugging Face link, at a fixed revision, to the page that says how the model thinks"
     for name, wanted, fits in (("marker", {"text", "template_sha256", "source"}, len(found["levels"]) == 1), ("fixed", {"mode", "render_sha256", "template_sha256", "source"}, not found["switch"])):
@@ -871,6 +874,10 @@ def asked_to_think(model: Mapping[str, Any], wanted: Optional[str]) -> Dict[str,
         return dict(model)
     known, wanted = model.get("reasoning"), wanted or HIGHEST
     levels = (known or {}).get("levels") or []
+    listed = next((one.get("reasoning") or {} for one in MODELS.values() if model.get("sha256") == one["sha256"]), {})  # also where the command line names the levels of a listed file
+    no_off = (known or {}).get("no_off") or listed.get("no_off")
+    if wanted == OFF and no_off:
+        raise IndexError_("%s. --thinking takes %s" % (lane.no_off(no_off), ", ".join([HIGHEST, *levels])))
     if wanted == HIGHEST:
         level = TEMPLATES_OWN if known is None else ALWAYS if (known.get("fixed") or {}).get("mode") == "thinks" else NO_THINKING if not known["switch"] else levels[-1] if levels else ON
     elif wanted == OFF:
@@ -880,7 +887,7 @@ def asked_to_think(model: Mapping[str, Any], wanted: Optional[str]) -> Dict[str,
     elif wanted in levels:
         level = wanted
     else:
-        raise IndexError_("%s has no level %s. --thinking takes %s" % (model["label"], wanted, ", ".join([HIGHEST, *levels, OFF]) if known else
+        raise IndexError_("%s has no level %s. --thinking takes %s" % (model["label"], wanted, ", ".join([HIGHEST, *levels, *([] if no_off else [OFF])]) if known else
                                                                        "%s or %s here, because nothing says which levels it has: say it with --thinking-levels and --thinking-source" % (HIGHEST, OFF)))
     sampler = {**model["sampler"], "settings": dict(known["off_settings"])} if level == OFF and (known or {}).get("off_settings") else model["sampler"]
     declared = {} if known is None or level == OFF else {"marker": known["marker"]["text"], "template_sha256": known["marker"]["template_sha256"]} if known.get("marker") else {

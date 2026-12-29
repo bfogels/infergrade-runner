@@ -215,7 +215,8 @@ notes that one level is not recorded.
 - **What reaches the server.** llama-server gets the level as an option when Runner starts it. Before the first question it has to render a prompt that shows that the model's template took the level, or the
   benchmark is not asked. Every request says `enable_thinking` true or false, as before, and no request names a level: the harnesses are unchanged. With `--thinking off` it says false.
 - **Off has to be off.** Some templates ignore the switch, and some turn off into one of their levels. So without thinking the server has to render another prompt than with it, and another one than at each documented level. Otherwise the
-  benchmark is not asked, and the reason is said: `this model's template has no off: it asks at low`. Where no levels are declared, the usual names (low, medium, high, xhigh, max) are tried. Each server's report has it in `thinking_off_proof`.
+  benchmark is not asked, and the reason is said: `this model's template has no off: it asks at low`. Where no levels are declared, the usual names (low, medium, high, xhigh, max) are tried. A model's entry can say it in
+  `reasoning.no_off`, with that level: then `plan` and `run` refuse `--thinking off` before anything is prepared. A job has no field for thinking, and is asked at the highest level. Each server's report has it in `thinking_off_proof`.
 - **What is said before the first question.** After `loading the model`, each benchmark has a line such as `asked with thinking off. Shown before the first question: the server's prompt is another one than with thinking on`, for off as for on and for a level.
 - **Where the levels come from.** Each listed model has them in its entry with the link to its maker's page: LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have on and off, Spark X2.6 4B has low and high. For another file say
   `--thinking-levels low,high` (the lowest first), `on` or `none`, with `--thinking-source` and the link at a fixed revision. A model file in JSON has the same in `reasoning`. A line that says nothing is not refused: the model is asked
@@ -1026,11 +1027,11 @@ These files are listed with their digest, the sampler from their maker's card an
 | `spark-x2.6-4b` | Q4_K_M | 2.6 GB | low, high |
 | `minicpm5-15b-a2.5b` | Q4_K_M | 9.1 GB | on and off |
 | `ornith-1.5-35b-a3b` | Q4_K_M | 21.7 GB | on and off |
-| `minico-m2.1-1.7b` | Q4_K_M | 1.1 GB | low, medium, high. It cannot be asked without thinking |
+| `minico-m2.1-1.7b` | Q4_K_M | 1.1 GB | low, medium, high. No off: its template asks at low instead |
 | `sage-a1.5-27b` | Q4_K_M | 17.4 GB | low, medium, xhigh |
-| `llm-jp-4.2-8b-thinking` | Q4_K_M | 5.5 GB | medium, high. It cannot be asked without thinking |
+| `llm-jp-4.2-8b-thinking` | Q4_K_M | 5.5 GB | medium, high. No off: its template asks at medium |
 | `cascade-3-30b-a3b`, `cascade-3-30b-a3b-q4_0` | Q4_K_M, Q4_0 | 24.7 GB, 18.3 GB | on and off |
-| `muse-glimmer-1.5-30b` | Q4_K_M | 17.3 GB | low, medium, high, xhigh. It cannot be asked without thinking |
+| `muse-glimmer-1.5-30b` | Q4_K_M | 17.3 GB | low, medium, high, xhigh. No off: its template asks at xhigh |
 | `nanbeige4.3-3b` | Q4_K_M | 2.8 GB | on and off |
 | `qwen4-35b-a3b`, `qwen4-35b-a3b-q3_k_m` | Q4_K_M, Q3_K_M | 37.3 GB, 29.7 GB | low, high, xhigh |
 | `flint-1.1`, `flint-1.1-ud-q3_k_xl` | Q4_K_M, UD-Q3_K_XL | 23.4 GB, 18.5 GB | neither. It thinks by itself, and until its one prompt is declared a report says that the level is not confirmed |

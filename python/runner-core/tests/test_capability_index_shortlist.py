@@ -3,11 +3,14 @@ import own_folders  # noqa: F401 - first, so that no test touches the folders of
 import contextlib
 import hashlib
 import io
+import json
 import re
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from infergrade import capability_index as index, capability_index_batches as batches, capability_index_definition as definition, public_harness as lane
+from infergrade import capability_index as index, capability_index_batches as batches, capability_index_definition as definition, capability_index_job as index_job, experimental_jobs, public_harness as lane
 
 LINK = re.compile(r"https://huggingface\.co/[\w.-]+/[\w.-]+/(?:blob|resolve)/[0-9a-f]{40}/[\w./-]+")
 # name: bytes, sha256 as Hugging Face lists them, the levels that the maker names, and the level that a run asks at
@@ -66,6 +69,61 @@ class Shortlist(unittest.TestCase):
             self.assertFalse({"marker", "fixed"} & set(reasoning or {}), name)  # neither was read from a render
         self.assertEqual([name for name, kind in kinds.items() if kind is None], ["flint-1.1", "flint-1.1-ud-q3_k_xl"])
         self.assertIn("its levels not declared", index.level_words(index.asked_to_think(index.load_model("flint-1.1"), None)["thinking"]["level"]))
+
+    # What the templates of these three make of thinking off: the level whose prompt it is. The other templates render another prompt than any level.
+    NO_OFF = {"minico-m2.1-1.7b": "low", "llm-jp-4.2-8b-thinking": "medium", "muse-glimmer-1.5-30b": "xhigh"}
+
+    def test_a_model_without_an_off_is_refused_before_anything_is_prepared(self):
+        self.assertEqual({name: one["reasoning"]["no_off"] for name, one in index.MODELS.items() if "no_off" in one.get("reasoning", {})}, self.NO_OFF)
+        nothing = mock.Mock(side_effect=AssertionError("nothing is prepared"))
+        with tempfile.TemporaryDirectory() as folder:
+            for name, level in self.NO_OFF.items():
+                takes = ", ".join(["highest", *SHORTLIST[name][2]])
+                source = "https://huggingface.co/some/model/blob/%s/README.md" % ("a" * 40)
+                for command in ("plan", "run"):
+                    for more in ((), ("--thinking-levels", ",".join(SHORTLIST[name][2]), "--thinking-source", source)):  # naming the levels by hand gives the file no off
+                        out, place = io.StringIO(), Path(folder) / name
+                        with self.subTest((name, command, more)), mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(index, "prepare", nothing), mock.patch.object(index, "server_files", nothing), \
+                                mock.patch.object(index, "model_file", nothing), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                            self.assertEqual(index.main([command, "--model", name, "--thinking", "off", "--output", str(place), *more]), 2)
+                        self.assertIn("this model's template has no off: it asks at %s. --thinking takes %s\n" % (level, takes), out.getvalue())
+                        self.assertFalse(place.exists())
+                with self.assertRaisesRegex(index.IndexError_, r"has no level max. --thinking takes %s$" % takes):
+                    index.asked_to_think(index.load_model(name), "max")
+
+    def test_the_entry_can_say_it_only_with_one_of_its_levels(self):
+        held = index.MODELS["minico-m2.1-1.7b"]["reasoning"]
+        for wrong in ("none", "max", True, None):
+            self.assertIn("reasoning.no_off", index.reasoning_problem({**held, "no_off": wrong}))
+        self.assertIn("reasoning.no_off", index.reasoning_problem({**held, "off_settings": {"temperature": 0.7}}))
+
+    def test_a_job_cannot_ask_for_off_and_is_asked_at_the_highest_level(self):
+        examples = json.loads((Path(__file__).parent / "experimental_jobs_v1.examples.json").read_text())
+        job = next(one for one in examples["valid"] if one["type"] == index_job.JOB_TYPE and "setup" in one)
+        experimental_jobs.validate_job(job)
+        with self.assertRaises(experimental_jobs.JobError):
+            experimental_jobs.validate_job({**job, "thinking": "off"})
+        words, model = index_job.arguments(job, {"model": index.MODELS["minico-m2.1-1.7b"]}, Path("/jobs/one"), None)
+        self.assertNotIn("--thinking", words)
+        self.assertEqual(index.asked_to_think(model, None)["thinking"]["level"], "high")
+
+    def test_the_run_finds_out_by_the_prompts_where_an_entry_does_not_say_it(self):
+        """The templates, as far as a level goes: (what off asks at, what no level asks at)."""
+        for name, (off, default) in {"minico-m2.1-1.7b": ("low", "medium"), "llm-jp-4.2-8b-thinking": ("medium", "medium"), "muse-glimmer-1.5-30b": ("xhigh", "xhigh"), "sage-a1.5-27b": (None, "xhigh")}.items():
+            def http(url, payload=None, timeout=10):
+                if not url.endswith("/apply-template"):
+                    raise OSError("nothing else is asked here")
+                given = payload.get("chat_template_kwargs", {})
+                level = given.get("reasoning_effort", default) if given.get("enable_thinking", True) else off
+                return {"prompt": "<effort=%s>" % level if level else "<no thinking>"}
+            model = {key: value for key, value in index.MODELS[name].items() if key != "sha256"}
+            model["reasoning"] = {key: value for key, value in model["reasoning"].items() if key != "no_off"}
+            held = index.asked_to_think(model, "off")["thinking"]
+            request = {"protocol": "reference_v1", "thinking": "off", "server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, "reasoning_levels": held["levels"]}}
+            with self.subTest(name), mock.patch.object(lane, "_http_json", http), mock.patch.object(lane.time, "sleep"):
+                seen = lane.observe_server("http://127.0.0.1:1", request, None)
+                said = lane.setting_problem(request, {**seen, "context_tokens_per_slot": 1, "slots": 1, "chat_template_sha256": "x"})
+                self.assertEqual(said, "this model's template has no off: it asks at %s" % off if off else None)
 
     def test_a_file_given_by_its_path_is_known_by_its_digest_also_without_levels(self):
         for name in ("sage-a1.5-27b", "flint-1.1"):

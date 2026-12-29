@@ -497,7 +497,7 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
             if "reasoning" not in one:  # not declared, which a run says: test_capability_index_shortlist.py
                 continue
             self.assertIsNone(index.reasoning_problem(one["reasoning"]), name)
-            for wanted in (None, "off"):
+            for wanted in (None, *(() if "no_off" in one["reasoning"] else ("off",))):  # what cannot be turned off: test_capability_index_shortlist.py
                 lane._check_sampler(index.asked_to_think(index.load_model(name), wanted)["sampler"])
         self.assertEqual({name: index.asked_to_think(index.load_model(name), None)["thinking"]["level"] for name in ("lfm3-1.7b", "spark-x2.6-4b")}, {"lfm3-1.7b": "on", "spark-x2.6-4b": "high"})
         self.assertEqual(index.batch_folder(index.argparse.Namespace(tier="quick"), index.asked_to_think(index.load_model("lfm3-1.7b"), "off")), "index-runs/lfm3-1.7b-q4_k_m-v0.2-standard-thinking-off")
