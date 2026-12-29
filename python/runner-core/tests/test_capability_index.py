@@ -3232,9 +3232,12 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertNotIn(self.KEY, json.dumps(body))
         self.again()
         self.assertEqual(self.places_of_the_key("run"), ["run/index-run.json"])  # the run's own record is not rewritten
-        record["setup"]["model"]["file"] = "Model #3.gguf"  # a name that somebody gave a file of their own stays
-        place.write_text(json.dumps(record))
-        self.assertEqual(self.again()[0]["setup"]["model"]["file"], "Model #3.gguf")
+        for name in ("download?file=m.gguf&key=%s", "m.gguf#%s", "?%s"):  # wherever in the name it stands
+            record["setup"]["model"]["file"] = name % self.KEY
+            place.write_text(json.dumps(record))
+            self.assertNotIn(self.KEY, json.dumps(delivery.prepared(self.root / "run", index)[0]))
+            self.again()
+            self.assertEqual(self.places_of_the_key("run"), ["run/index-run.json"])
 
     def test_a_download_writes_over_no_other_file_and_continues_only_its_own(self):
         import hashlib

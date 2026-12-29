@@ -420,8 +420,9 @@ def watched(listener: Callable[[Optional[str], int, int], None]) -> Iterator[Non
 # is shown, kept or sent.
 
 def without_a_query(name: Any) -> Any:
-    """A model file's name without what stood behind it in an address. Earlier versions took the name from the whole address."""
-    return re.sub(r"(\.gguf)[?#].*", r"\1", name, flags=re.IGNORECASE | re.DOTALL) if isinstance(name, str) else name
+    """A model file's name up to the first `?` or `#`. Earlier versions took the name from the whole address, and a key can stand behind either. A file of a person's own that
+    has one of the two in its name loses a part of it in reports, which is the smaller harm."""
+    return (re.split(r"[?#]", name)[0].strip() or "model.gguf") if isinstance(name, str) else name
 
 
 def name_in(address: Any) -> str:
