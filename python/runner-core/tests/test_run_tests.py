@@ -57,6 +57,19 @@ suite = unittest.defaultTestLoader.discover(str(run_tests.test_folder()))
 print("\\n" + json.dumps([test.id() for test in run_tests.flatten(suite)]))
 """
 
+# The first import finds the failing test second, a later one finds it first. So two parts can both take the other test.
+TURNS_ROUND = """
+import pathlib, unittest
+class T(unittest.TestCase):
+    def test_fine(self): pass
+    def test_planted(self): self.fail("planted")
+def load_tests(loader, tests, pattern):
+    seen = pathlib.Path(__file__).with_suffix(".seen")
+    names = ["test_fine", "test_planted"][::-1 if seen.exists() else 1]
+    seen.touch()
+    return unittest.TestSuite(map(T, names))
+"""
+
 
 class ParallelRunner(unittest.TestCase):
     def checkout(self, files):
@@ -102,6 +115,14 @@ class ParallelRunner(unittest.TestCase):
         done = self.run_checkout({"test_a.py": GOOD, "test_bad.py": GOOD + STOPS_EARLY})
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("test_bad (ran 8 of the 9 tests found)", self.last_line(done))
+
+    def test_parts_that_find_their_tests_in_another_order_fail_the_run(self):
+        script = self.checkout({"test_a.py": GOOD, "test_turns.py": TURNS_ROUND + "#" * 25_000})
+        done = subprocess.run([sys.executable, script, "--jobs", "1"], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, encoding="utf-8", timeout=120)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertNotIn("planted", done.stdout)  # no part ran the test that fails, so only the order gives it away
+        self.assertIn("test_turns (its 2 parts found different tests, or another order)", self.last_line(done))
 
     def test_a_class_that_skips_itself_is_one_skip_even_in_a_divided_file(self):
         done = self.run_checkout({"test_a.py": GOOD + SKIPS_ITS_CLASS + "#" * 60_000})

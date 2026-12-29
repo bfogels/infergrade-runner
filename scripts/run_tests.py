@@ -6,10 +6,12 @@
 
 Large test files are divided between processes, so the slowest file does not
 set the time. The run fails if a test fails, if a file cannot be loaded, holds
-no tests or goes over the time limit, or if fewer tests ran than were found.
+no tests or goes over the time limit, or if fewer tests ran than were found,
+or if the parts of a file did not find the same tests in the same order.
 Set PYTHONPATH as for unittest. HOME and the cache folders are left as they are.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -77,11 +79,12 @@ def run_part(module, part, parts, report):
     tests, chosen = load_part(module, part, parts)
     # Asked before the run: a suite lets go of its tests as it runs them.
     owned = [owners(test) for test in chosen]
+    order = hashlib.sha256(json.dumps([test.id() for test in tests]).encode()).hexdigest()
     result = unittest.TextTestRunner().run(unittest.TestSuite(chosen))
     # A class that skips itself in setUpClass is one skip, and its tests do not count as run.
     whole = {test.id() for test, _ in result.skipped if not isinstance(test, unittest.TestCase)}
     Path(report).write_text(json.dumps({
-        "found": len(tests), "package": hasattr(sys.modules.get(module), "__path__"),
+        "found": len(tests), "order": order, "package": hasattr(sys.modules.get(module), "__path__"),
         "ran": result.testsRun, "excused": sum(bool(names & whole) for names in owned),
         "skipped": len(result.skipped) - len(whole), "whole": sorted(whole),
         "failures": len(result.failures) + len(result.unexpectedSuccesses), "errors": len(result.errors),
@@ -144,6 +147,9 @@ def add_up(parts):
     total["skipped"] += len({name for data in reports for name in data["whole"]})
     total["ok"] = len(reports) == len(parts) and all(data["ok"] for data in reports)
     notes = sorted({note for *_, note in parts if note})
+    # Each part takes its share of the list that it found itself, so shares fit together only if the lists are equal.
+    if len({(data["found"], data["order"]) for data in reports}) > 1:
+        notes.append("its %d parts found different tests, or another order" % len(parts))
     if total["ok"]:
         found, done = max(data["found"] for data in reports), total["ran"] + total["excused"]
         # A package is looked at because its __init__.py may hold tests, but it need not.
