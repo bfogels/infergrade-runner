@@ -470,7 +470,7 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
     """Claim and finish at most one job. Returns what happened to it.
 
     `awake` holds the computer awake from the moment a job is taken until it has ended and its result was sent, however it ends.
-    `service`: a crash is followed by a start without a person, so a job that brings the worker down twice is not taken a third time.
+    `service`: a crash is followed by a start without a person, so a job that brings the worker down twice at the same place is not taken a third time.
 
     With `usable` (--only-ready) the Hub hears only of work that could really run here now.
     OnHold while a program that a model wrote may still run here: then nothing is claimed.
@@ -623,7 +623,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                        "also for up to %d minutes after a job or the start, while the next one is waited for. always: as long as the worker runs." % (keep_awake.QUEUE_SECONDS / 60))
     awake.add_argument("--no-keep-awake", dest="keep_awake", action="store_const", const=None, help="Let this computer go to sleep, also while a job runs. The job then stands still until it wakes up.")
     parser.add_argument("--for-service", action="store_true", help="For launchd or systemd: end with 0 where starting again by itself would not help or must not happen, such as a hold on this "
-                                                                   "machine, a Hub that refuses it or five crashes within two hours, and with 1 where it may. A job that brings the worker down twice "
+                                                                   "machine, a Hub that refuses it or five crashes within two hours, and with 1 where it may. A job that brings the worker down twice at the same place "
                                                                    "is failed. Takes no job while the folder of --files is not there.")
     parser.add_argument("--clear-crashes", action="store_true", help="Run no job. Forget the crashes that --for-service counted, so that the worker can be started again at once. A hold stays.")
     parser.add_argument("--clear-hold", action="store_true", help="Run no job. End the hold after a program that a model wrote may have been left running. "

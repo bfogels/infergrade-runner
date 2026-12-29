@@ -88,11 +88,13 @@ was a crash: a fault, `kill -9`, a full disk, but also a power cut.
   infergrade experimental-worker --clear-crashes --state ~/.infergrade/experimental-jobs
   ```
 
-- **Two crashes in the same job:** the job is not started a third time. It fails in the Hub with "this job ended its worker abruptly twice,
-  so it is not started a third time", and the worker goes on with the next one. A result that was already finished is
-  sent all the same. Queue the job anew to try it again. Two power cuts during one long job count too.
+- **Two crashes at the same place of a job:** if the job saved nothing new between two crashes, it is not started a third time. It fails
+  in the Hub with "this job ended its worker abruptly twice without getting any further in between, so it is not started a third time", and
+  the worker goes on with the next one. A job that got further goes on after each crash, for example after two power cuts in
+  one night, up to five crashes in all. A result that was already finished is sent all the same. A failed job begins from the start
+  when you queue it anew.
 
-The counts are in `crashes.json`, in the state folder and in the folder of each job. They hold times and nothing else. If the disk
+The counts are in `crashes.json`, in the state folder and in the folder of each job. They hold times, and how much a job had saved. If the disk
 is too full for them, the worker takes no job and is started again every two minutes until there is room.
 
 ### The hold comes first

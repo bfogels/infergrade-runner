@@ -493,6 +493,19 @@ class CrashTests(unittest.TestCase):
         self.killed()
         self.assertEqual(self.take(lambda *_given: {})[1]["status"], "completed")
 
+    def test_a_job_that_got_further_between_two_crashes_goes_on_and_five_are_the_most(self):
+        """Two power cuts in one night. The replies are in the lane's own files, and here they are only counted."""
+        panel, private = lane.load_panel("ifbench-30-v1"), self.folder / "index/runs/ifbench/private"
+        saved = private / "harness/predictions/m"
+        saved.mkdir(parents=True)
+        (private.parent / "run.json").write_text(json.dumps({"identity": {"panel_id": panel["panel_id"], "model": {"label": "m"}}}))
+        for replies in range(1, worker_crashes.MOST + 1):
+            (saved / "ifbench_default.jsonl").write_text('{"index": 0}\n' * replies)
+            self.assertEqual(worker_crashes.saved(self.folder), replies)
+            self.killed()
+        queue, outcome = self.take(mock.Mock(side_effect=AssertionError))
+        self.assertEqual((outcome["status"], outcome["reason"]), ("failed", "this job ended its worker abruptly 5 times, so it is not started again"))
+
     def test_a_stop_in_a_job_does_not_count_against_it(self):
         for _ in range(3):
             self.take(mock.Mock(side_effect=InterruptedError))

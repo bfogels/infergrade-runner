@@ -2,7 +2,7 @@
 
 A process that crashes writes nothing. So the worker leaves a mark before it begins and takes it away when it ends in order.
 A mark that is still there at the next start is a crash, and that start notes the time. There is one such file for the worker and
-one in the folder of each job that it took. They hold times and nothing else.
+one in the folder of each job that it took. They hold times, and how many replies and finished parts a job had saved.
 
 The cleanup hold (`cleanup_hold.py`) comes before all of this. A crash can leave a program running that a model wrote, and
 nobody was there to look for it. So the next start looks before anything else, and where such a program may still run
@@ -15,19 +15,32 @@ import json
 from pathlib import Path
 import shlex
 import time
-from typing import Iterator, List, Optional
+from typing import Any, Iterator, List, Mapping, Optional
 
 from . import capability_index_job as index_job, cleanup_hold, public_harness as lane, public_harness_sandbox as sandbox
 from .atomic_json import write_json_atomic
 
 NAME = "crashes.json"
 MOST, WINDOW_SECONDS = 5, 2 * 3600.0  # after five crashes within two hours the worker stays down
-MOST_FOR_A_JOB = 2
-JOB_REASON = "this job ended its worker abruptly twice, so it is not started a third time"
+JOB_REASON = "this job ended its worker abruptly twice without getting any further in between, so it is not started a third time"
+JOB_REASON_MOST = "this job ended its worker abruptly %d times, so it is not started again" % MOST
 
 
 class TooMany(RuntimeError):
     """It crashed too often. A person has to look."""
+
+
+def saved(folder: Path) -> int:
+    """How far a job is, as a number that only grows: its saved replies, and its finished benchmarks, reply limits and regrades. 0 where nothing can be read."""
+    far = 0
+    for record in folder.rglob("run.json"):
+        far += sum((record.parent / name).is_file() for name in ("report.json", "rescore.json"))
+        with contextlib.suppress(lane.HarnessError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            identity = lane._load(record)["identity"]
+            panel = lane.load_panel(identity["panel_id"])
+            work = record.parent / "private" / (sandbox.COLLECT if lane.lcb.applies(panel) else "harness")
+            far += lane.progress(work, identity["model"]["label"], panel)[0]
+    return far
 
 
 class Tally:
@@ -39,20 +52,26 @@ class Tally:
     def _read(self) -> dict:
         try:
             found = json.loads(self.path.read_text(encoding="utf-8"))
-            return {"running": found["running"] is True, "at": [float(at) for at in found["at"]]}
+            return {"running": found["running"] is True, "at": [float(at) for at in found["at"]], "saved": [int(far) for far in found.get("saved") or [0] * len(found["at"])]}
         except (OSError, ValueError, KeyError, TypeError):
-            return {"running": False, "at": []}
+            return {"running": False, "at": [], "saved": []}
 
-    def _write(self, running: bool, at: List[float]) -> None:
-        write_json_atomic(str(self.path), {"running": running, "at": at[-20:]}, durable=True)
+    def _write(self, running: bool, found: Mapping[str, Any]) -> None:
+        write_json_atomic(str(self.path), {"running": running, "at": found["at"][-20:], "saved": found["saved"][-20:]}, durable=True)
 
     def look(self) -> List[float]:
         """When it crashed. A mark that was left counts as a crash now, and only once."""
         found = self._read()
         if found["running"]:
             found["at"].append(time.time())
-            self._write(False, found["at"])
+            found["saved"].append(saved(self.path.parent) if (self.path.parent / "job.json").is_file() else 0)
+            self._write(False, found)
         return found["at"]
+
+    def stuck(self) -> bool:
+        """Whether the last two crashes found the same saved: whatever crashes it does so again at the same place."""
+        far = self._read()["saved"]
+        return len(far) > 1 and far[-1] <= far[-2]
 
     def recent(self) -> List[float]:
         return [at for at in self.look() if abs(time.time() - at) < WINDOW_SECONDS]
@@ -61,12 +80,13 @@ class Tally:
         return self._read()["running"]
 
     def begin(self) -> None:
-        self._write(True, self.look())
+        self.look()
+        self._write(True, self._read())
 
     def end(self) -> None:
         """It ended in order. That it crashed before stays noted."""
         with contextlib.suppress(OSError):
-            self._write(False, self._read()["at"])
+            self._write(False, self._read())
 
     @contextlib.contextmanager
     def around(self) -> Iterator[None]:
@@ -133,6 +153,11 @@ def hold_if_needed(state: Path, cache: Path) -> None:
 
 
 def give_up(folder: Path) -> None:
-    """A job that crashed too often gets its failure here, and is then told to the Hub like any other. A finished result is still sent."""
-    if len(Tally(folder).look()) >= MOST_FOR_A_JOB and not (folder / "result.json").is_file() and not (folder / "failed.json").is_file():
-        write_json_atomic(str(folder / "failed.json"), {"reason": JOB_REASON}, durable=True)
+    """A job that crashed too often gets its failure here, and is then told to the Hub like any other. A finished result is still sent.
+
+    Twice at the same place is enough. Where the job got further in between, as after two power cuts in one night, its finished hours are worth another start."""
+    tally = Tally(folder)
+    known = len(tally.look())
+    reason = JOB_REASON_MOST if known >= MOST else JOB_REASON if tally.stuck() else None
+    if reason and not (folder / "result.json").is_file() and not (folder / "failed.json").is_file():
+        write_json_atomic(str(folder / "failed.json"), {"reason": reason}, durable=True)
