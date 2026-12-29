@@ -161,8 +161,8 @@ def schemas_page() -> str:
     manifest = read("schemas/contract_manifest.json")
     lines = ["# Schemas", "", NOTE.strip(), "",
              "The JSON schemas in `schemas/json/`, contract version `%s`, with their top-level fields. The files are the authority." % manifest["contract_version"],
-             "Examples are in `schemas/examples/`. [Contract ownership](../contract_ownership.md) says who may change them, and",
-             "[the input and output spec](../input_output_spec.md) what a run takes and writes.", ""]
+             "Examples are in `schemas/examples/`. [The contract](../contributing/contracts.md) says who may change them, and",
+             "[requests and result bundles](run-bundle.md) the rules that a schema cannot state.", ""]
     published = set(manifest["schema_files"])
     for path in sorted((ROOT / "schemas/json").glob("*.json")):
         schema = json.loads(path.read_text(encoding="utf-8"))

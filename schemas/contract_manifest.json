@@ -1,5 +1,5 @@
 {
-  "contract_version": "0.3.43",
+  "contract_version": "0.3.44",
   "publisher": "infergrade-runner",
   "ontology_source": "schemas/json/model_ontology.schema.json",
   "schema_files": [
@@ -48,23 +48,7 @@
     "schemas/policies/artifact_memory_fit_policy.v1.json"
   ],
   "supporting_docs": [
-    "docs/artifact_memory_fit_policy.md",
-    "docs/contract_ownership.md",
-    "docs/input_output_spec.md",
-    "docs/local_benchmark_methodology.md",
-    "docs/local_capability_score.md",
-    "docs/model_quant_identity.md",
-    "docs/observed_runtime_v1.md",
-    "docs/observed_quick_suite_v1.md",
-    "docs/managed_llama_cpp_runtime.md",
-    "docs/runtime_catalog_operations.md",
-    "docs/schema_draft.md",
-    "docs/windows_nvidia_cuda_beta.md",
-    "docs/coverage_expansion_v0_3_5.md",
-    "docs/runner_device_authorization.md",
-    "docs/task_timing_observations.md",
-    "docs/runtime_placement_artifacts.md",
-    "docs/native_cuda_device_policy.md",
-    "docs/native_cuda_job_choices.md"
+    "docs/reference/run-bundle.md",
+    "docs/reference/device-authorization.md"
   ]
 }

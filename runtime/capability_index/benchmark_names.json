@@ -1,6 +1,6 @@
 {
  "schema_version": "infergrade.benchmark_names.experimental_v1",
- "about": "The benchmarks that scripts/benchmark_citations.py counts in model cards, with the spellings a card may use. docs/benchmark_citations.md says how to extend it.",
+ "about": "The benchmarks that scripts/benchmark_citations.py counts in model cards, with the spellings a card may use.",
  "how_a_spelling_matches": "Upper and lower case are the same unless exact_case is set, which a name needs when it is also an ordinary word (RULER) or runs together into one (MultiPL-E, 'multiple'). A hyphen, space or underscore between the parts of a name may be left out or swapped, and a v may stand before a number: 'Terminal-Bench 2.1' also finds TerminalBench-v2.1. tau, 2 and 3 also find the Greek letter and the raised digits. Where two spellings fit at one place the longer wins.",
  "fields": {
   "family": "versions and variants of one benchmark; a definition's component is compared with the rest of its family",

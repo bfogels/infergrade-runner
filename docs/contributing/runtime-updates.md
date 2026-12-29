@@ -56,3 +56,22 @@ Signing keys, their custody and the approvals are not described here.
 `runtime-catalog-timestamp-refresh.yml` checks the remaining lifetime every day and signs nothing. It warns at 14 days
 and fails at seven. `runtime-catalog-served-check.yml` checks daily what production serves and keeps one issue open
 while something is wrong.
+
+## Change the signed catalog
+
+**Add a build.** Prove the exact archive on supported hardware and keep the record under `runtime/qualification/`. Edit
+`runtime/catalog/catalog-source.json` in a change of its own. It names the build, its origin, the exact model files that it
+was proven with, and the build to go back to. Targets, snapshot and timestamp all get new versions. Before publishing, test a
+changed, expired, oversized and wrong-platform file, a refused consent and a rollback.
+
+**Rules that the tools enforce.** Two of three root keys sign the root. The three other roles have a key each, used in
+separate protected jobs. A role that keeps its version keeps its exact bytes, so never reformat these files, and pass the last
+published set with `--previous-dir`. A new timestamp must have more than seven and at most 31 days left, and may not outlive
+what it points to. A green workflow run proves the signatures. It publishes nothing.
+
+**Withdraw a build.** Set `revoked: true` with a reason and publish higher versions. This stops new installs, new runs and
+the Hub's trust in the build. It deletes nothing and does not touch a run in progress.
+
+**Replace a key.** A lost role key needs a new root and new files for that role. A new root is signed by enough keys of the old
+and the new one, and its version is the next number. Runner accepts one such step, and a later root needs a Runner release.
+So does a stolen root key, with a public note.

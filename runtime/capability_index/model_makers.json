@@ -1,6 +1,6 @@
 {
  "schema_version": "infergrade.model_makers.experimental_v1",
- "about": "Whose new models scripts/benchmark_citations.py counts, and the words its release rule goes by. docs/benchmark_citations.md says how to extend it.",
+ "about": "Whose new models scripts/benchmark_citations.py counts, and the words its release rule goes by.",
  "pipeline_tags": ["text-generation", "image-text-to-text"],
  "together_days": 30,
  "count_fine_tunes_of_other_makers": true,

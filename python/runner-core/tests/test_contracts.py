@@ -121,13 +121,12 @@ class ContractExportTests(unittest.TestCase):
                     object_pairs_hook=_reject_duplicate_json_keys,
                 )
 
-    def test_contract_declares_artifact_memory_fit_policy_schema_and_docs(self):
+    def test_contract_declares_artifact_memory_fit_policy_and_schema(self):
         manifest = load_contract_manifest()
         self.assertIn("schemas/json/artifact_memory_fit.schema.json", manifest["schema_files"])
         self.assertIn("schemas/json/artifact_memory_fit_policy.schema.json", manifest["schema_files"])
         self.assertIn("schemas/policies/artifact_memory_fit_policy.v1.json", manifest["policy_files"])
         self.assertNotIn("schemas/policies/artifact_memory_fit_policy.v1.json", manifest["catalog_files"])
-        self.assertIn("docs/artifact_memory_fit_policy.md", manifest["supporting_docs"])
 
         policy = json.loads(
             (repo_root() / "schemas" / "policies" / "artifact_memory_fit_policy.v1.json").read_text(encoding="utf-8")
@@ -157,7 +156,7 @@ class ContractExportTests(unittest.TestCase):
 
     def test_manifest_declares_versioned_contract(self):
         manifest = load_contract_manifest()
-        self.assertEqual(manifest["contract_version"], "0.3.43")
+        self.assertEqual(manifest["contract_version"], "0.3.44")
         self.assertEqual("infergrade-runner", manifest["publisher"])
 
     def test_run_request_contract_accepts_authorized_artifact_download_size(self):
@@ -208,6 +207,27 @@ class ContractExportTests(unittest.TestCase):
                 self.assertTrue((bundle_dir / relative_path).exists(), relative_path)
             for relative_path in exported_manifest["supporting_docs"]:
                 self.assertTrue((bundle_dir / relative_path).exists(), relative_path)
+
+    def test_links_in_shipped_pages_resolve_inside_the_export(self):
+        """Whoever has only the bundle can follow them. A link to a page that stays behind is a fault."""
+        with tempfile.TemporaryDirectory() as tempdir:
+            bundle = export_contract_bundle(output_dir=Path(tempdir)).resolve()
+            links = 0
+            for page in load_contract_manifest()["supporting_docs"]:
+                text = re.sub(r"(?ms)^\s*```.*?^\s*```", "", (bundle / page).read_text(encoding="utf-8"))
+                for link in re.findall(r"\]\(([^)\s]+)\)", text):
+                    if re.match(r"https?://", link):
+                        continue
+                    path, _, anchor = link.partition("#")
+                    target = ((bundle / page).parent / path).resolve() if path else bundle / page
+                    with self.subTest(page=page, link=link):
+                        self.assertIn(bundle, target.parents)
+                        self.assertTrue(target.is_file())
+                        if anchor:
+                            headings = re.findall(r"(?m)^#+ (.+)$", target.read_text(encoding="utf-8"))
+                            self.assertIn(anchor, [re.sub(r"[^\w\- ]", "", one.lower()).replace(" ", "-") for one in headings])
+                    links += 1
+            self.assertGreater(links, 0)
 
     def test_contract_bundle_declares_runtime_selector_schema_and_examples(self):
         manifest = load_contract_manifest()
@@ -324,7 +344,6 @@ class ContractExportTests(unittest.TestCase):
         manifest = load_contract_manifest()
         self.assertIn("schemas/json/observed_runtime.schema.json", manifest["schema_files"])
         self.assertIn("schemas/examples/observed_runtime.example.json", manifest["example_files"])
-        self.assertIn("docs/observed_runtime_v1.md", manifest["supporting_docs"])
         schema = json.loads(
             (repo_root() / "schemas" / "json" / "observed_runtime.schema.json").read_text(encoding="utf-8")
         )
@@ -345,9 +364,8 @@ class ContractExportTests(unittest.TestCase):
 
     def test_contract_declares_observed_quick_suite_boundary(self):
         manifest = load_contract_manifest()
-        self.assertEqual(manifest["contract_version"], "0.3.43")
+        self.assertEqual(manifest["contract_version"], "0.3.44")
         self.assertIn("schemas/json/observed_quick_suite.schema.json", manifest["schema_files"])
-        self.assertIn("docs/observed_quick_suite_v1.md", manifest["supporting_docs"])
         schema = json.loads(
             (repo_root() / "schemas" / "json" / "observed_quick_suite.schema.json").read_text(
                 encoding="utf-8"
@@ -372,9 +390,12 @@ class ContractExportTests(unittest.TestCase):
         _validate_schema_subset(preflight["selector"], selector_schema)
         self.assertEqual("missing_path", preflight["selector"]["binary"]["fingerprint"]["status"])
 
-    def test_contract_bundle_includes_windows_cuda_beta_docs(self):
-        manifest = load_contract_manifest()
-        self.assertIn("docs/windows_nvidia_cuda_beta.md", manifest["supporting_docs"])
+    def test_contract_bundle_names_only_the_pages_that_state_rules_a_schema_cannot(self):
+        """Any other page can move without a new contract version. See docs/contributing/contracts.md."""
+        self.assertEqual(
+            load_contract_manifest()["supporting_docs"],
+            ["docs/reference/run-bundle.md", "docs/reference/device-authorization.md"],
+        )
 
     def test_repo_root_points_at_runner_repo(self):
         self.assertTrue((repo_root() / "schemas" / "contract_manifest.json").exists())
@@ -395,7 +416,7 @@ class ContractExportTests(unittest.TestCase):
                         "schema_files": ["schemas/json/model_ontology.schema.json"],
                         "example_files": ["schemas/examples/example.json"],
                         "catalog_files": ["schemas/capability_catalog.json"],
-                        "supporting_docs": ["docs/contract_ownership.md"],
+                        "supporting_docs": ["docs/README.md"],
                     }
                 ),
                 encoding="utf-8",
@@ -403,7 +424,7 @@ class ContractExportTests(unittest.TestCase):
             (source_root / "schemas" / "json" / "model_ontology.schema.json").write_text("{}", encoding="utf-8")
             (source_root / "schemas" / "examples" / "example.json").write_text("{}", encoding="utf-8")
             (source_root / "schemas" / "capability_catalog.json").write_text("{}", encoding="utf-8")
-            (source_root / "docs" / "contract_ownership.md").write_text("# contract", encoding="utf-8")
+            (source_root / "docs" / "README.md").write_text("# contract", encoding="utf-8")
             image_dir = source_root / "dist" / "images" / "1.2.3-preview"
             image_dir.mkdir(parents=True)
             (image_dir / "infergrade-runner-core_1.2.3-preview.tar").write_text("runner-image", encoding="utf-8")

@@ -22,6 +22,10 @@ It reads the file's header and says how much context each of 1 or 4 parallel req
 server's own log is the proof. `--memory-gb` is for weights, context and overhead together. With two cards the memory is
 not one pool.
 
+The Hub shows a rougher estimate from the file's size, before anything is downloaded. Its rule is
+`schemas/policies/artifact_memory_fit_policy.v1.json`: a range, not a bound, for all memory together and for ordinary
+transformer models with an F16 cache.
+
 ## Speed grid
 
 ```bash

@@ -46,7 +46,7 @@ README and in the report. Do not patch it.
 ## A standard check
 
 It is part of `schemas/capability_catalog.json`, which the Hub reads. Adding or changing one is a
-[contract change](../contract_ownership.md).
+[contract change](contracts.md).
 
 Each check declares its surface, evidence lane, maturity, sample sizes, scoring rule, usual time, sandbox and what it does not
 show. Tests fail while one of these is missing.

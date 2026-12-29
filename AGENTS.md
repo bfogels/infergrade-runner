@@ -68,11 +68,11 @@ Some tests sign with Ed25519 and need OpenSSL 3. On a Mac, put Homebrew's `opens
 
 | When you change | Read |
 |---|---|
-| Schemas, bundles, the catalog | [Contract ownership](docs/contract_ownership.md), [schemas](docs/reference/schemas.md) |
+| Schemas, bundles, the catalog | [The contract](docs/contributing/contracts.md), [schemas](docs/reference/schemas.md) |
 | A benchmark or panel | [Adding a benchmark](docs/contributing/adding-a-benchmark.md), and that benchmark's README |
 | `public_harness*.py` | [The benchmark lane](runtime/public_harness/README.md) |
 | `capability_index*.py` | [Capability index](docs/capability-index.md) |
-| Scores, intervals, comparisons | [Methodology](docs/local_benchmark_methodology.md), [comparing setups](docs/comparing-setups.md) |
+| Scores, intervals, comparisons | [Methodology](docs/methodology.md), [comparing setups](docs/comparing-setups.md) |
 | `confine_linux.py`, sandbox rules | [Sandbox](docs/sandbox.md) |
 | llama.cpp pins or the signed catalog | [Runtime updates](docs/contributing/runtime-updates.md) |
 | Worker, pairing, uploads | [Hub jobs](docs/hub-jobs.md), [agent API](docs/reference/agent-api.md) |

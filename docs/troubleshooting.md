@@ -25,6 +25,24 @@ Never put a pairing code or token on a command line, in an issue or in a screens
 | Out of memory while loading | Use a smaller quantization or a shorter context. [What fits](speed-and-capacity.md#what-fits) estimates it first |
 | A selected NVIDIA card is missing or changed | `infergrade gpu-choice status --json`, then [select again](runtimes.md#choose-nvidia-cards) |
 
+### Windows with NVIDIA: "blocked"
+
+The support export, and `infergrade doctor --request-file` for a file that names `cuda`, include an older check of this
+machine. It always says `blocked`, and it speaks of the build b10217, which was reviewed and never offered. The build that
+Runner installs is [another one](runtimes.md#windows-with-nvidia). These codes are worth reading:
+
+| Code | Means |
+|---|---|
+| `nvidia_smi_missing`, `nvidia_smi_failed`, `nvidia_smi_timeout` | `nvidia-smi` is not on the `PATH`, failed, or took more than 8 seconds. Repair the NVIDIA driver |
+| `no_nvidia_gpu` | `nvidia-smi` lists no card |
+| `driver_too_old`, `driver_version_unknown` | Install a current driver |
+| `insufficient_vram`, `model_too_large` | Use a smaller quantization |
+| `artifact_download_failed` | The model file could not be fetched or verified |
+
+`fallback_not_allowed` and `full_loop_not_proven` are always there. `runtime_binary_*`, `runtime_smoke_*`,
+`candidate_*` and `managed_download_not_enabled` are about a build that you would have named yourself, or about b10217.
+`windows_host_required` only says that this is not Windows.
+
 ## Runs
 
 | You see | Do this |
