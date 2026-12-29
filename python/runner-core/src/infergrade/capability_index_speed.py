@@ -30,6 +30,7 @@ import urllib.error
 from infergrade import capability_index_at_once as at_once
 from infergrade import capability_index_html as html
 from infergrade import public_harness as lane
+from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_kv_cache as kv_cache
 from infergrade import public_harness_queue as queue
 from infergrade.atomic_json import write_json_atomic
@@ -177,13 +178,15 @@ def report_of(model: Mapping[str, Any], machine: Mapping[str, Any], request: Map
     """The report's data. `chosen` is what the measurement at once gave, `probed` what `probe` did. Either can be {"not_measured": why}."""
     best = chosen.get("used")
     tried = {one["at_once"]: one["tokens_per_second"] for one in chosen["tried"]} if best else {}
-    # Everything that tells one setup from another, and nothing that was measured: another report can name a setup by the digest of it.
-    setup = {"engine": {"name": ENGINE, "build": probed.get("build"), "runtime": runtime, "sha256": request["server"]["binary_sha256"]}, "model": dict(model),
+    # Everything that makes two of these reports comparable, and nothing that was measured: another report can name a setup by the digest of it.
+    setup = {"engine": {"name": ENGINE, "build": probed.get("build"), "runtime": runtime, "sha256": request["server"]["binary_sha256"],
+                        "libraries_sha256": lane._libraries_digest(Path(request["server"]["binary"]))}, "model": dict(model),
+             "sampler": lane.sampler(request), "sampled_on_card": card_sampling.asked(request),  # asked for: whether a server did that is in its log
              "context_tokens": request["server"]["context_tokens"], "kv_cache": dict(request["server"].get(kv_cache.FIELD) or {"k": "f16", "v": "f16"}), "gpu_layers": request["server"]["gpu_layers"]}
     return {
         "version": VERSION, "experimental": True, "what": WHAT, "thinking": dict(THINKING), "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "machine": dict(machine),
         "setups": [{
-            "setup_sha256": lane._digest({**setup, "engine": {**setup["engine"], "build": None}, "model": model["sha256"]}), **setup,
+            "setup_sha256": lane._digest({**setup, "engine": {**setup["engine"], "build": None}, "model": model["sha256"], "sampler": {name: float(value) if isinstance(value, (int, float)) else value for name, value in setup["sampler"].items()}}), **setup,
             "writing": {"one_at_a_time": tried.get(1) or probed.get("one_at_a_time"),
                         "best": {"at_once": best, "tokens_per_second": tried[best], "each": round(tried[best] / best, 1), "words": chosen["words"],
                                  "most_that_memory_held": best == chosen["ceiling"] and best < MOST} if best else None,
@@ -210,7 +213,7 @@ def _rows(report: Mapping[str, Any]) -> List[Tuple[str, str]]:
     rows.append(("Best at once", "not measured: %s" % writing["not_measured"] if not best else "1: more at once was not faster" if best["at_once"] == 1 else
                  "%d: %s tokens a second together, %s each%s" % (best["at_once"], _number(best["tokens_per_second"]), _number(best["each"]), ". Memory held no more" if best["most_that_memory_held"] else "")))
     if prompts:
-        rows.append(("First token", "after %s" % ", ".join("%s for a prompt of %s tokens" % (_seconds(one["first_token_seconds"]), format(one["prompt_tokens"], ",")) for one in prompts)))
+        rows.append(("First token", "after %s, by the server's clock" % ", ".join("%s for a prompt of %s tokens" % (_seconds(one["first_token_seconds"]), format(one["prompt_tokens"], ",")) for one in prompts)))
         rows.append(("Reads prompts", "at %s tokens a second" % " and ".join(_number(one["tokens_per_second"]) for one in prompts)))
     else:
         rows.append(("First token", "not measured: %s" % setup["reading"]["not_measured"]))
@@ -222,6 +225,12 @@ def _rows(report: Mapping[str, Any]) -> List[Tuple[str, str]]:
     return rows
 
 
+def sampler_words(sampler: Mapping[str, Any]) -> str:
+    """The settings that do something, as a person reads them. Whatever is off is in the JSON."""
+    off = {**lane.NEUTRAL, **lane.OPEN}
+    return ", ".join("%s %s" % (name.replace("_", " "), value) for name, value in sorted(sampler.items(), key=lambda one: (one[0] != "temperature", one[0])) if name != "samplers" and off.get(name) != value)
+
+
 def _setup_rows(report: Mapping[str, Any]) -> List[Tuple[str, str]]:
     setup, machine = report["setups"][0], report["machine"]
     model = setup["model"]
@@ -229,12 +238,13 @@ def _setup_rows(report: Mapping[str, Any]) -> List[Tuple[str, str]]:
     return [("Machine", ", ".join(filter(None, (html.machine_of(machine), "%.0f GB" % (memory / 2**30) if memory else None, machine.get("os") or machine.get("system"))))),
             ("Engine", "%s %s, %s tokens of context each, KV cache %s" % (engine["name"], engine["build"] or engine["runtime"], format(setup["context_tokens"], ","),
                                                                           cache["k"] if cache["k"] == cache["v"] else "%s and %s" % (cache["k"], cache["v"]))),
+            ("Sampler", "%s, %s" % (sampler_words(setup["sampler"]), "asked for on the graphics card" if setup["sampled_on_card"] else "on the processor")),
             ("Thinking", report["thinking"]["words"]),
             ("Model file", "%s, sha256 %s..." % (model.get("file") or model["label"], model["sha256"][:16]))]
 
 
 def text(report: Mapping[str, Any]) -> str:
-    return "\n".join(["Speed of %s on this machine" % report["setups"][0]["model"]["label"], "", *("%-14s %s" % row for row in _rows(report)), "",
+    return "\n".join(["Speed of %s on %s" % (report["setups"][0]["model"]["label"], html.machine_of(report["machine"])), "", *("%-14s %s" % row for row in _rows(report)), "",
                       *("%-14s %s" % row for row in _setup_rows(report)), "", "Experimental. %s" % report["what"], ""])
 
 
@@ -255,10 +265,10 @@ def page(report: Mapping[str, Any]) -> str:
         '<section class="card"><div class="ci-tiles" style="margin-top:0;grid-template-columns:repeat(auto-fit,minmax(130px,1fr))">%s</div><p class="note said">%s</p></section>' % ("".join(
             '<div class="ci-tile"><p class="ci-label">%s</p><p class="ci-tile-value">%s</p><p class="meta">%s</p></div>' % (escape(name), escape(value), escape(under)) for name, value, under in tiles), escape(report["what"])),
         '<section class="card"><h2>All figures</h2>%s</section>' % table(_rows(report)),
-        html.closed("Setup", table(_setup_rows(report)), "machine, engine, model file"),
+        html.closed("Setup", table(_setup_rows(report)), "machine, engine, sampler, model file"),
         html.how_to_read(["Every figure is the server's own timing, of neutral prompts that belong to no benchmark. Nothing that was written was read or graded",
                           "Together: the speeds of all requests added up, each with a text of its own",
-                          "First token: from the moment the server takes the request, with none waiting before it",
+                          "First token: by the server's clock, from the moment it takes the request, with none waiting before it",
                           "This page stays on this machine"]), html.TAIL])
 
 
@@ -285,7 +295,8 @@ def command(args: Any, index: Any) -> int:
     # The setup of an ordinary run's first benchmark with its last reply limit, so that a run and this report share one measurement.
     tier = index.definition.first_tier(index.DEFINITION)
     first = next(name for name in index.TIERS[tier] if not index.COMPONENTS[name].get("one_at_a_time") and not index.COMPONENTS[name].get("agent"))
-    request = index.request_for(first, index.TIERS[tier][first], model, found, kind, 1, 1, index.definition.ladder(index.DEFINITION, first, tier)[-1], 1.0)
+    request = index.request_for(first, index.TIERS[tier][first], model, found, kind, 1, 1, index.definition.ladder(index.DEFINITION, first, tier)[-1], 1.0,
+                                on_card=index.asks_for_the_card(first, index.TIERS[tier][first], tier, kind, model))
 
     def measure() -> Tuple[Dict[str, Any], Dict[str, Any]]:
         chosen = {} if args.measure_again else at_once.as_kept(request, machine, cache)

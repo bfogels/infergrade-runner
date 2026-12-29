@@ -14,14 +14,18 @@ nothing about what the model can do.
 | Line | What it is |
 |---|---|
 | One at a time, Best at once | [The measurement that an index run makes](capability_index_run.md#the-fastest-number-below-the-ceiling) to choose its number at once. A kept one is used here, and a run uses this one |
-| First token | The server's own clock for a prompt of 512 and of 8,192 tokens, with nobody waiting before it |
+| First token | The server's own clock for a prompt of 512 and of 8,192 tokens, with nobody waiting before it. Not what a program that asks sees: its own waiting and the way there come on top |
 | Reads prompts | The same two prompts, in tokens a second |
 | Long context | How fast it writes when each place holds 8,192 tokens already. The long replies of a run are written at about this speed |
+| Sampler | The model's own, as a run sends it, and where it was asked to run. It is part of every speed here |
 | Thinking | Neither on nor off: the prompts go in without the chat template. Thinking changes how much is written, not how fast |
 
 Every figure is from `timings` in llama-server's answers, so nothing of the network or of Runner is in it. The prompts are the neutral ones
 of the measurement at once, repeated to the length. Results are kept in the harness cache (`speed/`) and made again when the machine, the
 system version, the model file, the server build or the sampler changes, or with `--measure-again`.
+
+In the JSON each setup has `setup_sha256`. Two reports with the same one measured the same thing: the model file, the server with the libraries beside it, the context, the KV cache,
+the sampler and where it was asked to run. The machine is not in it and stands in the report.
 
 On a machine that is busy, or where memory holds only one now, the report has what could be measured and says why the rest is
 missing. On NVIDIA cards the command does the same, but nobody has tried it on one yet.

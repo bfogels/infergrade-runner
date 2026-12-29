@@ -4,8 +4,8 @@ Two things decide the time, and each is taken from the best that is known:
 
 - **How many tokens are written.** From finished runs of this model file, on any machine: how much a model writes is the model's. Their range is what the
   mean of so many replies can be off by. Otherwise the plan's own guess, times the range that whole runs were seen in (`GUESS_RANGE`).
-- **How fast.** In this order, and the words say which it was: a run of this model on this machine; on the same kind of machine; the kept short
-  measurement on this machine; a run on another kind of machine, or the definition's own figures, both with a warning.
+- **How fast.** In this order, and the words say which it was: a run of this model on matching hardware; on the same kind of machine; the kept short
+  measurement on matching hardware; a run on another kind of machine, or the definition's own figures, both with a warning.
 
 What runs one at a time in any run is worked out apart, at a speed of one at a time. Conversations have a second model in their time, so only a run that has
 had them says how long they take. What cannot be said is left out, and the words name it.
@@ -15,7 +15,8 @@ of any model, say which share of it a run keeps. Without one the range goes from
 while the last reply of a benchmark is written, which is at most one whole reply limit. If the speed report measured writing with a long
 context held, the slow end uses that.
 
-A report has no name or serial number of its machine, so another one with the same chip, cards, processors and memory counts as this one.
+A report has no name or serial number of its machine, so another one with the same chip, cards, processors and memory cannot be told from
+this one. So the words say "matching hardware" and never "this machine".
 `index` is the `capability_index` module, handed in because that module builds on this one.
 """
 from __future__ import annotations
@@ -31,7 +32,7 @@ from infergrade import capability_index_html as html
 from infergrade import capability_index_speed as speed
 
 GUESS_RANGE = {True: (0.3, 2.1), False: (0.3, 2.8)}  # what whole runs wrote against the plan's guess, for the first tier and for a larger one: measured, see `plan`
-HERE, KIND, OTHER = "this machine", "the same kind of machine", "another kind of machine"
+HERE, KIND, OTHER = "matching hardware", "the same kind of machine", "another kind of machine"
 MEASURE_IT = "`infergrade capability-index speed` measures this one in a few minutes"
 
 
@@ -73,9 +74,9 @@ def at_once_plan(given: Optional[int], most: Optional[int], usual: int, kind: st
     if len(tried) > 1:
         used = at_once.choice(readings, tried)[0]
         if not fits:
-            return used, "%d, the fastest measured here, if memory holds it when the run starts" % used
+            return used, "%d, the fastest measured on matching hardware, if memory holds it when the run starts" % used
         untried = [count for count in at_once.counts_to_try(fits) if count not in tried]
-        return used, "%d, the fastest measured here. Memory holds %d now%s" % (used, fits, ", so the run first tries %s too" % " and ".join(map(str, untried)) if untried else "")
+        return used, "%d, the fastest measured on matching hardware. Memory holds %d now%s" % (used, fits, ", so the run first tries %s too" % " and ".join(map(str, untried)) if untried else "")
     if fits:
         return None, "up to %d, which memory holds now. The run first measures which number is fastest" % fits
     return None, "as many as %s free memory holds when the run starts, at most %d%s" % (memory, most, ". It first measures which number is fastest" if kind == "metal" else "")
@@ -104,7 +105,7 @@ def by_name(folders: Path, model: Mapping[str, Any]) -> bool:
 
 def runs_beside(index: Any, folders: Path, model: Mapping[str, Any], now: Mapping[str, Any]) -> Tuple[List[Run], str]:
     """(the finished runs in this folder that help, what to say of a run that has this model's name and is not used). They are those of this
-    model file, by its digest and that of the run's file and never by a name, and those of any model on this machine or its kind."""
+    model file, by its digest and that of the run's file and never by a name, and those of any model on matching hardware or its kind."""
     found, unlike, unknown = [], False, False
     for folder, setup in _setups(folders):
         theirs, place = setup["model"], where(setup["machine"], now)
@@ -232,7 +233,7 @@ def expect(index: Any, panels: Mapping[str, str], limits: Mapping[str, Sequence[
                 return None
             if count and then != count:
                 if near and count in readings and then in readings:
-                    rate, said = rate * readings[count] / readings[then], ", scaled from %d to %d at once by the measurement here" % (then, count)
+                    rate, said = rate * readings[count] / readings[then], ", scaled from %d to %d at once by the measurement on matching hardware" % (then, count)
                 elif near and count in readings:
                     return None  # that measurement is a speed for this very number
                 else:
@@ -251,7 +252,7 @@ def expect(index: Any, panels: Mapping[str, str], limits: Mapping[str, Sequence[
         said = list(dict.fromkeys(one[4] for one in fullest if one[4]))
         return told(min(one[1] for one in fullest), max(one[2] for one in fullest), fullest[0][3], rests_on, (words % ("run" if len(fullest) == 1 else "%d runs" % len(fullest)) if "%s" in words else words) + "".join(said))
 
-    for place, rests_on, words in ((HERE, "run_here", "from this model's %s on this machine"), (KIND, "run_on_the_same_kind", "from this model's %s on the same kind of machine")):
+    for place, rests_on, words in ((HERE, "run_on_matching_hardware", "from this model's %s on matching hardware"), (KIND, "run_on_the_same_kind", "from this model's %s on the same kind of machine")):
         found = by_runs([one for one in mine if one.where == place], rests_on, words)
         if found:
             return found
@@ -260,7 +261,7 @@ def expect(index: Any, panels: Mapping[str, str], limits: Mapping[str, Sequence[
         written = [found for found in (tokens(together, one) for one in mine) if len(found[2]) < len(together)]
         fewest, most = (min(one[0] for one in written), max(one[1] for one in written)) if written else tokens(together)[:2]
         low, high, out = one_by_one(next((one for one in mine if one.where != OTHER), None), alone_here)
-        words = "from this machine's measured speed%s" % (" and how much this model wrote in an earlier run" if written else ". No run of this model yet, so how much it writes is a guess")
+        words = "from the speed measured on matching hardware%s" % (" and how much this model wrote in an earlier run" if written else ". No run of this model yet, so how much it writes is a guess")
         shares = []
         for run in runs:
             rate, then = _several(index, run)
@@ -268,10 +269,10 @@ def expect(index: Any, panels: Mapping[str, str], limits: Mapping[str, Sequence[
             if run.where != OTHER and rate and burst and together and _as_long(run, together, limits):
                 shares.append(rate / burst)
         if shares:
-            return told(low + fewest / fast / max(shares), high + most / fast / min(shares), out, "measurement_here", words)
+            return told(low + fewest / fast / max(shares), high + most / fast / min(shares), out, "measurement_on_matching_hardware", words)
         slow = fast * _slower(readings, holding)
         waits = sum((known - 1) * limits[name][-1] / slow for name in together)  # a place stands empty only while a benchmark's last replies are written, and none is longer than its limit
-        return told(low + fewest / fast, high + most / slow + waits, out, "measurement_here", words + ("" if holding else ". It can take longer, as long replies are slower than this short measurement"))
+        return told(low + fewest / fast, high + most / slow + waits, out, "measurement_on_matching_hardware", words + ("" if holding else ". It can take longer, as long replies are slower than this short measurement"))
     found = by_runs(mine, "run_on_another_kind", "as on %s, where this model ran" % html.machine_of(mine[-1].summary["setup"]["machine"]).replace("%", "%%")) if mine else None
     if found:
         return {**found, "words": "%s. This is another kind of machine, so it can be far off. %s" % (found["words"], MEASURE_IT)}

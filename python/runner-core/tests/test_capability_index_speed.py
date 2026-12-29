@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -104,12 +105,12 @@ class CommandTests(ProbeTests):
         self.assertEqual(code, 0, said)
         text, page, report = (((self.work / "speed" / (speed.REPORT + end)).read_text()) for end in (".txt", ".html", ".json"))
         self.assertIn(text, said)
-        for words in ("Speed of stand-in on this machine\n", "One at a time  110 tokens a second\n", "Best at once   8: 421 tokens a second together, 53 each\n",
-                      "First token    after 128 ms for a prompt of 512 tokens, 2.0 s for a prompt of 8,192 tokens\n", "Reads prompts  at 4,000 and 4,000 tokens a second\n",
+        for words in ("Speed of stand-in on Apple M1 Pro\n", "Sampler        temperature 0.6, on the processor\n", "One at a time  110 tokens a second\n", "Best at once   8: 421 tokens a second together, 53 each\n",
+                      "First token    after 128 ms for a prompt of 512 tokens, 2.0 s for a prompt of 8,192 tokens, by the server's clock\n", "Reads prompts  at 4,000 and 4,000 tokens a second\n",
                       "Long context   with 8,192 tokens held: 55 tokens a second, or 210 at 8 at once\n", "9 at once was 16.2% slower than 8 with every place busy, so 8\n", "Machine        Apple M1 Pro, 16 GB, 27.2\n",
                       "Thinking       neither on nor off: plain prompts", "Engine         llama.cpp fake, 40,960 tokens of context each, KV cache f16\n", "It says nothing about what the model can do."):
             self.assertIn(words, text)
-        self.assertLessEqual(len(text.splitlines()), 17)
+        self.assertLessEqual(len(text.splitlines()), 18)
         for words in ('name="viewport"', "InferGrade speed · experimental", '<p class="ci-tile-value">421</p>', "KV cache f16", "nothing about what the model can do"):
             self.assertIn(words, page)
         self.assertNotIn(str(self.work), text + page + report)
@@ -145,6 +146,33 @@ class CommandTests(ProbeTests):
 for name in dir(ProbeTests):  # those are the class's above, not this one's
     if name.startswith("test_"):
         setattr(CommandTests, name, None)
+
+
+class SetupIdentity(unittest.TestCase):
+    """Two speed reports have one `setup_sha256` only where everything that makes them comparable is the same."""
+
+    def report(self, sampler=None, library=None, card=False, server=None, model="b"):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "server"
+            binary.write_bytes(b"inert")
+            if library:
+                (binary.parent / "libggml.dylib").write_bytes(library)
+            request = {"model": {"sha256": model * 64}, "protocol": "reference_v1", "sampler": {"settings": sampler or {"temperature": 0.1}},
+                       "server": {"binary": str(binary), "binary_sha256": "a" * 64, "gpu_layers": 99, "context_tokens": 40960, **({index.card_sampling.FIELD: True} if card else {}), **(server or {})}}
+            return speed.report_of({"sha256": model * 64, "label": "m", "file": "m.gguf"}, MAC, request, "metal", {}, {})
+
+    def test_the_sampler_the_libraries_and_where_it_samples_are_part_of_it(self):
+        found = [self.report(**one)["setups"][0]["setup_sha256"] for one in ({}, {"sampler": {"temperature": 0.9}}, {"sampler": {"temperature": 0.1, "top_k": 50}}, {"library": b"one"}, {"library": b"two"}, {"card": True},
+                                                                            {"server": {"context_tokens": 8192}}, {"server": {"kv_cache": {"k": "q8_0", "v": "q8_0"}}}, {"model": "c"})]
+        self.assertEqual(len(set(found)), len(found))
+        self.assertEqual(self.report()["setups"][0]["setup_sha256"], found[0])
+        # A setting that is named with the value that it has when it is not named is no other sampler.
+        self.assertEqual(self.report({"temperature": 0.1, "top_k": 0, "top_p": 1})["setups"][0]["setup_sha256"], found[0])
+
+    def test_the_report_prints_the_sampler_and_where_it_ran(self):
+        self.assertIn("\nSampler        temperature 0.1, repeat penalty 1.1, top k 50, on the processor\n", speed.text(self.report({"temperature": 0.1, "top_k": 50, "repeat_penalty": 1.1})))
+        self.assertIn("\nSampler        temperature 0.1, asked for on the graphics card\n", speed.text(self.report(card=True)))
+        self.assertIn("temperature 0.1, on the processor", speed.page(self.report()))
 
 
 class RunSection(v01.Runs):
@@ -213,8 +241,8 @@ class EstimateTests(v01.Runs):
     def test_the_best_basis_is_taken_and_named(self):
         here, kind, other = (self.run_on(name, {**MAC, **change}) for name, change in (("here", {}), ("kind", {"memory_bytes": 32 << 30}), ("other", {"chip": "Apple M5 Max"})))
         for runs, readings, rests_on, words in (
-                ([other, kind, here], READINGS, "run_here", "from this model's run on this machine"), ([other, kind], READINGS, "run_on_the_same_kind", "from this model's run on the same kind of machine"),
-                ([other], READINGS, "measurement_here", "from this machine's measured speed and how much this model wrote in an earlier run"), ([], READINGS, "measurement_here", "No run of this model yet"),
+                ([other, kind, here], READINGS, "run_on_matching_hardware", "from this model's run on matching hardware"), ([other, kind], READINGS, "run_on_the_same_kind", "from this model's run on the same kind of machine"),
+                ([other], READINGS, "measurement_on_matching_hardware", "from the speed measured on matching hardware and how much this model wrote in an earlier run"), ([], READINGS, "measurement_on_matching_hardware", "No run of this model yet"),
                 ([other], {}, "run_on_another_kind", "as on Apple M5 Max, where this model ran. It asked 4 at once then and this one asks 8. This is another kind of machine, so it can be far off"), ([], {}, "another_kind_and_model", "Nothing was measured here, so it can be far off")):
             found = self.expect(runs, readings)
             self.assertEqual((found["rests_on"], words in found["words"]), (rests_on, True), found)
@@ -313,13 +341,13 @@ class OneAtATime(EstimateTests):
 
     def test_a_runs_speed_is_not_carried_to_another_number_at_once_without_a_word(self):
         run = self.whole()
-        self.assertIn("scaled from 4 to 8 at once by the measurement here", self.of(["gpqa_diamond"], 8, [run])["words"])
+        self.assertIn("scaled from 4 to 8 at once by the measurement on matching hardware", self.of(["gpqa_diamond"], 8, [run])["words"])
         self.assertNotIn("at once", self.of(["gpqa_diamond"], 4, [run])["words"])
         self.assertIn("It asked 4 at once then and this one asks 8, for which no speed is known, so it can be far off", self.of(["gpqa_diamond"], 8, [run], {})["words"])
         self.assertIn("It asked 4 at once then", self.of(["gpqa_diamond"], None, [run], {})["words"])
         # With 8 measured here and 4 not, that measurement is the better basis, with what this model wrote.
         found = self.of(["gpqa_diamond"], 8, [run], {1: 100.0, 8: 800.0})
-        self.assertEqual((found["rests_on"], found["seconds"][0]), ("measurement_here", 125.0))
+        self.assertEqual((found["rests_on"], found["seconds"][0]), ("measurement_on_matching_hardware", 125.0))
 
     def test_without_a_speed_for_one_at_a_time_such_work_is_left_out_in_words(self):
         run = self.whole()
@@ -426,8 +454,8 @@ class PlanTests(made.MadeUpRuns):
         self.assertRegex(told["Time"], r"^about \d.* on one RTX 4090.*Nothing was measured here, so it can be far off\. `infergrade capability-index speed` measures")
         self.keep()
         said = self.said(*words)[1]
-        self.assertIn("\nAt once   8, the fastest measured here. Memory holds 12 now, so the run first tries 12 too. Other programs hold 19.5 GB. With them closed about 16 would fit\n", said)
-        self.assertIn("\nTime      about 15 min to 2.4 h, from this machine's measured speed. No run of this model yet, so how much it writes is a guess. It can take longer, as long replies are slower than this short measurement\n", said)
+        self.assertIn("\nAt once   8, the fastest measured on matching hardware. Memory holds 12 now, so the run first tries 12 too. Other programs hold 19.5 GB. With them closed about 16 would fit\n", said)
+        self.assertIn("\nTime      about 15 min to 2.4 h, from the speed measured on matching hardware. No run of this model yet, so how much it writes is a guess. It can take longer, as long replies are slower than this short measurement\n", said)
         self.assertIn("\nAt once   3, as given\n", self.said(*words, "--slots", "3")[1])
         with mock.patch.object(index.escalate, "mac_look", lambda: {"free": 4000.0, "others": 20000.0}):
             self.assertIn("\nAt once   1: memory holds no more now. Other programs hold 19.5 GB. With them closed about 16 would fit\n", self.said(*words)[1])
@@ -438,8 +466,8 @@ class PlanTests(made.MadeUpRuns):
         with mock.patch.dict(index.MODELS, {"spark-x2.6-4b": {**index.MODELS["spark-x2.6-4b"], "sha256": index.sha256_of(file)}}):
             self.keep()
         said = self.said("plan", "--model", file, "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE)[1]
-        self.assertIn("the fastest measured here", said)
-        self.assertIn("from this machine's measured speed", said)
+        self.assertIn("the fastest measured on matching hardware", said)
+        self.assertIn("from the speed measured on matching hardware", said)
 
     def test_agent_tasks_are_said_to_be_outside_the_time(self):
         self.kind = "cuda"

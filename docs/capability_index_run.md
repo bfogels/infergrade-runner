@@ -399,9 +399,9 @@ that list too: an option and the list have to agree, and the command says so if 
 
 `plan` gives a range and what it rests on. The first of these that there is:
 
-1. a finished run of this model file on this machine, beside this run's folder;
+1. a finished run of this model file, known by its digest and never by its name, on matching hardware, beside this run's folder;
 2. one on the same kind of machine: the same chip or cards, another amount of memory or number of cores;
-3. the kept measurement on this machine, which a run or [`speed`](speed_report.md) makes;
+3. the kept measurement on matching hardware, which a run or [`speed`](speed_report.md) makes;
 4. a run of this model on another kind of machine, and after that the whole runs on an RTX 4090 that the definition holds. Both with a warning.
 
 **How many tokens** a run will write comes from finished runs of this model on any machine, by the length of each question's last reply: every question counts
@@ -412,7 +412,10 @@ much of the measured speed a run keeps comes from finished runs here, of any mod
 busy all the time. The slow end adds one whole reply limit for each benchmark's last replies, and uses "Long context" where the speed report has measured it. It can still be
 too short, and `plan` says so.
 
-A report does not name its machine, so another one with the same chip, cards, cores and memory counts as this one.
+A report does not name its machine, so another one with the same chip, cards, cores and memory cannot be told from this one: `plan` says "matching hardware".
+
+**What runs one at a time** in any run, such as conversations, has a speed of its own, whatever the number at once is. Conversations have a second model in their time, so only an
+earlier run that had them says how long they take. Until then `plan` leaves them out and says so. A run that asked another number at once is scaled by the measurement, or marked.
 
 ## What every run uses
 
