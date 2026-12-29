@@ -1089,7 +1089,7 @@ class RunTests(unittest.TestCase):
         records, real = [], lane.harness_command
 
         def write(path, payload, **options):
-            if path.endswith("run.json"):
+            if path.endswith("run.json") and payload["attempts"]:  # the first record of a new folder names none yet
                 records.append(json.loads(json.dumps(payload["attempts"][-1])))
             return REAL_WRITE(path, payload, **options)
 
@@ -1174,7 +1174,7 @@ class RunTests(unittest.TestCase):
         real = lane.write_json_atomic
 
         def spy(path, payload, **options):
-            if path.endswith("run.json"):
+            if path.endswith("run.json") and payload["attempts"]:
                 seen.append((payload["attempts"][-1]["outcome"], payload["attempts"][-1]["wall_seconds"]))
             return real(path, payload, **options)
 
@@ -1548,9 +1548,10 @@ class AccountingTests(unittest.TestCase):
         server_log = out / "private/server.log"
         write = lane.write_json_atomic
 
-        def interrupt(path, value):
-            write(path, value)
-            raise KeyboardInterrupt  # after saving the running attempt, before launching any process
+        def interrupt(path, value, **options):
+            write(path, value, **options)
+            if value["attempts"]:
+                raise KeyboardInterrupt  # after saving the running attempt, before launching any process
 
         with contextlib.ExitStack() as stack:
             for name, value in (("_verified", {}), ("_free_port", 8080), ("read_rows", []), ("machine_sample", {"pressure_level": 1, "swap_used_mb": 0}),

@@ -150,10 +150,12 @@ class ReportContracts(unittest.TestCase):
         reply = self.reply_logged("logits -> greedy")
         write = lane.write_json_atomic
 
-        def interrupt(path, record):
+        def interrupt(path, record, **options):
+            if not record["attempts"]:  # the first record of a new folder names none yet
+                return write(path, record, **options)
             last = record["attempts"][-1]
             if last["outcome"] == "running":
-                write(path, record)
+                write(path, record, **options)
                 if last.get("asked"):
                     log.write_text(reply)
                     raise InterruptedError("lost reply")  # leave the final counter update unsaved

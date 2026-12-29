@@ -577,7 +577,7 @@ class PlaceTests(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "does not let the harness run programs"):
                 lane.run(asked, out, self.work / "cache")
             self.assertEqual((tried.call_count, tried.call_args.args[1], waited.called, started.called, heard.called), (1, out / "private", False, False, False))
-            self.assertFalse((out / "run.json").exists())
+            self.assertEqual(lane._load(out / "run.json")["attempts"], [])  # nothing was asked, so it can be continued once the sandbox works
 
     def test_a_machine_without_a_sandbox_is_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"), mock.patch.object(sandbox, "SANDBOX_EXEC", str(self.work / "missing")), \
