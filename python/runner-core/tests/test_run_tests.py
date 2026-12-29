@@ -1,4 +1,5 @@
 """The parallel test runner must never report success for tests that did not pass."""
+import json
 import os
 import re
 import shutil
@@ -38,6 +39,24 @@ class C(unittest.TestCase):
     def test_never_run(self): pass
 """
 
+# Print the ids of the tests that run_tests.py would run, over all its parts, or that unittest discovers.
+LIST_RUNNER = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import run_tests
+folder = run_tests.test_folder()
+sys.path[0:1] = [str(folder), str(run_tests.ROOT)]
+ids = [test.id() for job in run_tests.plan(run_tests.find_modules(folder)) for test in run_tests.load_part(*job)[1]]
+print("\\n" + json.dumps(ids))
+"""
+LIST_UNITTEST = """
+import json, sys, unittest
+sys.path.insert(0, sys.argv[1])
+import run_tests
+suite = unittest.defaultTestLoader.discover(str(run_tests.test_folder()))
+print("\\n" + json.dumps([test.id() for test in run_tests.flatten(suite)]))
+"""
+
 
 class ParallelRunner(unittest.TestCase):
     def checkout(self, files):
@@ -47,6 +66,7 @@ class ParallelRunner(unittest.TestCase):
         tests.mkdir(parents=True)
         Path(folder.name, "scripts").mkdir()
         for name, text in files.items():
+            (tests / name).parent.mkdir(parents=True, exist_ok=True)
             (tests / name).write_text(text, encoding="utf-8")
         return shutil.copy(RUNNER, Path(folder.name, "scripts"))
 
@@ -92,6 +112,36 @@ class ParallelRunner(unittest.TestCase):
         files = {"test_a.py": GOOD, "test_bad.py": "import not_there\n"}
         self.assertEqual(self.run_checkout(files, "test_a.py").returncode, 0)
         self.assertEqual(self.run_checkout(files, "test_gone").returncode, 2)
+
+    def assert_same_tests(self, script):
+        """Compare the runner with unittest, each in its own process, and return the ids."""
+        listed = []
+        for code in (LIST_RUNNER, LIST_UNITTEST):
+            done = subprocess.run([sys.executable, "-c", code, str(Path(script).parent)], cwd=Path(script).parents[1],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  encoding="utf-8", timeout=300)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            listed.append(sorted(json.loads(done.stdout.splitlines()[-1])))
+        self.assertEqual(*listed)
+        return listed[0]
+
+    def test_finds_the_tests_that_unittest_discovers(self):
+        one = "import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n"
+        files = {"test_a.py": GOOD + "#" * 60_000, "testing_helpers.py": one, "tests.py": one, "helpers.py": one,
+                 "test-dashed.py": one, "sub/__init__.py": "", "sub/test_inner.py": one, "sub/other.py": one,
+                 "sub/deep/__init__.py": one, "sub/deep/testdeep.py": one, "plain/test_no_package.py": one}
+        ids = self.assert_same_tests(self.checkout(files))
+        self.assertEqual({name.rsplit(".", 2)[0] for name in ids},
+                         {"test_a", "testing_helpers", "tests", "sub.test_inner", "sub.deep", "sub.deep.testdeep"})
+        self.assertEqual(len(ids), 13)
+        done = self.run_checkout(files)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertRegex(done.stdout, r"\nRan 13 tests in ")
+        for name in ("sub.test_inner", "test_inner.py"):
+            self.assertRegex(self.run_checkout(files, name).stdout, r"\nRan 1 tests in ")
+
+    def test_finds_the_tests_of_this_repository_that_unittest_discovers(self):
+        self.assertTrue(self.assert_same_tests(RUNNER))
 
     def hanging(self):
         """A test that starts a process of its own and hangs, and the file where it writes both process ids."""

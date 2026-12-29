@@ -36,6 +36,18 @@ def test_folder():
     return next(ROOT / folder for folder in FOLDERS if (ROOT / folder).is_dir())
 
 
+def find_modules(folder, package=""):
+    """Map module names to files by the rules of "python3 -m unittest discover", without importing anything."""
+    found = {}
+    for path in sorted(folder.iterdir()):
+        if path.is_dir() and path.name.isidentifier() and (path / "__init__.py").is_file():
+            found[package + path.name] = path / "__init__.py"
+            found.update(find_modules(path, package + path.name + "."))
+        elif path.is_file() and path.match("test*.py") and path.stem.isidentifier():
+            found[package + path.stem] = path
+    return found
+
+
 def flatten(suite):
     for item in suite:
         if isinstance(item, unittest.TestSuite):
@@ -50,21 +62,27 @@ def owners(test):
     return {"setUpClass (%s.%s)" % (kind.__module__, kind.__qualname__), "setUpModule (%s)" % kind.__module__}
 
 
+def load_part(module, part, parts):
+    """Return every test of one module, and every parts-th one, which are the ones to run."""
+    tests = list(flatten(unittest.defaultTestLoader.loadTestsFromName(module)))
+    return tests, tests[part::parts]
+
+
 def run_part(module, part, parts, report):
     """Run every parts-th test of one module in this process."""
     # A shell starts background jobs with Ctrl-C ignored, which breaks tests of it.
     signal.signal(signal.SIGINT, signal.default_int_handler)
     # Match "python3 -m unittest discover": tests first, then the checkout.
     sys.path[0:1] = [str(test_folder()), str(ROOT)]
-    tests = list(flatten(unittest.defaultTestLoader.loadTestsFromName(module)))
-    chosen = tests[part::parts]
+    tests, chosen = load_part(module, part, parts)
     # Asked before the run: a suite lets go of its tests as it runs them.
     owned = [owners(test) for test in chosen]
     result = unittest.TextTestRunner().run(unittest.TestSuite(chosen))
     # A class that skips itself in setUpClass is one skip, and its tests do not count as run.
     whole = {test.id() for test, _ in result.skipped if not isinstance(test, unittest.TestCase)}
     Path(report).write_text(json.dumps({
-        "found": len(tests), "ran": result.testsRun, "excused": sum(bool(names & whole) for names in owned),
+        "found": len(tests), "package": hasattr(sys.modules.get(module), "__path__"),
+        "ran": result.testsRun, "excused": sum(bool(names & whole) for names in owned),
         "skipped": len(result.skipped) - len(whole), "whole": sorted(whole),
         "failures": len(result.failures) + len(result.unexpectedSuccesses), "errors": len(result.errors),
         "ok": result.wasSuccessful()}))
@@ -109,12 +127,13 @@ def start_part(job, limit):
     return module, time.monotonic() - started, data, text, note
 
 
-def plan(files):
-    """Divide files by size, largest first. Parts of one file stay complete between them."""
+def plan(modules):
+    """Divide modules by file size, largest first. Parts of one module stay complete between them."""
     jobs = []
-    for file in sorted(files, key=lambda file: (-file.stat().st_size, file.name)):
-        parts = 1 + file.stat().st_size // PART_BYTES
-        jobs += [(file.stem, part, parts) for part in range(parts)]
+    sizes = {module: file.stat().st_size for module, file in modules.items()}
+    for module in sorted(sizes, key=lambda module: (-sizes[module], module)):
+        parts = 1 + sizes[module] // PART_BYTES
+        jobs += [(module, part, parts) for part in range(parts)]
     return jobs
 
 
@@ -127,7 +146,8 @@ def add_up(parts):
     notes = sorted({note for *_, note in parts if note})
     if total["ok"]:
         found, done = max(data["found"] for data in reports), total["ran"] + total["excused"]
-        if not found:
+        # A package is looked at because its __init__.py may hold tests, but it need not.
+        if not found and not reports[0]["package"]:
             notes.append("no tests found")
         elif done != found:
             notes.append("ran %d of the %d tests found" % (done, found))
@@ -170,16 +190,17 @@ def main(argv=None):
         part, parts = map(int, options.part.split("/"))
         run_part(options.modules[0], part, parts, options.report)
         return 0
-    files = sorted(test_folder().glob("test_*.py"))
+    chosen = find_modules(test_folder())
     if options.modules:
         wanted = {Path(re.sub(r"\.py$", "", name)).name for name in options.modules}
-        files = [file for file in files if file.stem in wanted]
-        if len(files) != len(wanted):
-            parser.error("no such test file: " + ", ".join(sorted(wanted - {file.stem for file in files})))
+        chosen = {module: file for module, file in chosen.items() if {module, module.split(".")[-1]} & wanted}
+        unknown = wanted - set(chosen) - {module.split(".")[-1] for module in chosen}
+        if unknown:
+            parser.error("no such test file: " + ", ".join(sorted(unknown)))
     # A shell that starts this with "&" makes it ignore Ctrl-C. A plain kill has to stop the tests as well.
     signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    started, jobs = time.monotonic(), plan(files)
+    started, jobs = time.monotonic(), plan(chosen)
     waiting, modules = {module: (parts, []) for module, _, parts in jobs}, {}
     pool = ThreadPoolExecutor(max(1, options.jobs))
     try:
