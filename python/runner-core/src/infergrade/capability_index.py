@@ -422,7 +422,34 @@ def watched(listener: Callable[[Optional[str], int, int], None]) -> Iterator[Non
 def without_a_query(name: Any) -> Any:
     """A model file's name up to the first `?` or `#`. Earlier versions took the name from the whole address, and a key can stand behind either. A file of a person's own that
     has one of the two in its name loses a part of it in reports, which is the smaller harm."""
-    return (re.split(r"[?#]", name)[0].strip() or "model.gguf") if isinstance(name, str) else name
+    kept = re.split(r"[?#]", name)[0].strip() if isinstance(name, str) else name
+    return "model.gguf" if kept in ("", ".gguf") else kept  # a suffix alone is the end of an address, and no name
+
+
+def label_from(name: str) -> str:
+    """A short name for a model file that was given none."""
+    return re.sub(r"[^a-z0-9._-]+", "-", Path(name).stem.lower()).strip("-.")[:64]
+
+
+def without_a_key(model: Mapping[str, Any]) -> Dict[str, Any]:
+    """A saved run's model as it may be reported. Earlier versions made the file's name from the whole address, and a label from that name."""
+    file, kept = model.get("file"), without_a_query(model.get("file"))
+    if file == kept or not isinstance(file, str):
+        return dict(model)
+    return {**model, "file": kept, **({"label": label_from(kept)} if model.get("label") == label_from(file) else {})}
+
+
+NAMED = "model_names"  # in a folder's own record alone, never in a report: how the names of its model were made since the folder was begun
+NAMED_BY_PATH = "infergrade.model_names.1"  # from the path of an address or of a file, or by a person
+
+
+def names_known(setup: Mapping[str, Any]) -> bool:
+    """Whether nothing of an address can stand in the names of a saved run's model: the folder was begun by a version that never takes a name from a whole address, or the names
+    are the ones that Runner itself has for a file that it lists. A name does not show where it is from: the end of a query can look like any file. Continuing an older folder
+    makes nothing known, because its earlier part keeps what it had."""
+    model = setup["model"]
+    listed = ({key: one.get(key) for key in ("label", "file", "sha256")} for one in MODELS.values())
+    return setup.get(NAMED) == NAMED_BY_PATH or {key: model.get(key) for key in ("label", "file", "sha256")} in listed
 
 
 def name_in(address: Any) -> str:
@@ -436,7 +463,7 @@ def name_in(address: Any) -> str:
         raise IndexError_("the model file's url is no address that a file can be fetched from")
     if "@" in parts.netloc:
         raise IndexError_("the model file's url has a user name or a password in it, and Runner fetches with neither. Take it out, or fetch the file yourself and name its path")
-    return Path(urllib.parse.unquote(parts.path)).name or "model.gguf"
+    return without_a_query(Path(urllib.parse.unquote(parts.path)).name)
 
 
 def _went_wrong(error: Exception) -> str:
@@ -596,9 +623,9 @@ def load_model(name: str, sampler: Optional[str] = None, source: Optional[str] =
     if path.suffix.lower() == ".gguf":
         if not sampler:
             raise IndexError_("a GGUF file needs --sampler and --sampler-source, quoted from its model card")
-        named = label or re.sub(r"[^a-z0-9._-]+", "-", path.stem.lower()).strip("-.")[:64]
+        named = label or label_from(without_a_query(path.name))  # a browser can keep a file under its whole address
         # A file that leaves no room for a context on one 24 GB card gets both, unless --cards says otherwise.
-        return {"label": named, "path": str(path), "file": path.name, "cards": "0,1" if path.stat().st_size >= 18e9 else "0",
+        return {"label": named, "path": str(path), "file": without_a_query(path.name), "cards": "0,1" if path.stat().st_size >= 18e9 else "0",
                 "sampler": sampler_from(sampler, source)}
     model = json.loads(path.read_text(encoding="utf-8"))
     missing = [key for key in ("label", "sampler") if key not in model]
@@ -2349,7 +2376,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
-    setup = {**setup, "model": {**setup["model"], "file": without_a_query(setup["model"]["file"])}} if setup["model"].get("file") else setup
+    setup = {**{key: value for key, value in setup.items() if key != NAMED}, "model": without_a_key(setup["model"])}
     every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"], setup)
              for component in COMPONENTS if component in setup["panels"]]
     # Each row names the machine that asked it, by its own record. A folder can be continued on another machine: then the setup lists them all.
@@ -3123,7 +3150,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
-             "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
+             "model": {"label": model["label"], "sha256": found["model_sha256"], "file": without_a_query(Path(found["model"]).name), "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
              "machine": machine(kind), "commit": commit(), "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "shared_machine": shared, "hours": args.hours, "left_out": left,
@@ -3145,9 +3172,12 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             say("this copy of Runner's benchmark lane does not escalate reply limits yet: %s asked with the first limit alone, which the report says beside each score" % (
                 ", ".join("%s is" % COMPONENTS[name]["name"] for name in rising) if len(rising) == 1 else ", ".join(COMPONENTS[name]["name"] for name in rising) + " are"))
     version = VERSION
+    named: Optional[str] = NAMED_BY_PATH  # a folder that is begun now. One of an earlier version stays without it
     saved, earlier = output / "index-run.json", None
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
+        before["model"] = without_a_key(before["model"])
+        named = before.get(NAMED)
         earlier = before.get("commit")  # the version of the last call in this folder
         same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch", "round", "at_once")
         # `sampling_on_card` is not among them: as with how many the cards' memory allows, each benchmark's row says what it was.
@@ -3197,6 +3227,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     for name in setup["panels"]:
         if earlier and (output / "runs" / name / "run.json").is_file() and not notes.get(name, {}).get("commit"):
             notes.setdefault(name, {})["commit"] = earlier
+    if named:
+        setup[NAMED] = named
     write_json_atomic(str(saved), {"version": version, "setup": setup, "notes": notes})
     memory: List[Optional[Dict[str, float]]] = []  # what the model's server takes, once it was looked at in this call
     heard = lane._Stop.heard

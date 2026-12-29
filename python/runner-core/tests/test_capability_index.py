@@ -8,6 +8,7 @@ from __future__ import annotations
 import errno
 import io
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -3200,6 +3201,94 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertEqual((sorted(path.name for path in (self.root / files).glob("m*")), body["report"]["setup"]["model"]["file"]), (["m.gguf"], "m.gguf"))
         self.assertNotIn(self.KEY, self.with_an_address("https://example.com/m.gguf?token=%s" % self.KEY, "named", "named-files", file="m.gguf?token=%s" % self.KEY)[1])  # copied into `file` by hand
         self.assertEqual(self.places_of_the_key("named", "named-files"), [])
+
+    def holds(self, text):
+        """Whether the key is in it, also as a label is made of a name: in lower case and with other separators."""
+        def plain(said):
+            return re.sub(r"[^a-z0-9]", "", said.lower())
+        return plain(self.KEY) in plain(text if isinstance(text, str) else json.dumps(text))
+
+    def test_the_name_is_from_the_path_alone_also_where_a_query_has_a_slash_and_a_suffix(self):
+        for number, tail in enumerate(("?sig=%s/part.gguf", "?sig=%s/.gguf", "#%s/x.gguf", "?a=b/%s.gguf")):
+            with self.subTest(tail):
+                _, said = self.with_an_address("https://example.com/files/m.gguf" + tail % self.KEY, "run-%d" % number, "files-%d" % number)
+                body, _ = delivery.prepared(self.root / ("run-%d" % number), index)
+                self.assertEqual((body["report"]["setup"]["model"]["file"], body["report"]["measured_on"]["model_file"]), ("m.gguf", "m.gguf"))
+                self.assertFalse(self.holds(body) or self.holds(said) or self.places_of_the_key("run-%d" % number, "files-%d" % number))
+        self.assertEqual([index.name_in("https://example.com/" + path) for path in ("a/.gguf", "", "a/b%3Fkey.gguf")], ["model.gguf", "model.gguf", "b"])
+
+    def test_a_file_that_was_kept_under_its_whole_address_gives_no_label_with_the_key(self):
+        path = self.root / ("m.gguf?sig=%s.gguf" % self.KEY)
+        path.write_bytes(b"gguf")
+        model = index.load_model(str(path), "temperature=0.6", self.SOURCE)
+        self.assertEqual((model["label"], model["file"], model["path"]), ("m", "m.gguf", str(path)))
+        # A folder of an earlier version has both names from the whole address.
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
+        place = self.root / "run/index-run.json"
+        record = json.loads(place.read_text())
+        record["setup"]["model"].update(file=path.name, label="m.gguf-sig-%s" % self.KEY)
+        place.write_text(json.dumps(record))
+        body, _ = delivery.prepared(self.root / "run", index)
+        self.assertFalse(self.holds(body), body["run"])
+        self.assertEqual((body["run"]["model"]["label"], body["report"]["setup"]["model"]["label"]), ("m", "m"))
+        self.assertFalse(any(map(self.holds, self.again()[1:])))
+
+    def test_an_older_folder_is_sent_without_names_whatever_they_look_like(self):
+        """An earlier version took the file's name from the end of the whole address: `?sig=KEY/part.gguf` gave `part.gguf`, and `?sig=a/KEY.gguf` gave `KEY.gguf`. No look at the name tells."""
+        url = "https://example.com/m.gguf"
+        self.assertEqual(self.with_an_address(url)[0], 0)
+        place = self.root / "run/index-run.json"
+        begun = json.loads(place.read_text())
+        self.assertEqual(begun["setup"][index.NAMED], index.NAMED_BY_PATH)
+        for file, label in (("m.gguf?sig=%s", "model"), ("%s", "model"), ("%s.gguf", "%s"), ("part.gguf", "m.gguf-sig-%s")):
+            with self.subTest(file):
+                record = json.loads(json.dumps(begun))
+                del record["setup"][index.NAMED]
+                record["setup"]["model"].update(file=file.replace("%s", self.KEY), label=label.replace("%s", self.KEY))
+                record["notes"]["ifbench"] = {**record["notes"].get("ifbench", {}), "problem": "could not read %s" % record["setup"]["model"]["file"]}
+                place.write_text(json.dumps(record))
+                before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+                body, shown = delivery.prepared(self.root / "run", index)
+                self.assertFalse(self.holds(body) or self.holds(shown), body["run"])
+                self.assertEqual((body["run"]["model"]["label"], body["report"]["setup"]["model"]["label"], body["report"]["setup"]["model"]["file"], body["report"]["measured_on"]["model_file"]), ("withheld",) * 4)
+                self.assertEqual((body["run"]["model"]["sha256"], body["report"]["measured_on"]["model_sha256"]), (begun["setup"]["model"]["sha256"],) * 2)
+                self.assertEqual(body["report_sha256"], lane._digest(body["report"]))
+                self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}, before)  # the folder keeps what it had
+        # Going on with an older folder makes nothing known of its earlier part.
+        older = json.loads(json.dumps(begun))
+        del older["setup"][index.NAMED]
+        place.write_text(json.dumps(older))
+        self.assertEqual(self.with_an_address(url)[0], 0)
+        self.assertNotIn(index.NAMED, json.loads(place.read_text())["setup"])
+        self.assertEqual(delivery.prepared(self.root / "run", index)[0]["run"]["model"]["label"], "withheld")
+        # The names that Runner has itself for a listed file are no part of an address.
+        listed = next(iter(index.MODELS.values()))
+        older["setup"]["model"].update({key: listed[key] for key in ("label", "file", "sha256")})
+        self.assertTrue(index.names_known(older["setup"]))
+        for key in ("label", "file", "sha256"):
+            self.assertFalse(index.names_known({**older["setup"], "model": {**older["setup"]["model"], key: "another"}}))
+
+    def test_a_folder_that_is_begun_now_keeps_its_names_and_no_report_says_how_they_were_made(self):
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)  # and when it is continued
+        body, _ = delivery.prepared(self.root / "run", index)
+        self.assertEqual((body["run"]["model"]["label"], body["report"]["measured_on"]["model_file"]), ("model", "m.gguf"))
+        self.assertNotIn(index.NAMED, json.dumps(body) + (self.root / "run/index-report.json").read_text())
+
+    def test_deliver_refuses_a_name_that_still_has_a_part_of_an_address(self):
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
+        place = self.root / "run/index-run.json"
+        record = json.loads(place.read_text())
+        for label in ("m?token=%s", "m#%s"):
+            record["setup"]["model"]["label"] = label % self.KEY
+            place.write_text(json.dumps(record))
+            with self.subTest(label), self.assertRaisesRegex(index.IndexError_, r"^setup\.model\.label of this report") as refused:
+                delivery.prepared(self.root / "run", index)
+            self.assertFalse(self.holds(str(refused.exception)))
+        for label in ("https://user:%s@example.com/m", "user:%s@example.com"):  # left out whole, as a path and an account are
+            record["setup"]["model"]["label"] = label % self.KEY
+            place.write_text(json.dumps(record))
+            self.assertFalse(self.holds(delivery.prepared(self.root / "run", index)[0]))
 
     def test_an_address_with_a_password_or_that_is_none_is_refused_and_not_repeated(self):
         for url in ("https://user:%s@huggingface.co/org/repo/resolve/main/m.gguf", "https://%s@example.com/m.gguf", "https://example.com:%s/m.gguf", "%s", "file:///%s", "https://example.com/m.gguf?token=%s x"):
