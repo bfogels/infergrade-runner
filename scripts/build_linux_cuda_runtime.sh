@@ -11,6 +11,16 @@ set -euo pipefail
 build_number=13368
 source_commit=7b923e60af99239b876f33c192b736623ab573cf
 source_sha256=f9de435f3b356d0be32198a3db551c100dcf2f6a4c85afb9c0f69a986a422fc0
+# The capability index has a pin of its own: INFERGRADE_INDEX_BUILD=bNNNNN takes that build's source from its table instead.
+if [ -n "${INFERGRADE_INDEX_BUILD:-}" ]; then
+  source_pin="$(python3 - "$(dirname "${BASH_SOURCE[0]}")/../runtime/llama_cpp_index_builds.json" "$INFERGRADE_INDEX_BUILD" <<'PY'
+import json, sys
+source = json.load(open(sys.argv[1]))["builds"][sys.argv[2]]["source"]
+print(sys.argv[2][1:], source["commit"], source["sha256"])
+PY
+)"
+  read -r build_number source_commit source_sha256 <<<"$source_pin"
+fi
 cccl_commit=5fb1013e3c6f72877a2ebd30f54fe5158d64eec4
 cccl_sha256=a87760bed120043b2cb58ee0482e13bb246cf77ec14b49542fb8688842bd91b5
 eula_url=https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html

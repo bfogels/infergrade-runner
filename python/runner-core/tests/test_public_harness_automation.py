@@ -3,6 +3,7 @@
 The last part needs the prepared harness (`infergrade public-benchmark prepare --harness automation`) and is skipped where it is
 absent. No model runs: a stand-in server plays scripted tool calls, so no score here says anything about a model.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import base64
 import copy
 import hashlib

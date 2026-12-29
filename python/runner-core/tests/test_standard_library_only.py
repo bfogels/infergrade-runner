@@ -1,4 +1,5 @@
 """Runner core ships inside the desktop app, which installs no packages."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import ast
 import sys
 import unittest

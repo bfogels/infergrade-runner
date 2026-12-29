@@ -123,6 +123,8 @@ def check_parity(report: Report, again: Optional[Mapping[str, Any]], vllm: bool 
         raise lane.HarnessError("the run or regrade contains conflicting evidence labels")
     if _on_vllm(report) and not vllm:
         raise lane.HarnessError(_NOT_ON_VLLM)
+    if report["identity"].get("one_queue"):
+        raise lane.HarnessError("a run was asked in one queue with other benchmarks. Its replies waited for theirs, so its times cannot be paired with another run's")
     server = report["identity"].get("server")
     problem = kv_cache.recorded_problem(report) if isinstance(server, dict) else None
     if problem:
@@ -275,11 +277,11 @@ def _check_protocol(report: Report) -> None:
     elif sampler is not None:
         raise lane.HarnessError("the paired protocol does not take a sampler")
     thinking = report.get("thinking")
-    expected = lane.THINKING_REQUESTED[lane.PROTOCOLS[protocol]["thinking"]]
+    expected = lane.THINKING_REQUESTED[lane.thinking_switch(identity)]
     if not isinstance(thinking, dict) or thinking.get("requested") != expected:
         raise lane.HarnessError("the requested thinking mode contradicts the protocol")
     # With no switch sent, the engine chose the state. A managed server shows which before the first question.
-    if lane.PROTOCOLS[protocol]["thinking"] is None and report["evidence_tier"] == "managed_local_run" \
+    if lane.thinking_switch(identity) is None and report["evidence_tier"] == "managed_local_run" \
             and (report.get("reported_server") or {}).get("prompt_without_switch") not in lane.PROMPT_WITHOUT_SWITCH:
         raise lane.HarnessError("no thinking switch was sent and the server did not show what the prompt then looks like, so the state of this run is not established")
     if not isinstance(identity.get("generation"), dict):

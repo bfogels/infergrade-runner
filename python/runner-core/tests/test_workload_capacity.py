@@ -4,6 +4,7 @@ Every session here is SYNTHETIC (invented values, "synthetic": true): hand-built
 stand-in server. No model, runtime, server, subprocess or network.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import ast
 import copy
 from contextlib import redirect_stderr, redirect_stdout

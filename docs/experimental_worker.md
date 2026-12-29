@@ -56,11 +56,37 @@ names one; see [What the worker tells the Hub](#what-the-worker-tells-the-hub). 
 worker started: Hub api.infergrade.com, this machine is Mac Studio
 offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model
 models and servers that it fetches are kept in /Volumes/E/infergrade/files
+This worker sends each finished index run to InferGrade. Index results are public there once its public index is open; until then ...
 waiting for jobs
 job xjob-0123456789abcdef: capability-index, tier quick, batch 2, model spark-x2.6-4b
 ...
 delivered the report of job xjob-0123456789abcdef to the Hub
 ```
+
+**A model that this machine has no room for.** Nobody watches a worker, so on a Mac a capability index job whose memory estimate has no room for even one question at a time is not started. It fails
+with `memory estimate exceeded available budget, run not attempted`, before anything is prepared or fetched where that is known by then. That is what this machine could give at that moment. It is no
+score, and does not say that the file cannot run here: `infergrade capability-index run` starts it with a warning. On NVIDIA cards the same is looked at once the model's server has said what it takes.
+
+The same rule holds before every later start of a model server in the job, by a reading made for that start and for the number at once that it is started with. A reading from before a measurement, a wait or
+another benchmark does not count. Where not even one question fits, nothing more is started. Where fewer fit than the run had chosen by itself, a run that has not asked yet begins with as many as fit, and the
+report says so (`at_once_chosen.capped`, from what to what). Once the run has asked a benchmark with a number, it asks every later one of the same context with that number, also after a stop
+and whatever a later measurement would prefer. Where that many do not fit, it stops, and goes on when they do. Where the job names a number at
+once (`slots`), that number has to fit. It is never lowered: too little memory for it ends the job in the same way, and a benchmark whose server cannot load the model for it has no score, with that as the reason.
+(Under an older index that asks again what ran out, a later, larger reply limit may ask fewer at once, as in a run by hand, and the report says so.) Memory has four endings, and they are four different events:
+
+| What is said | What happened | The job in the Hub |
+|---|---|---|
+| `memory estimate exceeded available budget, run not attempted` | Nothing was asked. | Failed. No report. |
+| `run started, stopped before the next benchmark because the memory estimate exceeded available budget, 2 of 4 benchmarks complete (GPQA Diamond, MMLU-Pro)` | The estimate had no room for the next start. Nothing that was running was ended. | Back in the queue with that reason. No report yet. What was asked stays in the job's folder, and the same job goes on from there on this machine and asks no finished benchmark again. |
+| `run stopped before the next start because the free memory or the model's own memory figure was unavailable, 0 of 4 benchmarks complete` | On a Mac: macOS gave no figure for its free memory, or the model's server did not show what it takes. Whether there is room is not known, so nothing was started. | Back in the queue with that reason, and what was asked is kept. This counts as an attempt, so the Hub ends the job as failed after ten. |
+| `started, stopped at the memory guard, because memory pressure was critical`, beside a benchmark in the report | A benchmark was being asked, and the memory guard ended it, because the machine itself said that memory was short. | The report is sent, and that benchmark has no score. |
+
+A job that was given back is claimed again after a minute, and the memory is looked at before anything is started. An attempt that finds still no room asked nothing and does not count as one, so the job waits
+for as long as it takes. The Hub hands out this machine's oldest job first, so it also keeps the later ones waiting: cancel it in the Hub to let them through. A worker that takes
+a job up again says which of the four it was: `this machine had this job before: ...`.
+
+**Index results are public once the Hub's public index is open.** Until then only your account can see them. A worker that offers the capability index says so once when it starts, before it asks for a job: what anyone can read, what is never shown (your
+name, this machine's name and the model's answers), which questions were answered right (by their place, sent to compare runs and not shown), that for public runs InferGrade may ask Hugging Face about the repository and revision in the report, and that a run by hand sends nothing. One that no longer offers the index and still has an index report to send says it before it sends that. The desktop app shows none of the worker's lines but the one of the job that it runs.
 
 A job that ends otherwise has a line that says so with the reason, such as `failed job ...: the model file could not be
 fetched` or `gave job ... back to the queue: interrupted`. While nothing changes, `waiting for jobs`, or why the
@@ -210,6 +236,11 @@ there, as `"fetching_model"` or `"fetching_server"`, and otherwise `"preparing"`
 {"stage": "fetching_model", "bytes": 5368709120, "of_bytes": 22017163264}
 ```
 
+A run on a Mac looks at its memory and measures how many questions at once are fastest before a benchmark's first question, once for each context that the benchmarks
+need. Meanwhile `progress` says `{"stage": "preparing"}`, also between two benchmarks. That takes one to three minutes where nothing is kept
+yet, and the measurement itself ends after 300 seconds at the latest. The claim is renewed every 15 seconds from a thread of its own all the while. The report says
+how the number was chosen. A job that names `slots` skips the measurement, and its report says that. The memory is still looked at, for whether it holds that number.
+
 `progress` is left out for other job types. A Hub that does not know the field ignores it. If one refuses it (HTTP 400 or 422), the worker sends the
 same message without it at once, leaves it out for the rest of that claim and says so once.
 
@@ -237,7 +268,7 @@ report that the run wrote.
 
 ```json
 {"job_version": 1, "type": "capability-index", "setup": "small-q4",
- "index": "capability-index-v1.0-candidate.16", "tier": "quick", "protocol": "reference_v1",
+ "index": "capability-index-v0.2", "tier": "quick", "protocol": "reference_v1",
  "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
              "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"},
  "limits": {"component_wall_seconds": 43200}}
@@ -264,13 +295,44 @@ a setup whose server Runner starts itself may have it, because the run needs the
 `capability-index` to the Hub only if some setup has the entry. `experimental-setup --check` then lists the job
 type too.
 
-**Options.** A job may hold three fields more. Each is optional, and a job without them is what it was before.
+**Options.** A job may hold four fields more. Each is optional, and a job without them is what it was before.
 
 | Field | Means |
 |---|---|
 | `batch` | A whole number from 1 on, with tier `quick` only: ask [batch N](capability_index_batches.md) of each benchmark, as `run --batch N` does. The word `next` is not taken: the Hub names the number. |
 | `slots` | 1 to 16: how many questions are asked at once, as `run --slots` does. Without it the run chooses. |
 | `model` | In the place of `setup`: the model itself. |
+| `index_sha256` | The SHA-256 of the definition file of `index`: the job is for this very version. See [Which definition](#which-definition). |
+
+### Which definition
+
+A job names its index, and its `tier` by the id that is stored, never by the name that a person reads. `index_sha256` adds the version. What the worker makes of it,
+before it fetches or starts anything:
+
+| The job names | Then |
+|---|---|
+| the current index or `capability-index-v1.0-candidate.16`, without a version | It runs, as before the field. Their files never change. |
+| one of these or an offered draft, with the version that this Runner has | It runs. |
+| the same name with another version | Refused: "this Runner's capability-index-v0.2 is another version than the job names". |
+| a draft without a version | Refused: "a job for a draft of the index must name its version, and this one does not". A draft changes under one name. |
+| a draft that the worker was not started with | Given back, not failed, and no attempt is used: "not started: this worker was not started with --offer-draft ...". What it asked before is kept. |
+| an index or a tier that this Runner does not have | Refused: "this Runner does not know that index or tier". |
+| an older index that it still has a file of | Refused: "this Runner's index run asks ... under reference_v1, and no other index". |
+
+**A draft** is offered and run only by a worker that was started with its full name:
+
+```bash
+infergrade experimental-worker --capability-index --offer-draft capability-index-v0.1-stable-ids
+```
+
+The worker says so when it starts. No setting and no environment variable does the same, and the desktop app does not do it.
+
+**The file is read once for a job.** What was checked against `index_sha256` is what the run works by, to its end. A draft's file that is changed meanwhile
+changes nothing of that job; the next claim offers the new version, and a job for the old one is refused. A run that was begun under one version of a draft is
+not continued under another, by a job or by hand.
+
+**The report names the definition**, by name and SHA-256: `setup.definition` is the one that the run was asked under, and `index.index` with
+`index.definition_sha256` the one that it is read with. A Hub can hold the first to its job as it holds `setup.model.sha256`.
 
 ### A model that the job names
 
@@ -331,8 +393,8 @@ where Docker is running ([what each sandbox does](livecodebench.md#in-a-sandbox)
 tests them in a closed container. Allowing the index for a setup allows both. A job asks a tier and nothing that
 runs only on request, so it never asks the extension, whose agent tasks run in containers of their own.
 
-**Which index.** The run asks the index that this copy of Runner defines as its current one, today
-`capability-index-v1.0-candidate.16`. A job that names another index is accepted as a job if Runner still has
+**Which index.** A job can name the index that this copy of Runner defines as its current one, today
+`capability-index-v0.2`, or the last candidate, `capability-index-v1.0-candidate.16`. A job that names an older index is accepted as a job if Runner still has
 that index's definition file, and then fails with the reason that the run asks no other index. A job for an
 index or a tier without a definition here is refused like any job outside the vocabulary. A batch that no benchmark
 of the quick tier has fails with the number of batches there are. Some benchmarks have fewer than others: the
@@ -357,6 +419,7 @@ page. They stay there.
 
 | What happens | Then |
 |---|---|
+| The memory estimate has no room for the next benchmark | The job goes back to the queue with what it has measured, and continues there when there is room. See the three endings under "A model that this machine has no room for" above. |
 | The run is stopped, or the job is cancelled in the Hub | As for a panel. The same job, claimed again, continues in its folder, and no finished benchmark is asked again. |
 | The run stops because a program that the model wrote may still be running | The job fails and the machine is on hold until a person has looked, see [above](#when-a-program-may-still-be-running). |
 | The machine stays busy with another benchmark or model server for 30 minutes, or another run holds the benchmark lock, as the normal listener does from download to upload | The job goes back to the queue with what it has measured. This does not count as an attempt. |
@@ -377,8 +440,9 @@ asks for work and names `capability-index`, its request also carries `capability
  "setups": ["big-q8", "other-q4", "small-q4"],
  "ready": ["big-q8", "other-q4", "small-q4"],
  "capability_index": {
-   "report_format": "infergrade.capability_index_run.candidate_7",
-   "indexes": {"capability-index-v1.0-candidate.16": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
+   "report_format": "infergrade.capability_index_run.candidate_8",
+   "indexes": {"capability-index-v0.2": {"protocol": "reference_v1", "tiers": ["quick", "standard"]},
+               "capability-index-v1.0-candidate.16": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
    "setups": {"big-q8": {},
               "small-q4": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
                                        "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}},
@@ -392,8 +456,25 @@ asks for work and names `capability-index`, its request also carries `capability
 - `report_format` is the name of the format this Runner's run writes its report in, the report's own `version`.
   A Hub that cannot read that format can keep the job. Without this, the run would take its hours and the report
   would be refused when it is sent.
-- `indexes` is what this Runner runs: its current index and no other, with the one protocol a job may name and the
-  tiers in the definition's order.
+- `indexes` is this Runner's current index and the last candidate, each with the one protocol a job may name and the
+  tiers in the definition's order. It never names a draft, so a Hub from before `definitions` never hears of one.
+- `definitions` holds every index that a job can name here, those two and each draft that the worker was started with:
+
+  ```json
+  "definitions": {"capability-index-v0.2":
+                    {"sha256": "<sha256>", "protocol": "reference_v1", "state": "released", "default": true, "draft": false,
+                     "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10},
+                  "capability-index-v1.0-candidate.16":
+                    {"sha256": "<sha256>", "protocol": "reference_v1", "state": "candidate", "default": false, "draft": false,
+                     "tiers": [{"id": "quick"}, {"id": "standard"}, {"id": "full"}], "first_tier": "quick", "batches": 10},
+                  "capability-index-v0.1-stable-ids":
+                    {"sha256": "<sha256>", "protocol": "reference_v1", "state": "draft", "default": false, "draft": true,
+                     "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10}}
+  ```
+
+  `default` marks the current one. A tier's `id` is what a job names, and `name`, where the definition gives one, what a person reads.
+  A batch goes with `first_tier`, up to `batches`. A claim with this field takes a job with `index_sha256`. A Runner from before it refuses every
+  job that has one, so a Hub sends it only to a worker whose claim has `definitions` with that very SHA-256.
 - `setups` holds the offered setups that allow the index, each with its `capability_index` entry as the setup file
   has it: `{}` for any sampler a job quotes, or the one sampler the setup names. A setup that is not in it does not
   allow the index. Here that is `other-q4`.
@@ -420,12 +501,13 @@ not know `options` does not look at it.
 A job without those fields fits if its index is in `indexes`, its tier and protocol are that index's, its setup is in `setups`, and the
 setup names no sampler or the job's own. A sampler is the same when it has the same settings with the same values,
 `20` and `20.0` being one value, and the same source. A job that names its model needs no setup: it fits if `model_fetch` is
-true and, for a built-in model, the claim names it with the job's sampler and the job's `sha256`, and has `builtin_identity`. A `batch` or `slots` must be at most the number in `options`. The Hub can hold a job against this when it is queued and when
+true and, for a built-in model, the claim names it with the job's sampler and the job's `sha256`, and has `builtin_identity`. A `batch` or `slots` must be at most the number in `options`. A job for a
+draft, or one with `index_sha256`, fits by `definitions` in the place of `indexes`: the same name, version, tier and protocol, and a `batch` with `first_tier` alone. The Hub can hold a job against this when it is queued and when
 it is handed out. `python/runner-core/tests/experimental_offer_v1.examples.json` has one such request with jobs
-that fit and jobs that do not, and Runner's tests run them: the first all run, and the others all fail before the
+that fit and jobs that do not, and under `with_definitions` the same request with that field and rows for it. Runner's tests run them: the first all run, and the others all fail before the
 run is called.
 
-If the run cannot be loaded, the request names no index and no format, and no job fits.
+If the run cannot be loaded, the request names no index, no format and no `definitions`, and no job fits.
 The worker leaves `capability_index` out when it does not name the job type. With more than 64 setups in the file it
 offers no setup, as [above](#experimental-worker), and `setups` is then empty. A Hub that does not read
 `capability_index` is not affected by it: it pairs any job type a machine names with any of its setups, as before,
@@ -459,8 +541,15 @@ A run that somebody started by hand has no job. `infergrade capability-index del
 afterwards, by the same rule: see
 [Send a finished run to the Hub](capability_index_run.md#send-a-finished-run-to-the-hub). A job's own run does not need it.
 
+What a job sets that is not the index's own is in the report's `setup.overrides`: its sampler for a model that Runner does not list, and a time limit other than 12 hours.
+See [what shows how a run was asked](capability_index_run.md#what-shows-how-a-run-was-asked).
+
+A job that names its model by a link has no field for the model's levels of reasoning. Such a model is asked at its chat template's default, and the report says
+`the_templates_default`. The built-in models have their levels with a source.
+
 For the other job types, the lane's own report: the model label, digests of the model and server files, context
 size and GPU layers, all settings, counts, timings, item ids and a memory summary. For an
 attached server it includes its loopback address. It holds no questions, replies or file
-paths. Reports must be marked experimental and not publishable, or the Hub refuses them.
+paths. The Hub takes a report of this queue only with the marks `"experimental": true` and `"publishable": false`. They keep it apart from the Hub's older, verified results, and do not say whether it is
+shown: who can see an index result is the Hub's rule. An index report gets the second mark only as it is sent.
 When something fails, only a short fixed reason is sent.

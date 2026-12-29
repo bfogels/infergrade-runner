@@ -1,4 +1,5 @@
 """The agent-task list and its samples follow their written rule and nothing else."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import json
 from pathlib import Path

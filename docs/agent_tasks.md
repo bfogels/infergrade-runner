@@ -384,9 +384,9 @@ itself failed. It works for 2.1 too.
 ### Context, and why a run takes hours
 
 Terminus 2 sends its whole history again with every turn. The server that Runner starts keeps earlier prompts
-cached, so each turn costs the new part only: the last reply and what the terminal printed. A published
-measurement counted 8 to 17 million input tokens for one task of 4.1 with models of this size. Nearly all of
-those are read from the cache here.
+cached, so each turn costs the new part only: the last reply and what the terminal printed. Counted without a
+cache, one task of 4.1 reads very many input tokens. Nearly all of those are read from the cache here. How many
+they are was not measured here.
 
 When fewer than 8,000 tokens are free beside one full reply, Terminus 2 hands over to itself: three more requests
 (a summary, questions about it, answers), then it goes on with the summary in place of the history. The first
@@ -408,8 +408,8 @@ uses mini-swe-agent 3.1.0 with up to 500 steps and three tries. A run here has 6
 hour, 100 turns of Terminus 2, replies of up to 8,192 tokens and a quantized model. It answers how one setup
 does against another on this machine, and nothing about a model card's number.
 
-Scores published for models of about 30B run from 0 to about 35 percent under the easier conditions. On six tasks
-one task is 17 points. For models much smaller than that, expect no task to pass.
+Expect a model of about 30B to pass few of these tasks, even under the easier conditions. On six tasks one task is
+17 points. For models much smaller than that, expect no task to pass.
 
 ## Pi as the agent
 

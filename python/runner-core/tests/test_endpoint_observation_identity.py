@@ -1,5 +1,6 @@
 """Endpoint comparison needs two independently observed sets of requests."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import unittest
 
 from infergrade import endpoint_compare as pair

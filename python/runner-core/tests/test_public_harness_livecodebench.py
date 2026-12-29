@@ -2,6 +2,7 @@
 
 test_public_harness_livecodebench_real.py runs the real EvalScope on programs that the test wrote.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import argparse
 import collections
 import contextlib
@@ -362,9 +363,10 @@ class LogTests(unittest.TestCase):
         self.assertEqual({name: value for name, value in said.items() if isinstance(value, bool)},
                          {"own_grade_protected": False, "other_grades_protected": True, "one_sandbox_per_problem": True, "independently_checked": False})
         self.assertEqual((said["open_points"], said["closed_points"]), ([lcb.OWN_GRADE, lcb.UNCHECKED], [lcb.OTHER_GRADES]))
-        for words in ("can pass its own problem without solving it", "inside the process that holds the expected outputs"):
+        for words in ("could in principle pass its problem without solving it", "inside the process that holds the expected outputs"):
             self.assertIn(words, lcb.OWN_GRADE)
-        self.assertIn("Do not use these grades as a trusted public score", lcb.UNCHECKED)
+        self.assertIn("not been checked by an independent regrade", lcb.UNCHECKED)
+        self.assertNotIn("Do not use", lcb.UNCHECKED)  # a mark beside the score, which stays public
         # Other panels' reports keep their exact fields.
         self.assertEqual((lcb.integrity({}), lcb.integrity({"model_code": "elsewhere"})), ({}, {}))
         # The lane puts it into the report and into a regrade's result, and prints it after a run.

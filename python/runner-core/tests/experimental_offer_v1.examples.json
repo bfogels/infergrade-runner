@@ -19,7 +19,7 @@
    "one-sampler"
   ],
   "capability_index": {
-   "report_format": "infergrade.capability_index_run.candidate_7",
+   "report_format": "infergrade.capability_index_run.candidate_8",
    "indexes": {
     "capability-index-v1.0-candidate.6": {
      "protocol": "reference_v1",
@@ -520,5 +520,237 @@
     "batch": 1
    }
   }
- ]
+ ],
+ "with_definitions": {
+  "about": "The same claim from a Runner that also says `definitions` in its `capability_index`: every index that a job can name there, with the SHA-256 of its definition file. `fits` and `does_not_fit` are to be read against `claim` with this `definitions` in it. Such a Runner takes a job's `index_sha256` and refuses a job whose version is another. Every job above fits or does not fit it as it did. A claim without `definitions` fits no job that has `index_sha256`. `indexes` never names a draft. A tier's `id` is what a job names, and its `name`, where there is one, what a person reads. A batch goes with `first_tier`, up to `batches`.",
+  "definitions": {
+   "capability-index-v1.0-candidate.6": {
+    "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    "protocol": "reference_v1",
+    "state": "candidate",
+    "default": true,
+    "draft": false,
+    "tiers": [
+     {
+      "id": "quick"
+     },
+     {
+      "id": "standard"
+     },
+     {
+      "id": "full"
+     }
+    ],
+    "first_tier": "quick",
+    "batches": 10
+   },
+   "capability-index-v0.1-stable-ids": {
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "protocol": "reference_v1",
+    "state": "draft",
+    "default": false,
+    "draft": true,
+    "tiers": [
+     {
+      "id": "quick",
+      "name": "Standard"
+     },
+     {
+      "id": "standard",
+      "name": "Complete"
+     }
+    ],
+    "first_tier": "quick",
+    "batches": 10
+   }
+  },
+  "fits": [
+   {
+    "why": "the current index, by its version",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "setup": "any-sampler",
+     "index": "capability-index-v1.0-candidate.6",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    }
+   },
+   {
+    "why": "a draft by its version, and the tier that is shown as Complete",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "setup": "any-sampler",
+     "index": "capability-index-v0.1-stable-ids",
+     "tier": "standard",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+   },
+   {
+    "why": "a batch of a draft's first tier",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "setup": "any-sampler",
+     "index": "capability-index-v0.1-stable-ids",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "batch": 2
+    }
+   }
+  ],
+  "does_not_fit": [
+   {
+    "why": "another version of the current index",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "setup": "any-sampler",
+     "index": "capability-index-v1.0-candidate.6",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+   },
+   {
+    "why": "another version of a draft",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "setup": "any-sampler",
+     "index": "capability-index-v0.1-stable-ids",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    }
+   },
+   {
+    "why": "a draft without its version",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "setup": "any-sampler",
+     "index": "capability-index-v0.1-stable-ids",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     }
+    }
+   },
+   {
+    "why": "a draft that the claim does not name",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "setup": "any-sampler",
+     "index": "capability-index-v0.1",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+   },
+   {
+    "why": "a tier that the draft does not have",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "setup": "any-sampler",
+     "index": "capability-index-v0.1-stable-ids",
+     "tier": "full",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+   }
+  ]
+ }
 }

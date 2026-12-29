@@ -183,8 +183,8 @@ This decides how long a run takes and how much context it needs.
   what was done. Runner keeps that grade and marks the task: see below. The same holds for a task with a
   reply that ended where the context did.
 
-Reports from others give 220,000 to 280,000 input tokens and 6,000 to 8,000 output tokens per task for a model
-of 30 billion parameters. We have not measured that.
+So a task reads many times more tokens than the model writes. How many, for a model of 30 billion parameters, was
+not measured here.
 
 ## How a task ends
 

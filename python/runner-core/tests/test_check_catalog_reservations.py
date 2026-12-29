@@ -4,6 +4,7 @@ No network, keys or signing. Signed files are synthetic envelopes whose
 payloads are rebuilt with the builder's own staged-payload helpers.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import importlib.util
 import json

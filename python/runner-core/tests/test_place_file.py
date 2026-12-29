@@ -1,4 +1,5 @@
 """A finished download gets its name and never replaces another file, on each way there is. Somebody else takes the name in the last moment before each step."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import errno
 import hashlib

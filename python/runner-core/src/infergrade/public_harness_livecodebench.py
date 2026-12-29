@@ -75,10 +75,10 @@ PARTS = (
 # What a run's report says about how far its grades can be trusted. The benchmark's test runner executes a program
 # inside the process that holds the expected outputs and decides the result (EvalScope 1.16.0, live_code_bench:
 # testing_util.py compile_code and grade_stdio, evaluate_utils.py _temp_run). No sandbox around it changes that.
-OWN_GRADE = ("A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process "
-             "that holds the expected outputs and records the result.")
+OWN_GRADE = ("The benchmark's own test runner executes a program inside the process that holds the expected outputs and records the result, "
+             "so a program could in principle pass its problem without solving it.")
 OTHER_GRADES = "Each problem's program is tested in a sandbox of its own, so it cannot read or change another problem's tests, program or grade."
-UNCHECKED = "Nobody independent has checked this arrangement. Do not use these grades as a trusted public score."
+UNCHECKED = "The grades have not been checked by an independent regrade: do not rest a decision on them alone."
 
 
 def integrity(settings: Mapping[str, Any]) -> Dict[str, Any]:

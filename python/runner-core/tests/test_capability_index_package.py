@@ -4,6 +4,7 @@ No model, GPU, server or Hub. The installed Runner here is a copy of what the de
 temporary folder, run by a Python that sees nothing else: no scripts/, no repository and no site-packages. The lane, the
 downloads and the machine are replaced there as `test_capability_index_job` replaces them for the real run.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
 import io
@@ -17,7 +18,7 @@ import unittest
 from unittest import mock
 
 from infergrade import __version__, capability_index_files as files, capability_index_job as index_job, cli
-from infergrade import public_harness as lane
+from infergrade import llama_cpp_builds, public_harness as lane
 from test_experimental_jobs import EXAMPLES
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -36,7 +37,7 @@ work, given = Path(sys.argv[2]), json.loads(Path(sys.argv[3]).read_text())
 from infergrade import capability_index_files as files, capability_index_job as index_job, cli, experimental_jobs as jobs, public_harness as lane
 from infergrade.paths import runner_root
 
-said = {"root": str(runner_root()), "missing": files.missing(), "not_carried": index_job.not_carried(), "types": jobs.offer_now(given["setups"])[0],
+said = {"root": str(runner_root()), "missing": files.missing(), "not_carried": index_job.not_carried(), "why_not_offered": index_job.offer_problem(given["setups"]), "types": jobs.offer_now(given["setups"])[0],
         "offer": index_job.offer(jobs.offer_now(given["setups"])[0], given["setups"])}
 if given["what"] == "refusal":
     said["describe"] = cli.main(["capability-index", "describe"])
@@ -45,10 +46,10 @@ if given["what"] == "refusal":
         index_job.run(given["job"], work / "state" / "job-00000001", given["setups"], print)
     except lane.HarnessError as error:
         said["job"] = str(error)
-else:
+elif given["what"] == "run":
     index, asked = index_job.index_run(), []
 
-    def run(request, folder, cache, resume=False, say=None, beside_others=False):
+    def run(request, folder, cache, resume=False, say=None, beside_others=False, go=None, by_this_macs_memory=False):
         asked.append(request["panel"])
         folder.mkdir(parents=True, exist_ok=True)
         report = given["reports"][request["panel"]]
@@ -69,6 +70,9 @@ else:
                         ("server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "the pinned server"}),
                         ("fetch", fetch), ("machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), ("wait_until_free", lambda say, shared=False: None)):
         setattr(index, name, value)
+    # A machine with room: a job starts nothing where it cannot be known whether there is any.
+    index.escalate.memory_of = lambda request, cache, say, go=None: {"cache_mib_per_token": 0.0, "other_mib": 100.0, "working_set_mib": 27648.0, "processor_mib": 0.0}
+    index.escalate.mac_memory, index.escalate.MAC_SETTLES_SECONDS, index.MEASURED_ON = lambda enough=None: {"mib": 24000.0, "stands": False}, 0, ()
     lane.run, lane.rescore, lane.readiness_problem = run, rescore, lambda *_: None
     jobs._saved_cuda_mask, index_job.cards = lambda: None, lambda: None  # the cards of this machine are not the test's
     model = work / "model.json"
@@ -140,7 +144,7 @@ class Command(unittest.TestCase):
         self.assertNotIn("capability-index", self.said("--help")[1])
         code, text = self.said("capability-index", "--help")
         # `pool` is a prototype (capability_index_batches); with it the usage line no longer fits one line of a terminal.
-        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,report,deliver,compare,pool,describe}"))
+        self.assertEqual((code, " ".join(text.split()[:5])), (0, "usage: infergrade capability-index [-h] {plan,run,measure-at-once,report,deliver,compare,pool,describe,migrate}"))
 
     def test_it_has_the_scripts_commands_and_options(self):
         def options(parser):
@@ -154,14 +158,15 @@ class Command(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ours.parse_args(["describe"]).index_command, "describe")  # its options are read when it is used
         self.assertEqual(options(ours), options(script))
-        self.assertEqual(sorted(options(script)), ["compare", "deliver", "describe", "plan", "pool", "report", "run"])
+        self.assertEqual(sorted(options(script)), ["compare", "deliver", "describe", "measure-at-once", "migrate", "plan", "pool", "report", "run"])
         self.assertIn("--hours", {flag for row in options(ours)["run"] for flag in row[0]})
 
     def test_describe_and_plan_say_what_the_script_says(self):
         with mock.patch.object(index, "accelerator", return_value="metal"), mock.patch.object(index, "docker_ready", return_value=True), \
                 mock.patch.object(index, "memory_gb", return_value=64.0), mock.patch.object(index, "sandbox_problem", return_value=None), \
+                mock.patch.object(index.escalate, "mac_look", return_value=None), \
                 mock.patch.dict("os.environ", {"INFERGRADE_HARNESS_CACHE_DIR": tempfile.gettempdir() + "/no-such-harness-cache"}):
-            for words in (("describe",), ("plan", "--model", "lfm3-1.7b", "--tier", "standard"), ("plan", "--model", "spark-x2.6-4b", "--tier", "full", "--tool-use-diagnostic")):
+            for words in (("describe",), ("plan", "--model", "lfm3-1.7b", "--tier-name", "complete"), ("plan", "--model", "spark-x2.6-4b", "--index", files.definition.LAST_CANDIDATE, "--tier", "full", "--tool-use-diagnostic")):
                 with self.subTest(words=words):
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -190,12 +195,15 @@ class Command(unittest.TestCase):
             self.assertEqual(index.commit(), "v" + __version__)
 
 
+OLDER = files.definition.load(files.definition.LAST_CANDIDATE)  # which every worker offers beside the current index
+
+
 class Files(unittest.TestCase):
     """What the run reads beside the package, and that every way of installing Runner carries it."""
 
     def test_the_list_is_what_the_current_definition_asks(self):
         needed, tiers = files.needed(), files.needed(on_request=False)
-        self.assertEqual(needed[:3], ["runtime/capability_index/%s.json" % index.INDEX, "runtime/llama_cpp_native_releases.json", "runtime/public_harness/harnesses.json"])
+        self.assertEqual(needed[:3], ["runtime/capability_index/%s.json" % index.INDEX, "runtime/llama_cpp_index_builds.json", "runtime/public_harness/harnesses.json"])
         self.assertEqual(len(needed), len(set(needed)))
         panels = lambda found: {name[len(files.LANE + "panels/"):-len(".json")] for name in found if name.startswith(files.LANE + "panels/")}  # noqa: E731
         # An agent's benchmark names tasks of the task list, which is one of the listed files, and no panel file.
@@ -214,7 +222,7 @@ class Files(unittest.TestCase):
         for folder, names in (*files.FOLDERS.values(), files.AGENT_TASKS):
             self.assertEqual(sorted(names), sorted(path.name for path in (ROOT / files.LANE / folder).iterdir() if path.is_file()), folder)
             self.assertEqual({name for name in needed if name.startswith(files.LANE + folder + "/")}, {files.LANE + "%s/%s" % (folder, name) for name in names})
-        self.assertTrue({name for name in tiers if "/livecodebench/" in name} and {name for name in tiers if "/scicode/" in name})
+        self.assertTrue({name for name in tiers if "/livecodebench/" in name} and {name for name in needed if "/scicode/" in name})
         # The task lists of the extension are carried for a run by hand and not for a job, which asks a tier, and so are the batch panels that only `run --batch` asks.
         self.assertEqual(any("/agent_tasks/" in name for name in needed), any(spec.get("agent") for spec in index.DEFINITION["components"].values()))
         self.assertEqual(any("/agent_tasks/" in name for name in tiers), any(index.COMPONENTS[name].get("agent") for tier in index.TIERS.values() for name in tier))
@@ -228,6 +236,9 @@ class Files(unittest.TestCase):
             self.assertEqual(files.missing(root=root), [files.current(), files.SERVERS, files.PINS, files.STYLE])
             install(root)
             self.assertEqual(files.missing(root=root), [])
+            beside = files.of(files.definition.LAST_CANDIDATE)  # a person can still name it, and a worker offers it where it is there
+            self.assertIn(beside, files.needed(root=root))
+            self.assertNotIn(beside, files.needed(on_request=False, root=root))
             panel = sorted(index.TIERS["quick"].values())[0]
             (root / files.LANE / "panels" / (panel + ".json")).unlink()
             self.assertEqual(files.missing(on_request=False, root=root), [files.LANE + "panels/%s.json" % panel])
@@ -361,7 +372,7 @@ class Installed(unittest.TestCase):
         self.assertEqual((said["missing"], said["not_carried"]), ([], None))
         # The command: describe, plan, run and report, with the tier's benchmarks asked in the index's order.
         self.assertEqual((said["describe"], said["plan"], said["run"], said["report"]), (0, 0, 0, 0))
-        self.assertIn("%s (candidate)" % index.INDEX, done.stdout)
+        self.assertIn("%s (released)" % index.INDEX, done.stdout)
         left = [name for name in said["tiers"]["quick"] if said["components"][name].get("needs_customer")]  # the stand-in machine has no room for a second model
         expected = [said["tiers"]["quick"][name] for name in said["order"] if name in said["tiers"]["quick"] and name not in left]
         self.assertEqual((said["by_hand"], said["as_a_job"]), (expected, expected))
@@ -374,19 +385,34 @@ class Installed(unittest.TestCase):
         self.assertIn("Runner    v" + __version__, (self.work / "by-hand" / "index-report.txt").read_text())
         # The job: claimed with the offer, run in its own folder, and its report sent as the run wrote it.
         self.assertEqual(said["job"], {"claimed": True, "job_id": "job-00000001", "status": "completed", "stop": False})
-        self.assertEqual(said["sent"], json.loads((self.work / "state" / "job-00000001" / "index" / "index-report.json").read_text()))
+        self.assertEqual(said["sent"], {**json.loads((self.work / "state" / "job-00000001" / "index" / "index-report.json").read_text()), "publishable": False})
         self.assertEqual((said["sent"]["setup"]["commit"], said["sent"]["setup"]["model"]["sampler"], said["sent"]["index"]["index"]), ("v" + __version__, JOB["sampler"], JOB["index"]))
+        # This kind of machine has a server in the pinned build, so the copy offers the index. One without is in the test after this.
+        self.assertIsNone(said["why_not_offered"])
         self.assertIn(index_job.JOB_TYPE, said["types"])
         options = said["claim"]["capability_index"].pop("options")  # the copy carries the panel of every batch
         self.assertEqual((options["batch"], options["slots"], options["model_fetch"], sorted(options["builtin_models"])), (10, 16, False, sorted(index.MODELS)))
         machine = ("free_disk_bytes", "memory_bytes", "model_memory_bytes", "machine")  # `offer` alone was given no folder, and the probe replaced the memory after it
         self.assertEqual({key: value for key, value in said["offer"]["capability_index"].pop("options").items() if key not in machine},
                          {key: value for key, value in options.items() if key not in machine})
-        self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},
-                                                             "setups": {"small-q4": {}}})
+        self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}, OLDER["index"]: {"protocol": "reference_v1", "tiers": list(OLDER["tiers"])}},
+                                                             "setups": {"small-q4": {}}, "definitions": said["claim"]["capability_index"]["definitions"]})
+        self.assertEqual({name: one["sha256"] for name, one in said["claim"]["capability_index"]["definitions"].items()}, {index.INDEX: index.DEFINITION["sha256"], OLDER["index"]: OLDER["sha256"]})
         self.assertEqual(said["sent"]["version"], said["claim"]["capability_index"]["report_format"])  # the report is in the format the claim named
         self.assertEqual(said["offer"], {"capability_index": said["claim"]["capability_index"]})
         self.assertNotIn(str(self.resources), json.dumps(said["sent"]))  # no folder of the installed Runner in what is sent
+
+    def test_a_copy_whose_pinned_build_has_no_server_for_this_machine_offers_no_index_and_says_why(self):
+        without = self.work / "Without" / "Resources"
+        shutil.copytree(self.resources, without)
+        place = without / llama_cpp_builds.TABLE
+        table = json.loads(place.read_text())
+        table["builds"][table["current"]]["archives"] = {}  # the earlier builds keep theirs, and no run fetches one of those
+        place.write_text(json.dumps(table))
+        said, _ = self.probe("offer", without / "runner-core/src")
+        self.assertEqual((said["root"], said["not_carried"]), (str(without), None))  # nothing else is missing
+        self.assertEqual((said["types"], said["offer"]), (["endpoint-performance", "public-benchmark"], {}))
+        self.assertIn("the pinned llama.cpp build, %s, has no server for this kind of machine yet" % table["current"], said["why_not_offered"])
 
     def test_a_copy_that_lacks_a_file_of_a_tier_says_so_and_offers_no_index(self):
         lacking = self.work / "Lacking" / "Resources"

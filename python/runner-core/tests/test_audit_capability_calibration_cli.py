@@ -1,4 +1,5 @@
 """version selection and fail-closed rejection in the calibration CLI (real subprocesses, synthetic files)."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import subprocess
 import sys

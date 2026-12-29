@@ -3,6 +3,7 @@
 
   python3 scripts/speed_grid.py plan   --model spark-x2.6-4b
   python3 scripts/speed_grid.py run    --model spark-x2.6-4b --cards 0
+  python3 scripts/speed_grid.py run    --model spark-x2.6-4b --check
   python3 scripts/speed_grid.py report --output speed-runs/spark-x2.6-4b-q4_k_m-cards-0
 
 One command measures a small grid of context length by requests in parallel. Each cell is one
@@ -50,6 +51,7 @@ RECORD, REPORT = "speed-grid-run.json", "speed-grid-report"
 SHORT = "short-chat-30-v1"
 CONTRACTS = {4096: "contract-chat-30-4k-v2", 8192: "contract-chat-30-8k-v1", 16384: "contract-chat-30-16k-v1", 32768: "contract-chat-30-32k-v1"}
 REPLY_TOKENS = 256
+CHECK = "speed-check-v0.1"  # the short speed run: the same cells on every machine, in runtime/speed_check/
 MEMORY_MARK = "  ‡"  # after a row of the text report whose prompts filled less than half of its context
 LIMIT = "limit"  # the context the model was trained for
 # What is measured when nothing is named: (contexts, requests in parallel), for the whole grid and for --quick.
@@ -490,7 +492,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
                  setup["reply_tokens"], " · quick" if setup["quick"] else ""),
              "Memory    %s: %s. Estimates are context_capacity's, from the file's header%s" % (
                  setup["memory_budget_is"], gib(setup["memory_budget_bytes"]), " (%s)" % summary["estimate"]["cache_layout_policy"] if summary["estimate"].get("cache_layout_policy") else ""),
-             "Runner    %s" % (setup["commit"] or "unknown"), ""]
+             "Runner    %s" % (setup["commit"] or "unknown"),
+             *(["Check     %s: the same cells on every machine, so compare it with other runs of this check" % setup["check"]["check"]] if setup.get("check") else []), ""]
     if summary["not_evidence"]:
         lines += ["NOT SPEED EVIDENCE for this machine. The path worked; the times say little:"] + ["  - %s" % line for line in summary["not_evidence"]] + [""]
     if summary["estimate"]["status"] != "estimated":
@@ -565,9 +568,26 @@ def prepare(workloads: Sequence[str], say: Callable[[str], None], cache: Path) -
         lane.prepare(cache, name="evalscope")
 
 
+def speed_check() -> Dict[str, Any]:
+    """The cells of the speed check, which have to be what this command asks for them: one file says what two machines are compared on."""
+    path = ROOT / "runtime/speed_check" / (CHECK + ".json")
+    found = lane._load(path)
+    contexts, parallel = ([sorted({cell[key] for cell in found["cells"]}) for key in ("context_tokens", "at_once")])
+    asked = [{"context_tokens": context, "at_once": many, "workload": workload_for(context, found["reply_tokens"]), "requests": requests_for(workload_for(context, found["reply_tokens"]), many, False)}
+             for context in contexts for many in parallel]
+    if found["check"] != CHECK or found["cells"] != asked or found["client"]["lock_sha256"] != lane._load(ROOT / "runtime/public_harness/harnesses.json")["harnesses"][found["client"]["name"]]["lock_sha256"]:
+        raise GridError("%s does not say what this version of the command asks. A changed load or client needs a new check" % path.name)
+    return {"contexts": contexts, "parallel": parallel, "reply_tokens": found["reply_tokens"], "named": {"check": CHECK, "sha256": lane._sha256_file(path)}}
+
+
 def chosen(args: argparse.Namespace) -> Tuple[Dict[str, Any], str, int, List[Any], List[int]]:
     model, kind = load_model(args.model, args.label), index.accelerator()
     layers = 0 if kind == "cpu" or args.cpu else 99
+    if args.check:
+        fixed = speed_check()
+        if args.quick or args.contexts or args.parallel or args.reply_tokens != fixed["reply_tokens"]:
+            raise GridError("--check asks the same cells everywhere, so it goes without --quick, --contexts, --parallel and --reply-tokens")
+        return model, kind, layers, list(fixed["contexts"]), list(fixed["parallel"])
     grid = DEFAULTS["cpu" if layers == 0 else kind][bool(args.quick)]
     parallel = numbers(args.parallel, "--parallel", 1, 64) if args.parallel else list(grid[1])
     return model, kind, layers, contexts_from(args.contexts, "cpu" if layers == 0 else kind, bool(args.quick)), parallel
@@ -617,8 +637,9 @@ def run(args: argparse.Namespace) -> int:
         raise GridError("--reply-tokens is from 16 to 512: the contract workloads leave room for no more")
     cards, shared = cards_of(args, model, kind, layers), bool(args.share_machine)
     where = "cards-%s" % cards.replace(",", "-") if cards else "cpu" if layers == 0 else kind
-    output = Path(args.output or "speed-runs/%s-%s%s" % (model["label"], where, "-quick" if args.quick else "")).resolve()
+    output = Path(args.output or "speed-runs/%s-%s%s" % (model["label"], where, "-check" if args.check else "-quick" if args.quick else "")).resolve()
     files = Path(args.files).resolve() if args.files else output.parent / "files"
+    index.refuse_another_server(output, kind, args.server_binary, RECORD)
     output.mkdir(parents=True, exist_ok=True)
     files.mkdir(parents=True, exist_ok=True)
     say("speed grid: %s on %s -> %s" % (model["label"], where, output))
@@ -632,17 +653,20 @@ def run(args: argparse.Namespace) -> int:
     setup: Dict[str, Any] = {
         "accelerator": kind, "gpu_layers": layers, "cards": cards, "contexts": resolved(contexts, trained), "parallel": parallel, "quick": bool(args.quick),
         "reply_tokens": args.reply_tokens, "cell_minutes": args.cell_minutes or CELL_MINUTES[bool(args.quick)], "request_seconds": args.request_seconds,
-        "runtime": found["runtime"], "server_sha256": found["server_sha256"], "shared_machine": shared,
+        "runtime": found["runtime"], "server_sha256": found["server_sha256"], **index.libraries_in(found), "shared_machine": shared,
         "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "bytes": os.path.getsize(found["model"]), "trained_context": trained,
                   **({"source": index.model_source(model.get("url"))} if index.model_source(model.get("url")) else {})},  # where the file is from, when its address says so
-        "memory_budget_bytes": budget, "memory_budget_is": budget_is, "machine": seen, "commit": index.commit()}
+        "memory_budget_bytes": budget, "memory_budget_is": budget_is, "machine": seen, "commit": index.commit(), **({"check": speed_check()["named"]} if args.check else {})}
     saved, cells = output / RECORD, {}
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))
-        same = ("accelerator", "gpu_layers", "cards", "quick", "reply_tokens", "server_sha256", "memory_budget_bytes", "request_seconds")
-        changed = [key for key in same if before["setup"].get(key) != setup[key]] + [key for key in ("sha256", "label") if before["setup"]["model"].get(key) != setup["model"][key]]
+        same = ("accelerator", "gpu_layers", "cards", "quick", "reply_tokens", "server_sha256", "memory_budget_bytes", "request_seconds", "check")
+        changed = [key for key in same if before["setup"].get(key) != setup.get(key)] + [key for key in ("sha256", "label") if before["setup"]["model"].get(key) != setup["model"][key]]
+        other = index.another_server([before["setup"]], found)
+        changed += ["llama-server"] if other and not any(name.startswith("server") for name in changed) else []
         if changed:
-            raise GridError("%s holds a grid with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
+            raise GridError("%s holds a grid with another setup (%s). Choose another --output, or the same options as before%s" % (output, ", ".join(changed), ". " + other if other else ""))
+        setup["runtime"] = before["setup"].get("runtime", setup["runtime"])  # the name that the folder has for this very server
         cells = before["cells"]
         # A grid can grow: the cells measured before stay, and the new ones are added.
         setup["contexts"] = sorted(set(before["setup"]["contexts"]) | set(setup["contexts"]))
@@ -725,6 +749,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         sub.add_argument("--model", required=True, help="One of: %s. Or a GGUF file, or a model JSON file as the index run takes it." % ", ".join(sorted(index.MODELS)))
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
         sub.add_argument("--quick", action="store_true", help="A smaller grid with fewer requests, for minutes instead of an hour.")
+        sub.add_argument("--check", action="store_true", help="The speed check: 8,192 tokens of context, one request and then four at once. The same on every machine.")
         sub.add_argument("--contexts", help="Context lengths in tokens for each request, such as 8192,32768,limit. limit is what the model was trained for. "
                                             "Default on NVIDIA cards and Apple GPUs: 8192,32768,limit.")
         sub.add_argument("--parallel", help="Requests at once, such as 1,2,4,8. Default on NVIDIA cards: 1,2,4,8.")

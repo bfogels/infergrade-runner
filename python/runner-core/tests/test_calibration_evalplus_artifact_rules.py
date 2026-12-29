@@ -1,4 +1,5 @@
 """EvalPlus artifact rules enforced without a sibling summary (standalone and duplicate paths)."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import sys
 import unittest
 from pathlib import Path

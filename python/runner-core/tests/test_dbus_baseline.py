@@ -1,4 +1,5 @@
 """Require a new review if the desktop's transitive D-Bus baseline changes."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import sys
 import unittest
 from pathlib import Path

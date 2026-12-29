@@ -12,6 +12,7 @@ import zlib
 
 from . import card_readings
 from . import endpoint_performance as perf
+from . import llama_cpp_builds
 from . import measurement_provenance as provenance
 from . import public_harness as lane
 from . import public_harness_compare as compare
@@ -19,7 +20,8 @@ from . import public_harness_evidence as evidence
 
 
 PACKET_VERSION = "infergrade.server_packet_a.experimental_v1"
-RUNTIMES = {"cuda": "llama-cpp-b13368-glibc228-x86_64-cuda", "cpu": "llama-cpp-b13368-glibc228-x86_64-cpu"}
+BUILD = "b13368"  # the build that this version of the packet was written for. It does not move with the index's pin
+RUNTIMES = {kind: llama_cpp_builds.runtime_id(kind, BUILD) for kind in ("cuda", "cpu")}
 MODEL = {"label": "lfm3-1.7b-q4_k_m", "file": "LFM3-1.7B-Q4_K_M.gguf", "size_bytes": 1099627808,
          "sha256": "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4",
          "url": "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q4_K_M.gguf"}
@@ -83,7 +85,7 @@ def _server_problem(seen: Optional[Mapping[str, Any]], accelerator: str, context
     """What llama-server said about itself."""
     seen = seen or {}
     reported_context, reported_slots = seen.get("context_tokens_per_slot"), seen.get("slots")
-    if (seen.get("engine", "llama.cpp") != "llama.cpp" or not str(seen.get("build")).startswith("b13368-")
+    if (seen.get("engine", "llama.cpp") != "llama.cpp" or not str(seen.get("build")).startswith(BUILD + "-")
             or not seen.get("chat_template_sha256") or type(reported_context) is not int or reported_context != context
             or type(reported_slots) is not int or reported_slots != slots):
         return "the server's own report does not match the pinned build and settings"

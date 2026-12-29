@@ -1,5 +1,6 @@
 """Tests for infergrade.study_capture (synthetic data; no inference, network or real records)."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import json
 import os

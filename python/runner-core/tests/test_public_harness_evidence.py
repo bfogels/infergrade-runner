@@ -1,4 +1,5 @@
 """Length, time and finished answers: small cases whose right answer can be checked by hand."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import unittest
 
 from infergrade import public_harness_evidence as evidence

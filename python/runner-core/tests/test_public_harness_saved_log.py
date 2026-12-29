@@ -2,6 +2,7 @@
 
 Synthetic run. No server, no harness and no model: only what a finished run leaves in its folder.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import json
 from pathlib import Path

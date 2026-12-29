@@ -1,4 +1,5 @@
 """The parallel test runner must never report success for tests that did not pass."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import os
 import re

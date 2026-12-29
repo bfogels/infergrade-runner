@@ -4,6 +4,7 @@ No model and no real server: a small threaded stdlib HTTP fake of the llama-serv
 loopback port, scripted per test. Every timing here comes from that fake and means nothing.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import http.server

@@ -8,6 +8,7 @@ skipped as well, unless INFERGRADE_CONFINE_EXPECT names what must work here:
 must be refused) or "none".
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import errno
 import json
 import os

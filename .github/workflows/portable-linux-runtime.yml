@@ -6,6 +6,11 @@ name: Portable Linux runtime (glibc 2.28)
 # managed runtime asset; ordinary pushes never rebuild it.
 on:
   workflow_dispatch:
+    inputs:
+      index_build:
+        description: "A build of runtime/llama_cpp_index_builds.json, such as b13714 (empty: the pin of the ordinary Runner)"
+        required: false
+        default: ""
   pull_request:
     paths:
       - ".github/workflows/portable-linux-runtime.yml"
@@ -31,6 +36,7 @@ jobs:
     env:
       INFERGRADE_RUNTIME_ABI: glibc228
       INFERGRADE_BUILD_JOBS: "3"
+      INFERGRADE_INDEX_BUILD: ${{ inputs.index_build }}
       CCACHE_DIR: /github/home/.ccache
       CCACHE_MAXSIZE: 5G
     steps:
