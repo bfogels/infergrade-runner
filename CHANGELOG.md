@@ -20,6 +20,8 @@ incremental changes only — see the git history.
   that nobody documents, no longer counts. For a model with a switch, thinking on and off have to render two prompts, and every plain question is checked to have reached the model the selected way. The report names the kind of proof.
 - **`plan` and the first lines of `run` name every setting that was given by hand,** with what the index would do, and say that the run then counts as other settings. How the model is asked to think, and what showed it, is said before the first
   question, for thinking off as for a level.
+- **`plan` takes its time from a finished run of the same setup, and says whose it is.** A run in one queue counts with its whole time and tokens. For a batch it says whether the questions are others than the earlier batches', which runs count as
+  batches of this setup and what keeps the others out, and the line that selects it again has the batch.
 - **Thinking off names the sampler that comes with it.** Where a model's maker gives other settings for answering without thinking, they were used and not mentioned. `plan`, `run` and the report now print both samplers. The report's JSON has the
   second one under the override that it follows from (`follows`). `compare` names every sampler setting in which two runs differ, and for two runs of one file also their context, KV cache, server build and seed.
 - **No run is called "thinking off" that a model's template asks at a level.** Off has to render another prompt than thinking on and than every documented level. Otherwise the run is refused with what the template does.

@@ -497,6 +497,55 @@ class WhatARunRecords(v01.Runs):
         self.assertIn("asked one model file with other settings: seed (1; 2)", said)
         self.assertNotIn("sampler:", said)
 
+    def test_a_batchs_plan_says_what_it_goes_on_from_and_how_long_a_run_like_it_took(self):
+        run = stable.NoStoredIdWhereAPersonReads.with_a_queue(self)[0]
+        two = self.a_model("two", off_settings=self.OFF_SETTINGS)
+        place = self.root / "beside"
+        for name, words in (("on-1", ("--one-queue",)), ("off", ("--one-queue", "--thinking", "off")), ("on-2", ("--batch", "2"))):
+            self.assertEqual(run("beside/" + name, *two, *words)[0], 0, name)
+
+        def plan(*words):
+            code, said = self.said("plan", *two, "--output", place / "next", "--files", self.root / "files", *words)
+            self.assertEqual(code, 0, said)
+            return said
+        said = plan("--batch", "next")
+        self.assertIn("Tier      Standard, stored as quick, batch 3\n", said)
+        self.assertIn("To select this batch again: --index capability-index-v0.2 --tier-name standard --batch 3\n", said)
+        self.assertRegex(said, r"\nBatch 3 asks \d+ other questions than batches 1 and 2\n")
+        self.assertIn("\nFinished batches of this setup in %s: on-1 (batch 1), on-2 (batch 2)\nNot a batch of this setup: off (thinking off, another sampler)\n" % place.resolve(), said)
+        said = plan("--thinking", "off", "--batch", "next")  # the runs with thinking are no batches of this
+        self.assertIn(", batch 2\n", said)
+        self.assertIn("\nBatch 2 asks 160 other questions than batch 1\n", said)
+        self.assertIn(": off (batch 1)\nNot a batch of this setup: on-1 (thinking on, another sampler), on-2 (thinking on, another sampler)\n", said)
+        panels = index.batches.asked(index.TIERS, 2, None, index.DEFINITION["batches"])[0]  # the claim is of the panels: none of the ids is in both
+        self.assertFalse([name for name, panel in panels.items() if set(lane.load_panel(panel)["item_ids"]) & set(lane.load_panel(index.TIERS["quick"][name])["item_ids"])])
+        said = plan()
+        self.assertIn("To select this tier again: --index capability-index-v0.2 --tier-name standard\n", said)
+        self.assertNotIn("Batch ", said.split("component ")[0])
+
+    def test_a_plan_takes_its_time_from_a_whole_run_of_the_same_setup(self):
+        run = stable.NoStoredIdWhereAPersonReads.with_a_queue(self)[0]
+        one = self.a_model("one")
+        build = mock.patch.object(index, "server_files", lambda *_: {"server": "/s", "server_sha256": "1" * 64, "runtime": index.RUNTIMES["metal"]})
+        build.start()
+        self.addCleanup(build.stop)
+        self.assertEqual(run("beside/queued", *one, "--one-queue")[0], 0)
+        self.assertEqual(run("beside/off", *one, "--one-queue", "--thinking", "off")[0], 0)
+
+        def plan(*words):
+            code, said = self.said("plan", *one, "--output", self.root / "beside/next", "--files", self.root / "files", *words)
+            self.assertEqual(code, 0, said)
+            return said
+        said = plan("--batch", "next")
+        self.assertIn("\nTime: about 1 min of asking, as queued took: 1,200 tokens, 8 at once, in one queue, with the same model file, server build, machine and settings and as many questions.", said)
+        self.assertNotIn("No time estimate", said)
+        self.assertIn("own speed on this machine (test), from queued.", said)
+        self.assertRegex(said, r"\nqueued +Standard +in one queue +160 all of it +1,200 +1 +20 *\n")
+        self.assertIn("No time estimate", plan("--components", "ifbench"))  # not as many questions
+        self.assertIn("No time estimate", plan("--slots", "4"))  # nor as many at once
+        with mock.patch.object(index, "machine", lambda kind: {"gpus": [], "chip": "another", "system": "Darwin", "cpu_count": 4}):
+            self.assertIn("No time estimate", plan())
+
     def test_plan_and_the_first_lines_of_run_name_every_setting_given_by_hand(self):
         run, _ = self.begin()
         ends = " This run will count as other settings, not as a reference run."

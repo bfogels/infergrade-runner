@@ -3550,6 +3550,51 @@ def batch_folder(args: argparse.Namespace, model: Mapping[str, Any]) -> str:
 MOST_ROUNDS = 20  # how often `--batch next` begins again at batch 1 with another seed before it says that there is nothing left to ask
 
 
+def setup_to_ask(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapping[str, int]) -> Dict[str, Any]:
+    """The setup of the run that this line asks for, as far as `batches.same_run_setup` reads one."""
+    return {"model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
+            "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
+            "asked_once": definition.asks_once(DEFINITION, args.tier), **({"reasoning": model["thinking"]} if model.get("thinking") else {}),
+            "sampling_on_card": card_for_sampling(args.tier, accelerator(), model), queue.FIELD: bool(getattr(args, "one_queue", False))}
+
+
+def batch_lines(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapping[str, int], panels: Mapping[str, str], output: Path) -> List[str]:
+    """For `plan` of a batch: whether its questions are others than those of the batches before it, by the panels, and which runs beside this one are batches of this setup."""
+    if not getattr(args, "batch", None):
+        return []
+    held, lines, number = batches.plan(TIERS, DEFINITION.get("batches")), [], args.batch
+    asks = sum(size_of(name, panel) for name, panel in panels.items() if name in held)
+    before = list(range(1, number))
+    if before and asks:
+        again = 0
+        for name, panel in panels.items():
+            if name in held:
+                known = {str(item) for one in held[name]["batches"][:number - 1] for item in one}
+                again += len(known & {str(item) for item in lane.load_panel(panel)["item_ids"]})
+        named = "batch 1" if number == 2 else "batches 1 and 2" if number == 3 else "batches 1 to %d" % (number - 1)
+        lines.append("Batch %d asks %d other questions than %s" % (number, asks, named) if not again else "Batch %d asks %d questions, of which %s has %d" % (number, asks, named, again))
+    mine, counted, others = setup_to_ask(args, model, limits), [], []
+    for saved in sorted(output.parent.glob("*/index-run.json")) if output.parent.is_dir() else ():
+        if saved.parent.resolve() == output:
+            continue
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):  # not a run folder that this version reads
+            setup = json.loads(saved.read_text(encoding="utf-8"))["setup"]
+            if setup["model"]["label"] != model["label"]:
+                continue
+            apart, done = batches.other_setup(mine, setup), finished_here(saved.parent)
+            has = {name: batches.covers(held[name], panel) or [] for name, panel in setup["panels"].items() if name in held and name in done}
+            numbers, part = sorted({one for found in has.values() for one in found}), [name for name in TIERS[definition.first_tier(DEFINITION)] if name in held and name not in has]
+            if apart or not batches.same_run_setup(mine, setup):
+                others.append("%s (%s)" % (saved.parent.name, ", ".join(apart) or "other settings"))
+            elif not numbers:
+                others.append("%s (it finished no whole batch)" % saved.parent.name)
+            else:
+                counted.append("%s (batch %s%s%s)" % (saved.parent.name, " and ".join(map(str, numbers)), ", asking %d" % setup["round"] if setup.get("round", 1) > 1 else "",
+                                                      ", without %s" % ", ".join(COMPONENTS[name]["name"] for name in part) if part else ""))
+    lines.append("Finished batches of this setup in %s: %s" % (output.parent, ", ".join(counted) or "none"))
+    return lines + (["Not a batch of this setup: %s" % ", ".join(others)] if others else [])
+
+
 def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapping[str, int], say: Callable[[str], None]) -> None:
     """Turns --batch into a number, and for `next` finds it from the run folders on this machine.
 
@@ -3572,10 +3617,7 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     declared = DEFINITION.get("batches")
     named = Path(args.output).resolve() if getattr(args, "output", None) else None
     folders = named.parent if named else Path("index-runs").resolve()
-    mine = {"model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
-            "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
-            "asked_once": definition.asks_once(DEFINITION, args.tier), **({"reasoning": model["thinking"]} if model.get("thinking") else {}),
-            "sampling_on_card": card_for_sampling(args.tier, accelerator(), model), queue.FIELD: bool(getattr(args, "one_queue", False))}
+    mine = setup_to_ask(args, model, limits)
     first_seed = getattr(args, "seed", 1)
     for again in range(1, MOST_ROUNDS + 1):
         args.batch = batches.next_number(TIERS, batches.held_here(folders, mine, TIERS, finished_here, skip=named, declared=declared, round_=again), declared)
@@ -3626,18 +3668,58 @@ def ran_here(seen: Optional[Mapping[str, Any]], here: Mapping[str, Any]) -> bool
     return bool(cards) and set(cards) <= set(mine) if mine else bool(here.get("chip")) and here["chip"] in (seen.get("processor"), *cards)
 
 
-def cost_lines(slots: int, folders: Path, label: str, here: Mapping[str, Any]) -> List[str]:
+def whole_runs_like_this(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapping[str, int], panels: Mapping[str, str], kind: str, here: Mapping[str, Any], at_once: Optional[int],
+                         earlier: Sequence[Tuple[str, Mapping[str, Any]]]) -> List[Dict[str, Any]]:
+    """The finished runs that are the best evidence for how long this one takes: the same model file, server build, machine, settings and number at once
+    (`at_once`, None where nothing says yet what it will be), over as many questions of each benchmark. Each with its name, its seconds of asking, its tokens, its number at once
+    and whether it asked in one queue, which `plan` has no option for."""
+    mine, found = setup_to_ask(args, model, limits), []
+    for name, summary in earlier:
+        setup, rows = summary["setup"], [row for row in summary["components"] if row.get("state")]
+        sha256 = model.get("sha256")
+        same_file = setup["model"].get("sha256") == sha256 if sha256 else setup["model"].get("file") == model.get("file")
+        if not same_file or not batches.same_run_setup(mine, setup) or setup.get("runtime") != RUNTIMES[kind] \
+                or setup.get("machines") or not setup.get("machine") or another_machine(setup["machine"], here):
+            continue
+        if {row["component"]: row.get("questions") for row in rows} != {component: size_of(component, panel) for component, panel in panels.items()} or any(row["state"] != "complete" for row in rows):
+            continue
+        numbers = {number for row in rows if not COMPONENTS[row["component"]].get("one_at_a_time") for number in batches.at_once_of(row)}
+        if len(numbers) != 1 or at_once and numbers != {at_once}:
+            continue
+        whole = (summary.get(queue.FIELD) or {}).get("whole") or {}
+        by_itself = [row for row in rows if not row.get(queue.FIELD)]  # a benchmark that is never in the queue has its own time
+        seconds = [*([whole.get("seconds")] if len(by_itself) < len(rows) else []), *(row.get("wall_seconds") for row in by_itself)]
+        tokens = [*([whole.get("output_tokens")] if len(by_itself) < len(rows) else []), *((row.get("escalation") or {}).get("output_tokens") or row.get("output_tokens") for row in by_itself)]
+        if all(seconds) and all(tokens):
+            found.append({"run": name, "seconds": sum(seconds), "tokens": sum(tokens), "at_once": numbers.pop(), "one_queue": len(by_itself) < len(rows)})
+    return found
+
+
+def like_this_lines(found: Sequence[Mapping[str, Any]]) -> List[str]:
+    """The time of the runs like this one, and whose it is: a line for those that asked in one queue and one for the others."""
+    return [_like_this([one for one in found if one["one_queue"] is way], way) for way in (True, False) if any(one["one_queue"] is way for one in found)]
+
+
+def _like_this(found: Sequence[Mapping[str, Any]], one_queue: bool) -> str:
+    ranked, tokens = sorted(one["seconds"] for one in found), [one["tokens"] for one in found]
+    return "Time: about %s of asking, as %s took: %s tokens, %s at once%s, with the same model file, server build, machine and settings and as many questions. Loading the model, measuring the number at once and testing programs come on top." % (
+        " to ".join(dict.fromkeys((duration(ranked[0]), duration(ranked[-1])))), " and ".join(one["run"] for one in found), " to ".join(format(value, ",") for value in sorted({min(tokens), max(tokens)})),
+        " or ".join(map(str, sorted({one["at_once"] for one in found}))), ", in one queue" if one_queue else ", one benchmark after another")
+
+
+def cost_lines(slots: int, folders: Path, label: str, here: Mapping[str, Any], like_this: Sequence[str] = (), earlier: Optional[Sequence[Tuple[str, Mapping[str, Any]]]] = None) -> List[str]:
     """For `plan`: the most that each tier can write, benchmark by benchmark, and what the earlier runs of this model beside this one wrote. The tokens are a ceiling.
-    The hours are not: they are those tokens at a speed, and the line says whose. `here` is this machine, whose own speed goes first."""
+    The hours are not: they are those tokens at a speed, and the line says whose. `here` is this machine, whose own speed goes first. `like_this` names the runs of this
+    very setup: where there is one, a speed of a run that asked in another way says nothing more."""
     rule = DEFINITION.get("reply_limits") or {}
     speed = rule.get("tokens_a_second") or {}
     alone, several = speed.get("one_at_a_time") or 500, speed.get("several_at_once") or 500
-    earlier = earlier_runs(folders, label)
+    earlier = earlier_runs(folders, label) if earlier is None else earlier
     # This model's own speed where an earlier run on this machine measured it, for each benchmark: every token of every limit over all the time.
     # Benchmarks that shared one queue have the queue's. Another machine's speed is not this one's, whichever model it was.
     own: Dict[str, List[float]] = {}
-    for _, summary in earlier:
-        for one in summary["components"]:
+    for name, summary in earlier:
+        for one in summary["components"] if not like_this or name in like_this else ():
             speed_of = one.get("tokens_per_second") or one.get(queue.FIELD) and ((summary.get(queue.FIELD) or {}).get("whole") or {}).get("tokens_per_second")
             its = summary["setup"].get("machine")
             mine = ran_here(one["machine"], here) if one["machine"] else bool(its) and not summary["setup"].get("machines") and not another_machine(its, here)  # no log names it: the run's own word
@@ -3645,7 +3727,7 @@ def cost_lines(slots: int, folders: Path, label: str, here: Mapping[str, Any]) -
                 own.setdefault(one["component"], []).append(speed_of)
     lines = ["", "The most a tier can write, which is a ceiling and not what to expect: every reply running to its limit%s." % (
                  "" if all(definition.asks_once(DEFINITION, tier) for tier in TIERS) else ", on every limit that the tier asks with"),
-             "The hours are what so many tokens take at a speed, and no upper bound. With * it is this model's own speed on this machine (%s), from an earlier run beside this one." % capability_index_html.machine_of(here),
+             "The hours are what so many tokens take at a speed, and no upper bound. With * it is this model's own speed on this machine (%s), from %s." % (capability_index_html.machine_of(here), ", ".join(like_this) if like_this else "an earlier run beside this one"),
              "Without * it is %d tokens a second one at a time and %d with several at once: %s. This machine may be slower or faster." % (
                  alone, several, "the speed of %s" % speed["measured_on"] if speed.get("measured_on") else "a round figure of no machine"),
              "%-9s %-18s %9s %-30s %13s %6s" % ("tier", "component", "questions", "reply limits", "tokens", "hours, about")]
@@ -3687,6 +3769,10 @@ def cost_lines(slots: int, folders: Path, label: str, here: Mapping[str, Any]) -
                 "-" if tokens is None else format(tokens, ","), "-" if not one.get("wall_seconds") else "%.0f" % (one["wall_seconds"] / 60),
                 "-" if not one.get("tokens_per_second") else "%.0f" % one["tokens_per_second"], "-" if one.get("cut_off") is None else one["cut_off"],
                 "" if one["state"] == "complete" else "  (not finished)"))
+        whole = (summary.get(queue.FIELD) or {}).get("whole") or {}
+        if whole.get("seconds"):  # its benchmarks shared the time, so only the whole has one
+            lines.append("%-28s %-9s %-18s %9s %-24s %11s %8.0f %9.0f" % (name[:28], tier_shown(summary["setup"]["tier"]), "in one queue", sum(one.get("questions") or 0 for one in summary["components"] if one.get(queue.FIELD)), "all of it",
+                                                                        format(whole["output_tokens"], ","), whole["seconds"] / 60, whole["tokens_per_second"]))
     return lines
 
 
@@ -3725,7 +3811,7 @@ def workload_lines(found: Mapping[str, Any]) -> List[str]:
     return ["Index     %s (%s), sha256 %s..." % (found["index"], found["state"], found["definition_sha256"][:16]),
             "Tier      %s, stored as %s%s" % (found["tier"]["name"], found["tier"]["id"], ", batch %d" % found["batch"] if found["batch"] else ""),
             "Asks      %s%s" % ("%s: %d questions that count" % (counted, found["counted_questions"]) if counted else "nothing that counts", ". Beside the index: %s" % beside if beside else ""),
-            "To select this tier again: %s" % " ".join(found["tier"]["arguments"])]
+            "To select this %s again: %s" % ("batch" if found["batch"] else "tier", " ".join([*found["tier"]["arguments"], *(["--batch", str(found["batch"])] if found["batch"] else [])]))]
 
 
 def kept_at_once(fits: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]], kind: str, files: Path, here: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -3854,7 +3940,7 @@ def plan(args: argparse.Namespace) -> int:
         print(line)
     if thinking_line(model):
         print(thinking_line(model))
-    for line in by_hand(args, model, panels, gone):
+    for line in [*by_hand(args, model, panels, gone), *batch_lines(args, model, limits, panels, output)]:
         print(line)
     if getattr(args, "json", None):
         write_json_atomic(args.json, {"version": "infergrade.capability_index_plan.experimental_1", "model": model["label"], **selected, **({"reasoning": model["thinking"]} if model.get("thinking") else {})})
@@ -3865,9 +3951,10 @@ def plan(args: argparse.Namespace) -> int:
         print("Sampling runs on the processor, because this model's sampler has a top-k or a penalty.")
     for line in left:
         print(line)
-    expected = time_line(args, panels, model, kind)
-    if expected:
-        print(expected)
+    earlier = earlier_runs(output.parent, model["label"])
+    alike = whole_runs_like_this(args, model, limits, panels, kind, here, (None if kept["untried"] else kept["used"]) if kept else None if most else slots, earlier)
+    for line in like_this_lines(alike) if alike else filter(None, [time_line(args, panels, model, kind)]):
+        print(line)
     if most and kind == "metal":
         for line in memory_said:
             print(line)
@@ -3913,7 +4000,7 @@ def plan(args: argparse.Namespace) -> int:
             print("This copy of Runner's benchmark lane does not escalate reply limits yet: a run here asks with the first limit alone, and its report says so beside each score.")
     elif definition.asks_once(DEFINITION, args.tier):
         print("Every question is asked once, with the reply limit above. Where memory holds few places of that size, fewer questions are asked at once, and each is still asked once.")
-    for line in cost_lines(slots, output.parent, model["label"], here):
+    for line in cost_lines(slots, output.parent, model["label"], here, [one["run"] for one in alike if one["one_queue"]] or [one["run"] for one in alike], earlier):
         print(line)
     left = [COMPONENTS[name]["name"] for name in definition.left_out_by(DEFINITION, args.tier)]
     if left and not args.components:
