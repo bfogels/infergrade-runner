@@ -422,8 +422,9 @@ class WhatIsStoredAndShown(v01.Runs):
         self.assertTrue(self.said("compare", quick, older)[1].startswith("Capability index, tiers quick and standard. "))
         code, said = self.said("pool", quick, new, first, "--json", self.root / "pool.json")
         found = json.loads((self.root / "pool.json").read_text())
-        self.assertIn("Tiers     quick: quick (candidate.16); new: Standard (v0.1-stable-ids); first: standard (v0.1)\n", said)
-        self.assertEqual(([len(one["runs"]) for one in found["components"]], found["separated"]), ([3] * 4, []))  # the same measurement under three names
+        self.assertEqual((code, found["index"], len(found["separated"])), (2, None, 8))  # the same measurement under three names, and never one index
+        self.assertEqual(found["tiers"], {"quick": "quick (candidate.16)", "new": "Standard (v0.1-stable-ids)", "first": "standard (v0.1)"})
+        self.assertIn("definition (index: capability-index-v1.0-candidate.16 and %s; " % STABLE, said)
         self.assertNotIn("tiers", self.pooled(quick, older))
 
     def pooled(self, *folders):
@@ -646,8 +647,7 @@ class NamesOfRuns(v01.Runs):
     def test_a_pool_of_the_workers_folders_tells_its_runs_apart(self):
         new, old = self.job(1, STABLE, "quick"), self.job(2, CANDIDATE_16, "quick")
         said = self.said("pool", new, old)[1]
-        self.assertIn("Runs      m (v0.1-stable-ids), m (candidate.16)\n", said)
-        self.assertIn("m (v0.1-stable-ids): This run was asked under %s" % STABLE, said)
+        self.assertIn("another setup than m (v0.1-stable-ids): definition (index: %s and %s; " % (STABLE, CANDIDATE_16), said)
         again = self.job(3, CANDIDATE_16, "quick")
         record = json.loads((again / "index-run.json").read_text())
         record["setup"]["seed"] = 2  # another run, and no copy

@@ -934,12 +934,14 @@ class BatchRunTests(made.CandidateFiveRunTests):
         for order in (("old", "new"), ("new", "old")):
             code, said = self.said("pool", *(self.root / "runs" / name for name in order), "--json", self.root / "pool.json")
             found = json.loads((self.root / "pool.json").read_text())
-            self.assertEqual((code, found["pooled_runs"], found["separated"]), (0, list(order), []), said)
+            self.assertEqual((code, found["index"], {tuple(part.split(" (")[0] for part in one["differs_in"]) for one in found["separated"]}), (2, None, {("definition",)}), said)  # all else is the same
             code, said = self.said("compare", *(self.root / "runs" / name for name in order), "--json", self.root / "compare.json")
             found = json.loads((self.root / "compare.json").read_text())
             self.assertEqual((code, len(found["pairs"]), found["components_left_out"], {(note["what"], note["done"]) for note in found["notes"]}),
                              (0, 1, [], {("at_once", "noted"), ("sampling_place", "noted"), ("settings", "noted")}), said)  # their seeds
-        self.assertTrue(batches.same_run_setup(*(self.read(name, "index-run.json")["setup"] for name in ("old", "new"))))
+        setups = [self.read(name, "index-run.json")["setup"] for name in ("old", "new")]
+        self.assertEqual(batches.other_setup(*setups[::-1]), ["asked under capability-index-v1.0-candidate.11"])
+        self.assertTrue(batches.same_run_setup({**setups[0], "definition": setups[1]["definition"]}, setups[1]))
 
     def test_how_many_at_once_goes_by_each_benchmarks_own_context(self):
         code, said, _, _ = self.on_cards("some", free=8000.0, tier="standard")
@@ -1288,6 +1290,65 @@ class PoolTests(made.MadeUpRuns):
             for order in ((plain, rest), (rest, plain)):
                 code, said, found = self.pool(*order)
                 self.assertEqual((code, found["separated"], len(found["pooled_runs"])), (0, [], 2), (name, said))
+
+    def test_runs_asked_under_two_definitions_are_never_one_pool(self):
+        """The reviewers' case: GPQA Diamond asked under an older definition, with its smaller limit, and the other benchmarks under the one of today."""
+        rest = self.part("rest", self.REST)
+        for older in ("capability-index-v1.0-candidate.5", "capability-index-v1.0-candidate.15"):
+            index.use(definition.load(older))
+            try:
+                gpqa = self.part("gpqa-" + older[-2:].strip("."), ("gpqa_diamond",))
+            finally:
+                index.use(definition.load())
+            self.assertEqual(json.loads((gpqa / "index-run.json").read_text())["setup"]["definition"]["index"], older)
+            for order in ((gpqa, rest), (rest, gpqa)):
+                code, said, found = self.pool(*order)
+                self.assertEqual((code, found["index"]), (2, None), said)
+                self.assertIn("definition (", said)
+                self.assertIn(older, said)
+        # The same name with another digest is another definition too, and a report written later by another version changes nothing of what the run recorded.
+        record = json.loads((rest / "index-run.json").read_text())["setup"]
+        same = self.part("same", ("gpqa_diamond",))
+        self.assertEqual(self.pool(same, rest)[0], 0)
+        edited = self.part("edited", ("gpqa_diamond",), definition={**record["definition"], "sha256": "0" * 64})
+        self.assertEqual(self.pool(edited, rest)[0], 2)
+        unknown = self.part("unknown", ("gpqa_diamond",))
+        saved = json.loads((unknown / "index-run.json").read_text())
+        del saved["setup"]["definition"]
+        (unknown / "index-run.json").write_text(json.dumps(saved))
+        (unknown / "index-report.json").write_text(json.dumps({"index": {"index": definition.CURRENT, "definition_sha256": record["definition"]["sha256"]}}))  # rewritten since
+        for order in ((unknown, rest), (rest, unknown), (unknown, same, rest), (rest, same, unknown)):
+            code, said, found = self.pool(*order)
+            self.assertEqual((code, "unknown" in found["pooled_runs"]), (0 if same in order else 2, False), said)
+            self.assertIn("unknown, GPQA Diamond: its own record does not say which definition of the index it was asked under", said)
+
+    def test_a_score_whose_sampling_is_not_known_is_in_no_pool(self):
+        rest = self.part("rest", self.REST)
+        for name, place in (("unknown", "unknown"), ("both", "both"), ("missing", None)):
+            gpqa = self.sampled(name, 1, place)
+            self.assertIsNone(index.read_run(gpqa)["components"][0]["sampling"]["counts_as"])
+            for order in ((gpqa, rest), (rest, gpqa)):
+                code, said, found = self.pool(*order)
+                self.assertEqual((code, found["index"], found["pooled_runs"]), (2, None, ["rest"]), said)
+                self.assertIn("%s, GPQA Diamond: how it sampled is not known (" % name, said)
+            self.assertIsNotNone(index.read_run(gpqa)["components"][0]["score"])  # its own report is what it was
+        # Also one benchmark of a folder whose others are known: those are pooled, and that one is not, though nobody else asked it.
+        mixed = self.part("mixed", ("gpqa_diamond", "mmlu_pro"))
+        saved = json.loads((mixed / "runs/mmlu_pro/report.json").read_text())
+        saved["identity"]["server"] = {card_sampling.FIELD: True}
+        saved["identity_sha256"] = lane._digest(saved["identity"])
+        (mixed / "runs/mmlu_pro/report.json").write_text(json.dumps(saved))
+        made.regraded(mixed / "runs/mmlu_pro")
+        others = self.part("others", ("ifbench", "livecodebench"))
+        for order in ((mixed, others), (others, mixed)):
+            code, said, found = self.pool(*order)
+            self.assertEqual((code, sorted(found["pooled_runs"]), sorted(one["component"] for one in found["components"])), (0, ["mixed", "others"], ["gpqa_diamond", "ifbench", "livecodebench"]), said)
+            self.assertIn("mixed, MMLU-Pro: how it sampled is not known (", said)
+            self.assertIn("MMLU-Pro", found["index"]["not_measured"])
+        card = self.sampled("card", 1, "card", model={"label": "m", "sha256": "2" * 64, "sampler_sent": PLAIN, "sampler": {"settings": {"temperature": 0.6}}})
+        plain = self.part("plain", self.REST, model={"label": "m", "sha256": "2" * 64, "sampler_sent": PLAIN, "sampler": {"settings": {"temperature": 0.6}}})
+        self.assertEqual(self.pool(card, plain)[0], 0)  # the card counts as the processor for a plain sampler
+
 
     def test_only_distinct_runs_with_a_score_count_for_the_largest_set(self):
         at = lambda level: {"reasoning": {"asked": "highest", "level": level, "levels": ["low", "high"], "source": "x", "server": [], "sent": {}}}  # noqa: E731
@@ -1653,8 +1714,9 @@ class PoolTests(made.MadeUpRuns):
             folders = [run("%s %d" % (name, number), number, *how) for number, how in enumerate((first, second), 1)]
             for order in (folders, folders[::-1]):
                 code, said, found = self.pool(*order)
-                gpqa, apart = found["components"][0], alike and first[0] != second[0]
-                self.assertEqual((code, gpqa["questions"], len(found["separated"])), (0, 100, 0) if alike else (2, 50, 1), (name, said))
+                apart, unknown = alike and first[0] != second[0], sum(batches.counts_as(*how) is None for how in (first, second))
+                self.assertEqual((code, [one["questions"] for one in found["components"]], len(found["separated"])), (0, [100], 0) if alike else (2, [50] if unknown < 2 else [], max(unknown, 1)), (name, said))
+                gpqa = found["components"][0] if alike else {}
                 # Two places that count as one are named, and each run keeps its own.
                 self.assertEqual(("where sampling ran" in found["pooled_all_the_same"], "where sampling ran (" in said), (apart, apart), name)
                 self.assertEqual([one["sampling_ran_on"] for one in gpqa["runs"]] if alike else None, [how[0] for how in (first, second)][::1 if order == folders else -1] if alike else None, name)
@@ -1747,7 +1809,8 @@ class PoolTests(made.MadeUpRuns):
         self.assertEqual((code, [one["component"] for one in found["components"]], found["index"]), (2, ["gpqa_diamond", "ifbench", "livecodebench", "tau2_retail"], None))  # one run is no pool
         # It is no setup with a run of today, whose first limit is another: the pool says which part differs.
         code, said, found = self.pool(old, self.batch("today", 2))
-        self.assertIn("  today, GPQA Diamond: another setup than old: reply limits (16,384; 8,192 tokens)", said)
+        self.assertIn("  today, GPQA Diamond: another setup than old: definition (index: capability-index-v1.0-candidate.5 and %s; " % definition.CURRENT, said)
+        self.assertIn("reply limits (16,384; 8,192 tokens)", said)
 
 
 if __name__ == "__main__":
