@@ -1450,6 +1450,42 @@ class RunTests(unittest.TestCase):
                 self.assertIn("did not show that the model's chat template takes the reasoning effort high (",  # and then no question is asked
                               lane.setting_problem(request, {**seen, "context_tokens_per_slot": 1, "slots": 1, "chat_template_sha256": "x"}))
 
+    def test_what_is_no_text_is_a_failed_rendering_wherever_it_stands(self):
+        def server(which, bad):
+            """Renders all well but one: the selected level, the other one, thinking off, or a request as the harness sends it."""
+            def http(url, payload=None, timeout=10):
+                if url.endswith("/props"):
+                    return {"chat_template": "template"}
+                if not url.endswith("/apply-template"):
+                    raise urllib.error.URLError("no")
+                given = payload.get("chat_template_kwargs", {})
+                on, level = given.get("enable_thinking", True), given.get("reasoning_effort")
+                this = "production" if "max_tokens" in payload else "off" if not on else "contrast" if level == "low" else "selected" if level == "high" else "default"
+                return {"prompt": bad if this == which else "<effort=%s>" % (level or "high") if on else "off"}
+            return http
+
+        def seen(which, bad, **declared):
+            with mock.patch.object(lane, "_http_json", server(which, bad)), mock.patch.object(lane.time, "sleep"):
+                return lane.observe_server("http://127.0.0.1:1", {**self.AS_THE_INDEX, "server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, **declared}}, None, production=True)
+        two = {"reasoning_effort": "high", "reasoning_levels": ["low", "high"]}
+        whole = seen("none", None, **two)
+        self.assertEqual((whole["reasoning_effort_confirmed"], whole["thinking_switch"], whole["production_render_matches"]), (True, True, True))
+        for bad in ([], "", None, 7, " \n\t "):
+            with self.subTest(bad):
+                self.assertFalse(lane.usable_render(bad))
+                for which in ("selected", "contrast", "default"):
+                    found = seen(which, bad, **two)
+                    self.assertIsNot(found["reasoning_effort_confirmed"], True, which)
+                    self.assertIsNotNone(lane.setting_problem({"server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, **two}}, {**found, "context_tokens_per_slot": 1, "slots": 1}), which)
+                self.assertEqual((seen("off", bad)["thinking_switch"], seen("default", bad)["thinking_switch"]), (None, None))
+                self.assertIsNone(seen("production", bad, **two)["production_render_matches"])
+                self.assertIsNone(seen("default", bad)["production_render_matches"])  # nothing usable to hold it against
+                self.assertIsNot(seen("selected", bad, reasoning_effort="high", reasoning_levels=["high"], reasoning_expected={"marker": "high", "template_sha256": hashlib.sha256(b"template").hexdigest()})["reasoning_effort_confirmed"], True)
+                same = {"reasoning_expected": {"render_sha256": hashlib.sha256(b"").hexdigest(), "template_sha256": hashlib.sha256(b"template").hexdigest()}}
+                self.assertIsNone(seen("off", bad, **same)["fixed_mode"])
+                with mock.patch.object(lane, "_http_json", lambda url, payload=None, timeout=10: {"prompt": bad} if url.endswith("/apply-template") else {"tokens": []}):
+                    self.assertIsNone(lane._prompts_as_rendered("http://127.0.0.1:1/v1", {"server": {}}, [([{"role": "user", "content": "x"}, {}], {"usage": {"input_tokens": 0}})], {}))
+
     def test_a_failure_that_passes_is_asked_again_and_a_single_level_has_nothing_to_be_told_from(self):
         failures = [503, 503]
         self.assertIs(self.shown(lambda on, level: failures.pop() if level == "low" and failures else "<%s>" % (level or "high") if on else "off")["reasoning_effort_confirmed"], True)

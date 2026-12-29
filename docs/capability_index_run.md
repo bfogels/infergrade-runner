@@ -518,6 +518,11 @@ are in no file, no report and nothing that is sent.
 From the smaller one, 3% and 512 MiB are left alone as on cards, and the model comes off. What remains is divided by one
 question's context: at most the tier's 16, at least 1. A Mac with little free memory therefore asks one at a time, and
 closing other programs before a run can raise the number, and closing them later does not. Larger reply limits are worked out again in the same way.
+**Where not even one question fits** by these figures, a run that you start goes on one at a time, with a warning line and a note in its report. Its memory guard, which stops it when memory pressure
+is critical, is then the protection. With `--unattended`, as the worker starts it, nothing is asked: "memory estimate exceeded available budget, run not attempted". It looks first before anything is
+fetched, by what this model took when it was last loaded here, or else by the size of its file alone, and again when its server has said what it takes. Pages that are only mapped from the file are
+counted in full. Neither ending says that the file cannot run on this machine.
+
 If Metal or macOS does not give a figure, the run asks one at a time and says that the free memory could not be learned.
 
 That number is a ceiling. The setup says `at_once.chosen_by: this_macs_free_memory` with the tier's most, and each row's
@@ -1433,8 +1438,8 @@ with the benchmarks' ids as its keys.
 A folder that an earlier version began has no `overrides`, and `expected` and `pinned` are null: what was set then is not known. On a row the same stands as `server` and `harness`.
 The level itself, the levels that the maker documents and the page that says so are in `setup.reasoning` (`asked`, `level`, `levels`, `source`).
 
-**Which proof there is of the level.** `reasoning_confirmed` names it in `kind`. Only prompts that the server rendered are evidence. A rendering that failed, was refused or came too late says
-nothing, and neither does a level that nobody documents. A server that is busy is asked three times.
+**Which proof there is of the level.** `reasoning_confirmed` names it in `kind`. Only prompts that the server rendered are evidence: text with something in it. A rendering that failed, was refused, came too late or is no such text says
+nothing and differs from nothing, and neither does a level that nobody documents. A server that is busy is asked three times.
 
 | `kind` | For a model with | What is shown | `confirmed` |
 |---|---|---|---|
@@ -1444,7 +1449,9 @@ nothing, and neither does a level that nobody documents. A server that is busy i
 | `fixed_mode` | nothing to select | The model's entry declares the whole prompt of its one mode, and the server renders it, the same with thinking on and off | null: no level was selected |
 | null | anything else | `because` says what is missing, such as `no_other_level_is_documented`, `its_levels_are_not_declared` or `no_fixed_mode_is_declared` | null, or false where something shows the contrary |
 
-- **The benchmark's own requests have to be the selected ones.** For the first three kinds a request with every field that the benchmark's tool sends has to render the selected prompt. Where a benchmark
+- **A kind stands only where all of it is shown.** Every start of a benchmark's server that was asked has to show it, and for the run every benchmark that was asked. One that does not takes the kind away,
+  in whatever order they ran, and `because` names what is missing, a contradiction before a gap.
+- **The benchmark's own requests have to be the selected ones.** For every kind a request with every field that the benchmark's tool sends has to render the selected prompt. Where a benchmark
   asks plain questions, each question with a saved answer is checked too, as the answers come and once more when the benchmark ends, however it ends: the server renders it again, and it has to be exactly
   as many tokens as the server counted when it was really asked. So `questions` is the row's `answered`, also of a benchmark that did not finish, and of a continued one with the answers from before.
   `prompts` has it: `questions`, `as_rendered`, and `told_apart`, how many would have another length the other way. For a switch at least one has to be told apart. Two levels can be two words of one
@@ -1479,7 +1486,7 @@ An override is what a person or a job set, and what can change an answer, a grad
 | `--index`, `--tier`, `--tier-name`, `--batch` | `index`, `index_sha256`, `tier`, `protocol`, `batch` | what the index itself defines: `definition`, `tier`, `batch` |
 | `--slots`, `--one-queue`, `--measure-again`, `--cards`, `--share-machine` | `slots` | speed, or another draw: `slots`, `slots_given`, `one_queue`, `cards`, `shared_machine` |
 | `--seed` | none | another draw: `seed` |
-| `--label`, `--output`, `--files`, `--terminal-bench-free-disk` | `job_version`, `type`, `model.label` | neither |
+| `--label`, `--output`, `--files`, `--terminal-bench-free-disk`, `--unattended` | `job_version`, `type`, `model.label` | neither |
 
 ### Time per task
 
@@ -1491,6 +1498,9 @@ same over every question with one reply.
 - **`at_once`** is the number that it was measured under. With more at once each question takes longer while the run is shorter, so two times compare only at the same number.
 - **`clock`.** `the_benchmark_tool`: the unmodified benchmark tool timed its own request. It sends no more at once than the server has places, so none waits at the server.
   `the_queues_door`: in one queue, from the moment that the question went on to the server. How long it waited before that is apart, in `waited`.
+- **Only saved answers count.** The door notes a reply before the benchmark tool has it, so one that was never saved has a record too. A record belongs to an answer by the tokens of the question and of the
+  reply. Replies that belong to none are in no figure, and `left_out` counts them. Where more replies than answers have the same lengths, nothing says which was saved: then the benchmark has no figure,
+  the run has none, and `withheld` says why.
 - **A conversation or a task counts whole.** tau2 retail and BFCL multi-turn: the conversation with the customer's replies and the tools. AutomationBench: the replies and the simulated tools.
   SciCode: a problem with its tests. Terminal-Bench: the agent's work on a task, without setting up and without the tests. `words` says which. They are not in the run's own figure.
 - **None** where questions were asked again with a larger reply limit (up to `candidate.16`), and for a row or a run of several machines.
