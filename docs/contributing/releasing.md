@@ -54,6 +54,8 @@ python3 ./scripts/sync_versions.py --check
 ```
 
 CI runs the same check and fails if any required package manifest copy is stale.
+If `contract_version` changed since the last release, the Hub that accepts the new number has to be
+[deployed first](contracts.md#change-it).
 Pull requests to `main` may be version-neutral source promotions. When such a PR
 does change `VERSION`, CI still requires a forward version bump; an unchanged
 `VERSION` does not turn an ordinary promotion into a release.

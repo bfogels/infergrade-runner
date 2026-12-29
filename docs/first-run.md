@@ -58,7 +58,7 @@ The run's folder is under `private-runs/` in Runner's configuration folder. `inf
 - **There may be no headline score.** A quick check does not ask everything that a score needs, and the report says what is
   missing.
 - The score belongs to this file, this engine, these settings and this machine.
-  [Methodology](local_benchmark_methodology.md) says what you may conclude.
+  [Methodology](methodology.md) says what you may conclude.
 
 ## 5. Run from the Hub
 
@@ -76,8 +76,12 @@ infergrade discover-runtimes
 infergrade --all observe-runtime
 ```
 
-This asks a short fixed set of questions of a server on this machine, such as Ollama, LM Studio, llama-server or vLLM. It is
-a local check and does not compare with ordinary results. See [the quick suite](observed_quick_suite_v1.md).
+This asks 5, 20 or 40 fixed reasoning questions of a server on this machine, such as Ollama, LM Studio, llama-server, vLLM or
+TGI. If it offers several models, name one with `--model-id`. A tiny format check comes first, and a failure stops the run.
+
+It is a quick local check. Runner cannot see which file or build the server uses, so the result never counts as a normal one
+and compares with none. It holds no address, prompt or reply. None right is a reason to look at the setup, not a verdict on
+the model.
 
 ## Convert a checkpoint
 

@@ -20,7 +20,7 @@ Four groups: **assistant**, **coding**, **reasoning**, and **speed and fidelity*
   them on purpose.
 - **A check with weight 0 is a diagnostic.** It is shown and never counted.
 - Three scores are made from the weighted checks, one each for assistant, coding and reasoning.
-  [How they are made](local_capability_score.md) says when no score appears. There is no overall score.
+  [How they are made](methodology.md#the-three-local-scores) says when no score appears. There is no overall score.
 - Checks that run code need Docker.
 
 ### The model's own chat format

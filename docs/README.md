@@ -16,14 +16,12 @@ New here? [Install](install.md), then do a [first run](first-run.md).
 - [Capability index](capability-index.md): one number for a model file
 - [Comparing setups](comparing-setups.md): what a smaller quantization costs, and how many questions it takes to tell
 - [Speed and capacity](speed-and-capacity.md): how fast, what fits, and how many at once
-- [Methodology](local_benchmark_methodology.md): how to read a result, and what it cannot show
-- [How the local scores are made](local_capability_score.md)
+- [Methodology](methodology.md): how scores are made, how to read them, and what they cannot show
 
 ## What is supported, and how safe it is
 
-- [Runtimes and GPUs](runtimes.md): systems, cards, llama.cpp builds
-- [Windows with NVIDIA](windows_nvidia_cuda_beta.md): the state of the preview, and its failure codes
-- [Managed llama.cpp runtime](managed_llama_cpp_runtime.md): how a build is verified, locked and recorded
+- [Runtimes and GPUs](runtimes.md): systems, cards, llama.cpp builds, how a build is checked, and
+  [Windows with NVIDIA](runtimes.md#windows-with-nvidia)
 - [Sandbox](sandbox.md): how code that a model wrote is run
 
 ## Reference
@@ -32,26 +30,13 @@ New here? [Install](install.md), then do a [first run](first-run.md).
 - [Benchmark catalog](reference/benchmark-catalog.md): every check and question panel. Generated
 - [Schemas](reference/schemas.md): the fields of requests, results and bundles. Generated
 - [Agent API](reference/agent-api.md): the Hub's HTTP API for programs
-- [Input and output spec](input_output_spec.md): what a run takes and what a bundle holds
-
-## The contract
-
-For the Hub and other programs that read Runner's results. These pages ship with the contract bundle.
-
-- [Contract ownership](contract_ownership.md): who may change what, and how it is versioned
-- [Execution schemas](schema_draft.md): where to look for which data
-- [Model and quantization identity](model_quant_identity.md)
-- [Memory fit policy](artifact_memory_fit_policy.md)
-- [Reading benchmark coverage](coverage_expansion_v0_3_5.md)
-- [Device authorization](runner_device_authorization.md): how a machine is paired
-- [Observed runtime](observed_runtime_v1.md) and [observed quick suite](observed_quick_suite_v1.md): testing a server that already runs
-- [Item timings](task_timing_observations.md) and [placement receipts](runtime_placement_artifacts.md)
-- [NVIDIA device policy](native_cuda_device_policy.md) and [device choice for one job](native_cuda_job_choices.md)
-- [Signed runtime catalog](runtime_catalog_operations.md): its security model, rollback and revocation
+- [Requests and result bundles](reference/run-bundle.md): what a run takes and writes, and the rules for reading it
+- [Device authorization](reference/device-authorization.md): how a machine is paired
 
 ## Contribute
 
 - [Adding a benchmark](contributing/adding-a-benchmark.md)
+- [The contract](contributing/contracts.md): who decides what, and how to change a schema
 - [Releasing](contributing/releasing.md)
 - [Desktop distribution](contributing/desktop-distribution.md)
 - [Runtime updates](contributing/runtime-updates.md): llama.cpp pins and the signed catalog

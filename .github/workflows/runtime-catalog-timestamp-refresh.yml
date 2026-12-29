@@ -48,7 +48,7 @@ jobs:
       - name: Report role expiry
         run: |
           set -euo pipefail
-          echo 'Check all four roles. Follow docs/runtime_catalog_operations.md for a protected release.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Check all four roles. Follow docs/contributing/runtime-updates.md for a protected release.' >> "$GITHUB_STEP_SUMMARY"
           python3 scripts/build_runtime_catalog.py check-expiry \
             --catalog-dir runtime/catalog/signed \
             --warning-seconds 1209600 \

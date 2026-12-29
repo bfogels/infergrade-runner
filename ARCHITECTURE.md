@@ -12,7 +12,7 @@ Two decisions shape everything else:
    and catalog contracts live in [`schemas/`](schemas/) and are exported as
    versioned contract bundles. The Hub pins a released contract bundle; it
    never consumes live Runner source. See
-   [docs/contract_ownership.md](docs/contract_ownership.md).
+   [docs/contributing/contracts.md](docs/contributing/contracts.md).
 2. **Local execution is primary, and each platform gets its best real path.**
    Apple Silicon runs `llama.cpp` natively so Metal is actually exercised;
    Linux prefers containerized CUDA/ROCm; CPU-only paths are labeled as such.

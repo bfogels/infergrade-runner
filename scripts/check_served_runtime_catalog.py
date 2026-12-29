@@ -116,7 +116,7 @@ def alert_markdown(report, url):
     lines += ["- %s: %s" % (f["level"], f["message"]) for f in report["findings"]]
     lines += ["", "Checked %s at %s." % (
         url, time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(report["checked_unix"]))),
-        "", "Next step: the renewal runbook in `docs/runtime_catalog_operations.md`."]
+        "", "Next step: the renewal runbook in `docs/contributing/runtime-updates.md`."]
     return "\n".join(lines) + "\n"
 
 

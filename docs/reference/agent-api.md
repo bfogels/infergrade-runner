@@ -1,7 +1,7 @@
 # Hub API for clients
 
 The Hub's HTTP API for programs that search results, ask for recommendations or queue runs. The schemas are in
-[the contract](../contract_ownership.md). The Hub publishes what it supports now, with the request schemas, at
+[the contract](../contributing/contracts.md). The Hub publishes what it supports now, with the request schemas, at
 `GET /.well-known/infergrade-agent.json`. Read that first: where it and this page differ, it is right.
 
 ## Search, recommend, compare
@@ -46,7 +46,7 @@ A worker claims a run, reports while it works, uploads the bundle and closes the
 - `POST /v1/runs/{run_id}/fail`
 
 `infergrade start` does this for a paired machine. [Follow a queued job](../../ARCHITECTURE.md#follow-a-queued-job) shows
-the code. Pairing itself is described in [device authorization](../runner_device_authorization.md).
+the code. Pairing itself is described in [device authorization](device-authorization.md).
 
 ## Estimate performance
 
