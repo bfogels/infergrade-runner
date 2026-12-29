@@ -2489,6 +2489,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
 
         self.assertEqual(run_of(described, "named")[0], 0)
         record = json.loads((self.root / "named/index-run.json").read_text())
+        source = {**source, "known_from": "fetched"}
         self.assertEqual(record["setup"]["model"]["source"], source)
         summary = json.loads((self.root / "named/index-report.json").read_text())
         self.assertEqual((summary["setup"]["model"]["source"], summary["version"]), (source, index.VERSION))  # an added optional field: the format keeps its name

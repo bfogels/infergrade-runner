@@ -175,6 +175,22 @@ def model_source(url: Any) -> Optional[Dict[str, str]]:
     found = _HF_FILE.fullmatch(url) if isinstance(url, str) else None
     return {"repository": "%s/%s" % found.group(1, 2), "revision": found.group(3), "provider": found.group(1)} if found else None
 
+
+def source_of(model: Mapping[str, Any]) -> Optional[Dict[str, str]]:
+    """The setup's `model.source`, with how it is known: `fetched`, from the address that this run fetches the file from and checks by its digest, or `stated`, by a
+    person for a file on this machine. Nothing here checks a statement: a Hub can, by the file's digest and size."""
+    found = model_source(model.get("url"))
+    return {**found, "known_from": "stated" if model.get("path") else "fetched"} if found else None
+
+
+def stated_source(link: Any) -> str:
+    """A link that can say where a local file came from: one GGUF file at one commit."""
+    found = _HF_FILE.fullmatch(link) if isinstance(link, str) else None
+    if not found or not re.fullmatch(r"[0-9a-f]{40}", found.group(3)) or not link.endswith(".gguf"):
+        raise IndexError_("the source of a local model file is a link such as https://huggingface.co/ORG/REPO/resolve/<40-digit commit>/FILE.gguf%s" % (
+            ". %s is a branch or a tag, which can point to another file tomorrow: name the commit" % found.group(3) if found and not re.fullmatch(r"[0-9a-f]{40}", found.group(3)) else ""))
+    return str(link)
+
 # What is asked ---------------------------------------------------------------------------------------
 # The index is data: runtime/capability_index/<index>.json names its categories, the benchmarks in each, whether each is
 # counted or only shown, its limits and floor, and the panel each tier asks (scripts/capability_index_definition.py).
@@ -787,9 +803,14 @@ def thinking_line(model: Mapping[str, Any]) -> Optional[str]:
 
 
 def load_model(name: str, sampler: Optional[str] = None, source: Optional[str] = None, label: Optional[str] = None, levels: Optional[str] = None,
-               levels_source: Optional[str] = None) -> Dict[str, Any]:
-    """`_load_model`, with what the command line says of the model's thinking, which goes before what its entry says."""
-    model = known_by_digest(_load_model(name, sampler, source, label))
+               levels_source: Optional[str] = None, model_source_: Optional[str] = None) -> Dict[str, Any]:
+    """`_load_model`, with what the command line says of the model's thinking, which goes before what its entry says, and of a local file's source."""
+    model = _load_model(name, sampler, source, label)
+    if model_source_ and (name in MODELS or not name.lower().endswith(".gguf")):
+        raise IndexError_("--model-source goes with a GGUF file given by its path. A listed model has its source, and a model file in JSON names it as `url`")
+    if model_source_ or model.get("path") and model.get("url"):  # the local file is what runs, so its address is a statement
+        model["url"] = stated_source(model_source_ or model["url"])
+    model = known_by_digest(model)
     if levels or levels_source:
         model["reasoning"] = reasoning_from(levels or "", levels_source)
     elif "reasoning" not in model:  # a file that Runner lists, given by its path or link
@@ -2981,7 +3002,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
     index, setup = summary["index"], summary["setup"]
     lines = ["InferGrade %s, %s (%s): %s" % (definition.index_words(DEFINITION), definition.state_words(DEFINITION), index["index"], (summary.get("measured_on") or {}).get("words") or "measured on this model file, on this machine"), "",
              "Model     %s  (sha256 %s...)%s" % (setup["model"]["label"], setup["model"]["sha256"][:16], " · quant by %s (%s)" % (
-                 setup["model"]["source"]["provider"], setup["model"]["source"]["repository"]) if (setup["model"].get("source") or {}).get("provider") else ""),
+                 capability_index_html.maker_words(setup["model"]), setup["model"]["source"]["repository"]) if (setup["model"].get("source") or {}).get("provider") else ""),
              "Machine%s" % ("s  %d: see each row" % len(setup["machines"]) if setup.get("machines") else "   %s" % (
                  ", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"])),
              "Setup     tier %s · %s · seed %s · %s · cards %s · %s%s" % (
@@ -3914,7 +3935,8 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
 
 
 def model_of(args: argparse.Namespace) -> Dict[str, Any]:
-    return load_model(args.model, args.sampler, args.sampler_source, args.label, getattr(args, "thinking_levels", None), getattr(args, "thinking_source", None))
+    return load_model(args.model, args.sampler, args.sampler_source, args.label, getattr(args, "thinking_levels", None), getattr(args, "thinking_source", None),
+                      getattr(args, "model_source", None))
 
 
 def set_by_hand(args: argparse.Namespace, setup: Mapping[str, Any], model: Mapping[str, Any], sha256: Optional[str], earlier: Sequence[Mapping[str, Any]] = ()) -> List[Dict[str, Any]]:
@@ -4272,7 +4294,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
              "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": runtime_pin(kind)["sha256"], **{name: found[name] if found.get("server_archive_sha256") else None for name in ("server_sha256", "beside_binary_sha256")}}, "server_archive_sha256": found.get("server_archive_sha256"),
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
-                       "source": model_source(model.get("url"))},  # null for a local file or another address
+                       "size_bytes": Path(found["model"]).stat().st_size,  # measured on the file that runs
+                       "source": source_of(model)},  # null for a local file of which nobody said it, or another address
              "machine": machine(kind), "commit": commit(), "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "shared_machine": shared, "hours": args.hours, "left_out": left,
              # From here on also the usual value is written (USUAL): a reader cannot tell a field that is missing because all was as usual from one that was not recorded.
              "customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"], "threads": CUSTOMER["threads"]} if with_customer else None,
@@ -4650,13 +4673,34 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     return 0
 
 
+_LOADED = re.compile(rb"load_model: loading model '([^'\n]+)'")
+
+
+def with_measured_size(output: Path, setup: Mapping[str, Any]) -> Dict[str, Any]:
+    """The setup of a folder from before the file's size was recorded, with it: measured on the file that its server's log names, where that is still there with the run's
+    digest. As it is otherwise, without a size."""
+    model = setup["model"]
+    if "size_bytes" in model or not model.get("sha256"):
+        return dict(setup)
+    for log in sorted(output.rglob("server.log")):
+        with contextlib.suppress(OSError):
+            with log.open("rb") as handle:
+                named = _LOADED.search(handle.read(2 ** 20))
+            path = Path(os.fsdecode(named.group(1))) if named else None
+            if path and path.is_file() and sha256_of(path) == model["sha256"]:
+                return {**setup, "model": {**model, "size_bytes": path.stat().st_size}}
+            if path:  # every server of a run loaded the same file
+                break
+    return dict(setup)
+
+
 def report(args: argparse.Namespace) -> int:
     output = Path(args.output).resolve()
     saved = output / "index-run.json"
     if not saved.is_file():
         raise IndexError_("there is no index run in %s" % output)
     run_record = json.loads(saved.read_text(encoding="utf-8"))
-    print(text_report(write_report(output, run_record["setup"], run_record.get("notes", {}))))
+    print(text_report(write_report(output, with_measured_size(output, run_record["setup"]), run_record.get("notes", {}))))
     return 0
 
 
@@ -5304,6 +5348,8 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
         sub.add_argument("--model", required=True, help="One of: %s. Or a GGUF file with --sampler and --sampler-source, or a model JSON file." % ", ".join(sorted(MODELS)))
         sub.add_argument("--sampler", metavar="SETTINGS", help="For a GGUF file: what its model card recommends, such as temperature=0.6,top_p=0.95,top_k=20.")
         sub.add_argument("--sampler-source", metavar="URL", help="The model card that names those settings: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
+        sub.add_argument("--model-source", metavar="URL", help="For a GGUF file given by its path: where it is from, https://huggingface.co/ORG/REPO/resolve/<40-digit commit>/FILE.gguf. "
+                                                               "It is recorded as your statement and not checked here. If you send the report, InferGrade looks the file up there, by its digest and size, to show its name.")
         sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
         if DEFINITION.get("reasoning"):
             sub.add_argument("--thinking", metavar="LEVEL", help="How the model is asked to think: highest, the default, is the highest effort that its maker documents. off turns thinking off. "

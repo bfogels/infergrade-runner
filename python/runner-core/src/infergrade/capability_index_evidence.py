@@ -36,6 +36,7 @@ MOST_LOAD_BYTES = 64 * 2**20  # a server says that its model is loaded long befo
 # Of 30 questions the slowest tenth is three, of 50 five. A 95th percentile would rest on one or two of them, and one odd question would be the figure.
 SLOW = 0.9
 NOT_SHOWN = "not_shown_by_the_server"
+TEMPLATE = "template"  # in the proof of a run at the template's own default: what the template was seen to do
 MARKER, FIXED, AS_EXPECTED = "declared_marker", "fixed_mode", "the_prompt_is_the_one_of_its_fixed_mode"
 DOOR, HARNESS, AGENT = "the_queues_door", "the_benchmark_tool", "the_agents_own_time"  # whose clock a time is by
 _TAG = re.compile(r"-(b\d+)-")
@@ -97,21 +98,21 @@ def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompt
     their number, also of a benchmark that did not finish or was continued, and each of those questions has to have reached the model as long as the server renders it
     so (`prompts`). For a switch, at least one has to be of another length the other way. `answered` is None for a conversation, which has no such count. `confirmed` is false where something shows the contrary, and null where nothing shows it."""
     def one_start(one: Mapping[str, Any]) -> Proof:
-        if level == batches.TEMPLATES_OWN:
+        if level == batches.TEMPLATES_OWN and one.get("thinking_switch") is not True:  # nothing contradicts it: there may be no switch
             return None, None, None, "its_levels_are_not_declared"
         if level in (batches.NO_THINKING, batches.ALWAYS):
             shown = one.get(lane.FIXED_SHOWN)
             if shown is not True:
                 return (False, None, None, "another_prompt_than_the_fixed_mode_has") if shown is False else (None, None, None, NOT_SHOWN if lane.FIXED_SHOWN in one else "no_fixed_mode_is_declared")
             said: Proof = (None, FIXED, None, AS_EXPECTED)
-        elif level in (batches.ON, batches.OFF):
+        elif level in (batches.ON, batches.OFF, batches.TEMPLATES_OWN):
             differ = one.get("thinking_switch")
             if differ is not True:
                 return (False, None, None, "on_and_off_render_alike") if differ is False else (None, None, None, NOT_SHOWN)
             apart = one.get(lane.OFF_PROOF)
             if level == batches.OFF and (apart or levels) and (apart or {}).get("apart") is not True:  # a prompt that is a level's is no off, whatever on renders
                 return (apart["apart"], None, None, apart["because"]) if apart else (None, None, None, "off_was_not_held_against_the_levels")
-            said = (True, "on_against_off", batches.OFF if level == batches.ON else batches.ON, "on_and_off_render_differently")
+            said = (True, "on_against_off", batches.ON if level == batches.OFF else batches.OFF, "on_and_off_render_differently")
         else:  # a report from before the proof was recorded has the old word alone, which rested on refusals too
             proof = one.get(lane.EFFORT_PROOF) or {"against": None, "because": NOT_SHOWN}
             if one.get(lane.EFFORT_CONFIRMED) is not True or not one.get(lane.EFFORT_PROOF):
@@ -128,7 +129,18 @@ def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompt
             found = (False, None, None, "a_question_reached_the_model_as_another_prompt")
         elif found[1] == "on_against_off" and not prompts["told_apart"]:
             found = (None, None, None, "no_question_tells_on_from_off")
-    return {**dict(zip(("confirmed", "kind", "against", "because"), found)), "prompts": dict(prompts) if prompts else None}
+    return {**dict(zip(("confirmed", "kind", "against", "because"), found)), "prompts": dict(prompts) if prompts else None, **(
+        {TEMPLATE: _same([_template(one) for one in starts])} if level == batches.TEMPLATES_OWN else {})}
+
+
+def _template(one: Mapping[str, Any]) -> Dict[str, Any]:
+    """What one start of the server showed of a chat template whose levels nobody declared: whether on and off are two prompts, and `lane._level_names`."""
+    return {"on_and_off_differ": one.get("thinking_switch"), **(one.get(lane.NAMES) or {"unknown_name": None, "default_is": [], "names": []})}
+
+
+def _same(found: Sequence[Any]) -> Any:
+    """What all of them are. None where two differ or there is none."""
+    return found[0] if found and all(one == found[0] for one in found) else None
 
 
 def _sampled(report: Mapping[str, Any]) -> Dict[str, Any]:
@@ -191,7 +203,8 @@ def _whole(rows: Sequence[Mapping[str, Any]], pinned: Optional[bool]) -> Dict[st
     found = _together([(one["confirmed"], one["kind"], one["against"], one["because"]) for one in rows])
     if found[1] in (MARKER, FIXED) and pinned is not True:
         found = (None, None, None, "what_the_entry_declares_is_of_the_pinned_build")
-    return {**dict(zip(("confirmed", "kind", "against", "because"), found)), "prompts": {name: sum(one[name] for one in checked) for name in checked[0]} if checked else None}
+    return {**dict(zip(("confirmed", "kind", "against", "because"), found)), "prompts": {name: sum(one[name] for one in checked) for name in checked[0]} if checked else None,
+            **({TEMPLATE: _same([one.get(TEMPLATE) for one in rows])} if any(TEMPLATE in one for one in rows) else {})}
 
 
 # The pinned builds by what ran, not by a name: llama-server can be the very same file in two builds, and what lies beside it differs. The table is Runner's own, where
@@ -321,7 +334,7 @@ def sampler_that_followed(setup: Mapping[str, Any]) -> Sequence[Mapping[str, Any
 def way_words(setup: Mapping[str, Any]) -> str:
     """The same for the setup's line, by the setup's own record."""
     level, follows = batches.level_of(setup) if setup.get("reasoning") else batches.ON, sampler_that_followed(setup)
-    return thinking_words(str(level), follows) if follows else "%s, the makers' sampler" % batches.level_words(level)
+    return thinking_words(str(level), follows) if follows else "%s, the makers' sampler" % level_shown(setup)
 
 
 def sampler_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> Optional[Dict[str, List[Any]]]:
@@ -378,12 +391,26 @@ def _apart_words(held: Mapping[str, Any], prompts: Mapping[str, Any]) -> str:
                                              "%s would have another number %s" % ("All of them" if prompts["told_apart"] == prompts["questions"] else "%d of them" % prompts["told_apart"], other))
 
 
+def level_shown(setup: Mapping[str, Any]) -> str:
+    """The run's level for a reader. At the template's own default with the name of it, where the template showed that."""
+    level, words = batches.level_of(setup) if setup.get("reasoning") else batches.ON, "the template's default"
+    default = ((setup.get("reasoning_confirmed") or {}).get(TEMPLATE) or {}).get("default_is")
+    said = batches.level_words(level)
+    return said.replace(words, "%s, which is its %s" % (words, " and ".join("`%s`" % name for name in default))) if default and level == batches.TEMPLATES_OWN else said
+
+
 def _confirmed_words(setup: Mapping[str, Any]) -> str:
-    held, level = setup["reasoning_confirmed"], batches.level_words(batches.level_of(setup))
+    seen = setup["reasoning_confirmed"].get(TEMPLATE) or {}
+    names = lane.level_names_words(seen if seen.get("unknown_name") else None)
+    return _proof_words(setup) + (". %s" % names if names else "")
+
+
+def _proof_words(setup: Mapping[str, Any]) -> str:
+    held, level = setup["reasoning_confirmed"], level_shown(setup)
     if held["kind"] == FIXED:
         return "%s. It has one fixed mode with nothing to select, and the server's prompt is the one of that mode" % level
     if not held["confirmed"]:
-        return "%s. NOT CONFIRMED: %s" % (level, held["because"].replace("_", " "))
+        return "%s. NOT CONFIRMED: %s" % (level, "the server's prompt is the same with thinking on and off" if (held.get(TEMPLATE) or {}).get("on_and_off_differ") is False else held["because"].replace("_", " "))
     prompts = held["prompts"]
     return "%s, confirmed: %s%s" % (
         level, "the server's prompt has the words that its template shows at this level alone" if held["kind"] == MARKER else
