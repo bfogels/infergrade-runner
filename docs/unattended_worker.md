@@ -59,6 +59,19 @@ This is from the code of the Runner and the Hub. No computer was put to sleep in
 Unless the system does it, nothing starts the worker again. What it had is safe: the claim is in the state folder, and so is every
 finished reply. Started again with the same `--state` folder it takes up the same job where it stopped.
 
+**What goes on from where.** Finished benchmarks and saved replies are kept. A question whose reply was being written is asked again from its
+beginning. Programs of LiveCodeBench whose test was cut short are all tested again, from the saved replies. A result that was
+finished and not yet sent is sent.
+
+**What the report says.** That the run ended abruptly, how often, when the last sign of it was and how long it stood still, under "Read
+before using a score". A benchmark that broke off while it was asked says so in its own remarks. The time in between is in no time or speed.
+
+**Do not update Runner in between.** A benchmark that broke off is continued only by the same version of the benchmark lane. After an update it is refused, and the
+result has no score for it. Finished benchmarks are not affected.
+
+**A power cut or a reset** also loses what was only in the computer's memory, which a killed process does not. The run's records and the model
+server's log are put on the disk every two seconds. A damaged part of a model file is fetched again.
+
 Two files in `scripts/unattended` let macOS or Linux start it again. They start the worker at login, and
 again two minutes after a crash. Both use `--keep-awake always`, because a machine that is set up like this is given over to the queue. To
 change that, write `queue` or `job` in its place before you install the file. Both also use `--for-service`, which changes how the worker ends:
