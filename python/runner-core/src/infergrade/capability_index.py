@@ -40,6 +40,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from infergrade.paths import runner_root
@@ -415,6 +416,37 @@ def watched(listener: Callable[[Optional[str], int, int], None]) -> Iterator[Non
         watching = before
 
 
+# The address of a model file can carry a key: in its query, as a signed link does, or as a password. It is for the download alone, and nothing of it but the path's last name
+# is shown, kept or sent.
+
+def without_a_query(name: Any) -> Any:
+    """A model file's name without what stood behind it in an address. Earlier versions took the name from the whole address."""
+    return re.sub(r"(\.gguf)[?#].*", r"\1", name, flags=re.IGNORECASE | re.DOTALL) if isinstance(name, str) else name
+
+
+def name_in(address: Any) -> str:
+    """The name of the file at an address that can be fetched from. Any other address is refused, and the refusal does not repeat it."""
+    try:
+        parts = urllib.parse.urlsplit(address if isinstance(address, str) else "")
+        usable = parts.scheme in ("http", "https") and bool(parts.hostname) and (parts.port or True) and not any(ord(mark) <= 32 or ord(mark) == 127 for mark in address)
+    except ValueError:
+        usable = False
+    if not usable:
+        raise IndexError_("the model file's url is no address that a file can be fetched from")
+    if "@" in parts.netloc:
+        raise IndexError_("the model file's url has a user name or a password in it, and Runner fetches with neither. Take it out, or fetch the file yourself and name its path")
+    return Path(urllib.parse.unquote(parts.path)).name or "model.gguf"
+
+
+def _went_wrong(error: Exception) -> str:
+    """What a failed try says, without an address: neither the one that was asked for nor one that a server sent the download on to."""
+    if isinstance(error, http.client.InvalidURL):
+        return "its url, or one that it leads to, is no address that a file can be fetched from"
+    if isinstance(error, urllib.error.HTTPError):
+        return "HTTP Error %s: %s" % (error.code, http.client.responses.get(error.code, "an answer without a name"))
+    return re.sub(r"\S*://\S*", "an address", str(error))
+
+
 def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None], tell: Callable[[int], None] = lambda there: None) -> None:
     """Get one pinned file. A broken connection continues where it stopped. The digest decides. `tell` hears how many bytes of it are there.
 
@@ -465,8 +497,8 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                 continue
             tries += 1
             if tries > 8:
-                raise IndexError_("could not fetch %s: %s" % (target.name, error or "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
-                    format(now, ","), format(size, ",")))) from error
+                raise IndexError_("could not fetch %s: %s" % (target.name, _went_wrong(error) if error else "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
+                    format(now, ","), format(size, ",")))) from None  # the error itself can quote an address
             time.sleep(min(60, 5 * tries))
         if not pinned_files.is_this_file(partial, sha256, size):
             raise _Refused("%s is not the pinned file" % target.name)
@@ -572,7 +604,10 @@ def load_model(name: str, sampler: Optional[str] = None, source: Optional[str] =
     if missing or not ("path" in model or all(key in model for key in ("url", "sha256", "bytes"))):
         raise IndexError_("the model file needs label, sampler, and either path or url with sha256 and bytes")
     model.setdefault("cards", "0")
-    model.setdefault("file", Path(model.get("path") or model["url"]).name)
+    model.setdefault("file", Path(model["path"]).name if model.get("path") else name_in(model["url"]))
+    if not model.get("path"):
+        name_in(model["url"])  # also where the file is named, before anything is prepared
+        model["file"] = without_a_query(model["file"])
     return model
 
 
@@ -2313,6 +2348,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
+    setup = {**setup, "model": {**setup["model"], "file": without_a_query(setup["model"]["file"])}} if setup["model"].get("file") else setup
     every = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}), setup.get("sampling_on_card"), setup["tier"], setup)
              for component in COMPONENTS if component in setup["panels"]]
     # Each row names the machine that asked it, by its own record. A folder can be continued on another machine: then the setup lists them all.

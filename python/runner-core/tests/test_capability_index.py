@@ -18,6 +18,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "scripts"), str(Path(__file__).resolve().parent)]
 import capability_index as index  # noqa: E402
+from infergrade import capability_index_deliver as delivery  # noqa: E402
 import capability_index_batch as batch  # noqa: E402
 import capability_index_definition as definition  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402
@@ -105,6 +106,9 @@ def left_by_the_lane(target, report, regrade=True, authors=None):
     (target / "report.json").write_text(json.dumps(report), encoding="utf-8")
     if regrade is not None and report["state"] == "complete":
         regraded(target, regrade, authors)
+
+
+REAL_MODEL_FILE, REAL_FETCH = index.model_file, index.fetch  # the runs of these tests have a stand-in for the first
 
 
 class CandidateFiveDefinitionTests(WithCandidateFive, unittest.TestCase):
@@ -3151,6 +3155,86 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                 mock.patch.object(index, "unpacked_server", return_value=begun), mock.patch.object(index, "fetched", return_value=begun) as asked:
             REAL_SERVER_FILES(folder, "metal", None, lambda line: None)
         self.assertEqual(asked.call_args[0][-1], "fetching_server")
+
+    KEY = "made-up-key"  # of made-up addresses
+
+    def with_an_address(self, url, output="run", files="files", **more):
+        """`run` with a model file in JSON that names this address, down to the download itself. Returns the exit code and all that the terminal showed."""
+        import hashlib
+        described = self.root / "described.json"
+        described.write_text(json.dumps({"label": "model", "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95}, "source": self.SOURCE}, "url": url,
+                                         "sha256": hashlib.sha256(b"gguf").hexdigest(), "bytes": 4, **more}))
+        plain = lane.run
+
+        def with_a_log(request, folder, *given, **named):  # llama-server writes the path of its model, and the lane keeps that log
+            report = plain(request, folder, *given, **named)
+            report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
+            left_by_the_lane(folder, {**report, "identity_sha256": lane._digest(report["identity"])}, regrade=None)
+            (folder / "private").mkdir(exist_ok=True)
+            (folder / "private/server.log").write_text("0.00.076.047 I srv    load_model: loading model '%s'\n" % request["model"]["path"])
+            return report
+
+        def urlopen(request, timeout=None):
+            answer = io.BytesIO(b"gguf")
+            answer.status, answer.headers = 200, {}
+            return answer
+        out = io.StringIO()
+        with redirect_stdout(out), __import__("contextlib").redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(lane, "run", with_a_log), \
+                mock.patch.object(index.urllib.request, "urlopen", urlopen):
+            code = index.main(["run", "--model", str(described), "--tier", "quick", "--components", "ifbench", "--output", str(self.root / output), "--files", str(self.root / files)])
+        return code, out.getvalue()
+
+    def places_of_the_key(self, *folders):
+        """Every file whose name or content holds it, by its place."""
+        found = sorted(path for folder in folders for path in (self.root / folder).rglob("*"))
+        return [str(path.relative_to(self.root)) for path in found if self.KEY in path.name or path.is_file() and self.KEY.encode() in path.read_bytes()]
+
+    def test_a_key_in_a_model_files_address_is_shown_and_kept_and_sent_nowhere(self):
+        for number, url in enumerate(("https://huggingface.co/org/repo/resolve/main/m.gguf?download=true&token=%s" % self.KEY, "https://bucket.example.com/m.gguf?X-Amz-Signature=%s#%s" % (self.KEY, self.KEY),
+                                      "https://example.com/m.gguf#%s" % self.KEY)):
+            with self.subTest(url):
+                output, files = "run-%d" % number, "files-%d" % number
+                code, said = self.with_an_address(url, output, files)
+                body, _ = delivery.prepared(self.root / output, index)
+                self.assertEqual((self.KEY in said, self.places_of_the_key(output, files), self.KEY in json.dumps(body)), (False, [], False), said)
+                self.assertEqual((sorted(path.name for path in (self.root / files).glob("m*")), body["report"]["setup"]["model"]["file"]), (["m.gguf"], "m.gguf"))
+        self.assertNotIn(self.KEY, self.with_an_address("https://example.com/m.gguf?token=%s" % self.KEY, "named", "named-files", file="m.gguf?token=%s" % self.KEY)[1])  # copied into `file` by hand
+        self.assertEqual(self.places_of_the_key("named", "named-files"), [])
+
+    def test_an_address_with_a_password_or_that_is_none_is_refused_and_not_repeated(self):
+        for url in ("https://user:%s@huggingface.co/org/repo/resolve/main/m.gguf", "https://%s@example.com/m.gguf", "https://example.com:%s/m.gguf", "%s", "file:///%s", "https://example.com/m.gguf?token=%s x"):
+            with self.subTest(url):
+                code, said = self.with_an_address(url % self.KEY, "refused")
+                self.assertEqual((code, self.KEY in said, (self.root / "refused").exists()), (2, False, False), said)
+
+    def test_a_failed_download_never_quotes_an_address(self):
+        import http.client
+        import urllib.error
+        away = "https://cdn.example.com/m.gguf?Signature=%s" % self.KEY  # where a server sends the download on to
+        for error in (http.client.InvalidURL("URL can't contain control characters. '/m.gguf?Signature=%s' (found at least ' ')" % self.KEY), http.client.InvalidURL("nonnumeric port: '%s@example.com'" % self.KEY),
+                      urllib.error.HTTPError(away, 302, "Found - Redirection to url '%s' is not allowed" % away, {}, None), urllib.error.HTTPError(away, 404, "Not Found", {}, None), OSError("no route to %s" % away)):
+            with self.subTest(str(error)), mock.patch.object(index.urllib.request, "urlopen", side_effect=error), mock.patch.object(index.time, "sleep"):
+                said = []
+                with self.assertRaises(index.IndexError_) as refused:
+                    REAL_FETCH(away, self.root / "files/m.gguf", "1" * 64, 4, said.append)
+                self.assertNotIn(self.KEY, "%s %s" % (refused.exception, said))
+                self.assertIn("could not fetch m.gguf", str(refused.exception))
+
+    def test_what_an_earlier_version_left_in_a_folder_is_not_reported_or_sent(self):
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
+        place = self.root / "run/index-run.json"
+        record = json.loads(place.read_text())
+        record["setup"]["model"]["file"] = "m.gguf?download=true&token=%s" % self.KEY
+        place.write_text(json.dumps(record))
+        for name in ("index-report.json", "index-report.txt", "index-report.html"):
+            (self.root / "run" / name).write_text(self.KEY)
+        body, _ = delivery.prepared(self.root / "run", index)
+        self.assertNotIn(self.KEY, json.dumps(body))
+        self.again()
+        self.assertEqual(self.places_of_the_key("run"), ["run/index-run.json"])  # the run's own record is not rewritten
+        record["setup"]["model"]["file"] = "Model #3.gguf"  # a name that somebody gave a file of their own stays
+        place.write_text(json.dumps(record))
+        self.assertEqual(self.again()[0]["setup"]["model"]["file"], "Model #3.gguf")
 
     def test_a_download_writes_over_no_other_file_and_continues_only_its_own(self):
         import hashlib
