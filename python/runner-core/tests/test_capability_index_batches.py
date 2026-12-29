@@ -13,6 +13,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import unittest
 from unittest import mock
@@ -767,7 +768,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
 
     def test_a_queue_is_kept_apart_from_ordinary_runs_in_a_pool_a_comparison_and_the_batches(self):
         self.assertEqual(self.queued("queue", mac=True)[0], 0)
-        self.assertEqual(self.queued("again", mac=True)[0], 0)
+        self.assertEqual(self.queued("again", "--seed", "2", mac=True)[0], 0)
         self.assertEqual(self.on_a_mac("alone")[0], 0)
         self.said("pool", self.root / "runs/queue", self.root / "runs/again", self.root / "runs/alone", "--json", self.root / "pool.json")
         apart = json.loads((self.root / "pool.json").read_text())["separated"]
@@ -1249,6 +1250,60 @@ class PoolTests(made.MadeUpRuns):
                 code, said, found = self.pool(part, gpqa, rest)
                 self.assertEqual((code, name + "-incomplete" in found["pooled_runs"]), (2 if words else 0, False), said)
                 self.assertIn("%s-incomplete, IFBench: it has no counted score there" % name, said)
+
+    def test_servers_are_told_apart_by_every_digit_of_both_digests(self):
+        near = "7" * 63 + "8"  # what is shown of a digest is its beginning, and these two begin alike
+        for name, one, other in (("program", ("7" * 64, "a" * 64), (near, "a" * 64)), ("libraries", ("a" * 64, "7" * 64), ("a" * 64, near))):
+            by_hand = lambda pair: {"runtime": batches.CUSTOM_SERVER, "server_sha256": pair[0], "binary": pair[0], "libraries": pair[1]}  # noqa: E731
+            gpqa, rest, same = (self.part("%s-%s" % (name, what), components, **by_hand(pair)) for what, components, pair in (("gpqa", ("gpqa_diamond",), one), ("rest", self.REST, other), ("same", self.REST, one)))
+            for order in ((gpqa, rest), (rest, gpqa)):
+                code, said, found = self.pool(*order)
+                self.assertEqual((code, found["index"]), (2, None), said)
+                shown = said.split("server build (")[1].split(")")[0].split(": ")[1].split(" and ")
+                self.assertNotEqual(*shown)  # and the reason shows where they part
+            self.assertEqual(self.pool(gpqa, same)[0], 0)
+            setups = [{"model": {"label": "m"}, "runtime": batches.CUSTOM_SERVER, "server_sha256": pair[0], "beside_binary_sha256": pair[1]} for pair in (one, other)]
+            self.assertFalse(batches.same_run_setup(*setups))
+            self.assertEqual(batches.run_wide_apart(*map(batches.recorded_setup, setups)), ["server build"])
+
+    def test_the_machine_the_seed_how_many_at_once_and_a_queue_part_no_runs_on_other_benchmarks_either(self):
+        plain = self.part("plain", ("gpqa_diamond",), asked_once=True)
+        for name, more in (("machine", {"machine": {"gpus": [{"name": "another card"}], "system": "Linux"}, "runtime": "llama-cpp-b1-macos"}), ("seed", {"seed": 7}), ("slots", {"slots": 1}),
+                           ("queue", {"one_queue": True})):
+            rest = self.part(name, self.REST, **{"asked_once": True, **more})
+            if name == "queue":
+                for component in self.REST:
+                    saved = rest / "runs" / component
+                    report = json.loads((saved / "report.json").read_text())
+                    report["identity"]["one_queue"] = True
+                    made.left_by_the_lane(saved, report)
+            if name == "machine":
+                record = json.loads((plain / "index-run.json").read_text())
+                record["setup"]["runtime"] = "llama-cpp-b1-linux"  # one build on two kinds of machine
+                (plain / "index-run.json").write_text(json.dumps(record))
+            else:
+                record = json.loads((rest / "index-run.json").read_text())
+                record["setup"]["runtime"] = "llama-cpp-b1-linux"
+                (rest / "index-run.json").write_text(json.dumps(record))
+            for order in ((plain, rest), (rest, plain)):
+                code, said, found = self.pool(*order)
+                self.assertEqual((code, found["separated"], len(found["pooled_runs"])), (0, [], 2), (name, said))
+
+    def test_only_distinct_runs_with_a_score_count_for_the_largest_set(self):
+        at = lambda level: {"reasoning": {"asked": "highest", "level": level, "levels": ["low", "high"], "source": "x", "server": [], "sent": {}}}  # noqa: E731
+        a, b = self.part("a", ("gpqa_diamond",), **at("high")), self.part("b", ("mmlu_pro",), **at("high"))
+        c, d = self.part("c", ("ifbench",), **at("low")), self.part("d", ("livecodebench",), reports={"livecodebench": made.report_of(
+            "livecodebench", "livecodebench-v6-30-v1", state="incomplete", outcome="wall_time_limit")}, **at("low"))
+        empty = self.root / "empty"
+        shutil.copytree(c, empty)
+        shutil.rmtree(empty / "runs")
+        copy = self.root / "copy"
+        shutil.copytree(c, copy)
+        for order in itertools.permutations((a, b, c, d)):  # low has one score, whatever else was begun or copied at low
+            code, said, found = self.pool(*order, empty, copy, c, c)
+            self.assertEqual((code, sorted(found["pooled_runs"])), (0, ["a", "b"]), said)
+        self.assertRegex(said, r"(?m)^  (c|copy), IFBench: it is a copy of (c|copy): the same saved replies$")
+        self.assertEqual(self.pool(c, copy)[0], 2)  # and a run is no pool with its own copy
 
     def test_another_kv_cache_is_another_setup_and_one_not_recorded_is_alike_only_with_another(self):
         def part(name, components, kind):
