@@ -17,7 +17,7 @@ copies them to `dist/contracts/<version>/`, and a release bundle holds the same 
 `supporting_docs` names the pages that are part of the contract because no schema can say what is in them:
 [requests and result bundles](../reference/run-bundle.md) and [device authorization](../reference/device-authorization.md).
 Every other page can be moved or rewritten without a new contract. Add a page there only for a rule that another program has
-to follow.
+to follow. Such a page is read without this repository, so it may link only to files that are in the bundle too.
 
 ## Change it
 
@@ -31,3 +31,5 @@ The contract and the Runner package have separate versions.
    for `observed_runtime` and `observed_quick_suite` with their digests. A Runner that reports a version missing from the
    first list counts as incompatible and not ready. If the Hub imports such a version, all older Runners do.
 5. Release Runner. After that, the Hub imports the new bundle.
+6. Keep the Hub's support for the new number when you roll something back, or roll back both: first what it imported and the
+   Runner, then the support.

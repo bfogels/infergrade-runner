@@ -1,7 +1,7 @@
 # Device authorization
 
 How `infergrade pair` connects a machine without a code typed on it. This is version 1 of the exchange between Runner and a
-Hub. `runner_device_authorization.schema.json` has the bodies, and this page the order and the rules. It ships with the
+Hub. [Its schema](../../schemas/json/runner_device_authorization.schema.json) has the bodies, and this page the order and the rules. It ships with the
 contract bundle.
 
 | Step | Request | Body | Reply |

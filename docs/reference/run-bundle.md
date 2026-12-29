@@ -1,7 +1,9 @@
 # Requests and result bundles
 
-What a run takes, what it writes, and the rules that a program has to follow when it reads the result. The
-[schemas](schemas.md) list every field. This page says what they cannot. It ships with the contract bundle.
+What a run takes, what it writes, and the rules that a program has to follow when it reads the result. The schemas have every
+field, and this page says what they cannot. It ships with them in the contract bundle, whose `contract_manifest.json` lists
+all files and the version. Start with the schema of a [request](../../schemas/json/run_request.schema.json), a
+[manifest](../../schemas/json/manifest.schema.json) and a [result record](../../schemas/json/result_record.schema.json).
 
 ## A request
 

@@ -208,6 +208,27 @@ class ContractExportTests(unittest.TestCase):
             for relative_path in exported_manifest["supporting_docs"]:
                 self.assertTrue((bundle_dir / relative_path).exists(), relative_path)
 
+    def test_links_in_shipped_pages_resolve_inside_the_export(self):
+        """Whoever has only the bundle can follow them. A link to a page that stays behind is a fault."""
+        with tempfile.TemporaryDirectory() as tempdir:
+            bundle = export_contract_bundle(output_dir=Path(tempdir)).resolve()
+            links = 0
+            for page in load_contract_manifest()["supporting_docs"]:
+                text = re.sub(r"(?ms)^\s*```.*?^\s*```", "", (bundle / page).read_text(encoding="utf-8"))
+                for link in re.findall(r"\]\(([^)\s]+)\)", text):
+                    if re.match(r"https?://", link):
+                        continue
+                    path, _, anchor = link.partition("#")
+                    target = ((bundle / page).parent / path).resolve() if path else bundle / page
+                    with self.subTest(page=page, link=link):
+                        self.assertIn(bundle, target.parents)
+                        self.assertTrue(target.is_file())
+                        if anchor:
+                            headings = re.findall(r"(?m)^#+ (.+)$", target.read_text(encoding="utf-8"))
+                            self.assertIn(anchor, [re.sub(r"[^\w\- ]", "", one.lower()).replace(" ", "-") for one in headings])
+                    links += 1
+            self.assertGreater(links, 0)
+
     def test_contract_bundle_declares_runtime_selector_schema_and_examples(self):
         manifest = load_contract_manifest()
         self.assertIn("schemas/json/runtime_selector.schema.json", manifest["schema_files"])
