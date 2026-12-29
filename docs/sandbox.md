@@ -1,0 +1,87 @@
+# How code written by a model is run
+
+Some benchmarks test programs that the model wrote. Runner never runs such a program directly on your machine as an
+ordinary process.
+
+| Benchmark | Where its programs run |
+|---|---|
+| LiveCodeBench | One sandbox for each problem: macOS's own, Linux's own, or a container |
+| SciCode | A container built by `prepare`, without network. Docker is needed |
+| Terminal-Bench | The task's own container. **It has Internet access**, see [below](#terminal-bench) |
+| EvalPlus and repository edit | A container |
+
+IFEval, tool-use and other benchmarks execute nothing that a model wrote: tool arguments are read as data.
+
+A LiveCodeBench request must say `"model_code": "runs_in_a_sandbox"`. There is no value that allows less, and no
+environment variable that switches the sandbox off. If no sandbox works on a machine, the benchmark is refused.
+
+## The three sandboxes
+
+| | macOS (`sandbox-exec`) | Linux (namespaces, Landlock, seccomp) | Container |
+|---|---|---|---|
+| Network | None, except one port on this machine where Runner repeats the saved reply | Only its own loopback | Only its own loopback |
+| Can write | One folder, removed afterwards | The same, and a private `/tmp` | The same, and a private `/tmp` |
+| Can read | System folders, the test tools, its own problem | The same | What is in the container, and its own problem |
+| Your home folder | Cannot be opened or listed. That a file exists, its size and dates can be asked | Not visible | Not there |
+| Other programs | Cannot be signalled | Cannot be seen or signalled | Not there |
+| Limits | None on memory or processes | 512 processes, 1 GB of temporary files | 4 GB of memory, 2 processors, 512 processes, 1 GB of temporary files |
+| Left running afterwards | Runner looks for it and ends it, [see below](#what-a-program-leaves-running-on-macos) | Nothing | Nothing |
+
+Runner tries the sandbox before the first question and refuses the run if it does not hold. The report names the one
+that was used (`identity.harness.sandbox.kind`). `INFERGRADE_LIVECODEBENCH_SANDBOX=docker` chooses the container where
+another would be used.
+
+**Which Linux systems.** The full level needs unprivileged user namespaces and Landlock (Linux 5.13), as on Ubuntu
+22.04 as shipped. Ubuntu 23.10 and later refuse it as shipped, and so does the inside of an ordinary container. There,
+`infergrade public-benchmark prepare --harness evalscope --livecodebench` builds the container. Runner never changes a
+system setting to get around that and does not ask you to.
+
+## What a sandbox does not do
+
+- **A program can pass its own problem without solving it.** The benchmark's test runner holds the expected outputs in
+  the same process as the program. No sandbox changes that. It cannot reach other problems, their tests or their
+  grades. Every report says so in `grade_integrity`.
+- **The kernel is the wall.** Keep the system and Docker up to date.
+- **It can use up the machine.** Processor time is not limited, and on macOS and Linux neither is memory. Runner ends a
+  sandbox whose folder passes 4 GB or 200,000 files, and looks every two seconds, so a fast program can write more.
+- **Apple calls `sandbox-exec` deprecated.** It still ships with macOS 27.
+- **Nobody independent has checked the arrangement.**
+
+If Runner is killed while it tests programs, a container can stay behind. The next start or `rescore` removes it.
+
+## What a program leaves running on macOS
+
+A program can start a process that outlives its sandbox. Runner finds it by the sandbox's rules, ends it by its
+process id and the kernel's version of that id, and looks again. That problem gets no grade, and the others go on.
+
+If Runner cannot be sure that everything ended, it stops, names the process ids and ends with status 3. Check and end
+those processes, then give the same command again. If Runner itself was killed with `kill -9`, nothing looks for what a
+program left.
+
+## Terminal-Bench
+
+The model works in the task's own container. It gets no folder, credentials or Docker socket of yours, and a guard
+refuses private and local addresses. Three gaps remain:
+
+- **The Internet stays open,** because the tasks install their test tools from there. A model could look things up.
+- A port that your router forwards to this machine can be reached like from outside.
+- In Terminal-Bench 4.1 the tests run in a second container outside the guard.
+
+Use a machine that holds nothing sensitive.
+
+## Use the Linux sandbox in your own code
+
+`infergrade.confine_linux` uses only the kernel and Python's standard library: no Docker, no root.
+
+```python
+from infergrade import confine_linux
+
+works, why = confine_linux.available()
+if works:
+    prefix = confine_linux.command_prefix(write=[scratch], read=[tools, their_python], max_processes=256, max_memory_mb=4096)
+    process = subprocess.Popen(prefix + ["python3", "grade.py"], cwd=scratch, env=clean_environment, start_new_session=True)
+```
+
+Give it every folder that the command needs, a clean environment and a time limit of your own, and treat the files that
+come out as untrusted. `python3 -I confine_linux.py --status` prints what the machine offers. The module's
+documentation describes a second, reduced level and what each level refuses.

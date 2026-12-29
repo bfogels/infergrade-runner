@@ -1,0 +1,116 @@
+# Hub jobs
+
+The Hub plans runs. Your paired machine claims them, runs them and sends the results back.
+
+| Task | Where |
+|---|---|
+| Choose a machine, plan a run, review a recommendation | Hub |
+| Execute a benchmark, recover a local job | Runner |
+| Define schemas, protocols and result bundles | Runner |
+| Manage accounts, accept uploads, control publication | Hub |
+
+## Pair a machine
+
+```bash
+infergrade pair
+```
+
+Open the link that it prints, sign in, check the machine and approve it. `--start` begins listening at once.
+With a code from the Hub in place of the link:
+
+```bash
+read -rs INFERGRADE_PAIR_CODE && printf '\n'
+printf '%s' "$INFERGRADE_PAIR_CODE" | infergrade pair --pair-code-stdin
+unset INFERGRADE_PAIR_CODE
+```
+
+The token of this machine goes to the Hub that it was paired with and nowhere else. `infergrade unpair` removes it.
+
+## Take jobs
+
+```bash
+infergrade start --execution-mode local_native   # listen until you stop it
+infergrade run-job --run-id <run id>             # one job, then stop
+```
+
+Only one benchmark runs at a time. A job belongs to the machine that it was queued for.
+
+**A list of runs without queueing each one.** An owner can grant a paired benchmark agent a bounded list on the Hub:
+
+```bash
+infergrade start --autopilot --execution-mode local_native
+```
+
+It works through the list and ends. The grant decides the models, tasks, downloads, number of jobs and expiry.
+`--max-jobs` can narrow it and never widen it.
+
+## Pause
+
+```bash
+infergrade admission pause
+infergrade admission resume
+infergrade admission status --json
+```
+
+The current job goes on to its upload. Queued jobs keep their place.
+
+**Your own runs take part.** While a job or an experimental measurement runs, a benchmark that you start by hand does not
+start and ends with status 75, so that you can try again. While one of yours runs, the listener takes no job. This holds for
+one user on one machine: a Runner in a container or of another user is not seen.
+
+## What is sent
+
+For an ordinary run: the bundle's manifest, summary, validation, results and runtime receipt. They describe the model
+file, the settings, the hardware and the scores. **Model files, raw replies and logs stay on this machine,** and so does a
+saved Hugging Face token.
+
+A run can be public or private on the Hub. You choose that there.
+
+## If something fails
+
+The run's folder is kept. Restart `infergrade start`, and it retries the upload from the saved files. See
+[troubleshooting](troubleshooting.md).
+
+## Experimental jobs
+
+A separate worker runs the [capability index](capability-index.md), [public benchmarks](benchmarks.md) and
+[timed loads](speed-and-capacity.md) that a Hub queues. It exists only where the Hub's operator has switched it on. Its
+results never enter normal rankings.
+
+```bash
+infergrade experimental-worker --capability-index --files /path/for/models
+```
+
+This takes capability index jobs that name their own model. The worker then **downloads the model, the pinned server and
+the benchmark tools**, and runs programs that the model wrote [in a sandbox](sandbox.md).
+
+For models that you prepared yourself, name them first. A job can then ask only for these names, and for no path, address
+or command:
+
+```bash
+infergrade public-benchmark prepare
+infergrade experimental-setup small-q4 --setups setups.json \
+  --model-file /models/m.gguf --llama-server-path /path/llama-server --context-tokens 8192
+infergrade experimental-setup --check --setups setups.json     # what can run, and why not
+infergrade experimental-worker --setups setups.json
+```
+
+Add `--capability-index` to `experimental-setup` to allow the index for that model.
+
+| What happens | Then |
+|---|---|
+| Ctrl-C | The job goes back to the queue. A benchmark or an index run continues later where it stopped, and a timed load starts over |
+| Runner is killed or loses power | Start it again with the same `--state` folder. It picks up the same job |
+| The Hub cannot be reached | A finished result is kept and sent later |
+| You cancel on the Hub | The run stops within about 15 seconds |
+| The machine is busy | The worker waits, or gives the job back |
+| A program that the model wrote may still be running | The job fails and the machine takes no more jobs. Check and end the processes it names, then run `infergrade experimental-worker --clear-hold --state <folder>` |
+
+Jobs, replies and logs are in `~/.infergrade/experimental-jobs`, or the folder given with `--state`. Keep that folder: it
+is how the worker knows what it already ran.
+
+What is sent back is the report: labels, digests, settings, counts, scores, times, and the machine's cards, processor and
+memory. It holds no questions, replies or paths. A reason that names a local folder or user is left out.
+
+To send a capability index run that you started by hand, see
+[send it to the Hub](capability-index.md#send-a-run-to-the-hub).

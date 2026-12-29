@@ -39,11 +39,6 @@ filters NVIDIA readings to selected UUIDs; a missing or invalid reading is
 unknown. Baseline delta remains an aggregate estimate including other processes
 on those cards. It is not a per-process VRAM measurement or a full-GPU fit proof.
 
-This foundation does not save a desktop machine preference or snapshot Hub jobs.
-Hub must consume the new contract before accepting its receipt field. Desktop
-selection, Hub ownership/planning/consent and real physical NVIDIA receipts are
-separate delivery gates. No platform qualification or desktop release is implied.
-
 NVIDIA documents UUID visibility masks and ordinal remapping in its
 [CUDA environment variable reference](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/environment-variables.html).
 Its [nvidia-smi reference](https://docs.nvidia.com/deploy/nvidia-smi/index.html)

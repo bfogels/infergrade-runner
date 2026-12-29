@@ -1,6 +1,23 @@
-# Local Benchmark Methodology
+# Methodology: how to read a result
 
-This document defines the v0.2.7 contract for local capability evidence. It is intentionally narrower than a benchmark lab methodology: Runner should produce reproducible local artifacts that help a user choose a setup, while avoiding leaderboard or global model-quality claims.
+Runner produces reproducible local results that help you choose a setup. They are not a leaderboard and not a general measure of a model's quality.
+
+- [What a setup is](#what-a-setup-is) and [what an interval covers](#scores-and-intervals). For the rest see [comparing setups](comparing-setups.md)
+- The terms of the result contract: [evidence lanes](#evidence-lanes), [surfaces](#capability-surfaces), [states](#state-semantics), [confidence labels](#confidence-labels) and [maturity](#benchmark-maturity)
+
+## What A Setup Is
+
+A setup is a model file **and how it is served**: the exact file with its quantization, the engine build, context, sampler, thinking, reply limit, number of requests at once and the hardware. A score belongs to a setup. Change one part and it is another setup, which can score differently.
+
+Speed belongs to the machine. How good the answers are mostly belongs to the file and its settings, but asking several questions at once or on another card can change single replies.
+
+## Scores And Intervals
+
+A score from 50 or 200 questions is an estimate. Runner shows a 95% interval with it. The interval covers the choice of questions and the chance in one draw of each answer. It does not cover what a whole run shares, such as another build or a busy machine. Only a repeat of the whole run shows that.
+
+- Two overlapping intervals do not show that two setups are equal, and two scores a few points apart do not show that they differ. Compare them [question by question](comparing-setups.md).
+- A reply that was cut off at its limit usually counts as wrong. Look at how many there were.
+- Questions without a grade are named. A few count as not right, and more leave the run without a score.
 
 ## Evidence Lanes
 
@@ -83,7 +100,7 @@ Runner catalog maturity levels are:
 - `gold_candidate`
 - `gold_runnable`
 
-The maturity status is declared in `schemas/capability_catalog.json` and explained in [Benchmark Legitimacy Program](benchmark_legitimacy_program.md). A thin local sample stays thin even if the score is high. A reference or gold claim requires the corresponding fixture, harness, scoring, artifact, sandbox, access, and review gates.
+The maturity status is declared in `schemas/capability_catalog.json` and listed with [the benchmark catalog](reference/benchmark-catalog.md). A thin local sample stays thin even if the score is high. A reference or gold claim requires the corresponding fixture, harness, scoring, artifact, sandbox, access, and review gates.
 
 Reaching every available point means the benchmark ceiling was reached, not that the model is perfect. A component that repeatedly saturates across materially different models must be demoted to diagnostic-only evidence or replaced. Its raw completion result may remain visible, but it must not keep headline-score weight merely for continuity.
 

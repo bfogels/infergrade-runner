@@ -1,6 +1,6 @@
-# Managed llama.cpp Runtime
+# llama.cpp: The Managed Runtime
 
-The managed-runtime lane provides a controlled managed-runtime path for users who want a known-good `llama.cpp` path without silent machine changes.
+Runner can install a pinned, checksum-verified `llama.cpp` build, or use one that you have. It never installs, upgrades or switches one silently. 
 
 ## Commands
 
@@ -44,53 +44,6 @@ previously archived build without rewriting any active run lock:
 infergrade-runner runtime rollback --runtime-build-id <sha256>
 ```
 
-### Maintainer candidate qualification
-
-Maintainers can materialize a reviewed upstream candidate into a new isolated
-cache before running an exact-artifact qualification. This is deliberately not
-a normal Runner install command and it cannot promote or authenticate a signed
-catalog target:
-
-```bash
-cargo run -p infergrade_runner_engine --bin materialize-runtime-candidate -- \
-  --manifest-entry <candidate.json> \
-  --archive <reviewed-runtime.tar.gz> \
-  --runtime-cache-dir <new-or-empty-qualification-cache> \
-  --consent-archive-sha256 <exact-archive-sha256>
-```
-
-The tool accepts only `reviewed_candidate` or `upstream_release` entries for the
-current host, requires a declared archive length, caps local archives at 2 GiB,
-verifies the exact digest through the shared install engine, and refuses
-non-empty or symlinked cache directories. It also rejects `infergrade_stable`
-and every non-null `catalog_assertion`: signed catalog targets must use the
-catalog verification and install path above. A successful materialization is
-only a checksum-verified immutable local package. Compatibility still requires
-an exact model/protocol canary and benchmark receipt; catalog activation,
-support promotion, result publication, and release remain separate decisions.
-
-The read-only `llama.cpp Runtime Intake` workflow can run the same composition
-for an exact `bNNNN` release through manual dispatch. Its macOS and Linux lanes
-verify the official archive, run a version smoke, materialize an isolated
-immutable package, and upload a path-free candidate receipt. The Windows lane
-retains its archive/version receipt because the candidate materializer is
-intentionally tar.gz-only. No lane writes repository contents, catalog
-metadata, releases, or support policy, and none of these package checks proves
-model compatibility.
-
-After all manual platform lanes pass, the workflow emits one candidate evidence
-ladder. It keeps release discovery, archive identity, native version execution,
-immutable materialization, exact recent-model canaries, exact benchmark
-qualifications, signed catalog policy, and support promotion as separate gates.
-The first incomplete gate is named as the next review action; the report never
-promotes a runtime automatically.
-
-`runtime/catalog/signed/` is currently a review-candidate root. Before
-production distribution, it will be replaced by a new production root version
-1 under the detached ceremony in `runtime_catalog_operations.md`; unreleased
-review keys will not enter the production trust chain. The timestamp role must
-also have an automated refresh owner.
-
 Preview the install plan:
 
 ```bash
@@ -105,14 +58,7 @@ infergrade install-runtime --runtime llama.cpp --select-existing \
   --llama-cpp-server-path /opt/homebrew/bin/llama-server
 ```
 
-For the Windows CUDA preview runtime, selection records the CUDA binary set and
-preview support tier, and it requires `llama-cli.exe`, `llama-server.exe`, and
-`llama-perplexity.exe` from the same selected runtime directory or explicit
-paths. InferGrade still does not download CUDA binaries until a pinned checksum
-exists and the candidate review gate passes. The current candidate metadata can
-record release URLs and release-asset SHA-256 digests while archive inspection,
-license/runtime-DLL distribution review, Windows/NVIDIA smoke, Hub upload,
-Result review, and support export remain pending.
+On Windows with NVIDIA, a selected build must have `llama-cli.exe`, `llama-server.exe` and `llama-perplexity.exe` together. See [its state](windows_nvidia_cuda_beta.md).
 
 The legacy Python/runner-core command keeps an execute gate:
 
@@ -126,12 +72,14 @@ The Rust CLI command is itself the explicit user action:
 infergrade-runner runtime install
 ```
 
+[Runtimes and GPUs](runtimes.md) says which build a machine gets, which binary a run uses and how compatibility is checked.
+
 ## Safety Rules
 
 - No legacy install or upgrade happens unless `--execute` is passed.
 - No Rust managed install happens unless `infergrade-runner runtime install` is run explicitly.
 - Runtime channel changes and updates are manual. The shared engine exposes `infergrade_stable`, `reviewed_candidate`, `previous_release`, `upstream_release`, `local_binary`, and `experimental` channel policy so Desktop and CLI can render the same safety model.
-- Upstream discovery is automated but promotion is not. The daily runtime-intake workflow reports new llama.cpp candidates and pin age without silently changing a user's selected runtime. A weekly or explicitly dispatched proof lane downloads the official macOS arm64, Linux x64, and Windows CPU x64 archives once per exact tag and verifier revision, verifies GitHub's digest, bounded extraction, and expected tools, then caches those receipts. The Linux archive gets a native `--version` smoke, a pinned 1.2 MB synthetic llama-architecture control, and an exact pinned MiniCPM5 1B Q4_K_M load/generation canary capped at 1 GiB. The recent canary proves only that exact artifact on Linux CPU; native macOS/Windows version smokes, chat-template behavior, benchmark correctness, and every other recent architecture remain separate gates. No intake result promotes a runtime automatically.
+- New upstream releases are reported to maintainers automatically. No report changes a pin or a user's selection.
 - Managed runtime packages are immutable and content-addressed under
   `~/.cache/infergrade/runtimes/llama.cpp/builds/<runtime_build_id>/`. Installing
   different bytes under the same release label creates another build instead
@@ -179,7 +127,7 @@ infergrade-runner runtime install
   protocol exists, retention is deliberately conservative.
 - Explicit CLI paths and `INFERGRADE_LLAMA_CPP_*` environment variables override managed selection.
 - Doctor reports whether native binaries came from `custom_path`, `environment_path`, `managed_runtime`, or `system_path`.
-- `runtime/llama_cpp_native_releases.json` holds every managed pin: current builds, and the previous generation as `previous_release` for rollback. Each has a SHA-256 digest, expected binaries and compatibility notes. Signed-catalog b10069 is a separate reviewed candidate with exact MiniCPM5 and Gemma 4 qualification only.
+- `runtime/llama_cpp_native_releases.json` holds every managed pin: current builds, and the previous generation as `previous_release` for rollback. Each has a SHA-256 digest, expected binaries and compatibility notes.
 - `infergrade-runner runtime status` reports `runtime_update: available` when a runtime InferGrade installed is older than the current pin. Nothing is downloaded or switched until the user asks. A binary the user selected is never reported as old.
 - Rust managed runtime install is explicit: it downloads only after a user command/action, verifies SHA-256, extracts into the InferGrade runtime cache, checks expected binaries, runs a version smoke, and writes the selected runtime record.
 - The upstream GitHub release asset digest is useful, but it is not an independent signature. Do not describe the runtime as independently signed until a signature lane exists.
