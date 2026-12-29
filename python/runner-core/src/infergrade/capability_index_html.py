@@ -366,7 +366,7 @@ def _setup(summary: Mapping[str, Any]) -> str:
             ("Machines", escape("; ".join(machine_words(seen, setup["machines"]) for seen in setup["machines"]))) if setup.get("machines") else
             ("Machine", escape(machine_of(setup["machine"]) + (" · %s" % setup["machine"]["os"] if setup["machine"].get("os") else ""))),
             ("Tier", escape(TIER_NAMES.get(setup["tier"], str(setup["tier"])))),
-            ("How it was asked", "%s%s" % (escape(sentence(evidence.way_words(setup))), "" if not evidence.way_words(setup).endswith("the makers' sampler") else escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
+            ("How it was asked", "%s%s" % (escape(sentence(evidence.way_words(setup))), "" if evidence.sampler_that_followed(setup) else escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
                                                                       if sampler.get("settings") else "")),
             ("Seed", escape(str(setup["seed"]))), ("Questions asked at once", escape((("at most %s, by this Mac's memory" if setup["at_once"].get("chosen_by") == "this_macs_free_memory" else "at most %s, by the cards' memory") if setup.get("at_once") else
                                                                                                           "%s, given for this run and not chosen by memory" if setup.get("slots_given") else "%s") % setup["slots"]))]

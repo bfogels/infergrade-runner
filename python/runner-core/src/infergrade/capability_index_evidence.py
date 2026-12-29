@@ -286,10 +286,14 @@ def thinking_words(level: str, follows: Sequence[Mapping[str, Any]] = ()) -> str
         _settings(changed["value"]["settings"]), _settings(changed["instead_of"]["settings"])))
 
 
+def sampler_that_followed(setup: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
+    """What changed with the way that this run was asked to think, by its overrides. Empty where nothing did."""
+    return next((one[FOLLOWS] for one in setup.get("overrides") or [] if one["name"] == "thinking" and one.get(FOLLOWS)), ())
+
+
 def way_words(setup: Mapping[str, Any]) -> str:
     """The same for the setup's line, by the setup's own record."""
-    level = batches.level_of(setup) if setup.get("reasoning") else batches.ON
-    follows = next((one[FOLLOWS] for one in setup.get("overrides") or [] if one["name"] == "thinking" and one.get(FOLLOWS)), ())
+    level, follows = batches.level_of(setup) if setup.get("reasoning") else batches.ON, sampler_that_followed(setup)
     return thinking_words(str(level), follows) if follows else "%s, the makers' sampler" % batches.level_words(level)
 
 

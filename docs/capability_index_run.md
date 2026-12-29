@@ -210,12 +210,13 @@ notes that one level is not recorded.
 | Thinking on and off, no levels | thinking on | `on` |
 | It does not think | as it is | `does_not_think` |
 | Nothing | thinking on at the default of its chat template | `the_templates_default` |
-| any that thinks, with `--thinking off` | thinking off | `off` |
+| one whose template has an off, with `--thinking off` | thinking off | `off` |
 
 - **What reaches the server.** llama-server gets the level as an option when Runner starts it. Before the first question it has to render a prompt that shows that the model's template took the level, or the
   benchmark is not asked. Every request says `enable_thinking` true or false, as before, and no request names a level: the harnesses are unchanged. With `--thinking off` it says false.
 - **Off has to be off.** Some templates ignore the switch, and some turn off into one of their levels. So without thinking the server has to render another prompt than with it, and another one than at each documented level. Otherwise the
-  benchmark is not asked, and the reason is said: `this model's template has no off: it asks at low`. Where no levels are declared, the usual names (low, medium, high, xhigh, max) are tried. Each server's report has it in `thinking_off_proof`.
+  benchmark is not asked, and the reason is said: `this model's template has no off: it asks at low`. Where no levels are declared, the usual names (low, medium, high, xhigh, max) are tried. Two different prompts for on and off prove nothing
+  by themselves: the one for off can be that of a level. Each server's report has it in `thinking_off_proof`.
 - **What is said before the first question.** After `loading the model`, each benchmark has a line such as `asked with thinking off. Shown before the first question: the server's prompt is another one than with thinking on`, for off as for on and for a level.
 - **Where the levels come from.** Each listed model has them in its entry with the link to its maker's page: LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have on and off, Spark X2.6 4B has low and high. For another file say
   `--thinking-levels low,high` (the lowest first), `on` or `none`, with `--thinking-source` and the link at a fixed revision. A model file in JSON has the same in `reasoning`. A line that says nothing is not refused: the model is asked
