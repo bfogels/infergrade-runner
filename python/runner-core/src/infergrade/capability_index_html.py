@@ -251,7 +251,7 @@ def _curve(one: Mapping[str, Any]) -> str:
     return "".join(parts) + "</svg>"
 
 
-STAYS_HERE = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, and there it is public."  # the same words as the text report
+STAYS_HERE = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, which can become public there."  # the same words as the text report
 COMPARISON_STAYS_HERE = "Experimental. This comparison stays on this machine: nothing uploads it."
 # Blue, orange, and the text colour for a third: the Hub's three, which stay apart pair by pair, also for colour-blind readers.
 SERIES = ("var(--series)", "var(--series-2)", "var(--series-3)")

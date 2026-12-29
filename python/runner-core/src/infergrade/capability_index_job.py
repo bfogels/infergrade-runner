@@ -42,12 +42,13 @@ PROTOCOL = "reference_v1"  # thinking on, the sampler from the model's card
 SETUP_KEY = "capability_index"  # a setup with this entry may run the index
 FILES = "capability_index_files"  # beside the job folders, for all of them. No job id has an underscore
 # Said before anything can be sent. True for every account: a Hub can have private results enabled for some, which Runner cannot know.
-SHOWN = ("Anyone can read its scores, the model file, how it was asked and the kind of machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. "
+OPEN = "Index results are public there once its public index is open; until then only your account can see it. "  # true in both states of a Hub, which Runner does not ask
+SHOWN = ("Of a public result anyone can read its scores, the model file, how it was asked and the kind of machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. "
          "The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown. "
          "For public runs, InferGrade may ask Hugging Face about the repository and revision in your report and check the file's digest and size to show its name.")
-WORKER_NOTICE = ("Index results are public. This worker sends each finished index run to InferGrade. " + SHOWN + " A run that is started and brings no result can be listed too, without numbers. "
+WORKER_NOTICE = ("This worker sends each finished index run to InferGrade. " + OPEN + SHOWN + " A run that is started and brings no result can be listed too, without numbers. "
                  "To keep a run to yourself, run it by hand: `infergrade capability-index run` sends nothing.")
-DELIVER_NOTICE = ("This sends the report to InferGrade, where index results are public. " + SHOWN + " It cannot be deleted there, only retracted. To keep it to yourself, stop here: nothing was sent, "
+DELIVER_NOTICE = ("This sends the report to InferGrade. " + OPEN + SHOWN + " It cannot be deleted there, only retracted. To keep it to yourself, stop here: nothing was sent, "
                   "and a run that is not delivered sends nothing.")
 NOT_CARRIED = "this copy of Runner does not carry the capability index run"
 NOT_ALLOWED = "no setup allows the capability index"
@@ -745,7 +746,7 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
 def for_the_hub(report: Mapping[str, Any]) -> Dict[str, Any]:
     """An index report as it is sent. The Hub's queue takes a report of any kind only with `publishable: false`, its mark for what is none of its older, verified result
     bundles, and refuses every other one with HTTP 400. So the mark is put on here, on the way out. The report itself does not have it, because there it says nothing true:
-    a run that is sent is public by the Hub's own rule, as WORKER_NOTICE and DELIVER_NOTICE say. It can go when no Hub asks for it any more."""
+    who can see a run that is sent is the Hub's own rule, as WORKER_NOTICE and DELIVER_NOTICE say. It can go when no Hub asks for it any more."""
     return {**report, "publishable": False}
 
 

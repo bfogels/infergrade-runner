@@ -255,6 +255,19 @@ def without_a_key(model: Mapping[str, Any]) -> Dict[str, Any]:
     return {**model, "file": kept, **({"label": label_from(kept)} if model.get("label") == label_from(file) else {})}
 
 
+NAMED = "model_names"  # in a folder's own record alone, never in a report: how the names of its model were made since the folder was begun
+NAMED_BY_PATH = "infergrade.model_names.1"  # from the path of an address or of a file, or by a person
+
+
+def names_known(setup: Mapping[str, Any]) -> bool:
+    """Whether nothing of an address can stand in the names of a saved run's model: the folder was begun by a version that never takes a name from a whole address, or the names
+    are the ones that Runner itself has for a file that it lists. A name does not show where it is from: the end of a query can look like any file. Continuing an older folder
+    makes nothing known, because its earlier part keeps what it had."""
+    model = setup["model"]
+    listed = ({key: one.get(key) for key in ("label", "file", "sha256")} for one in MODELS.values())
+    return setup.get(NAMED) == NAMED_BY_PATH or {key: model.get(key) for key in ("label", "file", "sha256")} in listed
+
+
 def without_an_address(setup: Mapping[str, Any]) -> Dict[str, Any]:
     """The setup of an earlier version's folder without what an address left in it. The file's name was once taken from the whole address, with the key that a query can
     hold, and a source could name a branch."""
@@ -262,7 +275,7 @@ def without_an_address(setup: Mapping[str, Any]) -> Dict[str, Any]:
     held = model.get("source")
     if held and held.get("repository") and not re.fullmatch(r"[0-9a-f]{40}", str(held.get("revision"))):
         model["source"] = dict(NOT_PUBLIC)
-    return {**setup, "model": model}
+    return {**{key: value for key, value in setup.items() if key != NAMED}, "model": model}
 
 
 def _name_in(address: str) -> str:
@@ -323,7 +336,7 @@ MOST_FIRST = 3  # how many caveats stand with the index number. The rest is unde
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
-STAYS_HERE = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, and there it is public."
+STAYS_HERE = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, which can become public there."
 SHARED_ONLY = ("Where two runs asked other panels of a benchmark, the index and the scores in the table are each run's own, over all the questions it asked, "
                "and the differences are over the questions that both asked. So such a difference is not the difference of the two numbers in the table")
 NOT_MATCHED = "No benchmark was asked and graded under the same conditions in any two of these runs, so no difference is given and no run is named as higher"
@@ -4696,6 +4709,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             say("this copy of Runner's benchmark lane does not escalate reply limits yet: %s asked with the first limit alone, which the report says beside each score" % (
                 ", ".join("%s is" % COMPONENTS[name]["name"] for name in rising) if len(rising) == 1 else ", ".join(COMPONENTS[name]["name"] for name in rising) + " are"))
     version, unknown, given_before = VERSION, False, []  # type: ignore[var-annotated]
+    named: Optional[str] = NAMED_BY_PATH  # a folder that is begun now. One of an earlier version stays without it
     saved, earlier = output / "index-run.json", None
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
@@ -4759,6 +4773,9 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             if name in before:
                 setup[name] = before[name]
         given_before = before.get("overrides") or []
+        named = before.get(NAMED)
+    if named:
+        setup[NAMED] = named
     if not unknown:
         setup["overrides"] = set_by_hand(args, setup, quoted, found["model_sha256"], given_before, pinned=saved.is_file() and setup["runtime"] != batches.CUSTOM_SERVER)
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
@@ -5825,7 +5842,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
     sent = commands.add_parser("deliver", help="Send the report of a finished run to the paired Hub.")
     sent.add_argument("--output", required=True, help="Folder of the finished run.")
     sent.add_argument("--api-url", help="Defaults to the paired Hub.")
-    sent.add_argument("--yes", action="store_true", help="Send it without asking: index results are public on the Hub.")
+    sent.add_argument("--yes", action="store_true", help="Send it without asking: index results are public on the Hub once its public index is open.")
     both = commands.add_parser("compare", help="Set the reports of several models side by side, with paired differences.")
     both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits, or the index-report.json of such runs by themselves.")
     both.add_argument("--json", help="Also write the differences to this file.")

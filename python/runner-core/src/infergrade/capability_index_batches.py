@@ -582,6 +582,28 @@ def distance(mine: Sequence[float], others: Sequence[float]) -> Optional[float]:
     return (a - b) / error if error > 1e-12 else None
 
 
+def _replies(folder: Path, component: str) -> str:
+    """What tells one asking of a benchmark from another: the lane's report of it, byte for byte (`_copies`)."""
+    return hashlib.sha256((folder / "runs" / component / "report.json").read_bytes()).hexdigest()
+
+
+IN_DOUBT = ("regrade_differs", "regrade_contradicted")
+
+
+def _as_regraded(rows: Sequence[Tuple[str, Mapping[str, Any]]]) -> Dict[str, Mapping[str, Any]]:
+    """For each set of replies, by its digest, the row whose regrade counts for every copy of it. A regrade is about the replies and not about a folder: one that differs goes before
+    all others, and one that agrees before none at all. So no name and no size of a folder decides whether a doubt is seen."""
+    found: Dict[str, Mapping[str, Any]] = {}
+
+    def weight(row: Mapping[str, Any]) -> int:
+        doubted = any(why["reason"] in IN_DOUBT for why in row.get("not_verified") or [])
+        return 3 if row.get("disputed") else 2 if doubted else 1 if row.get("verified") else 0
+    for replies, row in rows:
+        if replies not in found or weight(row) > weight(found[replies]):
+            found[replies] = row
+    return found
+
+
 def _copies(folders: Sequence[Path], names: Sequence[str], scored: Sequence[Sequence[str]]) -> Dict[Tuple[str, str], str]:
     """The scores that are another named folder's very replies, as in a folder that was copied: (run, benchmark) to the run that stands for them. `scored` has each run's benchmarks with a score.
 
@@ -592,7 +614,7 @@ def _copies(folders: Sequence[Path], names: Sequence[str], scored: Sequence[Sequ
     found: Dict[Tuple[str, str], str] = {}
     for _, name, folder, held in sorted((-len(held), name, folder, held) for name, folder, held in zip(names, folders, scored)):
         for component in held:
-            kept = first.setdefault((component, hashlib.sha256((folder / "runs" / component / "report.json").read_bytes()).hexdigest()), name)
+            kept = first.setdefault((component, _replies(folder, component)), name)
             if kept != name:
                 found[name, component] = kept
     return found
@@ -690,10 +712,13 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     copies = _copies(folders, names, [[row["component"] for row in summary["components"] if row["score"] is not None] for _, summary in summaries])
     unshown = {name: cache_of_a_run({row["component"]: (row.get("server") or {}).get("kv_cache") for row in summary["components"] if row["score"] is not None})[1] for name, (_, summary) in zip(names, summaries)}
     for component, spec in index.COMPONENTS.items():
+        rows = {name: row for name, (_, summary) in zip(names, summaries) for row in summary["components"] if row["component"] == component}
+        replies = {name: _replies(folder, component) for name, folder in zip(names, folders) if name in rows and rows[name]["score"] is not None}
+        regraded = _as_regraded([(replies[name], rows[name]) for name in replies])
         for name, (folder, summary) in zip(names, summaries):
-            row = next((one for one in summary["components"] if one["component"] == component), None)
-            if row is None:
+            if name not in rows:
                 continue
+            row = regraded[replies[name]] if name in replies else rows[name]
             about = {"run": name, "component": component, "name": spec["name"]}
             if spec.get("agent"):
                 separated.append({**about, "why": "its tasks are not pooled in this prototype"})
@@ -704,7 +729,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
                 continue
             if row.get("disputed"):  # also where it was only shown for its few questions: more of them do not settle a grade
                 separated.append({**about, "why": "its grades are in doubt, so it is not counted: %s" % next(
-                    why["words"] for why in row["not_verified"] if why["reason"] in ("regrade_differs", "regrade_contradicted"))})
+                    why["words"] for why in row["not_verified"] if why["reason"] in IN_DOUBT)})
                 continue
             if (name, component) in copies:  # a folder that was copied would count its replies, and itself, twice
                 separated.append({**about, "why": "it is a copy of %s: the same saved replies" % copies[name, component]})

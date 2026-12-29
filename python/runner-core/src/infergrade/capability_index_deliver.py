@@ -29,6 +29,9 @@ ROUTE = "/v1/experimental-deliveries"
 SECONDS = 120  # for one report of at most 4 MB
 NOT_PAIRED = "this machine is not paired with a Hub. Open https://infergrade.com/?tab=setup and pair it with `infergrade pair`, then deliver again"
 NOT_TAKEN = "this Hub does not take delivered reports yet. The run stays as it is in its folder"
+WITHHELD = "withheld"  # the word that the Hub has for a name that is not told
+NAMES_WITHHELD = ("the model's file name and label are sent as `withheld`. An earlier version of Runner began this folder, and it could take a part of a download address, and a key in it, for a name. "
+                  "The model's digest and all results are sent as they are")
 AGAIN = "Nothing is lost: the same command sends it again"
 NOT_AGREED = "nothing was sent, because nobody said yes. The run stays in %s. Type yes when asked, or give --yes where nobody can answer"
 IN_USE = "an index run is using %s. Deliver it when that run has ended"
@@ -139,6 +142,25 @@ def send(api_url: str, body: Mapping[str, Any], index: Any) -> Dict[str, Any]:
     return answer
 
 
+def without_model_names(report: Mapping[str, Any], saved: Mapping[str, Any]) -> Dict[str, Any]:
+    """The report without its model's file name and label, for a folder of which nothing shows that they are no part of an address (`names_known`). The model's digest and size stay, and they
+    say which file it was."""
+    names = {name for name in (*(saved["model"].get(key) for key in ("file", "label")), report["setup"]["model"].get("file"), report["setup"]["model"].get("label")) if isinstance(name, str)}
+    told = {name for name in names if len(name) >= 6 and not name.isalpha()}  # a plain word can stand in any sentence and mean nothing of the model
+
+    def walk(value: Any, key: str = "") -> Any:
+        if isinstance(value, dict):
+            return {name: walk(one, name) for name, one in value.items()}
+        if isinstance(value, list):
+            return [walk(one, key) for one in value]
+        return WITHHELD if isinstance(value, str) and key != "repository" and any(name in value for name in told) else value
+    sent = walk(report)
+    sent["setup"]["model"].update({key: WITHHELD for key in ("file", "label") if sent["setup"]["model"].get(key) is not None})
+    if (sent.get("measured_on") or {}).get("model_file") is not None:
+        sent["measured_on"]["model_file"] = WITHHELD
+    return sent
+
+
 def refuse_an_address(body: Mapping[str, Any], index: Any) -> None:
     """A name of the model that still has a part of an address in it is not sent: a key can stand there. The refusal does not repeat it."""
     report = body["report"]
@@ -152,8 +174,11 @@ def refuse_an_address(body: Mapping[str, Any], index: Any) -> None:
 
 
 def prepared(output: Path, index: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """What is sent for this folder, and the report as it stays here."""
+    """What is sent for this folder, and the same report with this machine's own folders and names in it. Neither has a name of the model that could be a part of an address.
+    The folder itself is not changed."""
     report = finished(output, index)
+    saved = json.loads((output / "index-run.json").read_text(encoding="utf-8"))["setup"]
+    report = report if index.names_known(saved) else without_model_names(report, saved)
     sent = index_job.for_the_hub(without_this_machine(report, output))
     body = {"run": described(sent, index), "report": sent, "report_sha256": lane._digest(sent)}
     refuse_an_address(body, index)
@@ -184,6 +209,8 @@ def deliver(args: argparse.Namespace, index: Any) -> int:
     body, report = prepared(output, index)
     asked = [row["name"] for row in (*report["components"], *report["extension"]["components"])]
     print("delivering %s, tier %s: %s" % (report["setup"]["model"]["label"], index.tier_shown(report["setup"]["tier"]), ", ".join(asked)), flush=True)
+    if report["setup"]["model"]["label"] == WITHHELD:
+        print(NAMES_WITHHELD, flush=True)
     print(index_job.DELIVER_NOTICE, flush=True)
     if not args.yes and not agreed():
         _refuse(index, NOT_AGREED % output)
