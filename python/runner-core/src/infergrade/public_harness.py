@@ -1246,31 +1246,38 @@ def prompts_are_checked(panel: Mapping[str, Any]) -> bool:
     return panel["benchmark"] not in _OWN
 
 
-def _prompts_as_rendered(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], work: Path) -> Optional[Dict[str, int]]:
-    """Of all saved questions: how many the server counted as many tokens for as it now renders and counts them the selected way (`as_rendered`), and how many of
-    them would have another number the other way (`told_apart`), thinking off for on, on for off, and every other documented level for a level.
+def _saved_questions(work: Path, label: str, panel: Mapping[str, Any]) -> List[Tuple[Any, Mapping[str, Any]]]:
+    """(the messages with the model's own as the last, what the harness saved of its answer) for every saved answer, of earlier attempts too."""
+    if panel["harness"] == "evalscope":
+        found = [(row["messages"], row["model_output"]) for path in _native_files(work, "predictions", label, panel["benchmark"]) for row in _jsonl(path)]
+        return [one for one in found if one[1].get("choices")]
+    log = inspect_log.latest_log(work)
+    return [(sample["messages"], sample["output"]) for sample in inspect_log._finished(inspect_log._read(log))] if log else []
 
-    What the harness really sent decides that number, so this is of the benchmark's own requests. None where it cannot be told. Nothing is asked of the model."""
+
+def _prompts_as_rendered(base: str, request: Mapping[str, Any], saved: Sequence[Tuple[Any, Mapping[str, Any]]], held: Dict[str, Tuple[bool, bool]]) -> Optional[Dict[str, int]]:
+    """Of all saved answers: how many the server counted as many tokens for as it now renders and counts their question the selected way (`as_rendered`), and how
+    many of the questions would have another number the other way (`told_apart`), thinking off for on, on for off, and every other documented level for a level.
+
+    What the harness really sent decides that number, so this is of the benchmark's own requests. None without a saved answer. Nothing is asked of the model.
+    `held` keeps what was found, so that each answer is looked at once, and stays known when the server is gone."""
     root, off = base[:-3], request.get(THINKING) == OFF
     level, documented = request["server"].get(EFFORT), request["server"].get(LEVELS) or []
     others = [{"enable_thinking": True, EFFORT: name} for name in documented if name != level] if level else [{"enable_thinking": off}]
 
     def tokens(messages: Any, **switch: Any) -> int:
-        prompt = _http_json(root + "/apply-template", {"messages": messages, "chat_template_kwargs": switch}, timeout=60)["prompt"]
-        return len(_http_json(root + "/tokenize", {"content": prompt, "add_special": True, "parse_special": True}, timeout=60)["tokens"])
+        prompt = _http_json(root + "/apply-template", {"messages": messages, "chat_template_kwargs": switch}, timeout=20)["prompt"]
+        return len(_http_json(root + "/tokenize", {"content": prompt, "add_special": True, "parse_special": True}, timeout=20)["tokens"])
 
-    if panel["harness"] == "evalscope":
-        saved = [(row["messages"], row["model_output"]) for path in _native_files(work, "predictions", request["model"]["label"], panel["benchmark"]) for row in _jsonl(path)]
-    else:
-        saved = [(sample["messages"], sample["output"]) for sample in inspect_log._finished(inspect_log._read(inspect_log.latest_log(work)))]
-    found = {"questions": 0, "as_rendered": 0, "told_apart": 0}
-    for messages, output in saved:
-        asked = [{"role": message["role"], "content": _split(message["content"])[0]} for message in messages[:-1]]  # the last one is the model's
-        mine = tokens(asked, enable_thinking=not off)
-        found["questions"] += 1
-        found["as_rendered"] += mine == (output.get("usage") or {}).get("input_tokens")
-        found["told_apart"] += bool(others) and all(tokens(asked, **other) != mine for other in others)
-    return found if found["questions"] else None
+    names = [_digest([messages, output]) for messages, output in saved]
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # evidence for the report, never a reason to lose a run
+        for name, (messages, output) in zip(names, saved):
+            if name not in held:
+                asked = [{"role": message["role"], "content": _split(message["content"])[0]} for message in messages[:-1]]
+                mine = tokens(asked, enable_thinking=not off)
+                held[name] = (mine == (output.get("usage") or {}).get("input_tokens"), bool(others) and all(tokens(asked, **other) != mine for other in others))
+    known = [held[name] for name in names if name in held]
+    return {"questions": len(known), "as_rendered": sum(same for same, _ in known), "told_apart": sum(apart for _, apart in known)} if known else None
 
 
 def _took_the_level(rendered: Callable[..., Any], asked: str, level: str, documented: Sequence[str], expected: Optional[Mapping[str, str]] = None,
@@ -2200,7 +2207,17 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 extra.update(customer.environment)
             if lent:
                 lent.begins(len(panel["item_ids"]) - done_before)
-            child = stack.enter_context(leashed(
+            looks = managed and request["protocol"] == "reference_v1" and prompts_are_checked(panel)
+            looked: Dict[str, Tuple[bool, bool]] = {}
+
+            def look() -> None:
+                """At every saved answer, while the server can still be asked: whether its question reached the model as the selected prompt."""
+                if looks:
+                    with contextlib.suppress(Exception):
+                        found = _prompts_as_rendered(base, request, _saved_questions(asking, label, panel), looked)
+                        attempt.update({PROMPTS: found} if found else {})
+            tools = stack.enter_context(contextlib.ExitStack())  # the harness alone, so that it can be ended before its server
+            child = tools.enter_context(leashed(
                 harness_command(home, request, panel, heard, private / "dataset", asking, reuse=previous is not None and _asked_before(asking, done_before)),
                 harness_env(home, private / "home", extra),
                 private / "harness.log", _harness_folder(private, panel)))
@@ -2224,6 +2241,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 if answered != shown and reason is None and panel["benchmark"] == automation.BENCHMARK:  # no more tasks are asked for a score that cannot be
                     reason = automation.stop_asking(asking, panel, reply)
                 if answered != shown:
+                    look()  # as they come: a server that goes away can no longer be asked
                     shown = answered
                     say("%d of %d items answered" % (shown, len(panel["item_ids"])))
                 tick()
@@ -2276,9 +2294,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     attempt["server_after"] = vllm.observe(base, request, process, server_log)
                     if _replaced(seen, attempt["server_after"]) or not vllm.still_as_requested(request, attempt["server_after"]):
                         reason = "server_changed_during_the_run"
-            if managed and reason == "finished" and request["protocol"] == "reference_v1" and prompts_are_checked(panel):
-                with contextlib.suppress(Exception):  # evidence for the report, never a reason to lose a run
-                    attempt[PROMPTS] = _prompts_as_rendered(base, request, panel, asking)
+            tools.close()  # however it ended: a harness that is stopped can save another answer on its way out
+            look()
             # A managed server is ours from start to stop. An attached one can be replaced meanwhile,
             # so look again however the attempt ended. No answer proves nothing either way.
             if not managed and not container and reason != "memory_pressure_critical":

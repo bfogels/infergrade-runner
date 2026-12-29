@@ -309,6 +309,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"prompt": rendered(body)})
         if self.path == "/apply-template":
             return self.answer({"prompt": opening(body)})
+        if self.path == "/tokenize" and BEHAVIOR.get("counts"):  # how long a prompt is that ends with thinking on, and one with it off
+            return self.answer({"tokens": [0] * BEHAVIOR["counts"][0 if body["content"].endswith("<think>") else 1]})
         if self.path == "/tokenize":
             return self.answer({"tokens": [0] * (len(body["content"]) // BEHAVIOR.get("characters_per_token", 4))})
         if self.path == "/completion":  # a burst of the setup measurement: "speeds" has the tokens a second for so many at once

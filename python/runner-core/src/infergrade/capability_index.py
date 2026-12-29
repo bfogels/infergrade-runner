@@ -651,7 +651,7 @@ def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[s
     pin = runtime_pin(kind)
     archive = fetched(pin["url"], files / (RUNTIMES[kind] + ".tar.gz"), pin["sha256"], pin["size_bytes"], say, SERVER)
     server = unpacked_server(archive, files / RUNTIMES[kind], pin["sha256"])
-    return {"server": str(server), "server_sha256": sha256_of(server), "server_archive_sha256": pin["sha256"], "runtime": RUNTIMES[kind]}
+    return {"server": str(server), "server_sha256": sha256_of(server), "beside_binary_sha256": lane._libraries_digest(server), "server_archive_sha256": pin["sha256"], "runtime": RUNTIMES[kind]}
 
 
 def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
@@ -663,8 +663,8 @@ def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
     marker = folder / ".infergrade-unpacked.json"
     if marker.is_file():
         note = json.loads(marker.read_text(encoding="utf-8"))
-        if note.get("archive_sha256") == digest and (folder / note["server"]).is_file() and note.get("server_sha256"):
-            if (sha256_of(folder / note["server"]), lane._libraries_digest(folder / note["server"])) != (note["server_sha256"], note.get("libraries_sha256")):
+        if note.get("archive_sha256") == digest and (folder / note["server"]).is_file() and note.get("beside_binary_sha256"):
+            if (sha256_of(folder / note["server"]), lane._libraries_digest(folder / note["server"])) != (note["server_sha256"], note.get("beside_binary_sha256")):
                 raise IndexError_("%s no longer holds the server that was unpacked there. Remove that folder when no run is using it, and run this again" % folder)
             return folder / note["server"]
     if folder.exists():
@@ -684,7 +684,7 @@ def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
         inside = packet.unpack_server(archive, fresh).relative_to(fresh)
         fresh.rename(folder)
         server = folder / inside
-    write_json_atomic(str(marker), {"archive_sha256": digest, "server": str(server.relative_to(folder)), "server_sha256": sha256_of(server), "libraries_sha256": lane._libraries_digest(server)})
+    write_json_atomic(str(marker), {"archive_sha256": digest, "server": str(server.relative_to(folder)), "server_sha256": sha256_of(server), "beside_binary_sha256": lane._libraries_digest(server)})
     return server
 
 
@@ -2063,7 +2063,7 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                 return result
     seen = machines_of(folder, report)
     result.update(machine=seen[0] if seen else None, **({"other_machines": seen[1:]} if len(seen) > 1 else {}))
-    if report.get("items") or report.get("trials"):  # for a reader who has to know how it was asked, whatever became of it
+    if report.get("trials") or any("output_tokens" in item or item.get("steps") for item in report.get("items") or []):  # whatever became of it. Without an answer there is nothing to show
         result.update(server=evidence.server_of(folder, report, level_of(setup or {})), harness=evidence.harness_of(identity))
     if spec.get("agent"):
         return agent_result(result, report)
@@ -3766,7 +3766,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
-             "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": runtime_pin(kind)["sha256"]}, "server_archive_sha256": found.get("server_archive_sha256"),
+             "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": runtime_pin(kind)["sha256"], **{name: found[name] if found.get("server_archive_sha256") else None for name in ("server_sha256", "beside_binary_sha256")}}, "server_archive_sha256": found.get("server_archive_sha256"),
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},

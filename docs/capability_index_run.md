@@ -1424,7 +1424,7 @@ with the benchmarks' ids as its keys.
 | `context_tokens` | By benchmark, the tokens of context that one place had, a whole number | the server's own answer (`/props`) at each start that asked questions |
 | `kv_cache` | `{"k": "f16", "v": "f16"}`: the types of the KV cache. Null where one is not shown or the benchmarks differ | the server's log, from its start until the model was loaded |
 | `kv_cache_by_benchmark` | By benchmark, the same pair or null | the same |
-| `server_build` | `expected`: the build that this Runner pins (`runtime`, `archive_sha256`). `ran`: what ran (`runtime`, `archive_sha256`, `server_sha256`, `libraries_sha256`, and `build` as the server names itself). `pinned`: true, false or null | the pin, the check of the archive, and the server's answer |
+| `server_build` | `expected`: the build that this Runner pins (`runtime`, `archive_sha256`, `server_sha256`, `beside_binary_sha256`). `ran`: what ran, by the same names, and `build` as the server names itself. `pinned`: true, false or null | the pin, the check of the archive, and the server's answer |
 | `sampling` | By benchmark: `ran_on` (`card`, `processor`, `both` or null), `chains`, the sampler chain as the server logged it, and `settings`, the values that were in force. `settings` is null where two servers differ. `servers` has the same for each server that was asked, in order: `attempt`, `replies` (how many it wrote), `ran_on`, `chains` and `settings`, both lists. In a chain `?` marks a sampler that did nothing and `+` one that ran on the card. An agent task's server is not in it: that lane keeps no chain | the server's log of its replies |
 | `reasoning_confirmed` | `confirmed` (true, false or null), `kind`, `against`, `because` and `prompts`, see below | prompts that the server rendered before the first question, and every plain question after the last |
 | `harnesses` | By benchmark: `name`, `lock_sha256` and `packages`, a list of `name` and `version` | the lane's check of the installed tools |
@@ -1445,18 +1445,21 @@ nothing, and neither does a level that nobody documents. A server that is busy i
 | null | anything else | `because` says what is missing, such as `no_other_level_is_documented`, `its_levels_are_not_declared` or `no_fixed_mode_is_declared` | null, or false where something shows the contrary |
 
 - **The benchmark's own requests have to be the selected ones.** For the first three kinds a request with every field that the benchmark's tool sends has to render the selected prompt. Where a benchmark
-  asks plain questions, each question is checked too, when the last one was answered: the server renders it again, and it has to be exactly as many tokens as the server counted when it was really asked.
+  asks plain questions, each question with a saved answer is checked too, as the answers come and once more when the benchmark ends, however it ends: the server renders it again, and it has to be exactly
+  as many tokens as the server counted when it was really asked. So `questions` is the row's `answered`, also of a benchmark that did not finish, and of a continued one with the answers from before.
   `prompts` has it: `questions`, `as_rendered`, and `told_apart`, how many would have another length the other way. For a switch at least one has to be told apart. Two levels can be two words of one
   length, and then `told_apart` is 0 and decides nothing. A conversation or a question with tools is shown by the request's form alone: its row has `prompts` null.
+  A benchmark without a saved answer has no `server` at all: there is nothing to show.
 - **No question is asked** where a model has two or more documented levels, or a declared marker, and the server does not show the level.
 - **What an entry declares** stands in `reasoning` of a model's entry or JSON file, each with `template_sha256`, the digest of the file's chat template, and `source`, the pinned page that was read:
   `marker` with `text`, or `fixed` with `mode` (`thinks` or `does_not_think`) and `render_sha256`, the SHA-256 of the prompt of one user message `x`. It counts only with that very template and on the build that Runner pins.
   One example level in a card makes no fixed mode. The four listed models need neither: Spark X2.6 4B has two levels, and LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have the switch.
 
-**Which server it was.** `server_build.ran` has three digests. `archive_sha256` is of the release archive that Runner pins for the platform (`runtime/llama_cpp_native_releases.json`), from which the
-program was unpacked, and null for a server given by hand. `server_sha256` is of the program itself, the file `llama-server` in that archive. `libraries_sha256` is of the shared libraries beside it: the SHA-256 of
-the JSON list of `[file name, SHA-256]`, sorted by name. The two last are taken afresh for each run, and a folder whose program or libraries are no longer those of the archive is refused. So a reader who holds
-only the pin compares `archive_sha256`, on every platform. One who wants to check the program too unpacks the pinned archive once and takes its two digests.
+**Which server it was.** llama-server only loads its libraries, and it is the very same file in b13368 and b13714. So it takes two digests to name a build, and each row's `server` and `server_build` have
+both: `server_sha256` of the program, and `beside_binary_sha256` of what lies beside it, by the name that each benchmark's own report has for it (the SHA-256 of the JSON list of `[file name, SHA-256]` of the
+shared libraries, sorted by name). Every start of a benchmark's server is held to the same two. `ran.runtime` is the pinned build that has this pair, and not the name that the run was given. A pair of no pinned build
+says `in no table of pinned builds`, or `given by --server-binary`. `archive_sha256` is of the release archive that Runner checked against its pin and unpacked, and null for a server given by hand. Its pair is
+read when it is unpacked, and a folder that no longer holds it is refused.
 
 An override is what a person or a job set, and what can change an answer, a grade or what is asked:
 

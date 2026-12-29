@@ -27,6 +27,7 @@ from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_escalate as escalate
 from infergrade import public_harness_kv_cache as kv_cache
 from infergrade import public_harness_queue as queue
+from infergrade.paths import runner_root
 
 HOURS = 12.0  # the most hours for one benchmark that a run has without --hours
 NOTHING = "nothing that can change an answer, a grade or what is asked"
@@ -68,7 +69,7 @@ def _asked_at(folder: Path, report: Mapping[str, Any]) -> List[Tuple[Mapping[str
     return found
 
 
-def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompts: Optional[Mapping[str, int]] = None, checkable: bool = False) -> Dict[str, Any]:
+def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompts: Optional[Mapping[str, int]] = None, answered: Optional[int] = None) -> Dict[str, Any]:
     """Whether the server showed the way that this benchmark was asked to think, and by which `kind` of proof. Only prompts that it rendered count.
 
     - `two_documented_levels`: the requested level renders another prompt than another documented one (`against`).
@@ -76,9 +77,9 @@ def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompt
     - `declared_marker`: with one documented level, the words that the model's entry declares of its pinned template are in the prompt.
     - `fixed_mode`: nothing can be selected, and the prompt is the one that the entry declares. It is no level that was selected, so `confirmed` stays null.
 
-    For the first three a request as the harness sends it has to render the selected prompt, and where the benchmark's saved replies hold each whole question
-    (`checkable`), each question has to have reached the model as long as the server renders it so (`prompts`). For a switch, at least one has to be of another length
-    the other way. `confirmed` is false where something shows the contrary, and null where nothing shows it."""
+    For the first three a request as the harness sends it has to render the selected prompt. Where the benchmark's saved answers hold each whole question, `answered` is
+    their number, also of a benchmark that did not finish or was continued, and each of those questions has to have reached the model as long as the server renders it
+    so (`prompts`). For a switch, at least one has to be of another length the other way. `answered` is None for a conversation, which has no such count. `confirmed` is false where something shows the contrary, and null where nothing shows it."""
     def one_start(one: Mapping[str, Any]) -> Tuple[Optional[bool], Optional[str], Optional[str], str]:
         if level == batches.TEMPLATES_OWN:
             return None, None, None, "its_levels_are_not_declared"
@@ -100,10 +101,10 @@ def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompt
 
     told = [one_start(one) for one in starts] or [(None, None, None, NOT_SHOWN)]
     found = next((one for wanted in (False, None) for one in told if one[0] is wanted), told[0])
-    if found[0] and checkable:
-        if not prompts:
-            found = (None, None, None, "the_questions_prompts_were_not_checked")
-        elif prompts["as_rendered"] != prompts["questions"]:
+    if found[0] and answered is not None:
+        if not prompts or prompts["questions"] != answered:
+            found = (None, None, None, "not_every_saved_answer_was_checked")
+        elif prompts["as_rendered"] != answered:
             found = (False, None, None, "a_question_reached_the_model_as_another_prompt")
         elif found[1] == "on_against_off" and not prompts["told_apart"]:
             found = (None, None, None, "no_question_tells_on_from_off")
@@ -130,9 +131,12 @@ def _place(chains: Sequence[str]) -> Optional[str]:
 
 def server_of(folder: Path, report: Mapping[str, Any], level: Optional[str] = None) -> Dict[str, Any]:
     """What the server that asked this benchmark reported of itself: `context_tokens`, `kv_cache`, `build`, `sampling` and whether it showed the `level` of
-    reasoning, each null where its files do not show it or show two. `libraries_sha256` is of the libraries beside its program."""
+    reasoning, each null where its files do not show it or show two. `server_sha256` and `beside_binary_sha256` are the digests by which the lane holds every start
+    of a benchmark's server to the same program and libraries."""
     identity = report.get("identity") or {}
-    found: Dict[str, Any] = {"context_tokens": None, "kv_cache": None, "build": None, "libraries_sha256": (identity.get("server") or {}).get("beside_binary_sha256") or identity.get("beside_binary_sha256"),
+    asked = identity.get("server") or (identity.get("request") or {}).get("server") or {}  # as the lane names them: of llama-server itself, which only loads its libraries, and of what lies beside it
+    found: Dict[str, Any] = {"context_tokens": None, "kv_cache": None, "build": None, "server_sha256": asked.get("binary_sha256"),
+                             "beside_binary_sha256": asked.get("beside_binary_sha256") or identity.get("beside_binary_sha256"),
                              "sampling": _sampled(report), "reasoning": _confirmed([], level) if level else None}
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
         starts = _asked_at(folder, report)
@@ -141,7 +145,8 @@ def server_of(folder: Path, report: Mapping[str, Any], level: Optional[str] = No
             found["context_tokens"] = max(contexts)  # where a larger reply limit was asked after a smaller one: the last one's
         found["build"] = builds.pop() if len(builds) == 1 else None
         panel = lane.load_panel(identity["panel_id"]) if identity.get("panel_id") else None
-        found["reasoning"] = _confirmed([one for one, _, _, _ in starts], level, starts[-1][3] if starts else None, bool(panel) and lane.prompts_are_checked(panel)) if level else None
+        found["reasoning"] = _confirmed([one for one, _, _, _ in starts], level, next((one[3] for one in reversed(starts) if one[3]), None),
+                                          sum("output_tokens" in item for item in report["items"]) if panel and lane.prompts_are_checked(panel) else None) if level else None
         types = []
         for _, log, start, _ in starts:
             seen = kv_cache.read(_load_lines(log, start))
@@ -170,22 +175,51 @@ def _whole(rows: Sequence[Mapping[str, Any]], pinned: Optional[bool]) -> Dict[st
     return {**found, "prompts": prompts}
 
 
+# The pinned builds by what ran, not by a name: llama-server can be the very same file in two builds, and what lies beside it differs. The table is Runner's own, where
+# this copy has it (`archives` of each build, by machine). The one entry here is of the archive that this Runner pins for Apple Silicon.
+TABLE = "runtime/llama_cpp_index_builds.json"
+MACHINES = {"metal": "macos-aarch64-metal", "cuda": "glibc228-x86_64-cuda", "cpu": "glibc228-x86_64-cpu"}
+BUILDS = {("b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f", "eb2a0ea77c9b574e24411aa7d4d22c03c9836ecaa2500a43782491b7c3e852ec"): "llama-cpp-b13368-macos-aarch64-metal"}
+IN_NO_TABLE = "in no table of pinned builds"
+
+
+def known_builds() -> Dict[Tuple[str, str], str]:
+    """(SHA-256 of llama-server, SHA-256 of the libraries beside it) -> the runtime that it is."""
+    found = dict(BUILDS)
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        for build, one in lane._load(runner_root() / TABLE)["builds"].items():
+            found.update({(entry["server_sha256"], entry["beside_server_sha256"]): "llama-cpp-%s-%s" % (build, MACHINES[machine]) for machine, entry in one["archives"].items()})
+    return found
+
+
+def _server_build(setup: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """`expected`, what this Runner pins, `ran`, what the two digests on every row say that it was, and `pinned`, whether that is the same."""
+    held, one = setup.get("server_expected"), {name: rows[0][name] if rows and all(row[name] == rows[0][name] for row in rows) else None for name in ("server_sha256", "beside_binary_sha256", "build")}
+    expected = held and {name: held.get(name) for name in ("runtime", "archive_sha256", "server_sha256", "beside_binary_sha256")}
+    pair, builds = (one["server_sha256"], one["beside_binary_sha256"]), known_builds()
+    if expected and not expected["server_sha256"]:  # no archive was unpacked for this run, because the server was given by hand: what is known of the pinned one
+        expected.update(zip(("server_sha256", "beside_binary_sha256"), next((found for found, name in builds.items() if name == expected["runtime"]), (None, None))))
+    elif expected:  # the pair in the archive that Runner checked against its pin and unpacked for this run
+        builds[expected["server_sha256"], expected["beside_binary_sha256"]] = expected["runtime"]
+    ran = builds.get(pair) if None not in pair else None  # type: ignore[arg-type]
+    tag = _TAG.search(ran or "")
+    said = [row["build"] for row in rows if row["build"]]
+    return {"expected": expected, "ran": {"runtime": ran or (batches.CUSTOM_SERVER if setup.get("runtime") == batches.CUSTOM_SERVER else IN_NO_TABLE) if rows else None,
+                                          "archive_sha256": setup.get("server_archive_sha256"), **one},
+            "pinned": ran == expected["runtime"] and bool(tag) and all(str(build).split("-")[0] == tag.group(1) for build in said) if expected and rows else None}
+
+
 def of_setup(setup: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """The setup with what its rows show: only of benchmarks that were asked, and a figure for the whole run only where all of them show the same."""
     asked = [row for row in rows if row.get("server")]
-    caches, builds, beside = ([row["server"][name] for row in asked] for name in ("kv_cache", "build", "libraries_sha256"))
-    expected, tag = setup.get("server_expected"), _TAG.search(str(setup.get("runtime")))
-    pinned = None
-    if expected and asked:
-        # Runner starts its own build only after its archive was checked against the pin. The build that the server names has to be that one too.
-        pinned = setup.get("runtime") == expected["runtime"] and setup.get("server_archive_sha256") == expected["archive_sha256"] and bool(tag) and all(str(build).split("-")[0] == tag.group(1) for build in builds if build)
+    caches, build = [row["server"]["kv_cache"] for row in asked], _server_build(setup, [row["server"] for row in asked])
     return {**{name: value for name, value in setup.items() if name not in ("server_expected", "server_archive_sha256")},
             "context_tokens": {row["component"]: row["server"]["context_tokens"] for row in asked if row["server"]["context_tokens"]},
             "kv_cache": caches[0] if caches and None not in caches and all(one == caches[0] for one in caches) else None,
             "kv_cache_by_benchmark": {row["component"]: row["server"]["kv_cache"] for row in asked},
             "sampling": {row["component"]: row["server"]["sampling"] for row in asked},
-            **({"reasoning_confirmed": _whole([row["server"]["reasoning"] for row in asked], pinned)} if setup.get("reasoning") else {}),
-            "server_build": {"expected": expected, "ran": {"runtime": setup.get("runtime"), "archive_sha256": setup.get("server_archive_sha256"), "server_sha256": setup.get("server_sha256"), "libraries_sha256": beside[0] if beside and len(set(beside)) == 1 else None, "build": builds[0] if builds and len(set(builds)) == 1 else None}, "pinned": pinned},
+            **({"reasoning_confirmed": _whole([row["server"]["reasoning"] for row in asked], build["pinned"])} if setup.get("reasoning") else {}),
+            "server_build": build,
             "harnesses": {row["component"]: row["harness"] for row in rows if row.get("harness")}}
 
 

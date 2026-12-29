@@ -679,6 +679,28 @@ class RunTests(unittest.TestCase):
         self.assertEqual((set(marked) - {"diagnostic"}, lane._load(self.out / "report.json")), (packet.PANEL_FIELDS, marked))
         self.assertEqual(verdict(marked), "its report does not have the expected fields")
 
+    def test_the_prompts_of_every_saved_answer_are_counted_however_the_run_ends(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        def request(**behavior):
+            return dict(make_request(self.work, thinks=True, counts=[5, 6], **behavior), protocol="reference_v1", sampler=quoted)
+        def answered(report):
+            return sum("output_tokens" in item for item in report["items"])
+        first = self.interrupted(request(delay=0.4))
+        self.assertLess(answered(first), len(self.panel["item_ids"]))
+        self.assertEqual(first["attempts"][0]["prompts_as_rendered"], dict.fromkeys(("questions", "as_rendered", "told_apart"), answered(first)))
+        second = self.run_lane(request(delay=0.4), resume=True)  # its count holds the answers of the attempt before
+        self.assertEqual((second["state"], second["attempts"][1]["prompts_as_rendered"]), ("complete", dict.fromkeys(("questions", "as_rendered", "told_apart"), len(self.panel["item_ids"]))))
+        self.assertTrue(all(type(value) is int for value in second["attempts"][1]["prompts_as_rendered"].values()))
+        for behavior, outcome in (({"dies_after": 2}, "server_exited"), ({}, "harness_failed")):
+            shutil.rmtree(self.out)
+            (self.home / "venv/bin/fail").write_text("")
+            broken = self.run_lane(request(**behavior))
+            self.assertEqual(broken["state"], "incomplete")
+            self.assertGreater(answered(broken), 0)
+            if outcome == "harness_failed":
+                self.assertEqual((broken["attempts"][0]["outcome"], broken["attempts"][0]["prompts_as_rendered"]["questions"]), (outcome, answered(broken)))
+            (self.home / "venv/bin/fail").unlink()
+
     def test_interrupt_then_resume_keeps_answers(self):
         request = make_request(self.work, delay=0.4)
         first = self.interrupted(request)
@@ -1395,15 +1417,18 @@ class RunTests(unittest.TestCase):
             return {"prompt": render(payload["messages"], payload["chat_template_kwargs"])} if url.endswith("/apply-template") else {"tokens": payload["content"].split(" ")}
         def rows(*lengths):
             return [{"messages": [{"role": "user", "content": "a b"}, {"role": "assistant", "content": "c"}], "model_output": {"usage": {"input_tokens": length}}} for length in lengths]
-        panel = {"harness": "evalscope", "benchmark": "ifbench"}
-        def checked(found, **request):
-            with mock.patch.object(lane, "_http_json", http), mock.patch.object(lane, "_native_files", lambda *_: ["one"]), mock.patch.object(lane, "_jsonl", lambda _: found):
-                return lane._prompts_as_rendered("http://127.0.0.1:1/v1", {"model": {"label": "m"}, "server": {}, **request}, panel, Path("."))
+        def checked(found, held=None, answers=http, **request):
+            with mock.patch.object(lane, "_http_json", answers):
+                return lane._prompts_as_rendered("http://127.0.0.1:1/v1", {"server": {}, **request}, [(row["messages"], {**row["model_output"], "id": place}) for place, row in enumerate(found)], {} if held is None else held)
         self.assertEqual(checked(rows(5, 5)), {"questions": 2, "as_rendered": 2, "told_apart": 2})
         self.assertEqual(checked(rows(5, 6)), {"questions": 2, "as_rendered": 1, "told_apart": 2})  # one was asked without thinking
         self.assertEqual(checked(rows(6), thinking="off"), {"questions": 1, "as_rendered": 1, "told_apart": 1})
         self.assertEqual(checked(rows(5), server={"reasoning_effort": "high", "reasoning_levels": ["low", "high"]}), {"questions": 1, "as_rendered": 1, "told_apart": 0})  # two words of one length
         self.assertIsNone(checked([]))
+        held, gone = {}, mock.Mock(side_effect=ConnectionError("the server went away"))
+        self.assertEqual(checked(rows(5, 5), held), {"questions": 2, "as_rendered": 2, "told_apart": 2})
+        self.assertEqual(checked(rows(5, 5, 5), held, gone), {"questions": 2, "as_rendered": 2, "told_apart": 2})  # what was seen before stays known, and nothing is guessed of the third
+        self.assertIsNone(checked(rows(5), {}, gone))
         self.assertEqual([lane.prompts_are_checked({"benchmark": name}) for name in ("ifbench", "mmlu_pro", "live_code_bench", "tau2_retail", "scicode")], [True, True, True, False, False])
 
     def test_a_level_is_confirmed_only_by_another_documented_level_that_renders_otherwise(self):

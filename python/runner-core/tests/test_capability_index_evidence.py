@@ -35,7 +35,7 @@ CHAIN = "logits -> penalties -> ?dry -> top-k -> temp-ext -> dist"
 
 
 def attempt(context=40960, start=0, build=BUILD, asked=True, **server):
-    return {"asked": asked, "number": 1, lane.PROMPTS: {"questions": 2, "as_rendered": 2, "told_apart": 2}, "server": {"context_tokens_per_slot": context, "build": build, "thinking_switch": True, lane.PRODUCTION: True, **server}, "server_log_start": start,
+    return {"asked": asked, "number": 1, "server": {"context_tokens_per_slot": context, "build": build, "thinking_switch": True, lane.PRODUCTION: True, **server}, "server_log_start": start,
             "server_logged": {"generations": 1, "sampler_chains": [CHAIN], "samplers": [{"temperature": 0.6}]}}
 
 
@@ -92,21 +92,26 @@ class TheServersOwnWord(unittest.TestCase):
             self.assertEqual(self.shown()["kv_cache"], {"k": "f16", "v": "f16"})
 
     def test_the_setup_says_a_thing_only_where_every_benchmark_shows_it(self):
-        def row(name, context=40960, cache=("f16", "f16"), build=BUILD, beside="5" * 64):
-            return {"component": name, "server": {"sampling": {"ran_on": "processor", "chains": [CHAIN], "settings": {}}, "reasoning": None, "libraries_sha256": beside, "context_tokens": context, "kv_cache": cache and dict(zip("kv", cache)), "build": build}, "harness": None}
+        def row(name, context=40960, cache=("f16", "f16"), build=BUILD, program="1" * 64, beside="5" * 64):
+            return {"component": name, "server": {"sampling": {"ran_on": "processor", "chains": [CHAIN], "settings": {}}, "reasoning": None, "server_sha256": program, "beside_binary_sha256": beside, "context_tokens": context, "kv_cache": cache and dict(zip("kv", cache)), "build": build}, "harness": None}
         own = "llama-cpp-b13368-macos-aarch64-metal"
-        setup = {"runtime": own, "server_sha256": "1" * 64, "server_expected": {"runtime": own, "archive_sha256": "4" * 64}, "server_archive_sha256": "4" * 64}
+        setup = {"runtime": own, "server_sha256": "1" * 64, "server_expected": {"runtime": own, "archive_sha256": "4" * 64, "server_sha256": "1" * 64, "beside_binary_sha256": "5" * 64}, "server_archive_sha256": "4" * 64}
         found = evidence.of_setup(setup, [row("a"), row("b", 8192), {"component": "not asked"}])
         self.assertEqual((found["context_tokens"], found["kv_cache"], found["server_build"]["pinned"], "server_expected" in found), ({"a": 40960, "b": 8192}, {"k": "f16", "v": "f16"}, True, False))
-        self.assertEqual(found["server_build"], {"expected": setup["server_expected"], "ran": {"runtime": own, "archive_sha256": "4" * 64, "server_sha256": "1" * 64, "libraries_sha256": "5" * 64, "build": BUILD}, "pinned": True})
+        self.assertEqual(found["server_build"], {"expected": setup["server_expected"], "ran": {"runtime": own, "archive_sha256": "4" * 64, "server_sha256": "1" * 64, "beside_binary_sha256": "5" * 64, "build": BUILD}, "pinned": True})
         self.assertEqual(evidence.of_setup(setup, [row("a"), row("b", None, None)])["context_tokens"], {"a": 40960})
         self.assertIsNone(evidence.of_setup(setup, [row("a"), row("b", None, None)])["kv_cache"])
         apart = evidence.of_setup(setup, [row("a"), row("b", cache=("q8_0", "f16"))])  # then it stands for each benchmark
         self.assertEqual((apart["kv_cache"], apart["kv_cache_by_benchmark"]), (None, {"a": {"k": "f16", "v": "f16"}, "b": {"k": "q8_0", "v": "f16"}}))
         self.assertIn(("KV cache", "a: keys f16, values f16; b: keys q8_0, values f16"), evidence.setup_rows(apart, str))
-        self.assertIsNone(evidence.of_setup(setup, [row("a"), row("b", beside="6" * 64)])["server_build"]["ran"]["libraries_sha256"])
-        for change, pinned in (({"runtime": batches.CUSTOM_SERVER}, False), ({"runtime": "llama-cpp-b11429-macos-aarch64-metal"}, False), ({"server_expected": None}, None), ({"server_archive_sha256": "7" * 64}, False), ({"server_archive_sha256": None}, False)):
-            self.assertIs(evidence.of_setup({**setup, **change}, [row("a")])["server_build"]["pinned"], pinned)
+        two = evidence.of_setup(setup, [row("a"), row("b", beside="6" * 64)])["server_build"]
+        self.assertEqual((two["ran"]["beside_binary_sha256"], two["ran"]["runtime"], two["pinned"]), (None, evidence.IN_NO_TABLE, False))
+        # What ran is what the digests say, whatever name the run was given.
+        self.assertTrue(evidence.of_setup({**setup, "runtime": "llama-cpp-b11429-macos-aarch64-metal"}, [row("a")])["server_build"]["pinned"])
+        for given, name in ((own, evidence.IN_NO_TABLE), (batches.CUSTOM_SERVER, batches.CUSTOM_SERVER)):
+            build = evidence.of_setup({**setup, "runtime": given}, [row("a", program="9" * 64)])["server_build"]
+            self.assertEqual((build["ran"]["runtime"], build["pinned"]), (name, False))
+        self.assertIsNone(evidence.of_setup({**setup, "server_expected": None}, [row("a")])["server_build"]["pinned"])
         self.assertFalse(evidence.of_setup(setup, [row("a", build="b11429-0123456")])["server_build"]["pinned"])  # the server says that it is another
         self.assertIsNone(evidence.of_setup(setup, [])["server_build"]["pinned"])
 
@@ -142,11 +147,12 @@ class TheServersOwnWord(unittest.TestCase):
 
     def test_the_questions_themselves_have_to_have_been_asked_that_way(self):
         on = [{lane.PRODUCTION: True, "thinking_switch": True}]
-        for prompts, confirmed, because in (({"questions": 50, "as_rendered": 50, "told_apart": 50}, True, "on_and_off_render_differently"), (None, None, "the_questions_prompts_were_not_checked"),
+        for prompts, confirmed, because in (({"questions": 50, "as_rendered": 50, "told_apart": 50}, True, "on_and_off_render_differently"), (None, None, "not_every_saved_answer_was_checked"), ({"questions": 49, "as_rendered": 49, "told_apart": 49}, None, "not_every_saved_answer_was_checked"),
+                                            ({"questions": 99, "as_rendered": 99, "told_apart": 99}, None, "not_every_saved_answer_was_checked"),
                                             ({"questions": 50, "as_rendered": 49, "told_apart": 50}, False, "a_question_reached_the_model_as_another_prompt"), ({"questions": 50, "as_rendered": 50, "told_apart": 0}, None, "no_question_tells_on_from_off")):
-            found = evidence._confirmed(on, "on", prompts, True)
+            found = evidence._confirmed(on, "on", prompts, 50)
             self.assertEqual((found["confirmed"], found["because"], found["prompts"]), (confirmed, because, prompts))
-        self.assertIs(evidence._confirmed(on, "on", None, False)["confirmed"], True)  # a conversation, whose requests are shown by their form alone
+        self.assertIs(evidence._confirmed(on, "on")["confirmed"], True)  # a conversation, whose requests are shown by their form alone
 
     def test_what_an_entry_declares_shows_nothing_on_another_build(self):
         def said(confirmed, kind=None, prompts=None):
@@ -177,6 +183,20 @@ class TheServersOwnWord(unittest.TestCase):
         for name, one in index.MODELS.items():  # two levels or a switch: none of the listed models needs either
             self.assertFalse({"marker", "fixed"} & set(one["reasoning"]), name)
             self.assertTrue(len(one["reasoning"]["levels"]) > 1 or one["reasoning"]["switch"] and not one["reasoning"]["levels"], name)
+
+
+    def test_two_builds_with_one_program_are_told_apart_by_what_lies_beside_it(self):
+        """By Runner's table of builds, in the words that it has: `server_sha256` and `beside_server_sha256` of each archive."""
+        table = {"current": "b13714", "builds": {"b13714": {"archives": {"metal": {"server_sha256": "1" * 64, "beside_server_sha256": "7" * 64}}}, "b13368": {"archives": {
+            "metal": {"server_sha256": "1" * 64, "beside_server_sha256": "5" * 64}, "cuda": {"server_sha256": "2" * 64, "beside_server_sha256": "8" * 64}}}}}
+        (self.folder / "runtime").mkdir()
+        (self.folder / evidence.TABLE).write_text(json.dumps(table))
+        with mock.patch.object(evidence, "runner_root", lambda: self.folder):
+            found = evidence.known_builds()
+            self.assertEqual([found[pair] for pair in (("1" * 64, "7" * 64), ("1" * 64, "5" * 64), ("2" * 64, "8" * 64))], ["llama-cpp-b13714-macos-aarch64-metal", "llama-cpp-b13368-macos-aarch64-metal", "llama-cpp-b13368-glibc228-x86_64-cuda"])
+            row = {"server_sha256": "1" * 64, "beside_binary_sha256": "5" * 64, "build": BUILD}
+            self.assertEqual(evidence._server_build({"runtime": batches.CUSTOM_SERVER}, [row])["ran"]["runtime"], "llama-cpp-b13368-macos-aarch64-metal")  # a pinned build that was given by hand
+        self.assertEqual(set(evidence.known_builds().values()) >= {index.RUNTIMES["metal"]}, True)  # also without a table
 
 
 class HowLongATaskTakes(unittest.TestCase):
@@ -241,6 +261,10 @@ class WhatARunRecords(v01.Runs):
         """What this stand-in server renders: every level that it was started with."""
         return {lane.EFFORT_CONFIRMED: True, lane.EFFORT_PROOF: {"against": "low", "because": "another_documented_level_renders_otherwise"}} if lane.EFFORT in request["server"] else {}
 
+    def count(self, report):
+        answers = sum("output_tokens" in item for item in report["items"])
+        return dict.fromkeys(("questions", "as_rendered", "told_apart"), answers) if lane.prompts_are_checked(lane.load_panel(report["identity"]["panel_id"])) and answers else None
+
     def begin(self):
         """`run` on a stand-in machine, with the files that a real lane leaves: the server's log and record, the tools' versions and each question's time."""
         run, asked = stable.WhatIsStoredAndShown.run_with_stand_ins(self)
@@ -251,7 +275,7 @@ class WhatARunRecords(v01.Runs):
             for number, item in enumerate(report["items"]):
                 item["seconds"] = 10.0 + number % 10
             report["identity"]["harness"]["packages"] = [{"name": "a_tool", "version": "1.2.3", "files_verified": 4}]
-            report["attempts"] = [{**report["attempts"][0], **attempt(request["server"]["context_tokens"], **self.shows(request))}]
+            report["attempts"] = [{**report["attempts"][0], **attempt(request["server"]["context_tokens"], **self.shows(request)), lane.PROMPTS: self.count(report)}]
             stable.made.left_by_the_lane(folder, {**report, "identity_sha256": lane._digest(report["identity"])}, regrade=None)
             (folder / "run.json").write_text(json.dumps({"state": "complete", "identity": {}, "attempts": report["attempts"]}))
             (folder / "private").mkdir()
@@ -277,8 +301,9 @@ class WhatARunRecords(v01.Runs):
         self.assertEqual(setup["sampling"]["ifbench"], {"ran_on": "processor", "chains": [CHAIN], "settings": {"temperature": 0.6},
                                                         "servers": [{"attempt": 1, "replies": 1, "ran_on": "processor", "chains": [CHAIN], "settings": [{"temperature": 0.6}]}]})
         self.assertEqual(setup["kv_cache_by_benchmark"], dict.fromkeys(SHARED, setup["kv_cache"]))
-        self.assertEqual(setup["reasoning_confirmed"], {"confirmed": None, "kind": None, "against": None, "because": "its_levels_are_not_declared", "prompts": {"questions": 8, "as_rendered": 8, "told_apart": 8}})
-        self.assertEqual(setup["server_build"]["expected"], {"runtime": index.RUNTIMES["metal"], "archive_sha256": index.runtime_pin("metal")["sha256"]})
+        self.assertEqual(setup["reasoning_confirmed"], {"confirmed": None, "kind": None, "against": None, "because": "its_levels_are_not_declared", "prompts": {"questions": 160, "as_rendered": 160, "told_apart": 160}})
+        self.assertEqual(setup["server_build"]["expected"], {"runtime": index.RUNTIMES["metal"], "archive_sha256": index.runtime_pin("metal")["sha256"],
+                                                             **dict(zip(("server_sha256", "beside_binary_sha256"), next(iter(evidence.BUILDS))))})
         self.assertEqual(setup["harnesses"]["ifbench"], {"name": "evalscope", "lock_sha256": v01.HARNESSES["evalscope"]["lock_sha256"], "packages": [{"name": "a_tool", "version": "1.2.3"}]})
         self.assertEqual({row["component"]: row["time_per_task"]["p90_seconds"] for row in report["components"]}, dict.fromkeys(SHARED, 18.0))
         self.assertEqual((report["time_per_task"]["median_seconds"], report["time_per_task"]["timed"], report["time_per_task"]["at_once"]), (14.5, 160, 4))
@@ -328,14 +353,81 @@ class WhatARunRecords(v01.Runs):
         run, _ = self.begin()
         words = ("--thinking-levels", "low,high", "--thinking-source", SOURCE)
         self.assertEqual(run("one", *words)[0], 0)
-        self.assertEqual(self.found("one")["setup"]["reasoning_confirmed"], {"confirmed": True, "kind": "two_documented_levels", "against": "low", "because": "another_documented_level_renders_otherwise", "prompts": {"questions": 8, "as_rendered": 8, "told_apart": 8}})
-        self.assertIn("Reasoning thinking at high effort, confirmed: the server's prompt is another one at low effort. All 8 questions reached the model as it renders them\n", (self.root / "one/index-report.txt").read_text())
+        self.assertEqual(self.found("one")["setup"]["reasoning_confirmed"], {"confirmed": True, "kind": "two_documented_levels", "against": "low", "because": "another_documented_level_renders_otherwise", "prompts": {"questions": 160, "as_rendered": 160, "told_apart": 160}})
+        self.assertIn("Reasoning thinking at high effort, confirmed: the server's prompt is another one at low effort. All 160 questions reached the model as it renders them\n", (self.root / "one/index-report.txt").read_text())
         self.assertEqual(json.loads((self.root / "one/index-run.json").read_text())["setup"]["reasoning"]["source"], SOURCE)
         self.shows = lambda request: {}
         self.assertEqual(run("two", *words)[0], 0)
-        self.assertEqual(self.found("two")["setup"]["reasoning_confirmed"], {"confirmed": None, "kind": None, "against": None, "because": evidence.NOT_SHOWN, "prompts": {"questions": 8, "as_rendered": 8, "told_apart": 8}})
+        self.assertEqual(self.found("two")["setup"]["reasoning_confirmed"], {"confirmed": None, "kind": None, "against": None, "because": evidence.NOT_SHOWN, "prompts": {"questions": 160, "as_rendered": 160, "told_apart": 160}})
         for name in ("index-report.txt", "index-report.html"):
             self.assertIn("thinking at high effort. NOT CONFIRMED: not shown by the server", (self.root / "two" / name).read_text().replace("Thinking", "thinking"))
+
+    COUNTED = ("questions", "as_rendered", "told_apart")
+
+    def broken_rules(self, report):
+        """What the Hub's reader holds the proof of the level to, for a model with a switch (its `capability_index_settings.reasoning`): the rules that this report breaks."""
+        broken, rows = [], [row for row in report["components"] if row.get("answered")]
+        whole = report["setup"]["reasoning_confirmed"]
+        for one in [whole, *(row["server"]["reasoning"] for row in rows)]:
+            broken += ["names"] if set(one) != {"confirmed", "kind", "against", "because", "prompts"} else []
+            broken += ["confirmed"] if one["confirmed"] is not True else []  # 1 is no true
+        counts = []
+        for row in rows:
+            held = row["server"]["reasoning"]["prompts"]
+            if index.COMPONENTS[row["component"]].get("conversations"):
+                broken += ["a count for a conversation"] if held is not None else []
+                continue
+            if held is None or set(held) != set(self.COUNTED) or any(type(value) is not int for value in held.values()):
+                broken.append("counts")
+                continue
+            counts.append(held)
+            broken += ["answered"] if not held["questions"] == held["as_rendered"] == row["answered"] else []
+            broken += ["told_apart"] if not 1 <= held["told_apart"] <= row["answered"] else []
+        broken += ["totals"] if whole["prompts"] != ({name: sum(one[name] for one in counts) for name in self.COUNTED} if counts else None) else []
+        return broken + (["a row without an answer"] if any(row.get("server") for row in report["components"] if not row.get("answered")) else [])
+
+    def with_a_switch(self, name, *words, left=None):
+        """A run of a model with thinking on and off. `left`: how many answers each benchmark has, where it did not finish."""
+        run, _ = self.begin()
+        plain = lane.run
+
+        def cut(request, folder, cache, **named):
+            report = plain(request, folder, cache, **named)
+            component = folder.name
+            if component in (left or {}):
+                report["items"] = [item if number < left[component] else {"item_id": item["item_id"], "status": "missing", "scores": None} for number, item in enumerate(report["items"])]
+                report["state"], report["summary"] = "incomplete", {**report["summary"], "scores": None}
+                report["attempts"] = [{**report["attempts"][0], "outcome": "wall_time_limit", lane.PROMPTS: self.count(report)}]
+                stable.made.left_by_the_lane(folder, report, regrade=None)
+                (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": report["attempts"]}))
+            return report
+        with mock.patch.object(lane, "run", cut):
+            code, said = run(name, "--thinking-levels", "on", "--thinking-source", SOURCE, *words)
+        self.assertTrue((self.root / name / "index-report.json").is_file(), said)
+        return self.found(name)
+
+    def test_what_is_written_holds_what_a_reader_asks_of_it(self):
+        whole = self.with_a_switch("whole")
+        partial = self.with_a_switch("partial", left={"mmlu_pro": 7, "livecodebench": 0})
+        complete = self.with_a_switch("complete", "--tier-name", "complete")
+        for name, report in (("whole", whole), ("partial", partial), ("complete", complete)):
+            self.assertEqual(self.broken_rules(report), [], name)
+        rows = {row["component"]: row for row in partial["components"]}
+        self.assertEqual((rows["mmlu_pro"]["answered"], rows["mmlu_pro"]["server"]["reasoning"]["prompts"]["questions"], partial["setup"]["reasoning_confirmed"]["prompts"]["questions"]), (7, 7, 50 + 7 + 30))
+        self.assertEqual(("server" in rows["livecodebench"], "livecodebench" in partial["setup"]["context_tokens"]), (False, False))  # no answer, so nothing to show
+        talks = next(row for row in complete["components"] if row["component"] == "tau2_retail")
+        self.assertEqual((talks["server"]["reasoning"]["confirmed"], talks["server"]["reasoning"]["prompts"]), (True, None))
+
+        def changed(change):
+            report = json.loads(json.dumps(whole))
+            change({row["component"]: row["server"]["reasoning"] for row in report["components"]}, report["setup"]["reasoning_confirmed"])
+            return self.broken_rules(report)
+        same = lambda count: dict.fromkeys(self.COUNTED, count)  # noqa: E731
+        for change, rule in ((lambda each, whole: each["ifbench"].update(prompts=same(1)), "answered"), (lambda each, whole: each["ifbench"].update(prompts=same(99)), "answered"),
+                             (lambda each, whole: each["ifbench"].update(confirmed=1), "confirmed"), (lambda each, whole: whole.update(confirmed=1), "confirmed"), (lambda each, whole: each["ifbench"].update(confirmed=None), "confirmed"),
+                             (lambda each, whole: (each["ifbench"].update(prompts=same(50)), each["mmlu_pro"].update(prompts=same(30))), "answered"),
+                             (lambda each, whole: each["ifbench"]["prompts"].update(told_apart=31), "told_apart"), (lambda each, whole: whole["prompts"].update(as_rendered=159), "totals"), (lambda each, whole: each["ifbench"]["prompts"].update(questions=30.0), "counts")):
+            self.assertIn(rule, changed(change))
 
     def test_a_folder_that_was_filled_in_two_calls_says_what_holds_for_all_of_it(self):
         run, _ = self.begin()
