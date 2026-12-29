@@ -4,7 +4,8 @@ Runs a pinned, unmodified public benchmark tool against one local model server, 
 The tool writes every prompt and grades every reply. Runner starts the server, picks the pinned questions, reads the tool's
 logs and counts. **It holds no prompt, answer parser or scorer of its own.**
 
-Experimental. Results stay on this machine, are no result bundles and feed no Hub score. [Benchmarks](../../docs/benchmarks.md)
+Experimental. A run that you start yourself is not uploaded; a [Hub job](../../docs/hub-jobs.md#experimental-jobs) sends its
+report. Results are no result bundles and feed no Hub score. [Benchmarks](../../docs/benchmarks.md)
 lists what can be asked, and each benchmark has a README in its folder here.
 
 ```bash

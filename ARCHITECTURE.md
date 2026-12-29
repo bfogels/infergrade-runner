@@ -40,7 +40,8 @@ Python and creates a virtual environment for each release.
 3. [Job execution](python/runner-core/src/infergrade/worker/job.py) loads the
    run configuration and runs preflight. It calls the same
    [benchmark engine](python/runner-core/src/infergrade/runner.py) as a local
-   run, then uploads the result bundle.
+   run, then uploads the results. [What is sent](docs/hub-jobs.md#what-is-sent)
+   lists them.
 4. [Transport](python/runner-core/src/infergrade/transport.py) accepts completion
    only on HTTP 2xx with status `completed` and the matching run and bundle IDs.
    Once Hub confirms completion, the worker sends the Desktop event and

@@ -60,11 +60,18 @@ one user on one machine: a Runner in a container or of another user is not seen.
 
 ## What is sent
 
-For an ordinary run: the bundle's manifest, summary, validation, results and runtime receipt. They describe the model
-file, the settings, the hardware and the scores. **Model files and the separate files of raw replies and logs are not
-uploaded,** and neither is a saved Hugging Face token. The results list the outcome of each question. For some benchmarks
-that includes the answer that Runner read from the reply, such as the letter of a multiple-choice answer. A check that
-failed adds its error message, which can quote what a program on this machine printed.
+For an ordinary run:
+
+- **While it runs:** its progress.
+- **When it ends:** the results and their summary, with the model and its address as given, settings, hardware, timings,
+  scores and per-question results. For some benchmarks these include the letter the model chose. The bundle's manifest, a
+  validation record and, when there is one, the record of the llama.cpp build go with them.
+- **When it fails:** the error message. If the model did not load, that includes the last lines of the llama.cpp log.
+
+Results and error messages **can contain folder paths** from this machine, and those often contain your user name. The model
+file, the separate files with raw replies and a Hugging Face token saved in the app are not uploaded.
+[What leaves your machine](../README.md#what-leaves-your-machine) also says what a paired machine tells about itself, and
+why a model's address must hold no password or token.
 
 A run can be public or private on the Hub. You choose that there.
 
@@ -111,8 +118,9 @@ Add `--capability-index` to `experimental-setup` to allow the index for that mod
 Jobs, replies and logs are in `~/.infergrade/experimental-jobs`, or the folder given with `--state`. Keep that folder: it
 is how the worker knows what it already ran.
 
-What is sent back is the report: labels, digests, settings, counts, scores, times, and the machine's cards, processor and
-memory. It holds no questions, replies or paths. A reason that names a local folder or user is left out.
+What is sent back is progress and the report: labels, digests, settings, counts, scores, also per question, times, and the
+machine's cards, processor and memory. It holds no questions or replies. In the report of a capability index job, a reason
+that names a local folder or user is left out.
 
 To send a capability index run that you started by hand, see
 [send it to the Hub](capability-index.md#send-a-run-to-the-hub).

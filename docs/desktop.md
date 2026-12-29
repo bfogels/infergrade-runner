@@ -33,7 +33,8 @@ Both options are in Settings and off by default.
 ## Models
 
 - **Found models:** the app looks in the usual folders of LM Studio, Hugging Face and Ollama. You can add up to 16
-  folders. *Stop scanning* forgets a folder and leaves its files alone. Paths are never uploaded.
+  folders. *Stop scanning* forgets a folder and leaves its files alone. The list is not
+  sent to the Hub, but the results of a Hub run [can contain folder paths](hub-jobs.md#what-is-sent).
 - A listed file has a GGUF header. Whether it loads and fits is only known when it runs.
 - **Private benchmark:** scores a local file without pairing, download or upload. See
   [what it asks](first-run.md#3-run).
@@ -47,7 +48,7 @@ Models that Runner downloaded show their size. You can keep or delete each one, 
 ## Hugging Face access
 
 For gated or private models, save a personal access token in Settings. It is kept in the system's credential store,
-used only to download from Hugging Face, and never sent to the Hub. A token in the environment takes precedence. You
+used for Hugging Face, and not sent to the Hub. A token in the environment takes precedence. You
 still have to accept a gated model's licence on its page. A change takes effect when the listener starts again.
 
 ## llama.cpp and GPUs

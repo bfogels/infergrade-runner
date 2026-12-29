@@ -41,7 +41,9 @@ curl -fsSL https://github.com/bfogels/infergrade-runner/releases/latest/download
 ```
 
 This installs Runner and llama.cpp for your user. It may ask for administrator rights to add missing system packages.
-The command is then `~/.local/bin/infergrade`.
+
+**The `infergrade` command** used below comes with the server install, as `~/.local/bin/infergrade` (add that folder to your
+`PATH` if it is not there), or from [source](#run-from-source). The desktop app does not install it.
 
 ## Run your first benchmark
 
@@ -54,6 +56,8 @@ infergrade benchmark-local --use-case reasoning \
   --llama-cpp-cli-path /path/to/llama-cli \
   --llama-cpp-server-path /path/to/llama-server
 ```
+
+`infergrade doctor --json` shows where `llama-cli` and `llama-server` are.
 
 **With the Hub.** InferGrade Hub (`infergrade.com`) is the hosted service where you choose a model and a task, queue runs
 for your machines and compare results. In the app, choose **Connect in browser** on Home and approve the machine. From a
@@ -83,8 +87,8 @@ an instruction-following benchmark. Downloading a model comes on top.
 
 - **GPUs on Linux and Windows are less proven.** Release checks run on machines without a GPU. Experimental benchmarks
   have been measured on NVIDIA cards; a complete Hub run on Windows with NVIDIA has not been shown.
-- **Docker is optional.** Your first local benchmark does not need it. Some of the benchmarks that run code written by
-  a model do.
+- **Docker is optional.** Your first local benchmark does not need it. Some Hub benchmarks do, for example MMLU-Pro,
+  GPQA Diamond and the ones that run code written by a model.
 - **The supported engine is llama.cpp with GGUF files.** Work with other engines is experimental.
 - **The capability index is experimental.** It combines public benchmarks such as GPQA Diamond and LiveCodeBench into one
   number for a model file. A quick run of a 4B model took 81 minutes on one RTX 4090, and the longer tiers have not
@@ -93,24 +97,37 @@ an instruction-following benchmark. Downloading a model comes on top.
 ## What leaves your machine
 
 - **Private benchmarks upload nothing.** They need no pairing and download no model.
-- **A paired machine tells the Hub about itself:** its host name, its hardware and software, and whether it is busy.
-- **A Hub run sends its result record and summary:** model, settings, hardware, timings and scores. The model file and the
-  separate files with raw replies are not part of that upload.
-- **Downloads** of models come from Hugging Face, and of llama.cpp from GitHub. A Hugging Face token saved in the app is
-  not sent to the Hub.
+- **A paired machine tells the Hub about itself:** its host name, its hardware and software, whether it is busy, and the
+  results of its readiness checks, which include where llama.cpp is installed.
+- **A Hub run sends progress while it runs, and then its result:** the model and its address as given, settings, hardware,
+  timings, scores and per-question results, which for some benchmarks include the letter the model chose. A manifest,
+  a validation record and, when there is one, a record of the llama.cpp build go with it.
+- **A failed run sends its error message.** If a model does not load, that includes the last lines of the llama.cpp log.
+- **Results and error messages can contain folder paths** from your machine, and those often contain your user name.
+- **Not uploaded:** the model file and the separate files with the model's raw replies.
+- **Downloads:** models come from wherever their address points, often Hugging Face; llama.cpp from GitHub; the images of
+  Docker benchmarks from GitHub's registry. Opening **Advanced** in the app's Settings fetches a list of llama.cpp builds
+  from InferGrade, and **Check for updates** asks GitHub.
+- **A Hugging Face token saved in the app** is kept in your system's credential store, used for Hugging Face, and not sent
+  to the Hub.
 
-To disconnect, choose **Disconnect** in the app's Settings, or run `infergrade unpair` for the command line.
+Give models by public addresses only, never by one that holds a password, a token or a signed link. Do not share a run that
+used a private link.
+
+**Disconnect** in the app's Settings removes the app's pairing from this machine, and `infergrade unpair` removes the command
+line's. Neither tells the Hub.
 
 ## Run from source
 
-You need Python 3.8 or newer and llama.cpp. On an Apple Silicon Mac:
+You need Python 3.8 or newer (the tests run on 3.11) and llama.cpp. On an Apple Silicon Mac:
 
 ```bash
 brew install llama.cpp
 git clone https://github.com/bfogels/infergrade-runner.git
 cd infergrade-runner
+python3 -m venv .venv && source .venv/bin/activate
 python3 -m pip install -e ./python/runner-core
-infergrade doctor --execution-mode local_native
+infergrade doctor
 ```
 
 `doctor` checks the machine and runs no benchmark. `infergrade --help` lists the everyday commands, and
@@ -134,8 +151,7 @@ infergrade doctor --execution-mode local_native
 Ask questions and report bugs in [issues](https://github.com/bfogels/infergrade-runner/issues), without tokens or private
 files. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
-Before a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md) and run the Python tests with `./scripts/test_all.sh`. It
-calls `python3 scripts/run_tests.py`, which can also run single files.
+Before a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md) and run the Python tests with `./scripts/test_all.sh`.
 
 ## License
 

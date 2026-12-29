@@ -8,7 +8,8 @@
 | Which setup meets my time limit with this many people? | [`endpoint-tune`](#find-a-setup-for-your-traffic) |
 | What is the raw engine speed, offline? | [`bench`](#raw-engine-speed) |
 
-All are experimental. Results stay on this machine and feed no score. They hold for this machine, build, file and load.
+All are experimental. What you start yourself is not uploaded; a [Hub job](hub-jobs.md#experimental-jobs) sends its
+report. Nothing here feeds a score. They hold for this machine, build, file and load.
 One run each cannot tell two close setups apart. Run nothing else beside them.
 
 ## What fits

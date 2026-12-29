@@ -52,7 +52,7 @@ The run's folder is under `private-runs/` in Runner's configuration folder. `inf
 | `report.md` | The report to read |
 | `summary.json`, `results/` | The same for programs |
 | `manifest.json`, `validation.json` | What the bundle holds, and whether it is complete |
-| `artifacts/` | Replies, logs and scoring files. They stay on this machine |
+| `artifacts/` | Replies, logs and scoring files |
 
 - A failed, skipped or partial check is shown as that and never as a zero.
 - **There may be no headline score.** A quick check does not ask everything that a score needs, and the report says what is
