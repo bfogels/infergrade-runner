@@ -537,6 +537,15 @@ def distance(mine: Sequence[float], others: Sequence[float]) -> Optional[float]:
     return (a - b) / error if error > 1e-12 else None
 
 
+def _copies(folders: Sequence[Path], names: Sequence[str]) -> Dict[str, str]:
+    """The folders that are copies of another one named, by their own record and every benchmark's report, byte for byte: each with the one that stands for them, the first by name."""
+    held: Dict[str, List[str]] = {}
+    for folder, name in zip(folders, names):
+        files = [folder / "index-run.json", *sorted(folder.glob("runs/*/report.json"))]
+        held.setdefault(digest([[path.relative_to(folder).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest()] for path in files]), []).append(name)
+    return {name: min(same) for same in held.values() for name in same if name != min(same)}
+
+
 def _limit_by_hand(index: Any, component: str, summary: Mapping[str, Any], asked: Sequence[Any]) -> Optional[str]:
     """Whether a benchmark was asked with the reply limits of the index that its run was asked under, or with one given by hand, in words. None where nothing tells.
 
@@ -626,6 +635,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     components: List[Dict[str, Any]] = []
     separated: List[Dict[str, Any]] = []
     entries: List[Dict[str, Any]] = []  # every score that could be pooled, in the order of the index and then of the names
+    copies = _copies(folders, names)
     for component, spec in index.COMPONENTS.items():
         for name, (folder, summary) in zip(names, summaries):
             row = next((one for one in summary["components"] if one["component"] == component), None)
@@ -642,6 +652,9 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
             if row.get("disputed"):  # also where it was only shown for its few questions: more of them do not settle a grade
                 separated.append({**about, "why": "its grades are in doubt, so it is not counted: %s" % next(
                     why["words"] for why in row["not_verified"] if why["reason"] in ("regrade_differs", "regrade_contradicted"))})
+                continue
+            if name in copies:  # a folder that was copied would count its replies, and itself, twice
+                separated.append({**about, "why": "it is a copy of %s: the same saved replies" % copies[name]})
                 continue
             identity = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8")).get("identity") or {}
             if limits_path(identity) is None:  # it is pooled with nothing

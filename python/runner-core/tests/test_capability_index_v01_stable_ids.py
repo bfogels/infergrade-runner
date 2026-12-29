@@ -649,6 +649,9 @@ class NamesOfRuns(v01.Runs):
         self.assertIn("Runs      m (v0.1-stable-ids), m (candidate.16)\n", said)
         self.assertIn("m (v0.1-stable-ids): This run was asked under %s" % STABLE, said)
         again = self.job(3, CANDIDATE_16, "quick")
+        record = json.loads((again / "index-run.json").read_text())
+        record["setup"]["seed"] = 2  # another run, and no copy
+        (again / "index-run.json").write_text(json.dumps(record))
         self.assertIn("Runs      m (xjob-2/index), m (xjob-3/index)\n", self.said("pool", old, again)[1])
 
 

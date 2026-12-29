@@ -178,7 +178,8 @@ A batch run's report has the run's own format name.)
   counts as is part of the setup since `candidate.11`: the card counts as the processor only for a plain sampler. Since
   `candidate.16` a setup again has [every reply limit in order](capability_index_run.md#matched-by-every-limit), and the
   context at the last one. A server given by `--server-binary` is known by the digests of its file and the libraries beside it. Whether tau2 retail's model
-  got its [earlier reasoning](capability_index_run.md#earlier-reasoning) back is part of the benchmark tools.
+  got its [earlier reasoning](capability_index_run.md#earlier-reasoning) back is part of the benchmark tools. The types of the KV cache are part of the setup too, because they change what is computed.
+  One queue is no other setup where the tier asks every question once, as in index v0.2. In the candidates before it a queue also decided whether a question was asked again and with which context, so there it is one.
 - **Not tested:** that the same server build on another kind of machine (CUDA, Metal, a processor) gives the
   same distribution of answers. The way to test it is a repeat of one batch there.
 
