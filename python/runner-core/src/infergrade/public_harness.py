@@ -93,6 +93,8 @@ EFFORT_CONFIRMED, EFFORT_PROOF = "reasoning_effort_confirmed", "reasoning_effort
 # What a model's entry declares of its pinned chat template, where rendering two ways can show nothing: a `marker`, words that the prompt holds only at the one
 # documented level, or a `fixed` mode, the digest of the whole prompt of ONE_WORD. Both name the template's own digest. The server's answer to `fixed` is FIXED_SHOWN.
 EXPECTED, FIXED_SHOWN = "reasoning_expected", "fixed_mode"
+OFF_PROOF = "thinking_off_proof"  # whether the prompt without thinking is another one than every prompt with it
+USUAL_LEVELS = ("low", "medium", "high", "xhigh", "max")  # what templates call their levels, for a model whose levels nobody declared
 PRODUCTION = "production_render_matches"  # whether a request as the harness sends it, with every field, renders the prompt that was selected
 PROMPTS = "prompts_as_rendered"  # of an attempt: how many of the questions reached the model as long as the server renders them so
 ONE_WORD = [{"role": "user", "content": "x"}]
@@ -280,7 +282,8 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
         if EFFORT in server and (not re.fullmatch(r"[a-z]{1,16}", server[EFFORT]) or server[EFFORT] in ("default", OFF, "none") or THINKING in request or request["protocol"] != "reference_v1"):
             raise HarnessError("server.%s is one level of the model's chat template, under reference_v1 and with thinking on" % EFFORT)
         named = server.get(LEVELS)
-        if (EFFORT in server) != (LEVELS in server) or named is not None and (server[EFFORT] not in named or len(set(map(str, named))) != len(named) or not all(
+        without = THINKING in request  # then the levels are named alone: thinking off has to be another prompt than each of them
+        if (EFFORT in server) != (LEVELS in server) and not (without and named) or named is not None and (not without and server[EFFORT] not in named or len(set(map(str, named))) != len(named) or not all(
                 isinstance(one, str) and re.fullmatch(r"[a-z]{1,16}", one) for one in named)):
             raise HarnessError("server.%s goes with server.%s: every level that the model's maker documents, each once, the requested one among them" % (EFFORT, LEVELS))
         if EXPECTED in server and expected_problem(server[EXPECTED], server.get(LEVELS)):
@@ -1296,6 +1299,8 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         plain = rendered()
         seen["prompt_without_switch"] = None if None in (off, on, plain) else ("template_has_no_switch" if off == on else "same_as_on") if plain == on \
             else "same_as_off" if plain == off else "differs_from_both"
+        if request.get(THINKING) == OFF or request["server"].get(LEVELS):
+            seen[OFF_PROOF] = _has_an_off(rendered, on, off, request["server"].get(LEVELS) or [])
         if EFFORT in request["server"]:
             seen[EFFORT_CONFIRMED], seen[EFFORT_PROOF] = _took_the_level(rendered, on, request["server"][EFFORT], request["server"].get(LEVELS) or [],
                                                                          request["server"].get(EXPECTED), seen["chat_template_sha256"])
@@ -1395,6 +1400,54 @@ def _took_the_level(rendered: Callable[..., Optional[str]], asked: Optional[str]
                            "another_level_could_not_be_rendered" if None in others.values() else "every_documented_level_renders_alike"}
 
 
+def _has_an_off(rendered: Callable[..., Optional[str]], on: Optional[str], off: Optional[str], documented: Sequence[str]) -> Dict[str, Any]:
+    """Whether this server's prompt without thinking is another one than every prompt with it: `apart`, `asks_at` and `because`.
+
+    A template can ignore the switch, or turn off into one of its levels. Then there is no off, and `asks_at` is the level whose prompt it is, where that is one
+    level. Every level that the maker documents has to be rendered, or nothing is shown. Where none is declared, the usual names are tried: one that renders the prompt
+    of off is a level too, and one that the template does not know says nothing."""
+    def told(apart: Optional[bool], because: str, level: Optional[str] = None) -> Dict[str, Any]:
+        return {"apart": apart, "asks_at": level, "because": because}
+
+    if on is None or off is None:
+        return told(None, "the_prompt_with_or_without_thinking_could_not_be_rendered")
+    if on == off and not documented:
+        return told(False, "on_and_off_render_alike")
+    prompts = {name: rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name}) for name in documented or USUAL_LEVELS}
+    same = [name for name, prompt in prompts.items() if prompt == off]
+    if same or on == off:
+        return told(False, "off_renders_the_prompt_of_a_level" if same else "on_and_off_render_alike", same[0] if len(same) == 1 else None)
+    if documented and None in prompts.values():
+        return told(None, "a_documented_level_could_not_be_rendered")
+    return told(True, "off_renders_another_prompt_than_every_level" if documented else "on_and_off_render_differently")
+
+
+def no_off(level: Optional[str]) -> str:
+    """Why a model is not asked without thinking: what its template does instead."""
+    return "this model's template has no off: %s" % ("it asks at %s" % level if level else "its prompt is the same with thinking on and off")
+
+
+def setting_shown(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Optional[str]:
+    """For the terminal, before the first question: how the model is asked to think, and by what the server showed it. None where the request says nothing of it."""
+    server = request["server"]
+    if server["mode"] != "managed" or request["protocol"] != "reference_v1":
+        return None
+    another, proof, levels = "the server's prompt is another one than", seen.get(EFFORT_PROOF) or {}, server.get(LEVELS) or []
+    if request.get(THINKING) == OFF:  # `setting_problem` let it through, so it is shown
+        asked, shown = "thinking off", "%s with thinking on%s" % (another, " and than at %s effort" % ", ".join(levels) if levels else "")
+    elif EFFORT in server:
+        asked = "thinking at %s effort" % server[EFFORT]
+        shown = None if seen.get(EFFORT_CONFIRMED) is not True else "%s at %s effort" % (another, proof["against"]) if proof.get("against") else "the server's prompt has the words that its template shows at this level alone"
+    elif EXPECTED in server:
+        asked, shown = "its one fixed mode", "the server's prompt is the one of that mode" if seen.get(FIXED_SHOWN) is True else None
+    else:
+        asked, shown = "thinking on", "%s with thinking off" % another if seen["thinking_switch"] is True else None
+    why = "" if shown else (proof.get("because") or ("on_and_off_render_alike" if seen["thinking_switch"] is False else "not_shown_by_the_server")).replace("_", " ")
+    if shown and seen.get(PRODUCTION) is not True:
+        shown, why = None, "the benchmark's own requests %s" % ("render another prompt" if seen.get(PRODUCTION) is False else "were not rendered")
+    return "asked with %s. Shown before the first question: %s" % (asked, shown) if shown else "asked with %s. NOT SHOWN before the first question: %s" % (asked, why)
+
+
 def longest_conversation(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], rows: List[Mapping[str, Any]], renders: bool) -> Optional[int]:
     """Tokens of the longest conversation, as llama-server itself renders and counts it. Null if the server cannot say.
 
@@ -1457,8 +1510,10 @@ def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any], slots: 
     if EFFORT in server and seen.get(EFFORT_CONFIRMED) is not True and (seen.get(EFFORT_PROOF) or {}).get("because") != "no_other_level_is_documented":
         return "the server did not show that the model's chat template takes the reasoning effort %s (%s)" % (
             server[EFFORT], (seen.get(EFFORT_PROOF) or {}).get("because", "it rendered no prompt").replace("_", " "))
-    if request.get(THINKING) == OFF and seen["thinking_switch"] is not True:
-        return "the model's chat template has no switch that turns thinking off"
+    if request.get(THINKING) == OFF:
+        proof = seen.get(OFF_PROOF) or {"apart": None, "asks_at": None, "because": "it rendered no prompt"}
+        if proof["apart"] is not True:
+            return no_off(proof["asks_at"]) if proof["apart"] is False else "the server did not show that this model's template has an off (%s)" % proof["because"].replace("_", " ")
     return kv_cache.problem(server, seen) if kv_cache.FIELD in server else None
 
 
@@ -2275,6 +2330,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
                 raise HarnessError("the wall time limit was reached before the first question")
+            if managed and setting_shown(request, seen):
+                say(str(setting_shown(request, seen)))
             # On disk before the first question, so replies always have a recorded author.
             attempt.update(server=seen, asked=True, **({"server_log_start": log_start} if documents.load_of(request) else {}))
             write_json_atomic(str(record_path), record)

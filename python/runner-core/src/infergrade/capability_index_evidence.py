@@ -85,11 +85,11 @@ def _together(told: Sequence[Proof]) -> Proof:
     return kinds[0] if len({one[1] for one in kinds}) == 1 else (None, None, None, "two_kinds_of_proof")
 
 
-def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompts: Optional[Mapping[str, int]] = None, answered: Optional[int] = None) -> Dict[str, Any]:
+def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompts: Optional[Mapping[str, int]] = None, answered: Optional[int] = None, levels: Sequence[str] = ()) -> Dict[str, Any]:
     """Whether the server showed the way that this benchmark was asked to think, and by which `kind` of proof. Only prompts that it rendered count.
 
     - `two_documented_levels`: the requested level renders another prompt than another documented one (`against`).
-    - `on_against_off`: a model with a switch and no levels renders two prompts.
+    - `on_against_off`: a model with a switch and no levels renders two prompts. For thinking off, no level (`levels` are the documented ones) may render its prompt either.
     - `declared_marker`: with one documented level, the words that the model's entry declares of its pinned template are in the prompt.
     - `fixed_mode`: nothing can be selected, and the prompt is the one that the entry declares. It is no level that was selected, so `confirmed` stays null.
 
@@ -108,6 +108,9 @@ def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str], prompt
             differ = one.get("thinking_switch")
             if differ is not True:
                 return (False, None, None, "on_and_off_render_alike") if differ is False else (None, None, None, NOT_SHOWN)
+            apart = one.get(lane.OFF_PROOF)
+            if level == batches.OFF and (apart or levels) and (apart or {}).get("apart") is not True:  # a prompt that is a level's is no off, whatever on renders
+                return (apart["apart"], None, None, apart["because"]) if apart else (None, None, None, "off_was_not_held_against_the_levels")
             said = (True, "on_against_off", batches.OFF if level == batches.ON else batches.ON, "on_and_off_render_differently")
         else:  # a report from before the proof was recorded has the old word alone, which rested on refusals too
             proof = one.get(lane.EFFORT_PROOF) or {"against": None, "because": NOT_SHOWN}
@@ -146,7 +149,7 @@ def _place(chains: Sequence[str]) -> Optional[str]:
     return None if not marked else card_sampling.BOTH if len(marked) == 2 else card_sampling.CARD if marked == {True} else card_sampling.PROCESSOR
 
 
-def server_of(folder: Path, report: Mapping[str, Any], level: Optional[str] = None) -> Dict[str, Any]:
+def server_of(folder: Path, report: Mapping[str, Any], level: Optional[str] = None, levels: Sequence[str] = ()) -> Dict[str, Any]:
     """What the server that asked this benchmark reported of itself: `context_tokens`, `kv_cache`, `build`, `sampling` and whether it showed the `level` of
     reasoning, each null where its files do not show it or show two. `server_sha256` and `beside_binary_sha256` are the digests by which the lane holds every start
     of a benchmark's server to the same program and libraries."""
@@ -163,7 +166,7 @@ def server_of(folder: Path, report: Mapping[str, Any], level: Optional[str] = No
         found["build"] = builds.pop() if len(builds) == 1 else None
         panel = lane.load_panel(identity["panel_id"]) if identity.get("panel_id") else None
         found["reasoning"] = _confirmed([one for one, _, _, _ in starts], level, next((one[3] for one in reversed(starts) if one[3]), None),
-                                          sum("output_tokens" in item for item in report["items"]) if panel and lane.prompts_are_checked(panel) else None) if level else None
+                                          sum("output_tokens" in item for item in report["items"]) if panel and lane.prompts_are_checked(panel) else None, levels) if level else None
         types = []
         for _, log, start, _ in starts:
             seen = kv_cache.read(_load_lines(log, start))
@@ -278,13 +281,25 @@ def override_words(one: Mapping[str, Any], name_of: Callable[[str], str]) -> str
     """One entry of `overrides` for a reader, with every benchmark by its name."""
     name, value = one["name"], one["value"]
     return {"reply_limit": lambda: "reply limit of %s" % ", ".join("%s %s tokens" % (name_of(part), format(limit, ",")) for part, limit in value.items()),
-            "thinking": lambda: "reasoning %s" % value,
+            "thinking": lambda: batches.level_words(value),
             "thinking_levels": lambda: "the model's levels of reasoning (%s)" % (", ".join(value["levels"]) or "none"),
             "sampler": lambda: "the sampler, quoted from the model's card (%s)" % _settings(value["settings"]),
             "components": lambda: "%s not asked" % ", ".join(map(name_of, value["not_asked"])),
             "extras": lambda: "also asked: %s" % ", ".join(map(name_of, value)), "extension": lambda: "also asked: %s" % ", ".join(map(name_of, value)),
             "hours": lambda: "at most %g hours for a benchmark" % value, "server_binary": lambda: "a server of its own (sha256 %s...)" % value[:16],
             "terminal_bench_turns": lambda: "at most %d turns for a Terminal-Bench task" % value, "python": lambda: "the benchmark tools' Python (%s)" % value}.get(name, lambda: str(name).replace("_", " "))()
+
+
+def by_hand_lines(found: Sequence[Mapping[str, Any]], name_of: Callable[[str], str], own_limits: Mapping[str, int]) -> List[str]:
+    """For `plan` and the first lines of `run`: every entry of `overrides` in a line of its own, with what the index would do, and what that makes of the run."""
+    def own(one: Mapping[str, Any]) -> str:
+        limits = {part: own_limits[part] for part in one["value"]} if one["name"] == "reply_limit" else {}
+        return {"reply_limit": "%s tokens" % format(next(iter(limits.values())), ",") if len(set(limits.values())) == 1 else ", ".join("%s %s tokens" % (name_of(part), format(limit, ",")) for part, limit in limits.items()),
+                "thinking": "its highest level", "thinking_levels": "what Runner's own entry for this model file says, where there is one", "sampler": "what Runner's own entry for this model file says, where there is one",
+                "components": "every benchmark of the tier", "extras": "the tier's benchmarks alone", "extension": "the tier's benchmarks alone", "hours": "%g hours" % HOURS,
+                "server_binary": "the build that Runner pins", "terminal_bench_turns": "the benchmark's own limit", "python": "a Python that Runner finds"}.get(one["name"], "another")
+    lines = ["By hand: %s; the index's own is %s." % (override_words(one, name_of), own(one)) for one in found]
+    return lines and [*lines[:-1], "%s This run will count as other settings, not as a reference run." % lines[-1]]
 
 
 def _cache_words(one: Optional[Mapping[str, str]]) -> str:

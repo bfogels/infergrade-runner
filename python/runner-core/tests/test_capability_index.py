@@ -3863,8 +3863,11 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         cut = lane_report(panel, "prompt_level_loose", 15, [500] * 10 + [16384] * 20, 16384)
         for number, item in enumerate(cut["items"]):
             item.update(empty_answer=number >= 18, reasoning_characters=900)
+        few = lane_report(index.TIERS["quick"]["gpqa_diamond"], "correct", 30, [500] * 48 + [16384] * 2, 16384)
+        for item in few["items"][48:]:
+            item.update(empty_answer=True)
         plain = self.made("plain", "quick")[1]
-        folder, summary = self.made("cut", "quick", reports={"ifbench": cut})
+        folder, summary = self.made("cut", "quick", reports={"ifbench": cut, "gpqa_diamond": few})
         # No number changes: the index, its interval and every score are what they are without the warning.
         self.assertEqual((summary["index"]["value"], summary["index"]["interval"], [(one["score"], one["interval"], one["counted"]) for one in summary["components"]]),
                          (plain["index"]["value"], plain["index"]["interval"], [(one["score"], one["interval"], one["counted"]) for one in plain["components"]]))
@@ -3875,11 +3878,14 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         # With the index, above everything else: that it is an estimate, and that replies never reached an answer. Two lines and no more.
         self.assertEqual([line.strip()[:14] for line in lines[first:first + 4]], ["INDEX     50.0", "* Estimated: M", "Never answered", "Mean of 4 of t"])
-        self.assertEqual(lines[first + 2].strip(), "Never answered, graded wrong: IFBench 12 of 30 replies")
+        self.assertEqual(lines[first + 2].strip(), "Never answered, graded wrong: GPQA Diamond 2 of 50 replies, IFBench 12 of 30 replies")  # whoever has one, once one has many
         self.assertIn("points they earned: 5)", text)
         self.assertIn("IFBench 20 of 30 (12 still thinking, 8 answering)", text)
         self.assertEqual(([one["caveat"] for one in summary["index"]["says_first"]], summary["index"]["never_answered"], plain["index"]["never_answered"]),
-                         (["estimated", "never_answered"], [{"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 12}], []))
+                         (["estimated", "never_answered"], [{"component": "gpqa_diamond", "name": "GPQA Diamond", "replies": 50, "never_answered": 2, "much": False},
+                                                             {"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 12, "much": True}], []))
+        alone = self.made("few", "quick", reports={"gpqa_diamond": few})[1]["index"]  # where no benchmark has many, the count is in the JSON alone
+        self.assertEqual(([one["caveat"] for one in alone["says_first"]], [(one["name"], one["much"]) for one in alone["never_answered"]]), (["estimated"], [("GPQA Diamond", False)]))
         self.assertIn("  The index        " + said, lines)  # the standing sentence about a reply limit, in full, where the rest is
         # On the page the count stands where the score stands, on its row, before anything that is closed. It is not said again as a line under
         # the number, nor as a line of the index among the notes: IFBench's own note has the count, and what the replies that ended scored.

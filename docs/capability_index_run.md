@@ -213,7 +213,10 @@ notes that one level is not recorded.
 | any that thinks, with `--thinking off` | thinking off | `off` |
 
 - **What reaches the server.** llama-server gets the level as an option when Runner starts it. Before the first question it has to render a prompt that shows that the model's template took the level, or the
-  benchmark is not asked. Every request says `enable_thinking` true or false, as before, and no request names a level: the harnesses are unchanged. With `--thinking off` it says false, and a template without that switch is refused.
+  benchmark is not asked. Every request says `enable_thinking` true or false, as before, and no request names a level: the harnesses are unchanged. With `--thinking off` it says false.
+- **Off has to be off.** Some templates ignore the switch, and some turn off into one of their levels. So without thinking the server has to render another prompt than with it, and another one than at each documented level. Otherwise the
+  benchmark is not asked, and the reason is said: `this model's template has no off: it asks at low`. Where no levels are declared, the usual names (low, medium, high, xhigh, max) are tried. Each server's report has it in `thinking_off_proof`.
+- **What is said before the first question.** After `loading the model`, each benchmark has a line such as `asked with thinking off. Shown before the first question: the server's prompt is another one than with thinking on`, for off as for on and for a level.
 - **Where the levels come from.** Each listed model has them in its entry with the link to its maker's page: LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have on and off, Spark X2.6 4B has low and high. For another file say
   `--thinking-levels low,high` (the lowest first), `on` or `none`, with `--thinking-source` and the link at a fixed revision. A model file in JSON has the same in `reasoning`. A line that says nothing is not refused: the model is asked
   at its template's default, and `plan`, `run` and the report say that its levels are not declared. A job of a Hub that links a model is such a case today, because a job has no field for it.
@@ -531,7 +534,8 @@ If Metal or macOS does not give a figure, the run asks one at a time and says th
 the model takes may begin without that figure, and also that needs a reading of the free memory.
 
 That number is a ceiling. The setup says `at_once.chosen_by: this_macs_free_memory` with the tier's most, and each row's
-`at_once_chosen` has the figures. Where a measurement chose the number, `measured_by` is `this_run` or `an_earlier_measurement`, whose result was kept, and `measured_at` is when it was made. The text report and
+`at_once_chosen` has the figures. In `measurement`, `tried` has every number that was measured, with its readings. `against` has only the larger candidates that were compared with the chosen number and lost:
+a number that was measured because it is one fewer than a candidate (9 beside 10) is no candidate, and stands in `tried` alone. Where a measurement chose the number, `measured_by` is `this_run` or `an_earlier_measurement`, whose result was kept, and `measured_at` is when it was made. The text report and
 the page say the same.
 
 #### The fastest number below the ceiling
@@ -1236,8 +1240,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     with no answer at all (still thinking, or for programs without one). The page shows both shares under each
     benchmark's name and both counts in its table.
 - **Replies that never reached an answer are said with the index.** Where more than a tenth of a counted
-  benchmark's replies hold no answer, because they were empty or cut off while the model was still thinking, the line `Never answered, graded wrong:` stands with the number in the text report, with
-  the counts (`never_answered` in the JSON, `no_answer` in a row's `reply_budget`). A reply that was cut off in the middle of its answer is not among them: it is graded as it stands. Every row with more than a tenth of its replies cut off says so under
+  benchmark's replies hold no answer, because they were empty or cut off while the model was still thinking, the line `Never answered, graded wrong:` stands with the number in the text report. It then names every counted
+  benchmark with such a reply, also those with fewer, with the counts (`never_answered` in the JSON, where `much` marks the ones above a tenth, `no_answer` in a row's `reply_budget`). A reply that was cut off in the middle of its answer is not among them: it is graded as it stands. Every row with more than a tenth of its replies cut off says so under
   "Read before using a score", with what the replies that ended scored. Where more than a quarter of a counted
   benchmark's replies were cut off, a line `REPLY LIMIT:` stands among the index's lines there, and `cut_off_much`
   holds it in the JSON: such a score may say how often the model stops in time and not what its benchmark measures,
@@ -1509,7 +1513,8 @@ shared libraries, sorted by name). Every start of a benchmark's server is held t
 says `in no table of pinned builds`, or `given by --server-binary`. `archive_sha256` is of the release archive that Runner checked against its pin and unpacked, and null for a server given by hand. Its pair is
 read when it is unpacked, and a folder that no longer holds it is refused.
 
-An override is what a person or a job set, and what can change an answer, a grade or what is asked:
+An override is what a person or a job set, and what can change an answer, a grade or what is asked. `plan`, and `run` before it fetches anything, have a line for each, such as `By hand: thinking off; the index's own is
+its highest level. This run will count as other settings, not as a reference run.`
 
 | Option of `run` | Field of a job | |
 |---|---|---|
