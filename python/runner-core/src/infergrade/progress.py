@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from infergrade.atomic_json import write_json_atomic
+from infergrade.artifact_address import download_address
 from infergrade.request import request_to_dict
 from infergrade.utils import read_json, stable_hash, utcnow_iso
 
@@ -12,6 +13,7 @@ def progress_path(output_dir: str) -> str:
 
 def request_fingerprint(request) -> str:
     payload = request_to_dict(request)
+    payload["quant_artifact"] = download_address(request)  # only its digest is kept, and a run of an earlier version can continue
     payload["output_dir"] = None
     payload["upload"] = False
     payload["resume"] = False

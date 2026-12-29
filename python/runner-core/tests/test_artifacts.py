@@ -1,9 +1,15 @@
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
+import contextlib
 import hashlib
+import http.client
 import io
+import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from urllib import error as urllib_error
 from unittest import mock
@@ -26,7 +32,12 @@ from infergrade.artifacts import (
     prune_partial_artifacts,
     resolve_quant_artifact,
 )
+from infergrade import artifacts, cli, doctor, models, progress, runner, transport
+from infergrade.adapters.base import BaseAdapter, DeploymentExecution
+from infergrade.artifact_address import download_address
 from infergrade.models import RunRequest
+from infergrade.request import request_from_dict
+from infergrade.worker import job
 
 
 class ArtifactResolutionTests(unittest.TestCase):
@@ -873,6 +884,275 @@ class ArtifactSecurityHardeningTests(unittest.TestCase):
             os.unlink(handle.name)
         self.assertEqual(resolved.sha256, expected_sha)
         self.assertTrue(resolved.resolved_path.startswith(self.cache_dir))
+
+
+class AddressStandIn(BaseAdapter):
+    """Stands in for the engine: canned numbers, no model."""
+
+    backend_name = "llama.cpp"
+
+    def resolve_version(self, simulate=True, request=None):
+        return "stand-in"
+
+    def run_deployment_profile(self, request, profile_id, progress_callback=None):
+        return DeploymentExecution(profile_id=profile_id, metrics=self._simulate_metrics(request, profile_id), status="completed", artifacts={})
+
+
+class ArtifactAddressTests(unittest.TestCase):
+    """An address of a model file can carry a key, in its query or as a password. It is for the download alone."""
+
+    KEY = "MADE-UP-KEY"
+    PAYLOAD = b"gguf-test-payload"
+    SIGNED = "https://bucket.example.com/models/m.gguf?X-Amz-Signature=MADE-UP-KEY#MADE-UP-KEY"
+    CLEAN = "https://bucket.example.com/models/m.gguf"
+    PRIVATE = ("hf://org/model/m.gguf?token=MADE-UP-KEY", "hf://org/model/m.gguf#MADE-UP-KEY", "hf://name:MADE-UP-KEY@org/model/m.gguf")
+
+    def setUp(self):
+        held = tempfile.TemporaryDirectory(prefix="infergrade-address-")
+        self.addCleanup(held.cleanup)
+        self.root = os.path.realpath(held.name)
+        away = mock.patch.dict(os.environ, {"HF_TOKEN_PATH": os.path.join(self.root, "none"), "INFERGRADE_MIN_ARTIFACT_CACHE_FREE_GB": "0", "INFERGRADE_CONFIG_DIR": os.path.join(self.root, "config")})
+        away.start()
+        self.addCleanup(away.stop)
+        self.asked = []
+
+    def opened(self, request, context=None, timeout=None):
+        self.asked.append(request if isinstance(request, str) else request.full_url)
+        answer = io.BytesIO(self.PAYLOAD)
+        answer.headers, answer.status = {}, 200
+        return answer
+
+    def request(self, address, **more):
+        given = dict({"model": "org/model", "backend": "llama.cpp", "execution_mode": "local_container"}, **more.pop("run", {}))
+        weights = dict({"uri": address, "sha256": hashlib.sha256(self.PAYLOAD).hexdigest()}, **more.pop("weights", {}))
+        return request_from_dict({"run": dict({"capability": "none", "deployment_profiles": ["interactive_chat_v1"], "output_dir": os.path.join(self.root, "run")}, **given),
+                                  "artifacts": {"quantized_weights": weights}, "runtime": {"artifact_cache_dir": os.path.join(self.root, "cache"), "backend_image": "example/image:1"}}, simulate=False)
+
+    def run_whole(self, address, opened=None, **more):
+        """A whole run with stand-ins for the engine and the network. What it returned or raised, and what it said."""
+        said = []
+        with mock.patch.object(runner, "get_adapter", return_value=AddressStandIn()), mock.patch.object(runner, "resolve_runtime_lock", return_value=None), \
+                mock.patch.object(artifacts, "open_artifact_request", opened or self.opened):
+            try:
+                result = runner.run_infergrade(self.request(address, **more), emit_progress=said.append)
+            except Exception as error:
+                result = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+        return result, "\n".join(said)
+
+    def holds(self, text):
+        """Whether the key is in it, also in lower case or with other separators, as names and ids are made."""
+        def plain(said):
+            return re.sub(r"[^a-z0-9]", "", said.lower())
+        return plain(self.KEY) in plain(text if isinstance(text, str) else json.dumps(text))
+
+    def places_of_the_key(self):
+        found = []
+        for folder, _, names in os.walk(self.root):
+            for name in names:
+                with open(os.path.join(folder, name), "rb") as handle:
+                    if self.holds(name) or self.holds(handle.read().decode("latin1")):
+                        found.append(os.path.relpath(os.path.join(folder, name), self.root))
+        return sorted(found)
+
+    def test_a_key_in_the_address_is_used_for_the_download_and_kept_and_said_nowhere(self):
+        result, said = self.run_whole(self.SIGNED)
+        self.assertIsInstance(result, dict, result)
+        self.assertEqual(self.asked, [self.SIGNED])  # the download itself has the whole address
+        self.assertEqual((self.places_of_the_key(), self.KEY in json.dumps(result), self.KEY in said), ([], False, False))
+        with open(os.path.join(self.root, "run", "summary.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["artifact_uri"], self.CLEAN)
+        with open(os.path.join(self.root, "run", "artifacts", "receipts", "artifact_resolution.json"), encoding="utf-8") as handle:
+            receipt = json.load(handle)
+        self.assertEqual((receipt["original_uri"], receipt["download_url"]), (self.CLEAN, self.CLEAN))
+
+    def test_a_bundle_of_an_earlier_version_is_sent_without_the_key(self):
+        self.run_whole(self.SIGNED)
+        self.assertNotIn(self.KEY, json.dumps(transport.bundle_payload(os.path.join(self.root, "run"))))
+        for name in ("summary.json", "results/interactive_chat_v1.json"):  # as 0.4.3 wrote them
+            path = os.path.join(self.root, "run", name)
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertIn(self.CLEAN, text)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text.replace(self.CLEAN, self.SIGNED))
+        sent = json.dumps(transport.bundle_payload(os.path.join(self.root, "run")))
+        self.assertEqual((self.KEY in sent, sent.count(self.CLEAN)), (False, 2))
+
+    def test_an_earlier_bundle_of_a_private_hf_reference_is_sent_without_the_key(self):
+        for number, address in enumerate(self.PRIVATE):
+            with self.subTest(address), contextlib.ExitStack() as earlier:
+                # A run as 0.4.3 made it: nothing cut, nothing refused.
+                for module, name, stand_in in ((models, "shown_address", lambda given: given), (artifacts, "shown_address", lambda given: given), (artifacts, "require_fetchable", lambda given: None)):
+                    earlier.enter_context(mock.patch.object(module, name, stand_in))
+                folder = os.path.join(self.root, "run-%d" % number)
+                result, _ = self.run_whole(address, run={"output_dir": folder})
+                self.assertIsInstance(result, dict, result)
+                self.assertTrue([place for place in self.places_of_the_key() if place.startswith("run-%d" % number)])
+            sent = transport.bundle_payload(folder)
+            self.assertFalse(self.holds(sent), json.dumps(sent, indent=1))
+            artifact = sent["results"][0]["ontology"]["artifact"]
+            self.assertEqual((artifact["artifact_uri"], sent["summary"]["artifact_uri"]), ("hf://org/model/m.gguf",) * 2)
+            self.assertEqual(sent["results"][0]["ontology"]["benchmark_subject"]["artifact_id"], artifact["artifact_id"])
+
+    def test_a_private_hf_reference_is_refused_before_it_is_resolved(self):
+        for number, address in enumerate((*self.PRIVATE, "hf:///name:%s@org/model/m.gguf" % self.KEY, "hf://name:a/%s@org/model/m.gguf" % self.KEY,
+                                          "HF://org/model/m.gguf?token=%s" % self.KEY, "file:///models/m.gguf?token=%s" % self.KEY, "s3://bucket/m.gguf?sig=%s" % self.KEY)):
+            with self.subTest(address):
+                result, said = self.run_whole(address, run={"output_dir": os.path.join(self.root, "run-%d" % number)})
+                self.assertIn("The model file's", str(result))
+                self.assertEqual((self.asked, self.holds(result), self.holds(said), self.places_of_the_key()), ([], False, False, []), result)
+
+    def test_a_plain_hf_reference_works_also_with_a_revision(self):
+        for number, (reference, revision, asked) in enumerate((("hf://org/model/m.gguf", None, "org/model/resolve/main/m.gguf"), ("hf://org/model/q4/my m.gguf", "a" * 40, "org/model/resolve/%s/q4/my%%20m.gguf" % ("a" * 40)),
+                                                               ("hf://org/model@v1/m.gguf", None, "org/model@v1/resolve/main/m.gguf"))):
+            result, _ = self.run_whole(reference, run={"output_dir": os.path.join(self.root, "run-%d" % number)}, weights={"revision": revision, "sha256": None})
+            self.assertIsInstance(result, dict, result)
+            self.assertEqual(self.asked[-1], "https://huggingface.co/" + asked)
+            with open(os.path.join(self.root, "run-%d" % number, "summary.json"), encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["artifact_uri"], reference)
+
+    def test_a_model_that_is_named_by_an_address_is_kept_without_its_key(self):
+        result, _ = self.run_whole("hf://org/model/m.gguf", run={"model": "https://huggingface.co/org/model?token=%s" % self.KEY})
+        self.assertIsInstance(result, dict, result)
+        self.assertEqual(self.places_of_the_key(), [])
+
+    def test_a_failed_job_reports_no_part_of_an_address_or_a_token(self):
+        away = "https://cdn.example.com/m.gguf?Signature=%s" % self.KEY
+        tokens = {"api_token": "made-up-api-token", "run_token": "made-up-run-token"}
+        hf = "hf_" + "m" * 24
+        everything = "%s; the value %s; Bearer %s; %s; %s" % (away, self.KEY, hf, *tokens.values())
+        failures = ((self.SIGNED, urllib_error.URLError("no route to %s" % away)), (self.SIGNED, urllib_error.HTTPError(away, 403, "Forbidden for %s" % everything, {}, None)),
+                    (self.SIGNED, OSError("An error of another kind: " + everything)), (self.SIGNED, None), *((address, None) for address in self.PRIVATE), ("https://user:%s@example.com/m.gguf" % self.KEY, None))
+        for number, (address, error) in enumerate(failures):
+            for preflight in (True, False):
+                with self.subTest(address=address, error=str(error), preflight=preflight):
+                    sent, said = [], []
+                    config = {"run_config_id": "rc", "request": {"run": {"model": "org/model", "backend": "llama.cpp", "tier": "canary", "execution_mode": "local_container", "capability": "none", "deployment_profiles": ["interactive_chat_v1"]},
+                                                                "artifacts": {"quantized_weights": {"uri": address, "sha256": "1" * 64}}, "runtime": {"artifact_cache_dir": os.path.join(self.root, "cache"), "backend_image": "example/image:1"}}}
+
+                    def hub(api_url, path, method="GET", payload=None, **more):
+                        sent.append([path, payload])
+                        return 200, config if path == "/run-configs/rc" else {"ok": True, "runner": {"runner_id": "worker", "status": "ready"}}
+
+                    opened = mock.Mock(side_effect=error) if error else self.opened
+                    passed = {"ok": True, "checks": []}
+
+                    def checked(request, api_url):
+                        found = doctor._artifact_reference_check(request)
+                        return {"ok": found["status"] != "error", "checks": [found]} if preflight else passed
+                    folder = "run-%d-%s" % (number, preflight)
+                    with mock.patch.dict(os.environ, {"INFERGRADE_DESKTOP_EVENTS": "1", "HF_TOKEN": hf}), mock.patch.object(transport, "_json_request", hub), mock.patch.object(job, "run_doctor", checked), \
+                            mock.patch.object(job, "resolve_worker_output_dir", return_value=os.path.join(self.root, folder)), mock.patch.object(artifacts.shutil, "which", return_value=None), \
+                            mock.patch.object(runner, "get_adapter", return_value=AddressStandIn()), mock.patch.object(runner, "resolve_runtime_lock", return_value=None), \
+                            mock.patch.object(artifacts, "open_artifact_request", opened), mock.patch.object(doctor, "open_artifact_request", opened):
+                        result = job.execute_run_job("http://127.0.0.1:1", {"run_id": "run_x", "run_config_id": "rc"}, "worker", emit_progress=said.append, **tokens)
+                    self.assertFalse(result["completed"])
+                    failed = [payload for path, payload in sent if path.endswith("/fail")]
+                    self.assertEqual(len(failed), 1, sent)
+                    self.assertRegex(json.dumps(failed), "artifact_download_failed|The model file's|An error of another kind|no route to")
+                    record = ""
+                    if os.path.isfile(os.path.join(self.root, folder, "progress.json")):
+                        with open(os.path.join(self.root, folder, "progress.json"), encoding="utf-8") as handle:
+                            record = handle.read()
+                    for held in (failed, result, said, [payload for _, payload in sent], self.places_of_the_key()):
+                        self.assertFalse(self.holds(held), held)
+                    for secret in (hf, *tokens.values()):
+                        self.assertNotIn(secret, json.dumps([failed, result, said]) + (record if secret == hf else ""))
+
+    def test_an_address_with_a_password_or_that_is_none_is_refused_and_not_repeated(self):
+        for number, address in enumerate(("https://user:%s@example.com:443/m.gguf", "https://%s@example.com/m.gguf", "https://example.com:%s/m.gguf", "https://user:a/%s@example.com/m.gguf", "https://example.com/m.gguf?token=%s x")):
+            with self.subTest(address):
+                result, said = self.run_whole(address % self.KEY, run={"output_dir": os.path.join(self.root, "run-%d" % number)})
+                self.assertIn("The model file's address", result)
+                self.assertEqual((self.asked, self.KEY in result, self.KEY in said, self.places_of_the_key()), ([], False, False, []))
+
+    def test_a_failed_download_quotes_no_address(self):
+        away = "https://cdn.example.com/m.gguf?Signature=%s" % self.KEY  # where a server sends the download on to
+        errors = (http.client.InvalidURL("nonnumeric port: '%s@example.com'" % self.KEY), urllib_error.URLError("no route to %s" % away),
+                  urllib_error.HTTPError(away, 302, "Found - Redirection to url '%s' is not allowed" % away, {}, None))
+        for number, error in enumerate(errors):
+            for curl in (None, "curl"):
+                for size in (None, len(self.PAYLOAD)):
+                    with self.subTest(error=str(error), curl=curl, size=size):
+                        done = subprocess.CompletedProcess([], 22, "", "curl: (22) no answer from %s" % away)
+                        process = mock.Mock(stdout=io.BytesIO(b""), stderr=io.BytesIO(done.stderr.encode()), **{"wait.return_value": 22, "poll.return_value": 22})
+                        folder = os.path.join(self.root, "run-%d-%s-%s" % (number, curl, size))
+                        with mock.patch.object(artifacts.shutil, "which", return_value=curl), mock.patch.object(artifacts, "subprocess", mock.Mock(PIPE=-1, DEVNULL=-3, **{"run.return_value": done, "Popen.return_value": process})):
+                            result, said = self.run_whole(self.SIGNED, mock.Mock(side_effect=error), run={"output_dir": folder}, weights={"download_size_bytes": size})
+                        self.assertIsInstance(result, str)
+                        self.assertEqual((self.KEY in result, self.KEY in said, self.places_of_the_key()), (False, False, []), result)
+
+    def test_doctor_asks_the_whole_address_and_shows_none_of_the_key(self):
+        for answer in (self.opened, mock.Mock(side_effect=urllib_error.URLError("no route to %s" % self.SIGNED)), mock.Mock(side_effect=urllib_error.HTTPError(self.SIGNED, 302, "to url '%s'" % self.SIGNED, {}, None))):
+            with mock.patch.object(doctor, "open_artifact_request", answer):
+                self.assertNotIn(self.KEY, json.dumps(doctor._artifact_reference_check(self.request(self.SIGNED))))
+        self.assertEqual(self.asked, [self.SIGNED])
+        self.assertNotIn(self.KEY, json.dumps(doctor._artifact_reference_check(self.request("https://user:%s@example.com/m.gguf" % self.KEY))))
+
+    BARE = "MADE-UP-KEY-that-is-long"  # as a signature is
+
+    def errors_that_quote_the_value_alone(self):
+        signed = "https://bucket.example.com/models/m.gguf?X-Amz-Signature=%s" % self.BARE
+        return signed, (urllib_error.URLError("the signature %s was refused" % self.BARE), urllib_error.URLError(OSError(22, "refused %s" % self.BARE)), OSError("the signature %s was refused" % self.BARE),
+                        PermissionError(13, "refused %s" % self.BARE, "/%s" % self.BARE), urllib_error.HTTPError(signed, 403, "%s was refused" % self.BARE, {}, None), ConnectionResetError(54, signed))
+
+    def test_doctor_shows_no_part_of_an_address_that_an_error_quotes_alone(self):
+        signed, errors = self.errors_that_quote_the_value_alone()
+        request = self.request(signed)
+        for error in errors:
+            with self.subTest(repr(error)), mock.patch.object(doctor, "open_artifact_request", side_effect=error):
+                found = doctor._artifact_reference_check(request)
+                self.assertEqual((found["status"], self.holds(found)), ("error", False), found)
+                self.assertRegex(found["details"]["error"], "withheld|%s$" % re.escape(self.CLEAN))  # what is left still says what happened
+                out = io.StringIO()
+                with mock.patch.object(cli, "_request_for_doctor", return_value=request), mock.patch.object(doctor, "_execution_mode_guidance_checks", return_value=[]), contextlib.redirect_stdout(out):
+                    self.assertEqual(cli.main(["doctor", "--json"]), 1)  # as a person asks for it
+                self.assertIn("quant_artifact", out.getvalue())
+                self.assertFalse(self.holds(out.getvalue()))
+
+    def test_a_run_raises_the_same_error_without_what_it_quotes(self):
+        signed, errors = self.errors_that_quote_the_value_alone()
+        for number, error in enumerate(errors):
+            for curl in (None, "curl"):
+                with self.subTest(repr(error), curl=curl):
+                    kind, codes, folder = type(error), (getattr(error, "errno", None), getattr(error, "code", None)), os.path.join(self.root, "run-%d-%s" % (number, curl))
+                    asked, done = [], subprocess.CompletedProcess([], 22, "", "curl: (22) refused %s" % self.BARE)
+                    with mock.patch.object(runner, "get_adapter", return_value=AddressStandIn()), mock.patch.object(runner, "resolve_runtime_lock", return_value=None), \
+                            mock.patch.object(artifacts, "open_artifact_request", side_effect=error), mock.patch.object(artifacts.shutil, "which", return_value=curl), \
+                            mock.patch.object(artifacts.subprocess, "run", side_effect=lambda command, **more: asked.append(command[-1]) or done), self.assertRaises(Exception) as raised:
+                        runner.run_infergrade(self.request(signed, run={"output_dir": folder}), emit_progress=asked.append)
+                    found = raised.exception
+                    if curl and isinstance(error, urllib_error.URLError):
+                        self.assertIn(signed, asked)  # curl had the whole address, and only its own words are cleaned
+                        self.assertIn("curl failed while downloading %s: curl: (22) refused [withheld]" % self.CLEAN, str(found))
+                    else:
+                        self.assertIs(found, error)
+                        self.assertEqual((type(found), (getattr(found, "errno", None), getattr(found, "code", None))), (kind, codes))
+                    self.assertFalse(self.holds("".join(traceback.format_exception(type(found), found, found.__traceback__)) + repr(found) + str(vars(found))), repr(found))
+                    self.assertEqual(self.places_of_the_key(), [])
+
+    def test_two_files_that_differ_only_behind_the_question_mark_are_two_files(self):
+        for name in ("a", "b", "a"):
+            with mock.patch.object(artifacts, "open_artifact_request", self.opened):
+                artifacts.resolve_quant_artifact(self.request("https://example.com/download?file=%s" % name, weights={"sha256": None}))
+        self.assertEqual(self.asked, ["https://example.com/download?file=a", "https://example.com/download?file=b"])
+        one, other = (progress.request_fingerprint(self.request("https://example.com/download?file=%s" % name)) for name in "ab")
+        self.assertNotEqual(one, other)
+
+    def test_any_other_reference_stays_as_it_is(self):
+        for reference in ("hf://org/repo/m.gguf", "/models/a#1?.gguf", "file:///models/m.gguf", "hf://org/model@v1/m.gguf", "https://huggingface.co/org/repo/resolve/main/m@1.gguf", None):
+            request = RunRequest(model="org/model", backend="llama.cpp", tier="canary", quant_artifact=reference)
+            self.assertEqual((request.quant_artifact, download_address(request)), (reference, reference))
+        request.quant_artifact = "/models/m.gguf"  # set later
+        self.assertEqual(download_address(request), "/models/m.gguf")
+
+    def test_a_published_run_config_has_no_key(self):
+        said, sent = io.StringIO(), mock.Mock(return_value={})
+        with mock.patch.object(cli, "publish_run_config", sent), contextlib.redirect_stderr(said), contextlib.redirect_stdout(said):
+            cli.main(["publish-run-config", "--api-url", "https://hub.example.com", "--name", "n", "--model", "org/model", "--backend", "llama.cpp", "--tier", "canary", "--quant-artifact", self.SIGNED])
+        self.assertIn(self.CLEAN, str(sent.call_args))
+        self.assertNotIn(self.KEY, str(sent.call_args) + said.getvalue())
+        self.assertIn("Only the scheme, host and path", said.getvalue())
 
 
 if __name__ == "__main__":
