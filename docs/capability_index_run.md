@@ -1510,6 +1510,8 @@ without a reply or without a grade is `0`, as in the score. It is as long as `qu
 It is null, with the reason in `passed_by_question_because`, where one character cannot say it: `scores_in_parts` (MRCR), `problems_of_several_steps` (SciCode) and `agent_tasks` (Terminal-Bench, whose tasks `compare` pairs by name and never
 in the index). `not_the_questions_of_its_panel` is a fault: the saved report asked other questions than its panel holds. It says which questions of a public benchmark the model got right, by their place, and nothing else: no question, no reply and no id.
 
+- **A report of an earlier version.** `infergrade capability-index report --output FOLDER` writes a finished folder's report again, in this version's format and with these fields, from its saved replies and grades. It asks nothing, starts no server and
+  leaves everything but the three `index-report` files as it was.
 - **Pairing two reports.** Rows with the same `items_sha256` have the same questions in the same order. `compare` takes `index-report.json` files in place of run folders and gives the same differences and intervals from them.
 - **The interval of one benchmark** is the score interval for paired pass or fail (Tango 1998), `score_interval` in `paired_difference.py`. It draws nothing at random. Of n questions, b passed only in the first report and c only in the second:
   the difference is (b - c) / n, and the interval holds every d for which |b - c - n d| <= z sqrt(n (2 q + d (1 - d))). There q is the likeliest share of questions that only the second passed if the true difference is d:

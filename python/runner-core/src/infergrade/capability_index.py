@@ -3182,7 +3182,8 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         if one.get("other_machines"):  # its tokens over its time would be an average of several machines' speeds
             one["tokens_per_second"] = None
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
-    setup, spent = evidence.of_setup(setup, every), times_of(output, every)
+    listed = next((one for one in MODELS.values() if one["sha256"] == setup["model"].get("sha256")), {})
+    setup, spent = evidence.with_what_followed(evidence.of_setup(setup, every), listed), times_of(output, every)
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
     # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
     summary = {"version": VERSION, "experimental": True, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "asked_under": asked_under(output, setup),
@@ -5372,7 +5373,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
     again.add_argument("--most-rounds", type=int)
     again.add_argument("--seconds", type=int, default=at_once_measured.SETTINGS["seconds"], help="Longest time for all of it.")
     again.add_argument("--json", help="Also write the readings to this file.")
-    shown = commands.add_parser("report")
+    shown = commands.add_parser("report", help="Write the report of a run folder again, in this version's format, from its saved files. Nothing is asked again.")
     shown.add_argument("--output", required=True)
     sent = commands.add_parser("deliver", help="Send the report of a finished run to the paired Hub.")
     sent.add_argument("--output", required=True, help="Folder of the finished run.")
