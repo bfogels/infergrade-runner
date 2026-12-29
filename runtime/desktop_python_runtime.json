@@ -9,6 +9,7 @@
     "preserve_archive_notices": true,
     "source_project_license_url": "https://github.com/astral-sh/python-build-standalone/blob/main/LICENSE"
   },
+  "ca_bundle_sha256": "2ef52ad56b4803e264045c915e55c236cbfa045b84b81efefc218a19eb44bd2b",
   "targets": {
     "aarch64-apple-darwin": {
       "archive": "cpython-3.12.16+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",

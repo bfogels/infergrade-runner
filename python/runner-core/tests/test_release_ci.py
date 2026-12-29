@@ -52,6 +52,7 @@ class ReleaseCiTests(unittest.TestCase):
         self.assertIn("needs: macos-preview", job)
         self.assertIn("infergrade-runner-desktop-macos-" + "${{ github.sha }}", job)
         self.assertIn("smoke_signed_mac_index.py", job)
+        self.assertEqual(job.count("--check-packaged-ca"), 2)
         self.assertEqual(job.count("codesign --verify --deep --strict"), 2)
         self.assertNotIn("secrets.", job)
         self.assertNotIn("continue-on-error", job)
@@ -1202,6 +1203,8 @@ esac
 
         self.assertIn("desktop-self-test", windows)
         self.assertIn("Assert-DesktopLaunch", windows)
+        self.assertEqual(windows.count("--check-packaged-ca"), 2)
+        self.assertEqual(linux.count("--check-packaged-ca"), 2)
         self.assertIn("desktop_windows_gpu_execution=not_tested", windows)
         self.assertIn("desktop-self-test", linux)
         self.assertIn("xvfb-run", linux)
