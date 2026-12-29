@@ -91,8 +91,9 @@ an instruction-following benchmark. Downloading a model comes on top.
   GPQA Diamond and the ones that run code written by a model.
 - **The supported engine is llama.cpp with GGUF files.** Work with other engines is experimental.
 - **The capability index is experimental.** It combines public benchmarks such as GPQA Diamond and LiveCodeBench into one
-  number for a model file. A quick run of a 4B model took 81 minutes on one RTX 4090, and the longer tiers have not
-  been run to the end yet. `infergrade capability-index describe` shows what it asks.
+  number for a model file. The Standard tier asks 160 questions and gives an estimate. Complete asks 416 and covers tool use
+  too. The one whole run of Complete's questions so far, with an earlier candidate of the index, took 6 hours and 20 minutes
+  for a 30B mixture-of-experts model on an RTX 5090. `infergrade capability-index describe` shows what it asks.
 
 ## What leaves your machine
 
@@ -104,6 +105,8 @@ an instruction-following benchmark. Downloading a model comes on top.
   a validation record and, when there is one, a record of the llama.cpp build go with it.
 - **A failed run sends its error message.** If a model does not load, that includes the last lines of the llama.cpp log.
 - **Results and error messages can contain folder paths** from your machine, and those often contain your user name.
+- **A capability index result that you send to InferGrade is public there once its public index is open.** Until then only
+  your account can see it. It cannot be deleted there, only retracted. A run by hand sends nothing unless you deliver it.
 - **Not uploaded:** the model file and the separate files with the model's raw replies.
 - **Downloads:** models come from wherever their address points, often Hugging Face; llama.cpp from GitHub; the images of
   Docker benchmarks from GitHub's registry. Opening **Advanced** in the app's Settings fetches a list of llama.cpp builds
