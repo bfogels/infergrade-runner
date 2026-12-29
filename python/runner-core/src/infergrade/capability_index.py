@@ -51,6 +51,7 @@ from infergrade import capability_index_html  # noqa: E402
 from infergrade import capability_index_migrate as migrate  # noqa: E402 - `migrate`: what two definitions differ in, and what a run is worth under another
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
+from infergrade import llama_cpp_builds  # noqa: E402 - which llama-server a run fetches
 from infergrade import paired_difference  # noqa: E402
 from infergrade import place_file  # noqa: E402
 from infergrade import pinned_files  # noqa: E402 - where a fetched file goes beside other people's
@@ -474,12 +475,15 @@ def accelerator() -> str:
     raise IndexError_("this command runs on Linux x86_64 and on Apple Silicon Macs")
 
 
-RUNTIMES = {**packet.RUNTIMES, "metal": "llama-cpp-b13368-macos-aarch64-metal"}
+RUNTIMES = {kind: llama_cpp_builds.runtime_id(kind) for kind in llama_cpp_builds.MACHINES}
 
 
 def runtime_pin(kind: str) -> Dict[str, Any]:
-    releases = json.loads((ROOT / "runtime/llama_cpp_native_releases.json").read_text())["runtimes"]
-    return dict(next(entry["archive"] for entry in releases if entry["runtime_id"] == RUNTIMES[kind]))
+    found = llama_cpp_builds.archive(kind)
+    if found is None:
+        raise IndexError_("the pinned llama.cpp build, %s, has no server for this kind of machine yet (%s). --server-binary takes one of your own" % (
+            llama_cpp_builds.current(), llama_cpp_builds.MACHINES[kind]))
+    return found
 
 
 def sha256_of(path: Path) -> str:

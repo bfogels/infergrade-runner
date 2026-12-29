@@ -1,0 +1,44 @@
+{
+  "what": "The llama.cpp builds of the capability index and the public-harness lane. A run fetches `current` and nothing else; the others are earlier pins, kept so that their results are still known. Written by scripts/propose_llama_cpp_pin.py. When it may move: docs/llama_cpp_update_procedure.md.",
+  "current": "b13714",
+  "builds": {
+    "b13714": {
+      "published_at": "2026-12-25T21:42:37Z",
+      "source": {
+        "commit": "26d4e0308aaf6f47f3e44d93fd4086f0692ee86a",
+        "sha256": "8d68fce0dda48f2b540ed44c2d729ef4e3f9ee74379625ae79b3bdd8c90b9219"
+      },
+      "archives": {
+        "metal": {
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13714/llama-b13714-bin-macos-arm64.tar.gz",
+          "sha256": "f5464a9d940358a7a8eb4dadb1eadcfd63af488b5f40b0dde49f20b4b6d64ca6",
+          "size_bytes": 17924245
+        }
+      }
+    },
+    "b13368": {
+      "published_at": "2026-12-16T10:53:23Z",
+      "source": {
+        "commit": "7b923e60af99239b876f33c192b736623ab573cf",
+        "sha256": "f9de435f3b356d0be32198a3db551c100dcf2f6a4c85afb9c0f69a986a422fc0"
+      },
+      "archives": {
+        "metal": {
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-macos-arm64.tar.gz",
+          "sha256": "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c",
+          "size_bytes": 17629551
+        },
+        "cuda": {
+          "url": "https://github.com/bfogels/infergrade-runner/releases/download/managed-llama-cpp-b13368-glibc228-20261219/llama-b13368-bin-glibc228-cuda-x64.tar.gz",
+          "sha256": "8961bf3ad05a9692d29e415c65ac859b04d85eb8bd6b54bf5804acbe49b1ec75",
+          "size_bytes": 824626916
+        },
+        "cpu": {
+          "url": "https://github.com/bfogels/infergrade-runner/releases/download/managed-llama-cpp-b13368-glibc228-20261219/llama-b13368-bin-glibc228-cpu-x64.tar.gz",
+          "sha256": "151a514b60f2484ce2823a7e1eda4c6f7805783e7a778f6f32c0e6df599da5b7",
+          "size_bytes": 12119108
+        }
+      }
+    }
+  }
+}
