@@ -17,8 +17,9 @@ that one more place makes every step much slower. Where that happens depends on 
   a model with experts that matters: with one text in every place they all use the same few. In a round every number gets the same texts in
   its first places, so that the numbers are compared on the same work. All of it follows from one fixed seed (`first_seed`), so a measurement can be repeated exactly.
 - **With which sampler.** One of the measurement's own (`SAMPLER`), whatever the run's is. On the processor the places are sampled one after another while
-  the model waits, so a sampler adds the same time to each token at every number at once. It cannot change which number is fastest, full or with one place idle. But
-  one without a top_k limit can cost another amount for each text, and that hides real differences. So the readings rank the numbers, and are NOT the
+  the model waits, so a sampler should add about the same time to each token at every number at once, and leave their order as it is. So it was on the machines it was
+  tried on. That is an observation and no law: where two numbers lie close, another sampler can make another one win. One
+  without a top_k limit can cost another amount for each text, and that hides real differences. So the readings rank the numbers, and are NOT the
   speed that a run has with the model's sampler, which can be much lower.
 - **Which wins** (`choice`). From the smallest on, a larger number has to write more when full, by more than the repeats of this same measurement
   differ (two standard errors of a difference), and with one place idle still as much as the smaller one when full: a run is not full all the time.
@@ -216,11 +217,12 @@ def readings_of(candidates: Sequence[int], settings: Mapping[str, Any], server: 
 
 def key_of(request: Mapping[str, Any], machine: Mapping[str, Any], settings: Mapping[str, Any]) -> Dict[str, Any]:
     """Everything that a kept result depends on. A change in any of it asks for a new measurement. The run's sampler is not in it, since none of it is used: one
-    measurement serves every sampler of a model file. Where the server samples is, because the card does it as part of the model's step."""
+    measurement serves every sampler of a model file. Nor is the level of reasoning: the server is started with it as the run's is, and it changes how much is
+    written and not how fast. Where the server samples is, because the card does it as part of the model's step."""
     server = request["server"]
     return {"version": VERSION, "machine": {name: machine.get(name) for name in ("accelerator", "system", "machine", "os", "chip", "gpus", "cpu_count", "memory_bytes")},
             "model_sha256": request["model"]["sha256"], "server_sha256": server["binary_sha256"], "beside_server_sha256": lane._libraries_digest(Path(server["binary"])),
-            "context_tokens": server["context_tokens"], "gpu_layers": server["gpu_layers"], "sampled_on_card": card_sampling.asked(request),
+            "context_tokens": server["context_tokens"], "gpu_layers": server["gpu_layers"], "sampled_on_card": card_sampling.asked(request), **({lane.kv_cache.FIELD: server[lane.kv_cache.FIELD]} if lane.kv_cache.FIELD in server else {}),
             "settings": dict(settings), "prompts_sha256": lane._digest(PROMPTS)}
 
 

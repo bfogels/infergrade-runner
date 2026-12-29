@@ -352,6 +352,8 @@ class WhatIsStoredAndShown(v01.Runs):
             folder.mkdir(parents=True)
             report = self.report(component, request["panel"], (request.get("escalation") or {}).get("limits") or [request["limits"]["output_tokens_per_item"]], model={"sha256": "2" * 64},
                                  server={"context_tokens": request["server"]["context_tokens"]}, concurrency=request.get("concurrency", 1))
+            for item in report["items"]:
+                item["seconds"] = 12.0
             (folder / "run.json").write_text(json.dumps({"state": "complete", "identity": {}, "attempts": [{"asked": True}]}))
             made.left_by_the_lane(folder, report, regrade=None)
             return report
@@ -460,7 +462,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
             said.append(self.said("plan", "--index", self.OF, "--model", "spark-x2.6-4b", "--tier-name", "complete", "--batch", "2")[1])
         with mock.patch.object(index, "accelerator", lambda: "cuda"):
             said.append(self.said("plan", "--index", self.OF, "--model", "spark-x2.6-4b")[1])
-        for name, words in (("standard", ()), ("complete", ()), ("standard", ("--batch", "2")), ("standard", ("--components", "ifbench"))):
+        for name, words in (("standard", ()), ("complete", ()), ("standard", ("--batch", "2")), ("standard", ("--components", "ifbench")), ("standard", ("--reply-limit", "gpqa_diamond=4096", "--reply-limit", "mmlu_pro=4096"))):
             place = "%s%d" % ("a", len(said))
             said.append(run(place, "--index", self.OF, "--tier-name", name, *words)[1])
             folder = self.root / place
@@ -474,6 +476,8 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
                "limits": {"component_wall_seconds": 3600}}
         said += [jobs.asked_for(job), index_job.job_problem({**job, "batch": 2})]
         self.assertIn("tier Complete", said[-2])
+        for line in ("By hand   reply limit of GPQA Diamond 4,096 tokens, MMLU-Pro 4,096 tokens; ", "MMLU-Pro, GPQA Diamond, LiveCodeBench v6 not asked", "Context   ", "TIME PER TASK"):
+            self.assertTrue(any(line in text for text in said) or line.startswith("MMLU") and any("LiveCodeBench v6 not asked" in text for text in said), line)
         self.assertGreater(sum("Standard" in text for text in said), 15)
         self.assertEqual([line for text in said for line in self.ids_in(text)], [])
 

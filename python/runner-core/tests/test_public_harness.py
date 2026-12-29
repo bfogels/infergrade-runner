@@ -1308,10 +1308,11 @@ class RunTests(unittest.TestCase):
 
     def test_a_level_of_reasoning_is_set_on_the_server_and_shown_by_it_and_no_request_names_it(self):
         quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
-        for level, behavior, found in (("high", {"levels": ["low", "high"]}, True), ("low", {"levels": ["low", "high"]}, True), ("low", {"levels": ["low", "high"], "ignores_the_option": True}, False), ("high", {}, False)):
+        for level, behavior, found, against in (("high", {"levels": ["low", "high"]}, True, "low"), ("low", {"levels": ["low", "high"]}, True, "high"), ("low", {"levels": ["low", "high"], "ignores_the_option": True}, False, None),
+                                                ("high", {}, False, None)):
             with self.subTest(level=level, behavior=behavior):
                 request = dict(make_request(self.work, thinks=True, **behavior), protocol="reference_v1", sampler=quoted)
-                request["server"] = {**request["server"], "reasoning_effort": level}
+                request["server"] = {**request["server"], "reasoning_effort": level, "reasoning_levels": ["low", "high"]}
                 if not found:  # the template takes no level, or the server did not pass it on
                     with self.assertRaisesRegex(lane.HarnessError, "did not show that the model's chat template takes the reasoning effort %s" % level):
                         self.run_lane(request)
@@ -1320,10 +1321,59 @@ class RunTests(unittest.TestCase):
                 report = self.run_lane(request)
                 arguments = report["requested_server"]["arguments"]
                 self.assertEqual((report["state"], arguments[arguments.index("--reasoning-effort") + 1], report["identity"]["server"]["reasoning_effort"], report["reported_server"]["reasoning_effort_confirmed"]), ("complete", level, level, True))
+                self.assertEqual(report["reported_server"]["reasoning_effort_proof"], {"against": against, "because": "another_documented_level_renders_otherwise"})
                 sent = [json.loads(line) for line in Path(request["model"]["path"] + ".requests").read_text().splitlines()]
                 self.assertEqual({json.dumps(body["chat_template_kwargs"]) for body in sent}, {'{"enable_thinking": true}'})
                 Path(request["model"]["path"] + ".requests").unlink()
                 shutil.rmtree(self.out)
+
+    def shown(self, answer, level="high", levels=("low", "high")):
+        """What the lane says of a level, by a server whose rendering `answer` gives for (thinking on, the level that the request names or None)."""
+        def http(url, payload=None, timeout=10):
+            if not url.endswith("/apply-template"):
+                raise urllib.error.URLError("nothing else is asked here")
+            given = payload.get("chat_template_kwargs", {})
+            found = answer(given.get("enable_thinking", True), given.get("reasoning_effort"))
+            if isinstance(found, int):
+                raise urllib.error.HTTPError(url, found, "no", {}, None)
+            return {"prompt": found}
+        with mock.patch.object(lane, "_http_json", http), mock.patch.object(lane.time, "sleep"):
+            return lane.observe_server("http://127.0.0.1:1", {"server": {"mode": "managed", "reasoning_effort": level, "reasoning_levels": list(levels)}}, None)
+
+    def test_a_level_is_confirmed_only_by_another_documented_level_that_renders_otherwise(self):
+        def takes(on, level):  # the control: a template that takes the level
+            return "<effort=%s>" % (level or "high") if on else "off"
+        self.assertIs(self.shown(takes)["reasoning_effort_confirmed"], True)
+        self.assertIs(self.shown(lambda on, level: takes(on, level or "low"), "low")["reasoning_effort_confirmed"], True)
+        for name, answer in {
+                "the same output, and a failure that passes": lambda on, level: ("same" if on else "off") if level in (None, "high") else 503,
+                "the same output, and a rate limit": lambda on, level: ("same" if on else "off") if level in (None, "high") else 429,
+                "the same output, and a name that nobody documents": lambda on, level: "off" if not on else "same" if level in (None, "low", "high") else "<%s>" % level,
+                "the same output, and other names refused": lambda on, level: "off" if not on else "same" if level in (None, "low", "high") else 500,
+                "the server was started with another level": lambda on, level: takes(on, level or "low"),
+                "the level itself cannot be rendered": lambda on, level: 500 if level == "high" else takes(on, level)}.items():
+            with self.subTest(name):
+                seen = self.shown(answer)
+                self.assertIsNot(seen.get("reasoning_effort_confirmed"), True)
+                request = {"server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, "reasoning_effort": "high", "reasoning_levels": ["low", "high"]}}
+                self.assertIn("did not show that the model's chat template takes the reasoning effort high (",  # and then no question is asked
+                              lane.setting_problem(request, {**seen, "context_tokens_per_slot": 1, "slots": 1, "chat_template_sha256": "x"}))
+
+    def test_a_failure_that_passes_is_asked_again_and_a_single_level_has_nothing_to_be_told_from(self):
+        failures = [503, 503]
+        self.assertIs(self.shown(lambda on, level: failures.pop() if level == "low" and failures else "<%s>" % (level or "high") if on else "off")["reasoning_effort_confirmed"], True)
+        seen = self.shown(lambda on, level: "<%s>" % (level or "high") if on else "off", levels=("high",))
+        self.assertEqual((seen["reasoning_effort_confirmed"], seen["reasoning_effort_proof"], seen["thinking_switch"]), (None, {"against": None, "because": "no_other_level_is_documented"}, True))
+        request = {"server": {"mode": "managed", "context_tokens": 1, "gpu_layers": 0, "reasoning_effort": "high", "reasoning_levels": ["high"]}}
+        self.assertIsNone(lane.setting_problem(request, {**seen, "context_tokens_per_slot": 1, "slots": 1, "chat_template_sha256": "x"}))  # asked, and never called confirmed
+
+    def test_a_request_with_a_level_names_all_that_the_maker_documents(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        request = dict(make_request(self.work), protocol="reference_v1", sampler=quoted)
+        for more in ({"reasoning_effort": "high"}, {"reasoning_levels": ["high"]}, *({"reasoning_effort": "high", "reasoning_levels": levels} for levels in ([], ["low"], ["high", "high"], ["high", 1], ["high", "Low"]))):
+            with self.assertRaisesRegex(lane.HarnessError, "server.reasoning_effort goes with server.reasoning_levels"):
+                lane.validate_request({**request, "server": {**request["server"], **more}})
+        lane.validate_request({**request, "server": {**request["server"], "reasoning_effort": "high", "reasoning_levels": ["low", "high"]}})
 
     def test_thinking_off_under_the_makers_sampler_is_sent_recorded_and_used_again_for_the_regrade(self):
         quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}

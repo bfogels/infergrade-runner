@@ -84,10 +84,13 @@ PROTOCOLS = {"paired_v1": {"thinking": False, "sampler": {"temperature": 0.0, **
              "reference_v1": {"thinking": True, "sampler": None},
              "default_v1": {"thinking": None, "sampler": None}}
 # Two fields of a request say more, for a managed server under reference_v1. `thinking`: "off" sends the switch as false, with the quoted
-# sampler. `server.reasoning_effort` starts the server with that level for the model's chat template: the harness sends no level.
-THINKING, OFF, EFFORT = "thinking", "off", "reasoning_effort"
-EFFORT_CONFIRMED = "reasoning_effort_confirmed"  # what the server's own rendering of a prompt says about the level, only in a report of a run that asked for one
-_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")  # tried to see whether a template reacts to a level at all
+# sampler. `server.reasoning_effort` starts the server with that level for the model's chat template: the harness sends no level. `server.reasoning_levels`
+# are all that the maker documents, the requested one among them.
+THINKING, OFF, EFFORT, LEVELS = "thinking", "off", "reasoning_effort", "reasoning_levels"
+# What the server's own rendering of a prompt says about the level, only in a report of a run that asked for one: true, false, or null where there is no other
+# documented level to tell it from. And by what (`against`, the other level, and `because`).
+EFFORT_CONFIRMED, EFFORT_PROOF = "reasoning_effort_confirmed", "reasoning_effort_proof"
+RENDER_TRIES = 3  # a server that is busy or answers with an error is asked again, a second later each time
 THINKING_REQUESTED = {True: "on", False: "off", None: "no_switch_sent"}  # what a report says was asked for
 # How the prompt of a request without the switch compares with the prompts of "on" and "off", as the server rendered them.
 PROMPT_WITHOUT_SWITCH = ("same_as_on", "same_as_off", "differs_from_both", "template_has_no_switch")
@@ -263,13 +266,17 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
         raise HarnessError("thinking can only be %s, under reference_v1 and on a server that Runner starts" % OFF)
     if mode == "managed":
         server = _exact(request["server"], "server", {
-            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, EFFORT: str, **({kv_cache.FIELD: dict} if cache_types else {})})
+            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {card_sampling.FIELD: bool, EFFORT: str, LEVELS: list, **({kv_cache.FIELD: dict} if cache_types else {})})
         if server.get(card_sampling.FIELD) is False:  # one way to say it, or two requests for the same run would have two identities
             raise HarnessError("server.%s is true or left out" % card_sampling.FIELD)
         if kv_cache.FIELD in server and kv_cache.request_problem(server[kv_cache.FIELD]):
             raise HarnessError(kv_cache.request_problem(server[kv_cache.FIELD]))
         if EFFORT in server and (not re.fullmatch(r"[a-z]{1,16}", server[EFFORT]) or server[EFFORT] in ("default", OFF, "none") or THINKING in request or request["protocol"] != "reference_v1"):
             raise HarnessError("server.%s is one level of the model's chat template, under reference_v1 and with thinking on" % EFFORT)
+        named = server.get(LEVELS)
+        if (EFFORT in server) != (LEVELS in server) or named is not None and (server[EFFORT] not in named or len(set(map(str, named))) != len(named) or not all(
+                isinstance(one, str) and re.fullmatch(r"[a-z]{1,16}", one) for one in named)):
+            raise HarnessError("server.%s goes with server.%s: every level that the model's maker documents, each once, the requested one among them" % (EFFORT, LEVELS))
         model = _exact(request["model"], "model", {"label": str, "path": str, "sha256": str})
         if not 512 <= server["context_tokens"] <= 1_048_576 or not 0 <= server["gpu_layers"] <= 999:
             raise HarnessError("server.context_tokens or server.gpu_layers is out of range")
@@ -1181,7 +1188,13 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         seen["served_model_sha256"] = _digest(served) if served else None
     with contextlib.suppress(Exception):
         def rendered(**switch: Any) -> Any:
-            return _http_json(root + "/apply-template", {"messages": [{"role": "user", "content": "x"}], **switch})["prompt"]
+            for left in reversed(range(RENDER_TRIES)):
+                try:
+                    return _http_json(root + "/apply-template", {"messages": [{"role": "user", "content": "x"}], **switch})["prompt"]
+                except (OSError, ValueError, KeyError, TypeError) as error:  # HTTP errors are among them. One that says "not like this" is final
+                    if not left or isinstance(error, urllib.error.HTTPError) and error.code < 500 and error.code != 429:
+                        raise
+                    time.sleep(1)
         off, on = (rendered(chat_template_kwargs={"enable_thinking": value}) for value in (False, True))
         seen["thinking_switch"] = off != on
         # What this server makes of one short question when no switch is sent. It shows the prompt,
@@ -1190,7 +1203,7 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         seen["prompt_without_switch"] = ("template_has_no_switch" if off == on else "same_as_on") if plain == on \
             else "same_as_off" if plain == off else "differs_from_both"
         if EFFORT in request["server"]:
-            seen[EFFORT_CONFIRMED] = _took_the_level(rendered, on, request["server"][EFFORT])
+            seen[EFFORT_CONFIRMED], seen[EFFORT_PROOF] = _took_the_level(rendered, on, request["server"][EFFORT], request["server"].get(LEVELS) or [])
     if log is not None:
         logged = log.read_bytes()[log_start:]
         found = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", logged.decode("utf-8", errors="replace"))
@@ -1201,15 +1214,29 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
     return seen
 
 
-def _took_the_level(rendered: Callable[..., Any], asked: str, level: str) -> bool:
-    """Whether this server, as it was started, renders a question with the requested level of reasoning: the prompt of a request that names no
-    level is the one of a request that names this level, and the template makes another prompt of some other level, or refuses it."""
+def _took_the_level(rendered: Callable[..., Any], asked: str, level: str, documented: Sequence[str]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """Whether this server, as it was started, renders a question with the requested level of reasoning, and by what that is known.
+
+    Only a prompt that was rendered is evidence. The prompt of a request that names no level has to be the one of a request that names this level, and another
+    level that the maker documents has to render another prompt. A rendering that fails or is refused says nothing about the level, and neither does a name that
+    nobody documents. With no other documented level there is nothing to tell this one from: that is no confirmation, and is null."""
     def at(name: str) -> Optional[str]:
         try:
             return rendered(chat_template_kwargs={"enable_thinking": True, EFFORT: name})
-        except urllib.error.HTTPError:  # a template can refuse a level that it does not know
+        except (OSError, ValueError, KeyError, TypeError):
             return None
-    return at(level) == asked and any(at(other) != asked for other in _LEVELS if other != level)
+
+    mine = at(level)
+    if mine is None:
+        return False, {"against": None, "because": "the_level_could_not_be_rendered"}
+    if mine != asked:
+        return False, {"against": None, "because": "the_server_renders_another_level_by_itself"}
+    others = {name: at(name) for name in documented if name != level}
+    if not others:
+        return None, {"against": None, "because": "no_other_level_is_documented"}
+    against = next((name for name, prompt in others.items() if prompt is not None and prompt != mine), None)
+    return bool(against), {"against": against, "because": "another_documented_level_renders_otherwise" if against else
+                           "another_level_could_not_be_rendered" if None in others.values() else "every_documented_level_renders_alike"}
 
 
 def longest_conversation(base: str, request: Mapping[str, Any], panel: Mapping[str, Any], rows: List[Mapping[str, Any]], renders: bool) -> Optional[int]:
@@ -1271,8 +1298,9 @@ def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any], slots: 
         return "the server did not confirm that any layer runs on the GPU"
     if server["gpu_layers"] > 0 and seen["gpu_layers_offloaded"] < min(server["gpu_layers"], seen["gpu_layers_total"]):
         return "the server put fewer layers on the GPU than requested"
-    if EFFORT in server and seen.get(EFFORT_CONFIRMED) is not True:
-        return "the server did not show that the model's chat template takes the reasoning effort %s" % server[EFFORT]
+    if EFFORT in server and seen.get(EFFORT_CONFIRMED) is not True and (seen.get(EFFORT_PROOF) or {}).get("because") != "no_other_level_is_documented":
+        return "the server did not show that the model's chat template takes the reasoning effort %s (%s)" % (
+            server[EFFORT], (seen.get(EFFORT_PROOF) or {}).get("because", "it rendered no prompt").replace("_", " "))
     if request.get(THINKING) == OFF and seen["thinking_switch"] is not True:
         return "the model's chat template has no switch that turns thinking off"
     return kv_cache.problem(server, seen) if kv_cache.FIELD in server else None

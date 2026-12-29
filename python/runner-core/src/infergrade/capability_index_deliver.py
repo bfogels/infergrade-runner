@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import sys
 from typing import Any, Dict, Mapping, Tuple
 
 from . import capability_index_job as index_job, pairing, public_harness as lane, transport
@@ -29,6 +30,7 @@ SECONDS = 120  # for one report of at most 4 MB
 NOT_PAIRED = "this machine is not paired with a Hub. Open https://infergrade.com/?tab=setup and pair it with `infergrade pair`, then deliver again"
 NOT_TAKEN = "this Hub does not take delivered reports yet. The run stays as it is in its folder"
 AGAIN = "Nothing is lost: the same command sends it again"
+NOT_AGREED = "nothing was sent, because nobody said yes. The run stays in %s. Type yes when asked, or give --yes where nobody can answer"
 IN_USE = "an index run is using %s. Deliver it when that run has ended"
 
 
@@ -143,6 +145,16 @@ def prepared(output: Path, index: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     return {"run": described(sent, index), "report": sent, "report_sha256": lane._digest(sent)}, report
 
 
+def agreed() -> bool:
+    """A person's yes at the terminal. Where nobody can answer it is a no."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    try:
+        return input("Send it? Type yes: ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
 def deliver(args: argparse.Namespace, index: Any) -> int:
     try:
         api_url = pairing.resolve_runner_api_url(args.api_url)
@@ -157,6 +169,9 @@ def deliver(args: argparse.Namespace, index: Any) -> int:
     body, report = prepared(output, index)
     asked = [row["name"] for row in (*report["components"], *report["extension"]["components"])]
     print("delivering %s, tier %s: %s" % (report["setup"]["model"]["label"], index.tier_shown(report["setup"]["tier"]), ", ".join(asked)), flush=True)
+    print(index_job.DELIVER_NOTICE, flush=True)
+    if not args.yes and not agreed():
+        _refuse(index, NOT_AGREED % output)
     receipt = send(api_url, body, index)
     print("%s: result %s" % ("the Hub has this report already" if receipt.get("already_delivered") is True else "the Hub keeps the report", receipt["job_id"]))
     page = receipt.get("page")

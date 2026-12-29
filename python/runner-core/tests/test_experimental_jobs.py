@@ -521,14 +521,15 @@ class ExperimentalJobTests(unittest.TestCase):
         place = self.work / "models"
         said, _ = self.start([], capability_index=True, files=str(place))
         self.assertEqual(said[1:], ["offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model",
-                                    "models and servers that it fetches are kept in %s" % place.resolve()])
+                                    "models and servers that it fetches are kept in %s" % place.resolve(), jobs.index_job.WORKER_NOTICE])
         said, _ = self.start([], capability_index=True, setups=None)
-        self.assertEqual(said[1:], ["offers capability-index jobs that name their model", "models and servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files")])
+        self.assertEqual(said[1:], ["offers capability-index jobs that name their model", "models and servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files"), jobs.index_job.WORKER_NOTICE])
         self.setups["small-q4"]["server"], self.setups["small-q4"]["capability_index"] = {"mode": "managed"}, {}
         with mock.patch.object(jobs, "check_setup"):
             said, _ = self.start([], label=None)
         self.assertEqual(said, ["worker started: Hub 127.0.0.1:1, this machine is %s" % jobs.socket.gethostname(), "offers 1 setup for endpoint-performance, public-benchmark, capability-index",
-                                "servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files")])
+                                "servers that it fetches are kept in %s" % (self.work / "state" / "capability_index_files"), jobs.index_job.WORKER_NOTICE])
+        self.assertIn("Index results are public.", jobs.index_job.WORKER_NOTICE)
 
     def test_an_idle_worker_says_the_same_thing_only_every_few_minutes(self):
         idle, busy = {"claimed": False}, {"claimed": False, "status": "busy", "reason": "another benchmark is running"}

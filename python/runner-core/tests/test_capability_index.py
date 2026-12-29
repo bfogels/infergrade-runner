@@ -2185,7 +2185,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
             # Whether an estimated number may travel is not decided here: the field stays, and stays true.
             self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
-            words = "Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there."
+            words = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, and there it is public."
             self.assertEqual((folder / "index-report.txt").read_text().rstrip().splitlines()[-1], words)
             self.assertIn('<li>%s</li></ul></details>\n</div></body></html>' % words, (folder / "index-report.html").read_text())  # the last line of "How to read this"
             self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)
@@ -2198,8 +2198,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
         # The format's name changes when a number's meaning or the report's shape does: candidate_2 since the index's interval is put
         # together from the rows' intervals, candidate_5 since a comparison pairs the questions that two runs both asked where it used to refuse them, and a row has its reply budget. candidate_4 since a score is measured and beyond that verified or not, and thinking text in answers takes no score out. Before that, candidate_3 since an index is an estimate also when its tier does not ask a counted
         # component. candidate_6 since a tau2 score holds conversations counted as not passed and a score can stand with a few questions without a grade.
-        # A new index definition alone does not change it.
-        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_7")
+        # candidate_8 since a report shows how its run was asked, and how long a question took. A new index definition alone does not change it.
+        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_8")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runs = [self.quick_run(root / name, name, {"ifbench": right, "mmlu_pro": 14}, components=("ifbench", "mmlu_pro")) for name, right in (("a", 20), ("b", 10))]
@@ -2216,7 +2216,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertEqual(index.main(["report", "--output", str(runs[0])]), 0)
             again = json.loads((runs[0] / "index-report.json").read_text())
             self.assertEqual((again["version"], again["experimental"], again["index"]["index"], again["index"]["value"]),
-                             ("infergrade.capability_index_run.candidate_7", True, EARLIER, 58.3))
+                             ("infergrade.capability_index_run.candidate_8", True, EARLIER, 58.3))
             # The saved run keeps the name of the version that made it: `report` writes reports, not runs.
             self.assertEqual(json.loads((runs[0] / "index-run.json").read_text())["version"], "infergrade.capability_index_run.candidate_1")
 
@@ -3479,7 +3479,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         # The file for programs says the same, under the format's new name.
         saved = json.loads((folder / "index-report.json").read_text())
         self.assertEqual((saved["version"], saved["index"]["index"], saved["index"]["estimated"], saved["index"]["not_measured"], saved["index"]["tier_leaves_out"]),
-                         ("infergrade.capability_index_run.candidate_7", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
+                         ("infergrade.capability_index_run.candidate_8", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
         self.assertEqual({one["component"]: one["floor_is"] for one in saved["components"]},
                          {"gpqa_diamond": "guessing", "ifbench": "guessing", "livecodebench": "guessing", "tau2_retail": "doing nothing at all"})
         # A quick run that also lost a benchmark to its machine names both, each with its own reason.
@@ -3900,7 +3900,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
     def test_an_index_whose_every_counted_score_was_regraded_with_the_same_grades_is_verified_and_says_so(self):
         folder, _ = self.made("m", "standard")
         summary, rows, said, page = self.reported(folder)
-        self.assertEqual((summary["version"], summary["index"]["verified"], summary["index"]["not_verified"]), ("infergrade.capability_index_run.candidate_7", True, []))
+        self.assertEqual((summary["version"], summary["index"]["verified"], summary["index"]["not_verified"]), ("infergrade.capability_index_run.candidate_8", True, []))
         self.assertEqual({(one["measured"], one["verified"], tuple(one["not_verified"]), one["regrade"]) for one in rows.values()}, {(True, True, (), "matches")})
         self.assertIn("  The index        " + index.capability_index_html.VERIFIED, said)  # no caveat, so not with the number: it is said where the rest is
         self.assertEqual(summary["index"]["says_first"], [])
@@ -4092,7 +4092,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         code, said = self.said("compare", strong, weak, "--json", self.root / "both.json", "--html", self.root / "both.html")
         both, page = json.loads((self.root / "both.json").read_text()), (self.root / "both.html").read_text()
         self.assertEqual((code, both["version"], both["all_verified"], both["pairs"][0]["verified"], both["pairs"][0]["not_verified"]),
-                         (0, "infergrade.capability_index_run.candidate_7", True, {"first": True, "second": True, "both": True}, {"first": [], "second": []}))
+                         (0, "infergrade.capability_index_run.candidate_8", True, {"first": True, "second": True, "both": True}, {"first": [], "second": []}))
         self.assertEqual((said.count(index.capability_index_html.ALL_VERIFIED), page.count(index.capability_index_html.ALL_VERIFIED), "Not verified" in said + page), (1, 1, False))
         # The weak run's GPQA Diamond loses its regrade, and its MRCR has thinking text in two answers.
         (weak / "runs/gpqa_diamond/rescore.json").unlink()

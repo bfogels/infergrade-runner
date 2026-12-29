@@ -538,9 +538,10 @@ read, graded or kept.
 - **With which sampler.** One of the measurement's own, the same for every model: temperature 0.8 and top_k 40, all else off. It is used for this choice only,
   and the run's sampler stays what the model's card says. **So the readings rank the numbers and are not the speed of the run.** With the model's sampler
   a run can be much slower: 374 against 668 tokens a second at 8 at once for one 4B model on an M5 Max.
-  - Why it may differ: on the processor the places are sampled one after another while the model waits. That adds the same time to each token at every number at
-    once, and cannot change which is fastest. Checked on an M1 Pro with LFM3 1.7B at 1, 4, 8 and 12 at once: a sampler with top_p 0.95 and no top_k added 1.7, 1.7, 1.5 and 1.5 ms
-    to each token, and that model's own 0.24, 0.26, 0.30 and 0.26. All chose 8. It is not checked for a server that samples on the card.
+  - Why it may differ: on the processor the places are sampled one after another while the model waits. That should add about the same time to each token at every number at
+    once, and leave their order as it is. Observed on an M1 Pro with LFM3 1.7B at 1, 4, 8 and 12 at once: a sampler with top_p 0.95 and no top_k added 1.7, 1.7, 1.5 and 1.5 ms
+    to each token, and that model's own 0.24, 0.26, 0.30 and 0.26. All chose 8. That is one machine and one model, and no proof: where two numbers lie
+    close, the run's own sampler can make another one the fastest. It is not checked for a server that samples on the card.
   - Why it does: that 4B model's sampler has no top_k limit and costs another amount for each text, so its readings lay up to 18% apart from round to round, and
     real differences were lost in that. With top_k 40 they lay within 0.5%. It took roughly a third to a half of each step at 8 at once on these raw prompts. Benchmark replies may cost less,
     which is not measured.
@@ -1352,7 +1353,7 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
 - **The hours for the other tiers** are for the components that this run asked, at the time per question it
   measured. The line below them names what each tier asks beyond that, which is in no figure.
 - **The report's format has a name,** `version` in `index-report.json`: now
-  `infergrade.capability_index_run.candidate_7`. Any change to what a number in the report means, or to the
+  `infergrade.capability_index_run.candidate_8`. Any change to what a number in the report means, or to the
   report's shape, gets a new name, so that a reader made for the old rule can say "newer format". A new index
   definition alone does not: the report names its definition and that file's sha256. `candidate_2` came with the
   index's interval being put together from the rows' intervals, Student's t for MRCR and SciCode, the new shape
@@ -1402,7 +1403,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   only where they apply, its `other_machines` and the setup's `machines`. Added to `candidate_7` on the day it was first
   written, before anything read it, so without a new name: `extension`, a part of the report of its own with the rows
   of what the definition's extension holds (each with `tasks`, `passed` and an interval), which are not among
-  `components`; a row's `escalation.re_asks` with its words; and a comparison's `extension`. A pooled report is
+  `components`; a row's `escalation.re_asks` with its words; and a comparison's `extension`. `candidate_8` came
+  with what a public result has to show ([below](#what-shows-how-a-run-was-asked)) and with `time_per_task`, all as new fields. A pooled report is
   `infergrade.capability_index_pool.candidate_1`. `report`, `compare` and `pool` read the run folders again, so a
   folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
@@ -1410,6 +1412,69 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   leaves the machine in two ways only: the experimental worker sends it when the run was a job from a Hub
   (`docs/experimental_worker.md`), and [`deliver`](#send-a-finished-run-to-the-hub) sends it when you say so. Both send
   `index-report.json` with this machine's folder names removed.
+
+### What shows how a run was asked
+
+Index results are public, and a run counts as asked at the index's own settings only where its report shows that. So the setup of every report has these
+fields, also where the values are the usual ones. Where a run's own files do not show a thing it is null or absent, and never filled in. By benchmark means an object
+with the benchmarks' ids as its keys.
+
+| In `setup` | What it is | Read from |
+|---|---|---|
+| `context_tokens` | By benchmark, the tokens of context that one place had, a whole number | the server's own answer (`/props`) at each start that asked questions |
+| `kv_cache` | `{"k": "f16", "v": "f16"}`: the types of the KV cache. Null where one is not shown or the benchmarks differ | the server's log, from its start until the model was loaded |
+| `kv_cache_by_benchmark` | By benchmark, the same pair or null | the same |
+| `server_build` | `expected`: the build that this Runner pins (`runtime`, `archive_sha256`). `ran`: what ran (`runtime`, `server_sha256`, `libraries_sha256` of the libraries beside the program, `build` as the server names itself). `pinned`: true, false or null | the pin, the check of the archive, and the server's answer |
+| `sampling` | By benchmark: `ran_on` (`card`, `processor`, `both` or null), `chains`, the sampler chain as the server logged it, and `settings`, the values that were in force. In a chain `?` marks a sampler that did nothing and `+` one that ran on the card | the server's log of its replies |
+| `reasoning_confirmed` | `confirmed`: true, false or null. `against`: the other level that it was told from. `because`: one of the words below | prompts that the server rendered before the first question |
+| `harnesses` | By benchmark: `name`, `lock_sha256` and `packages`, a list of `name` and `version` | the lane's check of the installed tools |
+| `overrides` | A list of `{"name", "value"}`: what was set otherwise than the index says. Empty where nothing was | what the run does, not the words of its command line |
+
+A folder that an earlier version began has no `overrides`, and `expected` and `pinned` are null: what was set then is not known. On a row the same stands as `server` and `harness`.
+The level itself, the levels that the maker documents and the page that says so are in `setup.reasoning` (`asked`, `level`, `levels`, `source`).
+
+**When a level is confirmed.** Only a prompt that the server rendered is evidence. A rendering that failed, was refused or came too late says nothing, and neither does a level that nobody documents.
+
+| The model | What confirms it | Otherwise |
+|---|---|---|
+| Several documented levels | The server's prompt is that of the requested level, and another documented level renders another prompt (`another_documented_level_renders_otherwise`) | No question is asked. The run says why: `every_documented_level_renders_alike`, `another_level_could_not_be_rendered`, `the_level_could_not_be_rendered`, `the_server_renders_another_level_by_itself` |
+| One documented level | Nothing can: there is no other to tell it from | It is asked, and `confirmed` is null (`no_other_level_is_documented`) |
+| Only on and off, or thinking off | The prompts with thinking on and off differ (`on_and_off_render_differently`) | `confirmed` is false (`on_and_off_render_alike`) or null (`not_shown_by_the_server`) |
+| Levels not declared, or a model that does not think | Nothing | `confirmed` is null (`its_levels_are_not_declared`, `the_model_does_not_think`) |
+
+An override is what a person or a job set, and what can change an answer, a grade or what is asked:
+
+| Option of `run` | Field of a job | |
+|---|---|---|
+| `--reply-limit` | none | override `reply_limit`, where the number is not the index's own |
+| `--thinking` | none | override `thinking`, for anything but the highest |
+| `--thinking-levels`, `--thinking-source`, or `reasoning` in a model file | none | override `thinking_levels`, where Runner's own entry does not say the same |
+| `--sampler`, `--sampler-source`, or `sampler` in a model file | `sampler`, `model.sampler`, a setup's own | override `sampler`, for a model file that Runner does not list, or with other settings. It is the maker's by its link, which nobody opened |
+| `--components` | none | override `components`, with what of the tier was not asked. What this machine could not ask is in `left_out` |
+| `--extras`, the option of one extra, `--terminal-bench`, `--extension` | none | override `extras` or `extension`: asked beside the index |
+| `--hours` | `limits.component_wall_seconds` | override `hours`, for anything but 12. Too few leave a benchmark without a score |
+| `--server-binary` | none | override `server_binary`, with its SHA-256 |
+| `--terminal-bench-turns` | none | override `terminal_bench_turns` |
+| `--python` | none | override `python`, its version. It changes no reply, and it is the Python that runs the grader and the model's programs |
+| `--model` | `model`, `setup` | what is measured: `setup.model`, with the file's SHA-256 |
+| `--index`, `--tier`, `--tier-name`, `--batch` | `index`, `index_sha256`, `tier`, `protocol`, `batch` | what the index itself defines: `definition`, `tier`, `batch` |
+| `--slots`, `--one-queue`, `--measure-again`, `--cards`, `--share-machine` | `slots` | speed, or another draw: `slots`, `slots_given`, `one_queue`, `cards`, `shared_machine` |
+| `--seed` | none | another draw: `seed` |
+| `--label`, `--output`, `--files`, `--terminal-bench-free-disk` | `job_version`, `type`, `model.label` | neither |
+
+### Time per task
+
+A row's `time_per_task` says how long one question took, from being sent until its whole reply was there, beside the others that were asked at once. The report has the
+same over every question with one reply.
+
+- **`median_seconds`, `p90_seconds` and `longest_seconds`.** Nine in ten took no longer than the second. It is the 90th percentile and not the 95th because a benchmark here
+  has 30 to 100 questions: of 30 the slowest tenth is three, and a 95th percentile would rest on one or two. A time that is missing ranks as the longest, and `without_a_time` counts them.
+- **`at_once`** is the number that it was measured under. With more at once each question takes longer while the run is shorter, so two times compare only at the same number.
+- **`clock`.** `the_benchmark_tool`: the unmodified benchmark tool timed its own request. It sends no more at once than the server has places, so none waits at the server.
+  `the_queues_door`: in one queue, from the moment that the question went on to the server. How long it waited before that is apart, in `waited`.
+- **A conversation or a task counts whole.** tau2 retail and BFCL multi-turn: the conversation with the customer's replies and the tools. AutomationBench: the replies and the simulated tools.
+  SciCode: a problem with its tests. Terminal-Bench: the agent's work on a task, without setting up and without the tests. `words` says which. They are not in the run's own figure.
+- **None** where questions were asked again with a larger reply limit (up to `candidate.16`), and for a row or a run of several machines.
 
 ## Comparing models
 
@@ -1599,6 +1664,10 @@ that Hub alone, so another `--api-url` is refused before the report is made, unl
 ([the rule](experimental_worker.md#experimental-worker)). A redirect is not followed. The Hub shows it to its owner beside the results of jobs, marked as delivered by hand. It is experimental:
 the Hub must have its capability index queue switched on for the owner's account. No other command uploads anything.
 
+- **Index results are public.** Before anything is sent, `deliver` says so and waits for a yes. `--yes` says it in advance, for a script. Without a terminal and without
+  `--yes` nothing is sent. It says: "This sends the report to InferGrade, where index results are public. Anyone can read its scores, the model file, how it was asked and the kind of
+  machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. It cannot be deleted there, only retracted. To keep it to yourself, stop here:
+  nothing was sent, and a run that is not delivered sends nothing."
 - **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and
   nothing is written into the folder. Only its time of writing is kept, if everything else in it is what the records say.
 - **What is sent** is that report, in which a reason that names a folder, this machine or its user is replaced whole by fixed words, as in

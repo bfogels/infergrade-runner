@@ -1,0 +1,323 @@
+"""What a report of the capability index shows of how its run was asked, and how long one task took.
+
+A result is public, and a run counts as asked at the definition's own settings only where its report shows that. So a report says these things for
+every run, also where they are the usual ones, and says nothing where the run's own files do not show it. A gap is never filled with a default.
+
+- **On each row, `server`**: the context that one place had, the types of the KV cache, the build, where and how it sampled and whether it showed the level of
+  reasoning, as the model's server itself reported them while it was asked. **`harness`**: the pinned packages that asked and graded, with their versions and the digest of the lock file.
+- **In the setup** the same for the whole run (`context_tokens`, `kv_cache`, `server_build`, `sampling`, `reasoning_confirmed`, `harnesses`), and **`overrides`**: what a person or a job
+  set otherwise than the definition, and that can change an answer, a grade or what is asked.
+- **`time_per_task`**: how long one question took, from being sent until its reply had ended.
+
+Reads the files of a run. Starts nothing, writes nothing, and asks no model.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+from pathlib import Path
+import re
+import statistics
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from infergrade import capability_index_batches as batches
+from infergrade import public_harness as lane
+from infergrade import public_harness_card_sampling as card_sampling
+from infergrade import public_harness_escalate as escalate
+from infergrade import public_harness_kv_cache as kv_cache
+from infergrade import public_harness_queue as queue
+
+HOURS = 12.0  # the most hours for one benchmark that a run has without --hours
+NOTHING = "nothing that can change an answer, a grade or what is asked"
+MOST_LOAD_BYTES = 64 * 2**20  # a server says that its model is loaded long before that
+# Of 30 questions the slowest tenth is three, of 50 five. A 95th percentile would rest on one or two of them, and one odd question would be the figure.
+SLOW = 0.9
+NOT_SHOWN = "not_shown_by_the_server"
+DOOR, HARNESS, AGENT = "the_queues_door", "the_benchmark_tool", "the_agents_own_time"  # whose clock a time is by
+_TAG = re.compile(r"-(b\d+)-")
+
+
+# The server ------------------------------------------------------------------------------------------------
+
+def _load_lines(log: Path, start: int) -> bytes:
+    """What a server wrote from here on until its model was loaded. The rest of a log can be long and is not read."""
+    held = b""
+    with log.open("rb") as handle:
+        handle.seek(start)
+        while len(held) < MOST_LOAD_BYTES:
+            more = handle.read(2**20)
+            held += more
+            if not more or len(kv_cache.load_part(held)) < len(held):
+                break
+    return kv_cache.load_part(held)
+
+
+def _asked_at(folder: Path, report: Mapping[str, Any]) -> List[Tuple[Mapping[str, Any], Path, int]]:
+    """(what the server reported of itself, its log, where in it this start begins) for each start of a server that was asked questions."""
+    records = sorted((folder / escalate.RUNGS).glob("*/run.json")) or [folder / "run.json"]
+    found = []
+    for path in records:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(record.get("attempts"), list):
+            found += [(one.get("server") or {}, path.parent / "private/server.log", one.get("server_log_start")) for one in record["attempts"] if one.get("asked")]
+        else:  # the agent-tasks lane keeps one record of its server
+            found.append((report.get("reported_server") or {}, path.parent / "private/server.log", 0))
+    return found
+
+
+def _confirmed(starts: Sequence[Mapping[str, Any]], level: Optional[str]) -> Dict[str, Any]:
+    """Whether the server showed the way that this benchmark was asked to think, by prompts that it rendered, and by what. True only where every start did.
+    Null where nothing can show it: a level without another one beside it, levels that nobody declared, or a server that rendered nothing."""
+    if level in (batches.TEMPLATES_OWN, batches.NO_THINKING):
+        return {"confirmed": None, "against": None, "because": "its_levels_are_not_declared" if level == batches.TEMPLATES_OWN else "the_model_does_not_think"}
+    if level in (batches.ON, batches.OFF):
+        told = [(one.get("thinking_switch"), {"against": batches.OFF if level == batches.ON else batches.ON, "because": "on_and_off_render_differently"} if one.get("thinking_switch") else
+                 {"against": None, "because": "on_and_off_render_alike" if one.get("thinking_switch") is False else NOT_SHOWN}) for one in starts]
+    else:  # a report from before the proof was recorded has the old word alone, which rested on refusals too
+        told = [(one.get(lane.EFFORT_CONFIRMED) if one.get(lane.EFFORT_PROOF) else None, one.get(lane.EFFORT_PROOF) or {"against": None, "because": NOT_SHOWN}) for one in starts]
+    said, proof = next((one for one in told if one[0] is not True), told[0] if told else (None, {"against": None, "because": NOT_SHOWN}))
+    return {"confirmed": said, **proof}
+
+
+def _sampled(report: Mapping[str, Any]) -> Dict[str, Any]:
+    """Where the model's server sampled, with which chain and settings: what it logged for its replies, over every attempt that asked."""
+    logged = [one.get("server_logged") or {} for one in (report.get("attempts") if isinstance(report.get("attempts"), list) else []) if one.get("asked")]
+    chains = sorted({chain for one in logged for chain in one.get("sampler_chains") or []})
+    settings = [one for held in logged for one in held.get("samplers") or []]
+    marked = {name.startswith("+") for chain in chains for name in chain.split(" -> ")[1:] if not name.startswith("?")}  # "+" ran on the card, "?" does nothing
+    return {"ran_on": None if not marked else card_sampling.BOTH if len(marked) == 2 else card_sampling.CARD if marked == {True} else card_sampling.PROCESSOR,
+            "chains": chains, "settings": settings[0] if settings and all(one == settings[0] for one in settings) else None}
+
+
+def server_of(folder: Path, report: Mapping[str, Any], level: Optional[str] = None) -> Dict[str, Any]:
+    """What the server that asked this benchmark reported of itself: `context_tokens`, `kv_cache`, `build`, `sampling` and whether it showed the `level` of
+    reasoning, each null where its files do not show it or show two. `libraries_sha256` is of the libraries beside its program."""
+    identity = report.get("identity") or {}
+    found: Dict[str, Any] = {"context_tokens": None, "kv_cache": None, "build": None, "libraries_sha256": (identity.get("server") or {}).get("beside_binary_sha256") or identity.get("beside_binary_sha256"),
+                             "sampling": _sampled(report), "reasoning": _confirmed([], level) if level else None}
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        starts = _asked_at(folder, report)
+        contexts, builds = [one.get("context_tokens_per_slot") for one, _, _ in starts], {one.get("build") for one, _, _ in starts}
+        if contexts and all(type(one) is int and one > 0 for one in contexts) and (len(set(contexts)) == 1 or (folder / escalate.RUNGS).is_dir()):
+            found["context_tokens"] = max(contexts)  # where a larger reply limit was asked after a smaller one: the last one's
+        found["build"] = builds.pop() if len(builds) == 1 else None
+        found["reasoning"] = _confirmed([one for one, _, _ in starts], level) if level else None
+        types = []
+        for _, log, start in starts:
+            seen = kv_cache.read(_load_lines(log, start))
+            types.append((seen["k"], seen["v"]))
+        if types and len(set(types)) == 1 and None not in types[0]:
+            found["kv_cache"] = dict(zip("kv", types[0]))
+    return found
+
+
+def harness_of(identity: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The pinned packages that asked and graded this benchmark, as the lane checked them before it began."""
+    held = identity.get("harness") or {}
+    if not held.get("name") or not held.get("lock_sha256"):
+        return None
+    return {"name": held["name"], "lock_sha256": held["lock_sha256"], "packages": [{"name": one.get("name"), "version": one.get("version")} for one in held.get("packages") or []]}
+
+
+def _whole(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """For the run: confirmed where every benchmark's server showed it. Otherwise what stands on the first that did not, a refusal before a gap."""
+    if not rows:
+        return {"confirmed": None, "against": None, "because": NOT_SHOWN}
+    return dict(next((one for wanted in (False, None) for one in rows if one["confirmed"] is wanted), rows[0]))
+
+
+def of_setup(setup: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """The setup with what its rows show: only of benchmarks that were asked, and a figure for the whole run only where all of them show the same."""
+    asked = [row for row in rows if row.get("server")]
+    caches, builds, beside = ([row["server"][name] for row in asked] for name in ("kv_cache", "build", "libraries_sha256"))
+    expected, tag = setup.get("server_expected"), _TAG.search(str(setup.get("runtime")))
+    pinned = None
+    if expected and asked:
+        # Runner starts its own build only after its archive was checked against the pin. The build that the server names has to be that one too.
+        pinned = setup.get("runtime") == expected["runtime"] and bool(tag) and all(str(build).split("-")[0] == tag.group(1) for build in builds if build)
+    return {**{name: value for name, value in setup.items() if name != "server_expected"},
+            "context_tokens": {row["component"]: row["server"]["context_tokens"] for row in asked if row["server"]["context_tokens"]},
+            "kv_cache": caches[0] if caches and None not in caches and all(one == caches[0] for one in caches) else None,
+            "kv_cache_by_benchmark": {row["component"]: row["server"]["kv_cache"] for row in asked},
+            "sampling": {row["component"]: row["server"]["sampling"] for row in asked},
+            **({"reasoning_confirmed": _whole([row["server"]["reasoning"] for row in asked])} if setup.get("reasoning") else {}),
+            "server_build": {"expected": expected, "ran": {"runtime": setup.get("runtime"), "server_sha256": setup.get("server_sha256"), "libraries_sha256": beside[0] if beside and len(set(beside)) == 1 else None, "build": builds[0] if builds and len(set(builds)) == 1 else None}, "pinned": pinned},
+            "harnesses": {row["component"]: row["harness"] for row in rows if row.get("harness")}}
+
+
+# What was set by hand -----------------------------------------------------------------------------------------
+
+def overrides(setup: Mapping[str, Any], *, tier: Mapping[str, str], own_limits: Mapping[str, int], rises: Sequence[str], agents: Sequence[str], custom_server: bool, listed: Optional[Mapping[str, Any]],
+              model: Mapping[str, Any], turns: Optional[int], python: Optional[str], earlier: Sequence[Mapping[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """Every setting of this run that a person or a job gave otherwise than the definition, and that can change an answer, a grade or what is asked.
+
+    Worked out from what the run does, not from the words of its command line: an option that repeats the definition's own value changes nothing. How
+    many are asked at once, one queue, the seed and the machine change the speed or the draw. They are recorded in the setup and are not here.
+    `listed`: Runner's own entry of this very model file. `earlier`: what an earlier call in the same folder recorded."""
+    found: List[Dict[str, Any]] = []
+    panels, left = setup["panels"], setup.get("left_out") or {}
+
+    def given(name: str, value: Any) -> None:
+        found.append({"name": name, "value": value})
+    limits = {name: setup["reply_limits"][name] for name in panels if name in setup["reply_limits"] and (
+        setup["reply_limits"][name] != own_limits[name] or name in rises and name not in (setup.get("reply_ceilings") or {}))}
+    if limits:
+        given("reply_limit", limits)
+    thinking = setup.get("reasoning") or {}
+    if thinking and thinking.get("asked") != "highest":
+        given("thinking", thinking["asked"])
+    if thinking and model.get("reasoning") and model["reasoning"] != (listed or {}).get("reasoning"):
+        given("thinking_levels", {"levels": list(model["reasoning"]["levels"]), "source": model["reasoning"]["source"]})
+    if model["sampler"]["settings"] != ((listed or {}).get("sampler") or {}).get("settings"):
+        given("sampler", {"settings": dict(model["sampler"]["settings"]), "source": model["sampler"].get("source")})
+    missing = [name for name in tier if name not in panels and name not in left]
+    if missing:
+        given("components", {"asked": [name for name in tier if name in panels], "not_asked": missing})
+    beside = {name: panel for name, panel in panels.items() if name not in tier or not setup.get("batch") and panel != tier[name]}
+    for name, members in (("extras", [one for one in beside if one not in agents]), ("extension", [one for one in beside if one in agents])):
+        if members:
+            given(name, {one: beside[one] for one in members})
+    if int(setup["hours"] * 3600) != int(HOURS * 3600):
+        given("hours", setup["hours"])
+    if custom_server:
+        given("server_binary", setup["server_sha256"])
+    if turns:
+        given("terminal_bench_turns", turns)
+    if python:
+        given("python", python)
+    return found + [dict(one) for one in earlier if one["name"] == "python" and not python]
+
+
+def _settings(value: Mapping[str, Any]) -> str:
+    return ", ".join("%s %s" % (name.replace("_", " "), setting) for name, setting in value.items())
+
+
+def override_words(one: Mapping[str, Any], name_of: Callable[[str], str]) -> str:
+    """One entry of `overrides` for a reader, with every benchmark by its name."""
+    name, value = one["name"], one["value"]
+    return {"reply_limit": lambda: "reply limit of %s" % ", ".join("%s %s tokens" % (name_of(part), format(limit, ",")) for part, limit in value.items()),
+            "thinking": lambda: "reasoning %s" % value,
+            "thinking_levels": lambda: "the model's levels of reasoning (%s)" % (", ".join(value["levels"]) or "none"),
+            "sampler": lambda: "the sampler, quoted from the model's card (%s)" % _settings(value["settings"]),
+            "components": lambda: "%s not asked" % ", ".join(map(name_of, value["not_asked"])),
+            "extras": lambda: "also asked: %s" % ", ".join(map(name_of, value)), "extension": lambda: "also asked: %s" % ", ".join(map(name_of, value)),
+            "hours": lambda: "at most %g hours for a benchmark" % value, "server_binary": lambda: "a server of its own (sha256 %s...)" % value[:16],
+            "terminal_bench_turns": lambda: "at most %d turns for a Terminal-Bench task" % value, "python": lambda: "the benchmark tools' Python (%s)" % value}.get(name, lambda: str(name).replace("_", " "))()
+
+
+def _cache_words(one: Optional[Mapping[str, str]]) -> str:
+    return "keys %s, values %s" % (one["k"], one["v"]) if one else "types not shown by its server's log"
+
+
+def _confirmed_words(setup: Mapping[str, Any]) -> str:
+    held, level = setup["reasoning_confirmed"], batches.level_words(batches.level_of(setup))
+    if held["confirmed"]:
+        return "%s, confirmed: the server's prompt is another one %s" % (level, "with thinking %s" % held["against"] if held["against"] in (batches.ON, batches.OFF) else "at %s effort" % held["against"])
+    return "%s. NOT CONFIRMED: %s" % (level, held["because"].replace("_", " "))
+
+
+def setup_rows(setup: Mapping[str, Any], name_of: Callable[[str], str]) -> List[Tuple[str, str]]:
+    """What the setup shows, a label and a short text each: the same in the text report and on the page. Empty for a report from before."""
+    if "server_build" not in setup:
+        return []
+    build, contexts, cache = setup["server_build"], setup["context_tokens"], setup["kv_cache"]
+    said = "not recorded whether it is the build that Runner pins" if build["pinned"] is None else "the build that Runner pins" if build["pinned"] else "not the build that Runner pins (%s)" % build["expected"]["runtime"]
+    alike = sorted(set(contexts.values()))
+    context = "not shown by its server" if not alike else "%s tokens for each place" % format(alike[0], ",") if len(alike) == 1 else ", ".join("%s %s" % (name_of(name), format(size, ",")) for name, size in contexts.items()) + " tokens for each place"
+    packages = list(dict.fromkeys(" and ".join("%s %s" % (one["name"], one["version"]) for one in held["packages"]) or held["name"] for held in setup["harnesses"].values()))
+    given = setup.get("overrides")
+    return [("Server", "%s%s, %s" % (build["ran"]["runtime"], " (%s)" % build["ran"]["build"] if build["ran"]["build"] else "", said)),
+            ("Context", context), ("KV cache", _cache_words(cache) if cache else "; ".join("%s: %s" % (name_of(name), _cache_words(one)) for name, one in setup["kv_cache_by_benchmark"].items()) if any(setup["kv_cache_by_benchmark"].values()) else _cache_words(None)),
+            *([("Reasoning", _confirmed_words(setup))] if "reasoning_confirmed" in setup else []),
+            *([("Graded by", ", ".join(packages))] if packages else []),
+            ("By hand", "not recorded" if given is None else "; ".join(override_words(one, name_of) for one in given) or NOTHING)]
+
+
+# How long one task takes --------------------------------------------------------------------------------------
+
+def _real(value: Any) -> Optional[float]:
+    return float(value) if type(value) in (int, float) and 0 <= value < math.inf else None
+
+
+def spread(values: Sequence[Optional[float]]) -> Dict[str, Optional[float]]:
+    """The median, the time that nine in ten took no longer than, and the longest. A time that is missing ranks as the longest, since a slow one is the
+    likeliest to be lost: it can only make a run look slower, and a figure that would rest on it is null."""
+    ranked = sorted(math.inf if one is None else one for one in values)
+    found = {"median_seconds": statistics.median(ranked), "p90_seconds": ranked[math.ceil(SLOW * len(ranked)) - 1], "longest_seconds": ranked[-1]} if ranked else {}
+    return {name: round(found[name], 3) if found.get(name, math.inf) < math.inf else None for name in ("median_seconds", "p90_seconds", "longest_seconds")}
+
+
+def _figures(unit: str, times: Sequence[Optional[float]], waited: Optional[Sequence[float]], at_once: Optional[int], clock: Optional[str], covers: str) -> Dict[str, Any]:
+    return {"unit": unit, "timed": sum(one is not None for one in times), "without_a_time": sum(one is None for one in times), **spread(times), "at_once": at_once,
+            "waited": spread(waited) if waited else None, "clock": clock, "words": covers}
+
+
+def task_times(folder: Path, report: Mapping[str, Any], unit: str, agent: bool, at_once: Optional[int]) -> Optional[Dict[str, Any]]:
+    """`figures` for a row, with its `times` and `waited` as they are, for `of_run`. None where no time is known, or where questions were asked again with a
+    larger reply limit: an item then holds its last reply's time alone.
+
+    A question is timed from the request being sent until its whole reply was there. In one queue that is from the moment that the door passed it on to
+    the server, and how long it waited before that stands apart. Otherwise a benchmark's tool sends no more at once than the server has places, so none waits.
+    """
+    if agent:
+        times = [_real(row.get("agent_seconds")) for row in report["trials"]]
+        tried_again = {(one["task"], one.get("trial")) for one in report.get("set_aside") or []}
+        times = [None if (row["task"], row.get("trial")) in tried_again else time for row, time in zip(report["trials"], times)]  # an earlier try took time too
+        return any(one is not None for one in times) and {"times": times, "waited": None, "figures": _figures(unit, times, None, at_once, AGENT, "the agent's whole work on a task: its replies and its commands, without setting up and without the tests")} or None
+    if any((one.get("asked") or 0) for one in ((report.get("escalation") or {}).get("rungs") or [])[1:]):
+        return None
+    items, identity = [item for item in report["items"] if "output_tokens" in item], report["identity"]
+    benchmark = lane.load_panel(identity["panel_id"])["benchmark"]
+    waited: Optional[List[float]] = None
+    if queue.queued(identity):
+        path = folder / "private" / queue.RECORD
+        rows = [row for row in (lane._jsonl(path) if path.is_file() else []) if "at_server" in row]
+        found = [_real(row["ended"] - row["began"]) for row in rows]
+        times, waited, clock = [*found, *[None] * max(0, len(items) - len(found))], [row["waited"] for row in rows], DOOR
+        covers = "from the question going on to the model's server until its whole reply was there"
+    else:
+        field = "problem_seconds" if benchmark == "scicode" else "seconds"
+        times, clock = [_real(item.get(field)) or None for item in items], HARNESS
+        covers = {"scicode": "a whole problem: its replies, its tests and the tool's own work"}.get(benchmark) or lane.MULTI_TIMING.get(benchmark) or "from the request being sent until its whole reply was there"
+    return {"times": times, "waited": waited, "figures": _figures(unit, times, waited, at_once, clock, covers)} if any(one is not None for one in times) else None
+
+
+def of_run(rows: Sequence[Mapping[str, Any]], held: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The same over every question of the run that has one reply. A conversation, a problem or an agent's task is many replies, and stands on its row alone."""
+    single = [(row, held[row["component"]]) for row in rows if row["component"] in held and row.get("time_per_task") and row["time_per_task"]["unit"] == "question"]
+    if not single:
+        return None
+    numbers, clocks = {row["time_per_task"]["at_once"] for row, _ in single}, {row["time_per_task"]["clock"] for row, _ in single}
+    waited = [one for _, times in single for one in times["waited"] or [0.0] * len(times["times"])] if DOOR in clocks else None
+    return _figures("question", [one for _, times in single for one in times["times"]], waited, numbers.pop() if len(numbers) == 1 else None, clocks.pop() if len(clocks) == 1 else None,
+                    "from a question being sent until its whole reply was there, over every question with one reply")
+
+
+def seconds_words(value: Optional[float]) -> str:
+    return "-" if value is None else "0 s" if value < 0.0005 else "%.0f ms" % (1000 * value) if value < 1 else "%.1f s" % value if value < 100 else "%.0f s" % value if value < 600 else "%.0f min" % (value / 60) if value < 7200 else "%.1f h" % (value / 3600)
+
+
+def time_rows(summary: Mapping[str, Any]) -> List[Tuple[str, List[str], str]]:
+    """(benchmark, [half within, nine in ten within, longest], the rest in words) for each that has its times, and last for all questions together."""
+    found = []
+    rows = [*summary["components"], *((summary.get("extension") or {}).get("components") or [])]
+    for name, one in [(row["name"], row.get("time_per_task")) for row in rows] + [("All questions", summary.get("time_per_task"))]:
+        if one:
+            many = one["timed"] + one["without_a_time"]
+            words = ["%d %s%s" % (many, one["unit"], "" if many == 1 else "s"), "not all with the same number at once" if one["at_once"] is None else "one at a time" if one["at_once"] == 1 else "%d at once" % one["at_once"]]
+            if one["waited"] and one["waited"]["longest_seconds"]:
+                words.append("before that half waited %s or less, and one %s" % tuple(seconds_words(one["waited"][part]) for part in ("median_seconds", "longest_seconds")))
+            words += ["%d without a time, counted as the longest" % one["without_a_time"]] if one["without_a_time"] else []
+            words += [one["words"]] if one["unit"] != "question" else []
+            found.append((name, [seconds_words(one[part]) for part in ("median_seconds", "p90_seconds", "longest_seconds")], ", ".join(words)))
+    return found
+
+
+TIME_IS = "How long one question took, from being sent until its reply had ended, beside the others that were asked at once"
+
+
+def time_lines(summary: Mapping[str, Any]) -> List[str]:
+    rows = time_rows(summary)
+    return ["", "TIME PER TASK  %s." % TIME_IS, "  %-18s %11s %14s %9s" % ("", "half within", "9 of 10 within", "longest"),
+            *("  %-18s %11s %14s %9s  %s" % (name, *figures, words) for name, figures, words in rows)] if rows else []

@@ -53,7 +53,7 @@ and `pool` keeps it apart. Batches of the quick tier pool with each other as bef
 - **tau2 retail is counted in a pool that holds 36 conversations,** and shown in each run of 12.
 - **Every pooled report says in one line that a band narrows and not to nothing,** leads each row with the share
   of replies that reached an answer, and carries each score's interval and number of questions.
-- **One format name.** A run that asked a batch writes the run's own format, `candidate_7`, with `batch` in it. The
+- **One format name.** A run that asked a batch writes the run's own format, `candidate_8`, with `batch` in it. The
   pooled report is `infergrade.capability_index_pool.candidate_1`.
 - **The desktop app's bundle list** names the batch panels.
 

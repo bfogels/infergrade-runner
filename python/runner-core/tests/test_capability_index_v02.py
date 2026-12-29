@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
 import unittest
 from unittest import mock
@@ -235,6 +236,63 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
         code, said = self.said("compare", self.root / "high", self.root / "off")
         self.assertIn("were asked with other reasoning (thinking at high effort; thinking off)", said)
         self.assertNotIn("left out", said)
+
+    def test_a_stopped_run_looks_at_the_memory_first_and_goes_on_as_it_was_begun(self):
+        run, together, _ = self.with_a_queue()
+        words = ("--thinking-levels", "low,high", "--thinking-source", "https://huggingface.co/some/model/blob/%s/README.md" % ("a" * 40))
+        plain, seen = lane.run, {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0}
+
+        def goes_on(request, folder, cache, **named):  # the stand-in lane makes a folder anew
+            shutil.rmtree(folder, ignore_errors=True)
+            return plain(request, folder, cache, **named)
+
+        def goes_on_together(asked, folder, cache, **named):
+            for place in (folder, *(place for _, _, place in asked)):
+                shutil.rmtree(place, ignore_errors=True)
+            return queued(asked, folder, cache, **named)
+        queued = index.queue.run
+        for name, more in (("alone", ()), ("queue", ("--one-queue",))):
+            self.assertEqual(run(name, *words, *more)[0], 0)
+            folder = self.root / name / "runs/ifbench"
+            shutil.rmtree(folder)
+            (folder / "private").mkdir(parents=True)
+            for log in (folder / "private/server.log", self.root / name / index.QUEUE / index.queue.LOG):
+                log.parent.mkdir(exist_ok=True)
+                log.write_text("loading")
+            begun = {"state": "incomplete", "attempts": [{"asked": True}], "identity": {"concurrency": 8, **({"one_queue": True} if more else {}), "server": {"context_tokens": 40960, "reasoning_effort": "high"}, "limits": {"output_tokens_per_item": 32768}}}
+            (folder / "run.json").write_text(json.dumps(begun))
+            looks, sent, build = [], [], index.request_for
+            with mock.patch.object(index.escalate, "memory_seen", lambda _log: dict(seen)), mock.patch.object(index, "BUSY_POLL", 0), mock.patch.object(index, "BUSY_MINUTES", 0), mock.patch.object(lane, "run", goes_on), mock.patch.object(index.queue, "run", goes_on_together), \
+                    mock.patch.object(index, "request_for", side_effect=lambda *given, **said: sent.append(build(*given, **said)) or sent[-1]):
+                with mock.patch.object(index.escalate, "free_mac_mib", lambda _seen: looks.append(1) or 6000.0):
+                    together.clear()
+                    code, said = run(name, *words, *more)
+                self.assertEqual((code, bool(looks), together, json.loads((folder / "run.json").read_text())), (2, True, [], begun), said)  # nothing was started
+                self.assertIn("it was begun with 8 questions at once, and a run keeps its number", self.ran(name)[1]["components"][2]["problem"])
+                looks.clear()
+                sent.clear()
+                with mock.patch.object(index.escalate, "free_mac_mib", lambda _seen: looks.append(1) or 24000.0):  # room for more than 8 now
+                    code, said = run(name, *words, *more)
+            self.assertEqual((code, bool(looks), together), (0, True, [(1, 8)] if more else []), said)
+            self.assertIn("this run goes on with 8 at once", said)
+            asked = [one for one in sent if one.get("concurrency") == 8]
+            self.assertEqual({(one["panel"], one["server"]["context_tokens"], one["server"]["reasoning_effort"], one["limits"]["output_tokens_per_item"]) for one in asked}, {("ifbench-30-v1", 40960, "high", 32768)})
+            setup, report = self.ran(name)
+            self.assertEqual((setup["reasoning"]["level"], {tuple(row["reply_limits_asked"]) for row in report["components"]}, report["components"][2]["slots"]), ("high", {(32768,)}, 8))
+
+    def test_readings_that_rank_the_numbers_at_once_are_in_no_speed_and_no_time(self):
+        run, _, _ = self.with_a_queue()
+        found = {}
+        for name, times in (("a", 1.0), ("b", 1000.0)):
+            with mock.patch.object(index.at_once_measured, "burst", lambda _base, _sampler, count, *_: times * (100.0 * min(count, 8) - count)):  # noqa: B023 - called here and now
+                self.assertEqual(run(name + "/one", "--measure-again")[0], 0)
+            report = self.ran(name + "/one")[1]
+            tried = [row.pop("at_once_chosen")["measurement"]["tried"] for row in report["components"]]
+            self.assertEqual(max(one["tokens_per_second"] for one in tried[0]), times * 792)
+            with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(index.escalate, "mac_look", lambda: {"free": 5000.0, "others": 1000.0}):
+                planned = self.said("plan", "--model", self.root / "model.gguf", "--sampler", "temperature=0.6,top_p=0.95", "--sampler-source", stable.made.CandidateFiveRunTests.SOURCE, "--output", self.root / name / "two")
+            found[name] = {**report, "written": None}, (planned[0], planned[1].replace(str(self.root / name), "PLACE"))
+        self.assertEqual(found["a"], found["b"])
 
     def test_a_level_that_the_model_does_not_have_is_refused_before_anything_is_asked(self):
         for words, sentence in ((("--thinking-levels", "low,high", "--thinking", "xhigh"), "has no level xhigh. --thinking takes highest, low, high, off"), (("--thinking", "high"), "nothing says which levels it has"),

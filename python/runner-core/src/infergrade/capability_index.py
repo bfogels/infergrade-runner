@@ -48,6 +48,7 @@ ROOT = runner_root()  # the checkout, or what an installed Runner carries in its
 from infergrade import capability_index_definition as definition  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402 - `run --batch` and `pool`
 from infergrade import capability_index_html  # noqa: E402
+from infergrade import capability_index_evidence as evidence  # noqa: E402
 from infergrade import capability_index_migrate as migrate  # noqa: E402 - `migrate`: what two definitions differ in, and what a run is worth under another
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
@@ -151,7 +152,13 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # Added with capability-index-v0.2, as a new field: the setup's `asked_once` (true) where the run's tier names one reply limit alone. Every question
 # was then asked once, on any machine, and runs that differ in how many were asked at once or in `one_queue` are one setup. Such a run has no
 # `reply_ceilings`, `reply_ladders` or `escalation`. A row can have the caveat `reply_limit_not_the_definitions`.
-VERSION = "infergrade.capability_index_run.candidate_7"
+# candidate_8: what a public result has to show (capability_index_evidence.py). In the setup, for every run and also where the values are the usual ones:
+# `context_tokens` (by benchmark, what a place had by its server's own word), `kv_cache` (`k` and `v`, from the server's log, or null) with `kv_cache_by_benchmark`, `server_build` (the build
+# that Runner's pin `expected`, the one that `ran`, and `pinned`), `sampling` (by benchmark, where the server sampled, its chain and settings), `reasoning_confirmed`
+# (whether the server showed the level, and by what), `harnesses` (by benchmark, the packages that asked and graded) and `overrides`, a list of
+# `name` and `value`, empty where nothing was set otherwise than the definition. `overrides` is absent, and `pinned` null, where the run did not record it. A row
+# has its own `server` and `harness`. New too: `time_per_task`, on each row and for the run. Nothing of candidate_7 is gone or means something else.
+VERSION = "infergrade.capability_index_run.candidate_8"
 HF = "https://huggingface.co/"
 _HF_FILE = re.compile(r"https://huggingface\.co/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)/resolve/([^/?#]+)/[^?#]+")
 
@@ -194,7 +201,7 @@ MOST_FIRST = 3  # how many caveats stand with the index number. The rest is unde
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
-STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there."
+STAYS_HERE = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, and there it is public."
 SHARED_ONLY = ("Where two runs asked other panels of a benchmark, the index and the scores in the table are each run's own, over all the questions it asked, "
                "and the differences are over the questions that both asked. So such a difference is not the difference of the two numbers in the table")
 NOT_MATCHED = "No benchmark was asked and graded under the same conditions in any two of these runs, so no difference is given and no run is named as higher"
@@ -219,6 +226,7 @@ def use(found: Mapping[str, Any]) -> None:
     COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(found)
     capability_index_html.CATEGORIES, capability_index_html.NO_COUNTED = CATEGORIES, NOT_IN_THIS_RUN  # the page's names are the report's
     capability_index_html.STATE, capability_index_html.NAME = definition.state_words(found), definition.index_words(found)
+    capability_index_html.COMPONENT_NAMES = {name: spec["name"] for name, spec in COMPONENTS.items()}
     capability_index_html.TIER_NAMES = {tier: definition.tier_name(found, tier) for tier in TIERS}
 
 
@@ -938,7 +946,7 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
         request["server"][card_sampling.FIELD] = True
     held = model.get("thinking") or {}
     if held.get("server"):
-        request["server"][lane.EFFORT] = held["level"]
+        request["server"].update({lane.EFFORT: held["level"], lane.LEVELS: list(held["levels"])})
     if held.get("level") == OFF:
         request[lane.THINKING] = OFF
     return with_escalation(request, component, reply, ceiling, count, ladder)
@@ -2040,6 +2048,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                 return result
     seen = machines_of(folder, report)
     result.update(machine=seen[0] if seen else None, **({"other_machines": seen[1:]} if len(seen) > 1 else {}))
+    if report.get("items") or report.get("trials"):  # for a reader who has to know how it was asked, whatever became of it
+        result.update(server=evidence.server_of(folder, report, level_of(setup or {})), harness=evidence.harness_of(identity))
     if spec.get("agent"):
         return agent_result(result, report)
     # The lane writes the floor under a tau2 score into its report. The one used here is read from the panel, and the two have to agree.
@@ -2690,6 +2700,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
             COMPONENTS[name]["name"], unit_of(name), one["first_question"], one["last_question"], one["of_questions"]) for name, one in summary["batch"]["components"].items()),
             summary["batch"]["words"]))
     lines += ["          " + line for line in other_versions(summary)]
+    lines += ["%-9s %s" % row for row in evidence.setup_rows(setup, name_of)]
     lines += ["Asked     %s" % words for words in [asked_under_words(summary.get("asked_under"))] if words] + [""]
     if index["value"] is None:
         lines.append("INDEX     none: no component is counted (%s)" % "; ".join("%s: %s" % (one["name"], one["why_not_counted"]) for one in summary["components"])
@@ -2752,6 +2763,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines += ["No share that reached an answer for %s." % "; ".join(without)] if without else []
         counted = [words for words in map(ran_out_words, summary["components"]) if words]
         lines += ["Cut off at the reply limit and graded as they stood: %s." % ", ".join(counted)] if counted else []
+    lines += evidence.time_lines(summary)
     noted = [("The index", line) for line in index.get("read_before") or []] + [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])] \
         + [(one["name"], line) for one in (summary.get("extension") or {}).get("components") or [] for line in one.get("remarks", [])]
     if noted:
@@ -2789,7 +2801,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
     told_of: Dict[str, List[str]] = {}
     for one in chosen:
         why = one["at_once_chosen"]
-        told_of.setdefault("%d of at most %d that memory held. %s (tokens a second: %s)" % (why["used"], why["measurement"]["ceiling"], why["measurement"]["words"], at_once_measured.tried_words(why["measurement"]["tried"])), []).append(one["name"])
+        told_of.setdefault("%d of at most %d that memory held. %s (tokens a second: %s)" % (why["used"], why["measurement"]["ceiling"], why["measurement"].get("words") or "Its fastest number", at_once_measured.tried_words(why["measurement"]["tried"])), []).append(one["name"])
     if setup.get("slots_given"):
         lines += ["", GIVEN_BY_HAND % setup["slots"]]
     closing = next(filter(None, (closing_words((one["at_once_chosen"].get("measurement") or {}).get("ceiling") or one["at_once_chosen"]["used"], one["at_once_chosen"].get("memory") or {})
@@ -2841,6 +2853,24 @@ def text_report(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def times_of(output: Path, rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Puts `time_per_task` on each row, and returns every single time by benchmark. A row of several machines has none: it would be an average of their speeds."""
+    held = {}
+    for one in rows:
+        folder, agent = output / "runs" / one["component"], bool(COMPONENTS[one["component"]].get("agent"))
+        if one["state"] == "not_run" or one.get("other_machines") or not one.get("answered"):
+            continue
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):  # a time is never worth a report
+            found = evidence.task_times(folder, json.loads((folder / "report.json").read_text(encoding="utf-8")), unit_of(one["component"]), agent, one.get("slots"))
+            if found:
+                held[one["component"]], one["time_per_task"] = found, found["figures"]
+    return held
+
+
+def name_of(component: str) -> str:
+    return COMPONENTS[component]["name"] if component in COMPONENTS else component
+
+
 def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
     setup = {**setup, "tier": tier_here(setup)}  # the same word for a run of this definition
@@ -2854,10 +2884,11 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         if one.get("other_machines"):  # its tokens over its time would be an average of several machines' speeds
             one["tokens_per_second"] = None
     # The extension is no part of the index and of no category's score: its rows stand in a place of their own, whatever became of them.
+    setup, spent = evidence.of_setup(setup, every), times_of(output, every)
     results, beyond = [one for one in every if not one.get("extension")], [one for one in every if one.get("extension")]
     # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
     summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup, "asked_under": asked_under(output, setup),
-               "index": index_of(results), "components": results, "projected_hours": {} if setup.get("machines") else projections(results, setup["tier"]), "projection_lacks": projection_lacks(results)}
+               "index": index_of(results), "components": results, "projected_hours": {} if setup.get("machines") else projections(results, setup["tier"]), "projection_lacks": projection_lacks(results), "time_per_task": None if setup.get("machines") else evidence.of_run(results, spent)}
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
     # Only counted components are parts of the index. Diagnostics are named apart, so that no count of the index holds one.
     tier = TIERS.get(setup["tier"], {})
@@ -3668,7 +3699,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         print(text, flush=True)
 
     left: Dict[str, str] = {}
-    model = asked_to_think(model_of(args), getattr(args, "thinking", None))
+    quoted = model_of(args)
+    model = asked_to_think(quoted, getattr(args, "thinking", None))
     limits, ceilings, ladders = reply_limits(args), reply_ceilings(args), reply_ladders(args)
     choose_batch(args, model, limits, say)
     output = Path(args.output or batch_folder(args, model)).resolve()
@@ -3719,6 +3751,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
+             "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": runtime_pin(kind)["sha256"]},
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        **({"source": model_source(model.get("url"))} if model_source(model.get("url")) else {})},
@@ -3744,7 +3777,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         if not lane_escalates():
             say("this copy of Runner's benchmark lane does not escalate reply limits yet: %s asked with the first limit alone, which the report says beside each score" % (
                 ", ".join("%s is" % COMPONENTS[name]["name"] for name in rising) if len(rising) == 1 else ", ".join(COMPONENTS[name]["name"] for name in rising) + " are"))
-    version = VERSION
+    version, unknown, given_before = VERSION, False, []  # type: ignore[var-annotated]
+    own_ladders = {name for name, spec in COMPONENTS.items() if spec.get("reply_ceiling") and len(definition.ladder(DEFINITION, name, args.tier)) > 1}
     saved, earlier = output / "index-run.json", None
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
@@ -3794,6 +3828,17 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             if before.get("reply_ladders") or setup.get("reply_ladders"):
                 setup["reply_ladders"] = {**(before.get("reply_ladders") or {}), **(setup.get("reply_ladders") or {})}
             setup["escalation"] = setup.get("escalation") or before.get("escalation")
+        begun = any(asked_before(output / "runs" / name) or (output / "runs" / name / "report.json").is_file() for name in before["panels"])
+        if "overrides" not in before and begun:  # an earlier version began this folder, and what was set by hand then is not known
+            unknown = True
+        if "server_expected" not in before and begun:
+            del setup["server_expected"]
+        given_before = before.get("overrides") or []
+    if not unknown:
+        setup["overrides"] = evidence.overrides(
+            setup, tier=TIERS[args.tier], own_limits={name: spec["reply"] for name, spec in COMPONENTS.items()}, rises=list(own_ladders), agents=[name for name, spec in COMPONENTS.items() if spec.get("agent")],
+            custom_server=bool(args.server_binary), listed=next((one for one in MODELS.values() if one["sha256"] == found["model_sha256"]), None), model=quoted,
+            turns=setup.get("terminal_bench_turns"), python=python_version(args.python) or "not known" if args.python else None, earlier=given_before)
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
     notes = {name: note for name, note in notes.items() if name in setup["panels"]}  # a note of what is left out now, such as that the machine was busy, is no row's
     # A folder can be continued after an update. Then each component names the version that asked it last. A component that
@@ -4629,7 +4674,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
             sub.add_argument("--files", help="Folder for the model and the server. Default: beside the run folder.")
             sub.add_argument("--cards", help="NVIDIA cards to use, as nvidia-smi numbers them, such as 0 or 0,1. Default: the model's own.")
             sub.add_argument("--seed", type=int, default=1)
-            sub.add_argument("--hours", type=float, default=12.0, help="Most hours for one component. Default 12.")
+            sub.add_argument("--hours", type=float, default=evidence.HOURS, help="Most hours for one component. Default 12.")
             sub.add_argument("--server-binary", help="A llama-server to use in place of the pinned one.")
             sub.add_argument("--python", metavar="PATH", help="A Python 3.11 to 3.13 to install the benchmark tools with (3.12 or 3.13 for Terminal-Bench). "
                                                               "Needed where the system's python3 is older, as on Ubuntu 22.04. Default: one found on the PATH.")
@@ -4663,6 +4708,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
     sent = commands.add_parser("deliver", help="Send the report of a finished run to the paired Hub.")
     sent.add_argument("--output", required=True, help="Folder of the finished run.")
     sent.add_argument("--api-url", help="Defaults to the paired Hub.")
+    sent.add_argument("--yes", action="store_true", help="Send it without asking: index results are public on the Hub.")
     both = commands.add_parser("compare", help="Set the reports of several models side by side, with paired differences.")
     both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits.")
     both.add_argument("--json", help="Also write the differences to this file.")

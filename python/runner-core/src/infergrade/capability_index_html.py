@@ -20,11 +20,12 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import capability_index_batches as batches
 from . import capability_index_definition as definition
+from . import capability_index_evidence as evidence
 from . import public_harness_card_sampling as card_sampling
 from .paths import runner_root
 
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
-_, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
+_PARTS, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
 STATE = definition.state_words(definition.load())
 NAME = definition.index_words(definition.load())  # "capability index v0.2"
 ESTIMATED = "An estimated index: not everything that the index counts was measured, and the mean of what was measured stands in for the whole."
@@ -95,6 +96,7 @@ def machine_of(seen: Mapping[str, Any]) -> str:
     return ", ".join(counted) or seen.get("chip") or seen["system"]
 
 
+COMPONENT_NAMES: Dict[str, str] = {name: spec["name"] for name, spec in _PARTS.items()}  # of the index in use, also set there
 TIER_NAMES: Dict[str, str] = {}  # what a reader sees for a tier's id, where the index in use gives its tiers names (capability_index.use)
 SEVERAL_MACHINES = "Its benchmarks ran on different machines, so times and speeds are each row's own, and there is no estimate for other tiers"
 
@@ -248,7 +250,7 @@ def _curve(one: Mapping[str, Any]) -> str:
     return "".join(parts) + "</svg>"
 
 
-STAYS_HERE = "Experimental. The run uploads nothing: only a worker that took it as a Hub job, or `deliver`, sends the report there."  # the same words as the text report
+STAYS_HERE = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, and there it is public."  # the same words as the text report
 COMPARISON_STAYS_HERE = "Experimental. This comparison stays on this machine: nothing uploads it."
 # Blue, orange, and the text colour for a third: the Hub's three, which stay apart pair by pair, also for colour-blind readers.
 SERIES = ("var(--series)", "var(--series-2)", "var(--series-3)")
@@ -379,12 +381,25 @@ def _setup(summary: Mapping[str, Any]) -> str:
         rows.append(("Earlier reasoning", escape(batches.reasoning_history_words(components))))
     if setup.get("customer"):
         rows.append(("Customer model", escape("%s plays the customer in the tool-use conversations" % setup["customer"]["label"])))
+    shown = evidence.setup_rows(setup, lambda component: COMPONENT_NAMES.get(component, component))
     rows += [("Question sets", escape("; ".join("%s: %s" % (one["name"], one["panel"]) for one in components) or MISSING)),
-             ("Server build", escape(setup["runtime"])),
+             *([("Server build", escape(setup["runtime"]))] if not shown else [(label, escape(words)) for label, words in shown]),
              ("Runner version", '<span class="mono">%s</span>%s' % (escape(setup["commit"] or "unknown"), escape("".join(" · " + line for line in summary.get("other_versions") or []))))]
     if index.get("index"):
         rows.append(("Index definition", escape(index["index"])))
     return '<table class="setup"><tbody>%s</tbody></table>' % "".join("<tr><th>%s</th><td>%s</td></tr>" % pair for pair in rows)
+
+
+def _times(summary: Mapping[str, Any]) -> List[str]:
+    """How long one task took, a row for each benchmark. Nothing for a report without times."""
+    rows = evidence.time_rows(summary)
+    if not rows:
+        return []
+    head_ = "".join("<th>%s</th>" % escape(word) for word in ("", "Half within", "9 of 10 within", "Longest", ""))
+    body = "".join("<tr><th>%s</th>%s<td>%s</td></tr>" % (escape(name), "".join('<td>%s</td>' % escape(one) for one in figures), escape(words)) for name, figures, words in rows)
+    whole = summary.get("time_per_task")
+    return [closed("Time per task", '<div class="scroll"><table><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>%s' % (head_, body, notes([evidence.TIME_IS])),
+                   "half of the questions within %s" % evidence.seconds_words(whole["median_seconds"]) if whole else "")]
 
 
 def notes(items: Sequence[str], capital: bool = True) -> str:
@@ -517,6 +532,7 @@ def page(summary: Mapping[str, Any]) -> str:
         under.append("This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence")
     out.append(closed("All figures", "".join(table) + notes(under), "every number, with its decimal"))
     out.append(closed("Setup", _setup(summary), "model file, sampler, seed, versions"))
+    out += _times(summary)
     floors = ["%s: %s" % (one["name"], one.get("floor_is") or definition.GUESSING) for one in components if one.get("floor")]
     out.append(how_to_read([
         "The index is the mean of its measured categories. A category is the mean of its counted benchmarks",

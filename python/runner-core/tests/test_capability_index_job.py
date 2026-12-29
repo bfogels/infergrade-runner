@@ -1577,11 +1577,11 @@ class DeliverTests(RealRunHere):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return index.main(["run", "--model", str(self.model_json), "--output", str(self.output), "--files", str(self.work / "files"), *more])
 
-    def deliver(self, *more):
-        """The command as it is typed: (exit code, what it prints, what it complains)."""
+    def deliver(self, *more, yes=("--yes",)):
+        """The command as it is typed, by a script: (exit code, what it prints, what it complains)."""
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(["capability-index", "deliver", "--output", str(self.output), *more])
+            code = cli.main(["capability-index", "deliver", "--output", str(self.output), *yes, *more])
         self.assertNotIn(self.TOKEN, out.getvalue() + err.getvalue())
         return code, out.getvalue(), err.getvalue()
 
@@ -1612,6 +1612,20 @@ class DeliverTests(RealRunHere):
         code, out, err = self.deliver("--api-url", self.URL)
         self.assertEqual((code, err, self.bodies[1]), (0, "", body))
         self.assertIn("the Hub has this report already: result xjob-00000001\n", out)
+
+    def test_it_says_that_results_are_public_and_sends_nothing_without_a_yes(self):
+        self.by_hand()
+        for terminal, typed, sent in ((False, None, 0), (True, "", 0), (True, "no", 0), (True, "yes please", 0), (True, EOFError(), 0), (True, "yes", 1), (True, " Y ", 1)):
+            with self.subTest((terminal, typed)), mock.patch.object(delivery.sys, "stdin", mock.Mock(isatty=lambda: terminal)), \
+                    mock.patch("builtins.input", side_effect=[typed] if terminal else AssertionError("nobody is there to be asked")):
+                self.bodies.clear()
+                code, out, err = self.deliver(yes=())
+                self.assertEqual((code, len(self.bodies)), (0 if sent else 2, sent), err)
+                self.assertEqual(out.count(index_job.DELIVER_NOTICE), 1)
+                self.assertEqual("nothing was sent, because nobody said yes" in err, not sent)
+        self.assertIn(index_job.DELIVER_NOTICE, self.deliver()[1])  # also where the yes was given in advance
+        for words in ("public", "whatever it scored", "Your name, this machine's name and the model's answers are never shown", "a run that is not delivered sends nothing"):
+            self.assertIn(words, index_job.DELIVER_NOTICE)
 
     def test_the_report_is_built_from_the_records_and_never_taken_from_the_file(self):
         self.by_hand()

@@ -427,6 +427,7 @@ def beginning(api_url: str, machine: index_job.Machine, types: List[str], offere
     if index_job.JOB_TYPE in types:
         lines += ["also offers %s, a draft, because it was started with --offer-draft" % name for name in machine.drafts]
         lines.append("%s are kept in %s" % ("models and servers that it fetches" if machine.model_fetch else "servers that it fetches", index_job.files_folder(state, machine)))
+        lines.append(index_job.WORKER_NOTICE)
     return lines
 
 

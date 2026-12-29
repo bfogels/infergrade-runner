@@ -56,11 +56,15 @@ names one; see [What the worker tells the Hub](#what-the-worker-tells-the-hub). 
 worker started: Hub api.infergrade.com, this machine is Mac Studio
 offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model
 models and servers that it fetches are kept in /Volumes/E/infergrade/files
+Index results are public. This worker sends each finished index run to InferGrade. Anyone can read its scores, ...
 waiting for jobs
 job xjob-0123456789abcdef: capability-index, tier quick, batch 2, model spark-x2.6-4b
 ...
 delivered the report of job xjob-0123456789abcdef to the Hub
 ```
+
+**Index results are public.** A worker that offers the capability index says so once when it starts, before it asks for a job: what anyone can read, what is never shown (your
+name, this machine's name and the model's answers), and that a run by hand sends nothing. The desktop app shows none of the worker's lines but the one of the job that it runs.
 
 A job that ends otherwise has a line that says so with the reason, such as `failed job ...: the model file could not be
 fetched` or `gave job ... back to the queue: interrupted`. While nothing changes, `waiting for jobs`, or why the
@@ -413,7 +417,7 @@ asks for work and names `capability-index`, its request also carries `capability
  "setups": ["big-q8", "other-q4", "small-q4"],
  "ready": ["big-q8", "other-q4", "small-q4"],
  "capability_index": {
-   "report_format": "infergrade.capability_index_run.candidate_7",
+   "report_format": "infergrade.capability_index_run.candidate_8",
    "indexes": {"capability-index-v0.2": {"protocol": "reference_v1", "tiers": ["quick", "standard"]},
                "capability-index-v1.0-candidate.16": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
    "setups": {"big-q8": {},
@@ -513,6 +517,12 @@ The text report and the page stay on this machine.
 A run that somebody started by hand has no job. `infergrade capability-index deliver --output <run folder>` sends its report
 afterwards, by the same rule: see
 [Send a finished run to the Hub](capability_index_run.md#send-a-finished-run-to-the-hub). A job's own run does not need it.
+
+What a job sets that is not the index's own is in the report's `setup.overrides`: its sampler for a model that Runner does not list, and a time limit other than 12 hours.
+See [what shows how a run was asked](capability_index_run.md#what-shows-how-a-run-was-asked).
+
+A job that names its model by a link has no field for the model's levels of reasoning. Such a model is asked at its chat template's default, and the report says
+`the_templates_default`. The built-in models have their levels with a source.
 
 For the other job types, the lane's own report: the model label, digests of the model and server files, context
 size and GPU layers, all settings, counts, timings, item ids and a memory summary. For an

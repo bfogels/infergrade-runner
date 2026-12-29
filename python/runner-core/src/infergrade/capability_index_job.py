@@ -41,6 +41,12 @@ JOB_TYPE = "capability-index"
 PROTOCOL = "reference_v1"  # thinking on, the sampler from the model's card
 SETUP_KEY = "capability_index"  # a setup with this entry may run the index
 FILES = "capability_index_files"  # beside the job folders, for all of them. No job id has an underscore
+# Said before anything can be sent. True for every account: a Hub can have private results enabled for some, which Runner cannot know.
+SHOWN = "Anyone can read its scores, the model file, how it was asked and the kind of machine, whatever it scored. Your name, this machine's name and the model's answers are never shown."
+WORKER_NOTICE = ("Index results are public. This worker sends each finished index run to InferGrade. " + SHOWN + " A run that is started and brings no result can be listed too, without numbers. "
+                 "To keep a run to yourself, run it by hand: `infergrade capability-index run` sends nothing.")
+DELIVER_NOTICE = ("This sends the report to InferGrade, where index results are public. " + SHOWN + " It cannot be deleted there, only retracted. To keep it to yourself, stop here: nothing was sent, "
+                  "and a run that is not delivered sends nothing.")
 NOT_CARRIED = "this copy of Runner does not carry the capability index run"
 NOT_ALLOWED = "no setup allows the capability index"
 _REFUSAL = "capability index: "  # how the run's command line begins the sentence it ends with
@@ -579,7 +585,7 @@ LEFT_OUT = "a local detail was left out here, and the sentence with it"
 _FIELDS = frozenset("""index tier protocol version written commit runtime component components components_counted components_missing diagnostics category name label file
     model_file panel panels harness benchmark unit floor_is regraded_by source repository revision provider accelerator system machine os chip python driver_version cards
     processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed
-    level levels""".split())
+    level levels value build k v clock chains against""".split())
 _CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by stopped_by re_asks re_asks_why
     re_asks_checked reason caveat says_below""".split())  # one word of a program's. More than one word is a reason
 _REASONS = frozenset(("problem", "regrade", "regrade_problem", "left_out"))
