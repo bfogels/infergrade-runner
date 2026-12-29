@@ -15,17 +15,17 @@ machine. A pasted pairing code works too. The machine's token is kept in the sys
 
 While Runner listens, it takes the runs that you queue for this machine.
 
-- **Pause new benchmarks** (Home) lets the current run finish and takes no other. **Stop listener** interrupts it.
+- **Pause new jobs** lets the current run finish and takes no other. **Stop listening** interrupts it.
 - **Activity** lists the last 100 Hub jobs of this machine: Now, Up next, Needs attention and Finished.
-- **View results** on a finished job opens the accepted result. *Show my data point* opens it in the Hub's comparison.
-  *Open report* appears where the result cannot be drawn there.
+- **View results** on a finished job shows the accepted results and opens them in the Hub: in the comparison where the
+  result can be drawn there, and otherwise as a report.
 - **Finish notifications** are off until you switch them on. They never name a model, a score or a job.
 
 ## Run in the background
 
 Both options are in Settings and off by default.
 
-- **Run in the background:** closing the window hides it, and the tray icon brings it back. While work is running,
+- **Keep running in background:** closing the window hides it, and the tray icon brings it back. While work is running,
   Quit is refused. On Linux this needs a desktop with a tray.
 - **Open at login** opens the app. It does not start a benchmark by itself. If you move the app, remove the old login
   entry in the system's settings first.
@@ -41,7 +41,7 @@ Both options are in Settings and off by default.
 ## Disk space
 
 Models that Runner downloaded show their size. You can keep or delete each one, or clear all that are not marked
-*Keep*. Files from other programs and partial downloads are never touched. You can set a limit of 25, 50, 100 or
+*Keep* with **Clear unkept downloads**. Files from other programs and partial downloads are never touched. You can set a limit of 25, 50, 100 or
 200 GiB. Lowering it asks before the oldest downloads are removed. Nothing is deleted automatically.
 
 ## Hugging Face access

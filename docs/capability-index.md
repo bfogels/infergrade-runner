@@ -105,7 +105,8 @@ excludes zero. "No clear difference" is the usual answer on the quick tier.
 
 - With several models, the intervals are widened for the number of pairs.
 - What cannot be compared is left out and named: another reply limit, customer model, kind of sandbox or scoring version.
-- A quick and a standard run are compared on the questions that both asked with the same reply limits.
+- The tiers use different [reply limits](#reply-limits), so between a quick and a standard run most benchmarks are left out.
+  Compare runs of one tier.
 
 `python3 scripts/capability_index_batch.py --models a,b,c --tier standard`, from a checkout, runs several models one after
 the other, or one on each card, and then compares them.
