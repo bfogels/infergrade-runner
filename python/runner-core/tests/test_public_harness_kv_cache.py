@@ -21,7 +21,6 @@ from infergrade import endpoint_compare
 from infergrade import endpoint_performance as perf
 from infergrade import experimental_jobs
 from infergrade import index_components
-from infergrade import paired_difference as paired
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as pair
 from infergrade import public_harness_kv_cache as kv_cache
