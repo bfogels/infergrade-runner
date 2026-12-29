@@ -1,4 +1,5 @@
 """The endpoint tuner: its decision rules, its search against invented servers, and its link to real reports."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 from dataclasses import asdict, replace

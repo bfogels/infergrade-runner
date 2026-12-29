@@ -3,6 +3,7 @@
 Old and new are paired on both sides against a stand-in Hub. The index run is the real one, with the lane, the downloads and the machine
 replaced as in test_capability_index_job.py. No model, no Hub and no network.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import io

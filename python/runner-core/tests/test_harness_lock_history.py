@@ -3,6 +3,7 @@
 So adding a package to a lock that panels already use ends the offline regrade of every earlier run on it,
 even if the harness and the scorer stay the same. That has happened twice. The refusal is right and stays.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from pathlib import Path
 import json
 import tempfile

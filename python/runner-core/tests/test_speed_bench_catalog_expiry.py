@@ -1,5 +1,6 @@
 """Catalog expiry disclosure for `infergrade bench` (synthetic cache only, nothing executed)."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import json
 import os

@@ -10,6 +10,7 @@ another draw says so for single questions.
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import io
 import itertools
 import json

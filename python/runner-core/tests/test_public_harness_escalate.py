@@ -3,6 +3,7 @@
 The stand-in model's replies depend on the limit as a model's do ("needs" in fake_llama_server.py): a reply ends once it has
 room, and is cut off in its thinking until then. No real model, harness or network is used.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
 import io

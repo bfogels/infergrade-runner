@@ -3,6 +3,7 @@
 No card, image or model is involved, so nothing here is evidence about CUDA or about vLLM itself. The tests at
 the end use the real, pinned EvalScope and Inspect and are opt-in like those in test_public_harness_real.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import hashlib

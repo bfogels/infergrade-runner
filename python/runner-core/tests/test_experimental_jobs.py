@@ -1,4 +1,5 @@
 """Typed Hub jobs: what is accepted, and that no job runs twice. No network, model or real Hub."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import argparse
 import contextlib
 import io

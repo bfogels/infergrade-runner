@@ -1,4 +1,5 @@
 """Acceptance rules and the archive of server packet A. No download, GPU or model."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import importlib.util
 import io

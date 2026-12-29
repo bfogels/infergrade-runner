@@ -5,6 +5,7 @@ No model, server or harness runs here. Run folders are made up in the lane's sha
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 from pathlib import Path
 import subprocess

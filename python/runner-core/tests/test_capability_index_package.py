@@ -4,6 +4,7 @@ No model, GPU, server or Hub. The installed Runner here is a copy of what the de
 temporary folder, run by a Python that sees nothing else: no scripts/, no repository and no site-packages. The lane, the
 downloads and the machine are replaced there as `test_capability_index_job` replaces them for the real run.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
 import io

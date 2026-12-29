@@ -1,4 +1,5 @@
 """The way from a task's container to the model server. A stand-in server answers, and no container is started."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json

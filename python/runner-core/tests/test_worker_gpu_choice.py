@@ -1,4 +1,5 @@
 """Managed experimental jobs respect the paired machine's physical GPU choice."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import json
 import subprocess

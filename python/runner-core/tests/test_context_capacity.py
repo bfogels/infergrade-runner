@@ -4,6 +4,7 @@ Every GGUF here is SYNTHETIC: a hand-built metadata header with no tensors. No m
 """
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json

@@ -2,6 +2,7 @@
 
 All data stays in temporary directories. No server, subprocess, port or accelerator.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import itertools
 import json

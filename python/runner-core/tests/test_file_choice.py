@@ -3,6 +3,7 @@
 All fixtures are SYNTHETIC (invented values, "synthetic": true). No model, runtime, network or subprocess.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import ast
 import copy
 from contextlib import redirect_stderr, redirect_stdout

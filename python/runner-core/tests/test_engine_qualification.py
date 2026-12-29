@@ -3,6 +3,7 @@
 No model runs. Speed and graded answers are invented here, except in the opt-in tests, which
 use the real AIPerf and Inspect (INFERGRADE_TEST_PUBLIC_HARNESS=1) against the stand-in server.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import io

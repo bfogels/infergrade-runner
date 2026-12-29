@@ -2,6 +2,7 @@
 
 The machine's free memory is a list of readings that can fall at any look. No model, no server, no network.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import ast
 import contextlib
 import json

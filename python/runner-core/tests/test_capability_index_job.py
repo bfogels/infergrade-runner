@@ -3,6 +3,7 @@
 No model, GPU, server or real Hub. In the first classes the index run is a stand-in that only records how it was called. In
 the last one it is the real run, `infergrade.capability_index`, with the lane, the downloads and the machine replaced.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import hashlib

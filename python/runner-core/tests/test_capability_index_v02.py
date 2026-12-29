@@ -6,6 +6,7 @@ are kept apart, or taken together, for the wrong reason. No model, server or har
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import json
 from pathlib import Path

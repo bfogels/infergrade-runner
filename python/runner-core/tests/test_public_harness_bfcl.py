@@ -3,6 +3,7 @@
 The second half needs the prepared harness, as in test_public_harness_real.py. No model
 runs: a stand-in server plays scripted tool calls, so no score here says anything about a model.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import argparse
 import ast
 import contextlib

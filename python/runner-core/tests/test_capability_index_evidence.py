@@ -1,6 +1,7 @@
 """What a report shows of how its run was asked, and how long a question took. With files as the lane and its server leave them: no model or server runs here."""
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import math
 from pathlib import Path

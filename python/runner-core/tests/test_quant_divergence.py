@@ -4,6 +4,7 @@ Every run here uses a scripted stand-in for llama-perplexity that writes a real 
 prints the summary format of the pinned llama.cpp build. No model, runtime or network; all records are synthetic.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json

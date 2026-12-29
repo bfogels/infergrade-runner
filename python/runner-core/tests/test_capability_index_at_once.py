@@ -1,4 +1,5 @@
 """The setup measurement of how many at once: with tables of readings, and with a stand-in server from start to kept result. No real model is used."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import json
 import random

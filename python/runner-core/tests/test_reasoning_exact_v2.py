@@ -1,5 +1,6 @@
 """Independent checks of rendered qualification prompts, keys and parser behavior."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import json
 import re

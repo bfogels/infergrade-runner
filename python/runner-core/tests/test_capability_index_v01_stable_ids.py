@@ -6,6 +6,7 @@ ids, `--tier-name` takes names, and the word that is both is refused by `--tier`
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import io
 import json

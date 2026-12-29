@@ -7,8 +7,10 @@ batches are read off its quick and full tiers, as the prototype did.
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -142,6 +144,9 @@ class BatchRunTests(made.CandidateFiveRunTests):
 
     def setUp(self):
         super().setUp()
+        cache = mock.patch.dict(os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": str(self.root / "cache")})  # what a stand-in model takes is kept there
+        cache.start()
+        self.addCleanup(cache.stop)
 
         def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             plan = batches.plan(index.TIERS, declared())
