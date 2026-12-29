@@ -432,6 +432,124 @@ class WhatARunRecords(v01.Runs):
             self.assertIn("the sampler, quoted from the model's card (temperature 0.6, top p 0.95)", told)
             self.assertNotRegex(told, r"gpqa_diamond|mmlu_pro|ifbench|mrcr\b|_")  # a benchmark by its name
 
+    OFF_SETTINGS = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0}  # MiniCPM5's
+    WITH_IT = ", and with it the maker's sampler for answering without thinking: temperature 0.7, top p 0.8, top k 20, min p 0.0, presence penalty 1.5, repeat penalty 1.0; with thinking the maker gives temperature 1.0, top p 0.95, min p 0.0"
+
+    def a_model(self, name, **more):
+        """A model file in JSON whose maker gives a switch and, with `off_settings`, a sampler of its own for off."""
+        place = self.root / (name + ".json")
+        place.write_text(json.dumps({"label": name, "path": str(self.root / "model.gguf"), "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "min_p": 0.0}, "source": SOURCE},
+                                     "reasoning": {"switch": True, "levels": [], "source": SOURCE, **more}}))
+        return "--model", str(place)
+
+    def test_the_sampler_that_comes_with_thinking_off_is_said_and_is_no_second_thing_given_by_hand(self):
+        run, _ = self.begin()
+        two, one = self.a_model("two", off_settings=self.OFF_SETTINGS), self.a_model("one")
+        for name, words in (("two-on", two), ("two-off", (*two, "--thinking", "off")), ("one-on", one), ("one-off", (*one, "--thinking", "off"))):
+            self.assertEqual(run(name, *words)[0], 0, name)
+        entry = {name: {given["name"]: given for given in self.found(name)["setup"]["overrides"]} for name in ("two-on", "two-off", "one-on", "one-off")}
+        self.assertEqual(entry["two-off"]["thinking"], {"name": "thinking", "value": "off", "follows": [
+            {"name": "sampler", "value": {"settings": self.OFF_SETTINGS, "source": SOURCE}, "instead_of": {"settings": {"temperature": 1.0, "top_p": 0.95, "min_p": 0.0}, "source": SOURCE}}]})
+        self.assertEqual(entry["one-off"]["thinking"], {"name": "thinking", "value": "off"})
+        self.assertEqual(set(entry["two-off"]) - set(entry["two-on"]), {"thinking"})  # the sampler here is by hand in both, because Runner does not list this file: what followed is no other entry
+        self.assertEqual(entry["two-off"]["sampler"], entry["two-on"]["sampler"])
+        said = "hinking off" + self.WITH_IT
+        for name, holds in (("two-off", True), ("two-on", False), ("one-off", False)):
+            text, page = ((self.root / name / file).read_text() for file in ("index-report.txt", "index-report.html"))
+            for start in ("Setup ", "By hand "):
+                self.assertEqual(said in next(line for line in text.splitlines() if line.startswith(start)), holds, (name, start))
+            self.assertEqual(said.replace("'", "&#x27;") in page, holds, name)
+        self.assertIn("thinking off, the makers' sampler", (self.root / "one-off/index-report.txt").read_text())
+
+        def compared(*names):
+            code, words = self.said("compare", *(self.root / name for name in names), "--json", self.root / "compare.json")
+            self.assertEqual(code, 0, words)
+            return words, json.loads((self.root / "compare.json").read_text())["notes"]
+        words, notes = compared("two-on", "two-off")
+        self.assertIn("were asked with other reasoning (thinking on; thinking off) on GPQA Diamond, MMLU-Pro, IFBench, LiveCodeBench v6, and with another sampler: presence penalty (0.0; 1.5), temperature (1.0; 0.7), top k (0; 20), top p (0.95; 0.8). "
+                      "The difference is that of the two ways of asking and of the two samplers together, and nothing here tells them apart", words)
+        self.assertNotIn("leaves nothing out", words)
+        self.assertEqual({note["what"] for note in notes}, {"reasoning"})
+        self.assertEqual(notes[0]["sampler"]["top_k"], [0, 20])
+        words, notes = compared("one-on", "one-off")
+        self.assertIn("LiveCodeBench v6. Their sampler is the same. The difference is also that of the two ways of asking, and that leaves nothing out", words)
+        words, _ = compared("two-on", "two-off", "one-off")  # with three runs, each pair by itself
+        self.assertEqual((words.count("and with another sampler: "), words.count("Their sampler is the same")), (1, 1), words)
+        self.assertEqual(words.count("asked one model file with another sampler: "), 1, words)
+
+    def test_thinking_on_and_off_are_never_one_setup(self):
+        run, _ = self.begin()
+        for kind, words in (("two", self.a_model("two", off_settings=self.OFF_SETTINGS)), ("one", self.a_model("one"))):
+            with self.subTest(kind):
+                self.assertEqual((run(kind + "/on", *words)[0], run(kind + "/off", *words, "--thinking", "off")[0]), (0, 0))
+                setups = [json.loads((self.root / kind / name / "index-run.json").read_text())["setup"] for name in ("on", "off")]
+                self.assertFalse(index.batches.same_run_setup(*setups))
+                code, said = self.said("pool", self.root / kind / "on", self.root / kind / "off", "--json", self.root / "pool.json")
+                found = json.loads((self.root / "pool.json").read_text())
+                self.assertEqual({one["run"] for one in found["separated"]}, {"off"}, said)
+                self.assertTrue(all("reasoning" in "".join(one["differs_in"]) for one in found["separated"]))
+                self.assertEqual(run(kind + "/next-off", *words, "--thinking", "off", "--batch", "next")[0], 0)
+                self.assertEqual(run(kind + "/next-on", *words, "--batch", "next")[0], 0)
+                asked = [json.loads((self.root / kind / name / "index-run.json").read_text())["setup"]["batch"] for name in ("next-off", "next-on")]
+                self.assertEqual(asked[0], asked[1])  # what one of them holds is not held for the other
+
+    def test_a_run_of_one_file_with_another_sampler_or_seed_is_compared_with_that_said(self):
+        run, _ = self.begin()
+        one = self.a_model("one")
+        self.assertEqual((run("a", *one)[0], run("b", *one, "--seed", "2")[0]), (0, 0))
+        code, said = self.said("compare", self.root / "a", self.root / "b")
+        self.assertIn("asked one model file with other settings: seed (1; 2)", said)
+        self.assertNotIn("sampler:", said)
+
+    def test_a_batchs_plan_says_what_it_goes_on_from_and_how_long_a_run_like_it_took(self):
+        run = stable.NoStoredIdWhereAPersonReads.with_a_queue(self)[0]
+        two = self.a_model("two", off_settings=self.OFF_SETTINGS)
+        place = self.root / "beside"
+        for name, words in (("on-1", ("--one-queue",)), ("off", ("--one-queue", "--thinking", "off")), ("on-2", ("--batch", "2"))):
+            self.assertEqual(run("beside/" + name, *two, *words)[0], 0, name)
+
+        def plan(*words):
+            code, said = self.said("plan", *two, "--output", place / "next", "--files", self.root / "files", *words)
+            self.assertEqual(code, 0, said)
+            return said
+        said = plan("--batch", "next")
+        self.assertIn("Tier      Standard, stored as quick, batch 3\n", said)
+        self.assertIn("To select this batch again: --index capability-index-v0.2 --tier-name standard --batch 3\n", said)
+        self.assertRegex(said, r"\nBatch 3 asks \d+ other questions than batches 1 and 2\n")
+        self.assertIn("\nFinished batches of this setup in %s: on-1 (batch 1), on-2 (batch 2)\nNot a batch of this setup: off (thinking off, another sampler)\n" % place.resolve(), said)
+        said = plan("--thinking", "off", "--batch", "next")  # the runs with thinking are no batches of this
+        self.assertIn(", batch 2\n", said)
+        self.assertIn("\nBatch 2 asks 160 other questions than batch 1\n", said)
+        self.assertIn(": off (batch 1)\nNot a batch of this setup: on-1 (thinking on, another sampler), on-2 (thinking on, another sampler)\n", said)
+        panels = index.batches.asked(index.TIERS, 2, None, index.DEFINITION["batches"])[0]  # the claim is of the panels: none of the ids is in both
+        self.assertFalse([name for name, panel in panels.items() if set(lane.load_panel(panel)["item_ids"]) & set(lane.load_panel(index.TIERS["quick"][name])["item_ids"])])
+        said = plan()
+        self.assertIn("To select this tier again: --index capability-index-v0.2 --tier-name standard\n", said)
+        self.assertNotIn("Batch ", said.split("component ")[0])
+
+    def test_a_plan_takes_its_time_from_a_whole_run_of_the_same_setup(self):
+        run = stable.NoStoredIdWhereAPersonReads.with_a_queue(self)[0]
+        one = self.a_model("one")
+        build = mock.patch.object(index, "server_files", lambda *_: {"server": "/s", "server_sha256": "1" * 64, "runtime": index.RUNTIMES["metal"]})
+        build.start()
+        self.addCleanup(build.stop)
+        self.assertEqual(run("beside/queued", *one, "--one-queue")[0], 0)
+        self.assertEqual(run("beside/off", *one, "--one-queue", "--thinking", "off")[0], 0)
+
+        def plan(*words):
+            code, said = self.said("plan", *one, "--output", self.root / "beside/next", "--files", self.root / "files", *words)
+            self.assertEqual(code, 0, said)
+            return said
+        said = plan("--batch", "next")
+        self.assertIn("\nTime: about 1 min of asking, as queued took: 1,200 tokens, 8 at once, in one queue, with the same model file, server build, machine and settings and as many questions.", said)
+        self.assertNotIn("No time estimate", said)
+        self.assertIn("own speed on this machine (test), from queued.", said)
+        self.assertRegex(said, r"\nqueued +Standard +in one queue +160 all of it +1,200 +1 +20 *\n")
+        self.assertIn("No time estimate", plan("--components", "ifbench"))  # not as many questions
+        self.assertIn("No time estimate", plan("--slots", "4"))  # nor as many at once
+        with mock.patch.object(index, "machine", lambda kind: {"gpus": [], "chip": "another", "system": "Darwin", "cpu_count": 4}):
+            self.assertIn("No time estimate", plan())
+
     def test_plan_and_the_first_lines_of_run_name_every_setting_given_by_hand(self):
         run, _ = self.begin()
         ends = " This run will count as other settings, not as a reference run."
@@ -440,9 +558,9 @@ class WhatARunRecords(v01.Runs):
                 mock.patch.object(index, "prepare", lambda panels, say, cache=None, python=None: say("preparing") or {}):
             for name, words, lines in (
                     ("plain", ("--hours", "12", "--reply-limit", "ifbench=32768", "--thinking", "highest"), []),
-                    ("off", ("--thinking", "off"), ["By hand: thinking off; the index's own is its highest level." + ends]),
+                    ("off", ("--thinking", "off"), ["By hand: thinking off%s; the index's own is its highest level." % self.WITH_IT + ends]),
                     ("three", ("--thinking", "off", "--reply-limit", "gpqa_diamond=8192", "--components", "ifbench,gpqa_diamond"),
-                     ["By hand: reply limit of GPQA Diamond 8,192 tokens; the index's own is 32,768 tokens.", "By hand: thinking off; the index's own is its highest level.",
+                     ["By hand: reply limit of GPQA Diamond 8,192 tokens; the index's own is 32,768 tokens.", "By hand: thinking off%s; the index's own is its highest level." % self.WITH_IT,
                       "By hand: MMLU-Pro, LiveCodeBench v6 not asked; the index's own is every benchmark of the tier." + ends]),
                     ("hours", ("--hours", "2.5"), ["By hand: at most 2.5 hours for a benchmark; the index's own is 12 hours." + ends])):
                 with self.subTest(name):
