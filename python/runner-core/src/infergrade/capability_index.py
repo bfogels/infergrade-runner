@@ -3293,12 +3293,21 @@ def plan_memory_lines(room: Optional[Mapping[str, Any]]) -> List[str]:
     return [words + ".", *(["The largest now: %s" % largest_programs()] if at_a_terminal() else [])]
 
 
-def with_its_digest(model: Mapping[str, Any]) -> Dict[str, Any]:
-    """The model with its file's SHA-256, by which what was measured is kept. A file that was named by its path is read for it only where anything is kept."""
+def with_its_digest(model: Mapping[str, Any], folders: Path) -> Dict[str, Any]:
+    """The model with its file's SHA-256, by which what was measured is kept and earlier runs are known. A file that was named by its path is read for it only
+    where anything is kept, or where a run in `folders` has its name. Without a digest where it cannot be read: then nothing is borrowed for it."""
     path = Path(model["path"]).expanduser() if model.get("path") and not model.get("sha256") else None
-    if path is None or not path.is_file() or not any((lane.default_cache() / at_once_measured.KEPT).glob("*.json")):
+    if path is None or not path.is_file() or not any((lane.default_cache() / at_once_measured.KEPT).glob("*.json")) and not estimate.by_name(folders, model):
         return dict(model)
-    return {**model, "sha256": sha256_of(path)}
+    try:
+        return {**model, "sha256": sha256_of(path)}
+    except OSError:
+        return dict(model)
+
+
+def runs_folder(args: argparse.Namespace) -> Path:
+    """Where the runs beside this one are."""
+    return Path(args.output).resolve().parent if getattr(args, "output", None) else Path("index-runs").resolve()
 
 
 def expected_time(args: argparse.Namespace, panels: Mapping[str, str], model: Mapping[str, Any], kind: str, limits: Mapping[str, int], ladders: Mapping[str, List[int]],
@@ -3314,20 +3323,21 @@ def expected_time(args: argparse.Namespace, panels: Mapping[str, str], model: Ma
     if closed:
         at_once += ". " + closed.split(". ", 1)[1]
     asked = {name: list(ladders.get(name) or [limits[name]]) for name in panels}
-    folders = Path(args.output).resolve().parent if getattr(args, "output", None) else Path("index-runs").resolve()
-    found = estimate.expect(sys.modules[__name__], panels, asked, args.tier == definition.first_tier(DEFINITION), count, estimate.runs_beside(sys.modules[__name__], folders, model, now),
+    runs, unused = estimate.runs_beside(sys.modules[__name__], runs_folder(args), model, now)
+    unused = ". " + unused if unused else ""
+    found = estimate.expect(sys.modules[__name__], panels, asked, args.tier == definition.first_tier(DEFINITION), count, runs,
                             {number: statistics.median(speeds) for number, speeds in kept.items()}, speed_report.kept_holding(cache, model.get("sha256"), here))
     if found is None or found["rests_on"] == "another_kind_and_model":
         whole = time_line(args, panels, model, kind) or ""
         if whole.startswith("Time: "):  # the definition's own whole runs, on cards like these
-            return at_once, whole[len("Time: "):]
+            return at_once, whole[len("Time: "):].rstrip(".") + unused
         held = whole_runs(args, model, kind)
         if held and set(panels) == set(TIERS[args.tier]):  # the same runs, for another kind of machine
-            return at_once, "about %s, %s" % (estimate.span(60 * held[0], 60 * held[1]), estimate.elsewhere("whole runs on %s" % DEFINITION["reply_limits"]["minutes"]["measured_on"]))
+            return at_once, "about %s, %s" % (estimate.span(60 * held[0], 60 * held[1]), estimate.elsewhere("whole runs on %s" % DEFINITION["reply_limits"]["minutes"]["measured_on"]) + unused)
     if found is None:
-        return at_once, None
+        return at_once, "not known: %s%s" % (estimate.MEASURE_IT, unused) if unused else None
     agents = [name for name in panels if COMPONENTS[name].get("agent")]
-    return at_once, "about %s, %s%s" % (estimate.span(*found["seconds"]), found["words"], "".join(
+    return at_once, "about %s, %s%s%s" % (estimate.span(*found["seconds"]), found["words"], unused, "".join(
         ". Without %s, which can take up to %.0f h more" % (COMPONENTS[name]["name"], agent_seconds(name, panels[name]) / 3600) for name in agents))
 
 
@@ -3343,7 +3353,7 @@ def downloads(model: Mapping[str, Any], panels: Mapping[str, str]) -> Optional[s
 
 def plan(args: argparse.Namespace) -> int:
     """What a run would ask, how many at once, how long that takes and on what that rests, in about ten lines. Everything else with --details."""
-    model, limits, kind = with_its_digest(load_model(args.model, args.sampler, args.sampler_source, args.label)), reply_limits(args), accelerator()
+    model, limits, kind = with_its_digest(load_model(args.model, args.sampler, args.sampler_source, args.label), runs_folder(args)), reply_limits(args), accelerator()
     ceilings, ladders = reply_ceilings(args), reply_ladders(args)
     choose_batch(args, model, limits, print)
     most = memory_decides(args, kind)
@@ -3425,7 +3435,7 @@ def plan(args: argparse.Namespace) -> int:
             print("Measured (%s): %s." % (seconds.get("measured_on"), ", ".join("%d seconds a question at %s tokens" % (value, format(step, ",")) for step, value in sorted(steps))))
         if not lane_escalates():
             print("This copy of Runner's benchmark lane does not escalate reply limits yet: a run here asks with the first limit alone, and its report says so beside each score.")
-    for line in cost_lines(slots, Path(args.output).resolve().parent if getattr(args, "output", None) else Path("index-runs").resolve(), model["label"]):
+    for line in cost_lines(slots, runs_folder(args), model["label"]):
         print(line)
     left = [COMPONENTS[name]["name"] for name in definition.left_out_by(DEFINITION, args.tier)]
     if left and not args.components:

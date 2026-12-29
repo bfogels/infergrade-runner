@@ -239,9 +239,9 @@ class EstimateTests(v01.Runs):
         self.run_on("here", MAC)
         with index.working_by(STABLE):
             model = {"label": "m", "sha256": "2" * 64}
-            self.assertEqual([one.mine for one in estimate.runs_beside(index, self.root, model, MAC)], [True])
+            self.assertEqual([one.mine for one in estimate.runs_beside(index, self.root, model, MAC)[0]], [True])
             with mock.patch.object(index, "PROTOCOL", "paired_v1"):
-                self.assertEqual([one.mine for one in estimate.runs_beside(index, self.root, model, MAC)], [False])
+                self.assertEqual([one.mine for one in estimate.runs_beside(index, self.root, model, MAC)[0]], [False])
 
     def test_from_a_measurement_the_range_goes_from_every_place_busy_to_every_last_reply_alone(self):
         guess = 50 * 6000 + 30 * 11000
@@ -265,6 +265,53 @@ class EstimateTests(v01.Runs):
     def test_times_read_as_a_person_says_them(self):
         self.assertEqual([estimate.span(*pair) for pair in ((1500, 2400), (3000, 7560), (5400, 10800), (7200, 7210), (240, 420), (3700, 6000), (36000, 90000))],
                          ["25 to 40 min", "50 min to 2.1 h", "1.5 to 3 h", "2 h", "4 to 7 min", "1 to 1.7 h", "10 to 25 h"])
+
+
+class WhichFile(EstimateTests):
+    """An earlier run says something about this model file only where both digests are known and are the same."""
+
+    def planned(self, content=b"another file", digest=None):
+        """The estimate's words of `plan` for a local m.gguf beside a run whose label is m. Nothing was ever measured here."""
+        file = self.root / "m.gguf"
+        file.write_bytes(content)
+        out = io.StringIO()
+        with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(index, "machine", lambda kind: dict(MAC)), mock.patch.object(index.escalate, "mac_look", lambda: None), \
+                mock.patch.object(lane, "default_cache", lambda: self.root / "empty"), mock.patch.object(index, "sha256_of", mock.Mock(side_effect=digest or index.sha256_of)) as self.hashed, contextlib.redirect_stdout(out):
+            self.assertEqual(index.main(["plan", "--index", STABLE, "--model", str(file), "--label", "m", "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE,
+                                         "--components", ",".join(self.PANELS), "--output", str(self.root / "new")]), 0)
+        return next(line for line in out.getvalue().splitlines() if line.startswith("Time "))
+
+    def test_a_run_of_another_file_with_the_same_name_is_not_taken_for_this_one(self):
+        self.run_on("prior", MAC)
+        said = self.planned()
+        self.assertNotIn("from this model's run", said)
+        self.assertIn("An earlier run with this name was of another file, so it is not used", said)
+
+    def test_the_same_file_is_and_its_digest_is_only_worked_out_where_a_run_could_match(self):
+        self.planned()
+        self.assertEqual(self.hashed.call_count, 0)
+        self.run_on("prior", MAC)
+        said = self.planned(digest=lambda path: "2" * 64)  # the made-up runs' own
+        self.assertEqual((self.hashed.call_count, "from this model's run" in said, "An earlier run" in said), (1, True, False), said)
+
+    def test_without_both_digests_nothing_is_borrowed_and_it_says_so(self):
+        folder = self.run_on("prior", MAC).folder
+        unknown = "An earlier run with this name is not used, because nothing says that it was of the same file"
+
+        def fails(path):
+            raise OSError("cannot be read")
+        said = self.planned(digest=fails)
+        self.assertEqual(("from this model's run" in said, unknown in said), (False, True), said)
+        saved = json.loads((folder / "index-run.json").read_text())
+        del saved["setup"]["model"]["sha256"]
+        with index.working_by(STABLE), mock.patch.object(index, "read_run", lambda folder: self.fail("it is not even read")):
+            (folder / "index-run.json").write_text(json.dumps({**saved, "setup": {**saved["setup"], "machine": {**MAC, "chip": "Apple M5 Max"}}}))
+            self.assertEqual(estimate.runs_beside(index, self.root, {"label": "m", "sha256": "2" * 64}, MAC), ([], unknown))
+
+
+for name in dir(EstimateTests):
+    if name.startswith("test_"):
+        setattr(WhichFile, name, None)
 
 
 class PlanTests(made.MadeUpRuns):

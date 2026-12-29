@@ -80,24 +80,47 @@ def at_once_plan(given: Optional[int], most: Optional[int], usual: int, kind: st
 
 # What is known -------------------------------------------------------------------------------------
 
-def runs_beside(index: Any, folders: Path, model: Mapping[str, Any], now: Mapping[str, Any]) -> List[Run]:
-    """The finished runs in this folder that help: those of this model file, and those of any model on this machine or its kind."""
+def _setups(folders: Path) -> List[Tuple[Path, Mapping[str, Any]]]:
+    """(folder, setup) of every run beside, without reading the runs themselves."""
     found = []
     for saved in sorted(folders.glob("*/index-run.json")) if folders.is_dir() else ():
         try:
             setup = json.loads(saved.read_text(encoding="utf-8"))["setup"]
-            theirs, place = setup["model"], where(setup["machine"], now)
-            same_file = theirs["sha256"] == model["sha256"] if theirs.get("sha256") and model.get("sha256") else theirs.get("label") == model["label"]
-            mine = same_file and setup.get("protocol", index.PROTOCOL) == index.PROTOCOL  # with thinking the other way it writes another amount
-            if not mine and place == OTHER:
-                continue
-            summary = index.read_run(saved.parent)
+            setup["model"]["label"], setup["machine"]["system"]
+            found.append((saved.parent, setup))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+def by_name(folders: Path, model: Mapping[str, Any]) -> bool:
+    """Whether a run beside has this model's label or file name. Only then is it worth reading a whole file for its digest."""
+    name = Path(str(model["path"])).name if model.get("path") else None
+    return any(setup["model"]["label"] == model["label"] or name and setup["model"].get("file") == name for _, setup in _setups(folders))
+
+
+def runs_beside(index: Any, folders: Path, model: Mapping[str, Any], now: Mapping[str, Any]) -> Tuple[List[Run], str]:
+    """(the finished runs in this folder that help, what to say of a run that has this model's name and is not used). They are those of this
+    model file, by its digest and that of the run's file and never by a name, and those of any model on this machine or its kind."""
+    found, unlike, unknown = [], False, False
+    for folder, setup in _setups(folders):
+        theirs, place = setup["model"], where(setup["machine"], now)
+        mine = bool(theirs.get("sha256") and theirs.get("sha256") == model.get("sha256"))
+        if not mine and theirs["label"] == model["label"]:
+            unlike, unknown = unlike or bool(theirs.get("sha256") and model.get("sha256")), unknown or not (theirs.get("sha256") and model.get("sha256"))
+        mine = mine and setup.get("protocol", index.PROTOCOL) == index.PROTOCOL  # with thinking the other way it writes another amount
+        if not mine and place == OTHER:
+            continue
+        try:
+            summary = index.read_run(folder)
         except (index.IndexError_, OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         ran = summary.get("speed") or {}
         if ran:
-            found.append(Run(saved.parent, summary, place, mine, ran["run"]))
-    return found
+            found.append(Run(folder, summary, place, mine, ran["run"]))
+    note = "" if any(one.mine for one in found) else "An earlier run with this name was of another file, so it is not used" if unlike else \
+        "An earlier run with this name is not used, because nothing says that it was of the same file" if unknown else ""
+    return found, note
 
 
 def _written(index: Any, run: Run, component: str, last: int) -> Optional[Tuple[float, float]]:
