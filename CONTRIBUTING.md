@@ -98,6 +98,26 @@ This is not about maximizing process. It is about keeping InferGrade welcoming f
 
 ## Testing
 
+### Prerequisites
+
+For the Python tests:
+
+- Python 3.12 (`.python-version`). The core supports 3.8 or newer, and the
+  Python tests in CI use 3.11.
+- OpenSSL 3, for the runtime catalog tests. macOS ships LibreSSL, so run
+  `brew install openssl@3`. The catalog scripts use `OPENSSL_BIN` if it is set.
+  Otherwise they take the first OpenSSL 3 on `PATH`, then Homebrew's copy.
+
+For the Rust and desktop checks as well:
+
+- Rust through [rustup](https://rustup.rs), which installs the version, clippy
+  and rustfmt named in `rust-toolchain.toml`.
+- Node 22 (`.nvmrc`).
+- On Linux, the system packages in the "Install Linux build dependencies" step
+  of `.github/workflows/ci.yml`.
+
+### Checks
+
 Run the full local Python verification pass with:
 
 ```bash

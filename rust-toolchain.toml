@@ -1,0 +1,5 @@
+# rustup reads this file and fetches this compiler when it is missing.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
