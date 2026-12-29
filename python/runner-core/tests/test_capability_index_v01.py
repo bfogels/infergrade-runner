@@ -5,6 +5,7 @@ No model, server or harness runs here. Run folders are made up in the lane's sha
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 from pathlib import Path
 import subprocess
@@ -184,7 +185,7 @@ class ChosenByName(Runs):
         model.write_bytes(b"gguf")
         asked = []
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             component = next(name for name, panel in index.TIERS["standard"].items() if panel == request["panel"])
             asked.append(component)
             folder.mkdir(parents=True)

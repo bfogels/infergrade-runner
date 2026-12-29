@@ -3,6 +3,7 @@
 Old and new are paired on both sides against a stand-in Hub. The index run is the real one, with the lane, the downloads and the machine
 replaced as in test_capability_index_job.py. No model, no Hub and no network.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import io
@@ -143,6 +144,9 @@ class Pairings(worker.RealRunHere):
 
     def test_a_new_hub_and_a_new_worker_run_the_very_definition_that_the_job_names(self):
         claim = Offered.claim(self, WITH)
+        few = mock.patch.object(index.escalate, "memory_of", lambda request, cache, say, go=None: {"cache_mib_per_token": 0.2, "other_mib": 100.0, "working_set_mib": 27648.0, "processor_mib": 0.0})
+        few.start()  # room for two of the largest place, so an older index asks with its first limit first
+        self.addCleanup(few.stop)
         for name, tier, first, limits, words in ((CURRENT, "quick", "gpqa-diamond-50-v1", None, ["--tier-name", "standard"]),
                                                  (CURRENT, "standard", "gpqa-diamond-100-v1", None, ["--tier-name", "complete"]),
                                                  (OLDER, "quick", "gpqa-diamond-50-v1", [8192, 32768], ["--tier", "quick"]),
@@ -177,7 +181,7 @@ class Pairings(worker.RealRunHere):
             bursts.append(count)
             return 100.0 * min(count, 8) - count
         patches = [mock.patch.object(target, name, value) for target, name, value in (
-            (index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say: say("looking at the free memory for 45 seconds") or seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
+            (index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say, go=None: say("looking at the free memory for 45 seconds") or seen), (escalate, "free_mac_mib", lambda _seen: 15200.0),
             (measured, "burst", burst), (measured, "busy", lambda: None), (measured.lane, "_free_port", lambda: 18080),  # no socket is opened
              (measured.lane, "leashed", lambda *_: contextlib.nullcontext()), (measured.lane, "_wait_ready", lambda *_: None),
             (index_job, "Progress", Heard), (lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named)))]
@@ -185,7 +189,7 @@ class Pairings(worker.RealRunHere):
             for patch in patches:
                 stack.enter_context(patch)
             outcome, hub, report = self.hand_out(job(DRAFT, SHA[DRAFT]), WITH)
-            self.assertEqual((outcome["status"], hub.status, self.asked[0][2]["concurrency"], report["setup"]["tier"], "slots_given" in report["setup"]), ("completed", "completed", 8, "quick", False), self.said[-5:])
+            self.assertEqual((outcome["status"], hub.status, self.asked[0][2]["concurrency"], report["setup"]["tier"], report["setup"]["slots_given"]), ("completed", "completed", 8, "quick", False), self.said[-5:])
             why = report["components"][0]["at_once_chosen"]
             self.assertEqual((why["used"], why["because"], why["chosen_by"], why["measurement"]["words"]),
                              (8, "fastest_measured", "measured_on_this_machine", "9 at once was 0.1% slower than 8 with every place busy, so 8"))

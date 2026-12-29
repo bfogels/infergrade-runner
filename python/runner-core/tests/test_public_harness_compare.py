@@ -1,4 +1,5 @@
 """Comparing finished runs: only fair pairs, no verdict from runs that cannot carry one, and every result with its limit."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import hashlib

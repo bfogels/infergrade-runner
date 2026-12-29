@@ -99,7 +99,7 @@ def described(report: Mapping[str, Any], index: Any) -> Dict[str, Any]:
                  and (limit != index.COMPONENTS[name]["reply"] or index.COMPONENTS[name].get("reply_ceiling"))}
         return {"index": report["index"]["index"], "tier": setup["tier"], "protocol": setup["protocol"], "sampler": setup["model"]["sampler"], "slots": setup["slots"],
                 "limits": {"component_wall_seconds": int(setup["hours"] * 3600)}, "model": {"label": setup["model"]["label"], "sha256": setup["model"]["sha256"]},
-                **{name: setup[name] for name in ("batch", "round") if setup.get(name)}, **({"reply_limits": fixed} if fixed else {})}
+                **({"batch": setup["batch"]} if setup.get("batch") else {}), **({"round": setup["round"]} if setup.get("round", 1) > 1 else {}), **({"reply_limits": fixed} if fixed else {})}
     except KeyError as error:
         raise index.IndexError_("the saved run has no %s, which the Hub needs. An earlier version made it; ask that model again in a new folder" % error) from None
 
@@ -141,7 +141,7 @@ def send(api_url: str, body: Mapping[str, Any], index: Any) -> Dict[str, Any]:
 def prepared(output: Path, index: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """What is sent for this folder, and the report as it stays here."""
     report = finished(output, index)
-    sent = without_this_machine(report, output)
+    sent = index_job.for_the_hub(without_this_machine(report, output))
     return {"run": described(sent, index), "report": sent, "report_sha256": lane._digest(sent)}, report
 
 

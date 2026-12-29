@@ -4,6 +4,7 @@ No model, GPU, server or Hub. The installed Runner here is a copy of what the de
 temporary folder, run by a Python that sees nothing else: no scripts/, no repository and no site-packages. The lane, the
 downloads and the machine are replaced there as `test_capability_index_job` replaces them for the real run.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
 import io
@@ -48,7 +49,7 @@ if given["what"] == "refusal":
 else:
     index, asked = index_job.index_run(), []
 
-    def run(request, folder, cache, resume=False, say=None, beside_others=False):
+    def run(request, folder, cache, resume=False, say=None, beside_others=False, go=None, by_this_macs_memory=False):
         asked.append(request["panel"])
         folder.mkdir(parents=True, exist_ok=True)
         report = given["reports"][request["panel"]]
@@ -69,7 +70,9 @@ else:
                         ("server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "the pinned server"}),
                         ("fetch", fetch), ("machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), ("wait_until_free", lambda say, shared=False: None)):
         setattr(index, name, value)
-    index.escalate.memory_of = lambda request, cache, say: None
+    # A machine with room: a job starts nothing where it cannot be known whether there is any.
+    index.escalate.memory_of = lambda request, cache, say, go=None: {"cache_mib_per_token": 0.0, "other_mib": 100.0, "working_set_mib": 27648.0, "processor_mib": 0.0}
+    index.escalate.mac_memory, index.escalate.MAC_SETTLES_SECONDS, index.MEASURED_ON = lambda enough=None: {"mib": 24000.0, "stands": False}, 0, ()
     lane.run, lane.rescore, lane.readiness_problem = run, rescore, lambda *_: None
     jobs._saved_cuda_mask, index_job.cards = lambda: None, lambda: None  # the cards of this machine are not the test's
     model = work / "model.json"
@@ -382,7 +385,7 @@ class Installed(unittest.TestCase):
         self.assertIn("Runner    v" + __version__, (self.work / "by-hand" / "index-report.txt").read_text())
         # The job: claimed with the offer, run in its own folder, and its report sent as the run wrote it.
         self.assertEqual(said["job"], {"claimed": True, "job_id": "job-00000001", "status": "completed", "stop": False})
-        self.assertEqual(said["sent"], json.loads((self.work / "state" / "job-00000001" / "index" / "index-report.json").read_text()))
+        self.assertEqual(said["sent"], {**json.loads((self.work / "state" / "job-00000001" / "index" / "index-report.json").read_text()), "publishable": False})
         self.assertEqual((said["sent"]["setup"]["commit"], said["sent"]["setup"]["model"]["sampler"], said["sent"]["index"]["index"]), ("v" + __version__, JOB["sampler"], JOB["index"]))
         self.assertIn(index_job.JOB_TYPE, said["types"])
         options = said["claim"]["capability_index"].pop("options")  # the copy carries the panel of every batch

@@ -1,4 +1,5 @@
 """A failure after every profile is recorded must not demote the last profile or cause it to run again on resume."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import os
 import shutil

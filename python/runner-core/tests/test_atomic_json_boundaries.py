@@ -5,6 +5,7 @@ replace, a failure while syncing the directory propagates but the target
 already holds the complete NEW bytes. No temporary file survives either way.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import errno
 import os
 import stat

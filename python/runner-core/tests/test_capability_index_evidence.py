@@ -1,6 +1,7 @@
 """What a report shows of how its run was asked, and how long a question took. With files as the lane and its server leave them: no model or server runs here."""
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import math
 from pathlib import Path
@@ -216,6 +217,21 @@ class TheServersOwnWord(unittest.TestCase):
             self.assertTrue(len(one["reasoning"]["levels"]) > 1 or one["reasoning"]["switch"] and not one["reasoning"]["levels"], name)
 
 
+    def test_nobody_waits_zero_seconds_or_less(self):
+        for waited, words in (([0.0, 0.0, 8.5], "before that half did not wait, and one waited 8.5 s"), ([0.0, 2.0, 8.5], "before that half waited 2.0 s or less, and one waited 8.5 s"), ([0.0] * 3, None)):
+            figures = evidence._figures("question", [10.0, 11.0, 12.0], waited, 8, evidence.DOOR, "")
+            said = evidence.time_rows({"components": [{"name": "X", "time_per_task": figures}]})[0][2]
+            self.assertIn(words or "8 at once", said)
+            self.assertEqual("wait" in said, bool(words))
+
+    def test_what_told_apart_counts_is_said(self):
+        for kind, against, apart, words in (("two_documented_levels", "low", 0, "That number is the same at low effort, so it is the prompt itself that shows the level"), ("on_against_off", "off", 3, "All of them would have another number with thinking off"),
+                                            ("on_against_off", "off", 2, "2 of them would have another number with thinking off"), ("declared_marker", None, 0, None)):
+            setup = {"reasoning": {"level": "high"}, "reasoning_confirmed": {"confirmed": True, "kind": kind, "against": against, "because": "", "prompts": {"questions": 3, "as_rendered": 3, "told_apart": apart}}}
+            said = evidence._confirmed_words(setup)
+            self.assertIn("All 3 questions reached the model as it renders them", said)
+            self.assertTrue(said.endswith("by the number of tokens. " + words if words else "as it renders them"), said)
+
     def test_two_builds_with_one_program_are_told_apart_by_what_lies_beside_it(self):
         """By Runner's table of builds, in the words that it has: `server_sha256` and `beside_server_sha256` of each archive."""
         table = {"current": "b13714", "builds": {"b13714": {"archives": {"metal": {"server_sha256": "1" * 64, "beside_server_sha256": "7" * 64}}}, "b13368": {"archives": {
@@ -418,7 +434,7 @@ class WhatARunRecords(v01.Runs):
         words = ("--thinking-levels", "low,high", "--thinking-source", SOURCE)
         self.assertEqual(run("one", *words)[0], 0)
         self.assertEqual(self.found("one")["setup"]["reasoning_confirmed"], {"confirmed": True, "kind": "two_documented_levels", "against": "low", "because": "another_documented_level_renders_otherwise", "prompts": {"questions": 160, "as_rendered": 160, "told_apart": 160}})
-        self.assertIn("Reasoning thinking at high effort, confirmed: the server's prompt is another one at low effort. All 160 questions reached the model as it renders them\n", (self.root / "one/index-report.txt").read_text())
+        self.assertIn("Reasoning thinking at high effort, confirmed: the server's prompt is another one at low effort. All 160 questions reached the model as it renders them, by the number of tokens. All of them would have another number at low effort\n", (self.root / "one/index-report.txt").read_text())
         self.assertEqual(json.loads((self.root / "one/index-run.json").read_text())["setup"]["reasoning"]["source"], SOURCE)
         self.shows = lambda request: {}
         self.assertEqual(run("two", *words)[0], 0)

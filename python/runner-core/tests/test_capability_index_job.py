@@ -3,6 +3,7 @@
 No model, GPU, server or real Hub. In the first classes the index run is a stand-in that only records how it was called. In
 the last one it is the real run, `infergrade.capability_index`, with the lane, the downloads and the machine replaced.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import hashlib
@@ -932,8 +933,9 @@ class StandInRun(Worker):
         bodies = self.sent(hub)
         self.assertEqual(self.once(hub), {"claimed": True, "job_id": "job-00000001", "status": "completed", "stop": False})
         written = json.loads((self.folder / "index" / "index-report.json").read_text())
-        self.assertEqual(bodies, [{"claim_id": bodies[0]["claim_id"], "report_sha256": lane._digest(written), "report": written}])
-        self.assertEqual((hub.status, hub.digest), ("completed", lane._digest(written)))
+        marked = {**written, "publishable": False}
+        self.assertEqual(bodies, [{"claim_id": bodies[0]["claim_id"], "report_sha256": lane._digest(marked), "report": marked}])
+        self.assertEqual((hub.status, hub.digest), ("completed", lane._digest(marked)))
         self.assertEqual((written["experimental"], written["publishable"]), (True, False))  # without these two the Hub takes no report
         self.assertEqual(json.loads((self.folder / "result.json").read_text()), written)
 
@@ -1275,20 +1277,22 @@ class SetupFileTests(Worker):
 
 def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished"):
     """`lane.run` for the real index run: every panel of a tier answered by a made-up model, half of it right."""
-    def run(request, folder, cache, resume=False, say=None, beside_others=False, no_room=None):
+    def run(request, folder, cache, resume=False, say=None, beside_others=False, go=None, by_this_macs_memory=False, settle=None):
         made = index.batches.plan(index.TIERS, index.DEFINITION["batches"])
         component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in index.TIERS.values())
                          or (name in made and request["panel"] in [index.batches.panel_of(made[name], number) for number in range(1, len(made[name]["batches"]) + 1)]))
+        begun = {"concurrency": request.get("concurrency", 1), "server": {"context_tokens": request["server"]["context_tokens"]}, "limits": request["limits"]}
+        go.spend(begun["concurrency"], begun["server"]["context_tokens"])  # as the lane does where it starts the server
         asked.append((component, resume, request))
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True}]}))
+        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": begun, "attempts": [{"asked": True}]}))
         during(component)
         ending = ends(component)
         # Where a benchmark's programs ran is what the request said, as the lane records it: the index counts no run that names no sandbox.
         report = report_of(component, request["panel"], 0.5, limit=request["limits"]["output_tokens_per_item"], state="complete" if ending == "finished" else "incomplete",
                            outcome=ending, where=request.get("model_code"))
-        (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
-        report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
+        (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": begun, "attempts": [{"asked": True}]}))
+        report["identity"].update(model={"sha256": request["model"]["sha256"]}, concurrency=begun["concurrency"], server={**(report["identity"].get("server") or {}), **begun["server"]})
         left_by_the_lane(folder, report, regrade=None)  # with the digest of its settings, which every report of the lane carries
         return report
     return run
@@ -1315,7 +1319,9 @@ class RealRunHere(Worker):
                 (index, "prepare", lambda panels, say, cache=None, python=None: {}), (index, "harness_python_problem", lambda harnesses, requested, cache: None),
                 (index, "server_files", server_files), (index, "fetch", mock.Mock(side_effect=AssertionError("a test fetches nothing"))),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
-                (index.escalate, "memory_of", lambda request, cache, say: None), (index.escalate, "mac_memory", lambda enough=None: None),
+                # A machine with room for whatever is asked: a run that nobody watches starts nothing where it cannot be known whether there is room.
+                (index.escalate, "memory_of", lambda request, cache, say, go=None: {"cache_mib_per_token": 0.0, "other_mib": 100.0, "working_set_mib": 27648.0, "processor_mib": 0.0}),
+                (index.escalate, "mac_memory", lambda enough=None: {"mib": 24000.0, "stands": False}), (index.escalate, "MAC_SETTLES_SECONDS", 0), (index, "MEASURED_ON", ()),
                 (lane, "run", lane_stand_in(self.asked, lambda component: self.during(component), lambda component: self.ends(component))), (lane, "rescore", rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -1393,7 +1399,7 @@ class RealRun(RealRunHere):
     def test_and_before_the_first_question_where_only_the_loaded_model_shows_it(self):
         for room, refused in ((7000.0, True), (9000.0, True), (16000.0, False)):
             with self.subTest(room), self.usable(room), mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index.escalate, "MAC_SETTLES_SECONDS", 0), \
-                    mock.patch.object(index.escalate, "memory_of", lambda request, cache, say: dict(self.TAKES)):
+                    mock.patch.object(index.escalate, "memory_of", lambda request, cache, say, go=None: dict(self.TAKES)):
                 shutil.rmtree(self.work / "state", ignore_errors=True)
                 hub, self.asked[:] = FakeHub(dict(self.job, slots=4)), []
                 outcome = self.once(hub)
@@ -1401,7 +1407,7 @@ class RealRun(RealRunHere):
 
     def test_a_person_can_start_it_all_the_same_and_is_warned_and_the_report_says_it(self):
         with self.usable(5900.0), mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index.escalate, "MAC_SETTLES_SECONDS", 0), \
-                mock.patch.object(index.escalate, "memory_of", lambda request, cache, say: dict(self.TAKES)):
+                mock.patch.object(index.escalate, "memory_of", lambda request, cache, say, go=None: dict(self.TAKES)):
             out, model = io.StringIO(), self.work / "model.json"
             model.write_text(json.dumps({"label": "some-model-q4", "path": str(self.model), "sampler": JOB["sampler"]}))
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -1481,8 +1487,10 @@ class RealRun(RealRunHere):
         with mock.patch.dict(os.environ, {"USER": "runner", "LOGNAME": "quick"}):  # a user whose name is a word of the report changes nothing in it
             self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
         report = bodies[0]
-        self.assertEqual(report, json.loads((self.folder / "index" / "index-report.json").read_text()))
-        self.assertEqual((report["version"], report["experimental"], report["publishable"]), (index.VERSION, True, False))
+        kept = json.loads((self.folder / "index" / "index-report.json").read_text())
+        self.assertNotIn("publishable", {**kept, **json.loads((self.folder / "result.json").read_text())})  # what stays here says nothing of whether a run is public
+        self.assertEqual(report, {**kept, "publishable": False})
+        self.assertEqual((report["version"], report["experimental"], report["publishable"]), (index.VERSION, True, False))  # on the way out, or the Hub refuses it
         setup, tier = report["setup"], index.TIERS["quick"]
         # It is the run that the job asked for, as the Hub's reader compares it: index, tier, protocol, sampler and time limit.
         self.assertEqual((report["index"]["index"], setup["tier"], setup["protocol"], setup["model"]["sampler"], 3600 * setup["hours"]),
@@ -1512,6 +1520,8 @@ class RealRun(RealRunHere):
         hub = FakeHub(dict(self.job, batch=2, slots=3))
         bodies = self.sent(hub)
         self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
+        self.assertEqual({name: bodies[0]["setup"][name] for name in ("one_queue", "slots_given", "asked_once", "round", "at_once", "customer")},
+                         {"one_queue": False, "slots_given": True, "asked_once": False, "round": 1, "at_once": None, "customer": None})
         setup, second = bodies[0]["setup"], index.batches.asked(index.TIERS, 2, None, index.DEFINITION["batches"])[0]
         self.assertEqual((setup["tier"], setup["batch"], setup["slots"], setup["panels"]), ("quick", 2, 3, second))
         self.assertEqual((bodies[0]["batch"]["number"], {row["panel"] for row in bodies[0]["components"]}), (2, set(second.values())))
@@ -1747,7 +1757,7 @@ class DeliverTests(RealRunHere):
         self.assertIn("the Hub keeps the report: result xjob-00000001\nto see it, sign in to the Hub and open /capability-index.html?job=xjob-00000001\n", out)
         self.assertEqual(self.files(), before)  # it only reads the folder
         body = self.bodies[0]
-        self.assertEqual(body["report"], json.loads(before["index-report.json"]))
+        self.assertEqual(body["report"], {**json.loads(before["index-report.json"]), "publishable": False})  # the mark that the Hub asks for
         setup = body["report"]["setup"]
         self.assertEqual(body["run"], {"index": CURRENT, "tier": "quick", "protocol": "reference_v1", "sampler": JOB["sampler"], "slots": setup["slots"],
                                        "limits": {"component_wall_seconds": 9000}, "model": {"label": "some-model-q4", "sha256": setup["model"]["sha256"]}})
@@ -1856,7 +1866,7 @@ class DeliverTests(RealRunHere):
                 body, report = self.bodies[0], json.loads(json.dumps(index.read_run(self.output)))
                 # The reason stands in three places of a report. All else is what the records say, byte for byte.
                 expected = json.loads(json.dumps(report).replace(json.dumps(why)[1:-1], json.dumps(sent or why)[1:-1]))
-                self.assertEqual({**body["report"], "written": None}, {**expected, "written": None})
+                self.assertEqual({**body["report"], "written": None}, {**expected, "written": None, "publishable": False})
                 self.assertGreaterEqual(json.dumps(body["report"]).count(json.dumps(sent or why)[1:-1]), 3)
                 text = json.dumps(body)
                 for private in (str(self.work), "/Volumes", "Drive", "private/project", "models/x", "somebody", "box-of", "a.log", self.TOKEN):

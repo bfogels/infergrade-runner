@@ -3,6 +3,7 @@
 The last class is opt-in, like test_public_harness_real. It sends the packet's own requests
 through the real harnesses to a stand-in server.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import hashlib

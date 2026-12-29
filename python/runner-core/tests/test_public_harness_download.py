@@ -1,4 +1,5 @@
 """Transient failures during prepare, with no network or real sleeps."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import http.server
 import io

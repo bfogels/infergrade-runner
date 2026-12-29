@@ -6,6 +6,7 @@ are kept apart, or taken together, for the wrong reason. No model, server or har
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import json
 from pathlib import Path
@@ -155,6 +156,66 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
         self.assertEqual(json.loads((self.root / "compare.json").read_text())["components_used"], SHARED)
         self.assertTrue(batches.same_run_setup(self.ran("queue-8")[0], self.ran("alone-4")[0]))  # by which `--batch next` finds what is held
 
+    def test_how_a_run_was_asked_is_written_also_where_it_is_the_usual_way(self):
+        run, _, _ = self.with_a_queue()
+        for name, words, said in (("alone", (), {"one_queue": False, "slots_given": False, "at_once": {"chosen_by": "this_macs_free_memory", "most": 16}}),
+                                  ("queue", ("--one-queue", "--slots", "4"), {"one_queue": True, "slots_given": True, "at_once": None})):
+            self.assertEqual(run(name, *words)[0], 0)
+            setup, report = self.ran(name)
+            expected = {**said, "asked_once": True, "batch": None, "customer": None, "terminal_bench_turns": None}
+            for one in (setup, report["setup"]):  # the folder's own record, and what a worker sends
+                self.assertEqual({key: one[key] for key in expected}, expected, name)
+                self.assertEqual((one["reasoning"]["level"], one["model"]["source"], "round" in one), ("the_templates_default", None, False))
+        self.assertEqual(run("batch", "--batch", "2")[0], 0)
+        self.assertEqual([self.ran("batch")[0][key] for key in ("batch", "round")], [2, 1])
+
+    def older(self, name):
+        """This run's folder as an earlier version left it: without the fields whose value was the usual one."""
+        place = self.root / name / "index-run.json"
+        saved = json.loads(place.read_text())
+        gone = [key for key, usual in index.USUAL.items() if key in saved["setup"] and saved["setup"][key] == usual]
+        for key in gone:
+            del saved["setup"][key]
+        del saved["setup"]["model"]["source"]
+        place.write_text(json.dumps(saved))
+        self.assertIn("one_queue", gone)
+        return gone
+
+    def test_a_folder_from_before_stays_without_them_and_matches_as_it_did(self):
+        run, _, _ = self.with_a_queue()
+        self.assertEqual(run("runs/old")[0], 0)
+        gone = self.older("runs/old")
+        shutil.rmtree(self.root / "runs/old/runs/ifbench")
+        # Continued: it goes on, and what it did not record is not said for it now, in its record or in its report.
+        code, said = run("runs/old")
+        self.assertEqual((code, "another setup" in said), (0, False), said)
+        for setup in (self.ran("runs/old")[0], self.ran("runs/old")[1]["setup"]):
+            self.assertEqual((set(gone) & set(setup), "source" in setup["model"]), (set(), False))
+        # What differs from the usual is still another setup, by the same words as before.
+        for words, named in ((("--one-queue",), "one_queue"), (("--slots", "4"), "slots, at_once"), (("--batch", "2"), "batch")):
+            code, said = run("runs/old", *words)
+            self.assertEqual((code, "holds a run with another setup (%s" % named in said), (2, True), said)
+        # `--batch next`: it holds batch 1 for a run by itself and, in this index, for one in a queue.
+        self.assertEqual(run("runs/next", "--batch", "next")[0], 0)
+        self.assertEqual(self.ran("runs/next")[0]["batch"], 2)
+        self.assertEqual(run("runs/after", "--batch", "next", "--one-queue")[0], 0)
+        self.assertEqual(self.ran("runs/after")[0]["batch"], 3)
+        # `pool`: one setup with a new run, and how the older one was asked is not guessed.
+        self.assertEqual(run("runs/new", "--one-queue")[0], 0)
+        said, found = self.pooled("runs/old", "runs/new")
+        self.assertEqual((found["separated"], [len(one["runs"]) for one in found["components"]]), ([], [2] * 4), said)
+        self.assertEqual(set(found["pooled_all_the_same"]["one queue"]), {"not recorded", "in one queue"})
+
+    def test_an_older_candidates_folder_is_told_from_a_queue_as_before(self):
+        run, _, _ = self.with_a_queue()
+        words = ("--index", CANDIDATE_16, "--tier", "quick")
+        self.assertEqual(run("runs/old", *words)[0], 0)
+        self.older("runs/old")
+        self.assertEqual(run("runs/old", *words)[0], 0)
+        self.assertEqual(run("runs/next", *words, "--batch", "next")[0], 0)
+        self.assertEqual(run("runs/queue", *words, "--batch", "next", "--one-queue")[0], 0)  # there a queue is another setup, which holds nothing yet
+        self.assertEqual([self.ran("runs/" + name)[0]["batch"] for name in ("next", "queue")], [2, 1])
+
     def test_what_was_asked_otherwise_is_not_pooled(self):
         self.with_a_queue()[0]("now")
         run = stable.WhatIsStoredAndShown.run_with_stand_ins(self)[0]
@@ -293,7 +354,7 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
             return {name: ended.get(name) for name, _, _ in asked}
 
         for name, words, enough, short in (("fit", (), 15200.0, 4500.0), ("given", ("--slots", "4"), 15200.0, 7000.0)):  # none at once; two, where four were asked for
-            with mock.patch.object(index.escalate, "free_mac_mib", look), mock.patch.object(index, "warn_over_budget", side_effect=AssertionError("nobody would see it")):
+            with mock.patch.object(index.escalate, "free_mac_mib", look):
                 for steady in (0, 1):  # after its server said what it takes, and when the queue is to be started
                     together.clear()
                     free[:] = [enough] * steady + [short]
@@ -311,6 +372,103 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
                 free[:] = [enough]
                 code, said = run(name, "--one-queue", "--unattended", *words)
                 self.assertEqual((code, together), (0, [(1, at_once), (3, at_once)]), said)
+                self.assertNotIn("WARNING", said)
+
+    def test_plan_names_the_kept_number_and_only_what_is_missing(self):
+        here = {"accelerator": "metal", "system": "Darwin", "machine": "arm64", "os": "1", "chip": "Apple A", "gpus": [], "cpu_count": 8, "python": "3", "memory_bytes": 1 << 35}
+        files, cache, model, pin = self.root / "files", self.root / "cache", index.MODELS["spark-x2.6-4b"], index.runtime_pin("metal")
+        seen, free = {"cache_mib_per_token": 0.05, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0}, [28000.0]
+        prepared = [False]
+
+        def verify(_home, spec, benchmarks=None, unfinished=False):
+            if not prepared[0]:
+                raise lane.HarnessError("the harness is not prepared")
+
+        def plan(*words):
+            code, said = self.said("plan", "--model", "spark-x2.6-4b", "--output", self.root / "runs/next", "--files", files, *words)
+            self.assertEqual(code, 0, said)
+            return said.splitlines()
+
+        def placed(path, size):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("wb") as handle:
+                handle.truncate(size)  # a file of that length that takes no room on the disk
+        with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(index, "machine", lambda kind: dict(here)), mock.patch.object(lane, "default_cache", lambda: cache), \
+                mock.patch.object(index.escalate, "mac_look", lambda: {"free": free[0], "others": 1000.0}), mock.patch.object(lane, "verify_prepared", verify):
+            said = plan()
+            self.assertTrue(said[0].endswith("at most 16 questions at once: as many as this Mac's free memory holds when the run starts, and of those the number that a short measurement then finds fastest"), said[0])
+            self.assertIn("Downloads that a run here still needs: the model (2.6 GB), the pinned llama-server, about 1.2 GB of benchmark tools.", said)
+            self.assertIn("Benchmark data that is fetched once, on first use: GPQA Diamond (2 MB), LiveCodeBench v6 (124 MB).", said)
+            # The model, the server and what the server took are here now, and a measurement of up to eight at once is kept.
+            placed(files / model["file"], model["bytes"])
+            placed(files / (index.RUNTIMES["metal"] + ".tar.gz"), pin["size_bytes"])
+            server = files / index.RUNTIMES["metal"] / "llama-server"
+            placed(server, 5)
+            (server.parent / ".infergrade-unpacked.json").write_text(json.dumps({"archive_sha256": pin["sha256"], "server": "llama-server"}))
+            kept = cache / index.at_once_measured.KEPT
+            kept.mkdir(parents=True)
+            (kept / (index.TAKES % model["sha256"][:32])).write_text(json.dumps(seen))
+            request = {"model": {"sha256": model["sha256"]}, "server": {"binary": str(server), "binary_sha256": pin["server_sha256"], "context_tokens": 40960, "gpu_layers": 99}}
+            key = index.at_once_measured.key_of(request, here, index.at_once_measured.SETTINGS)
+            (kept / ("%s.json" % lane._digest(key)[:32])).write_text(json.dumps({"key": key, "seconds": 90.0, "measured": "2026-12-28T10:11:12Z",
+                                                                                "readings": {count: [50.0 * count, 50.1 * count, 50.2 * count] for count in (1, 2, 3, 4, 7, 8)}}))
+            said = plan()
+            self.assertTrue(said[0].endswith(", 8 at once is the number that this server wrote fastest with on this machine (kept, measured 2026-12-28). Memory holds more now, so a run first measures 11 as well. "
+                                             "Fewer where memory holds fewer when the run starts"), said[0])
+            self.assertTrue([line for line in said if line.startswith("Memory: 11 at once fit now")], said)
+            self.assertIn("Downloads that a run here still needs: about 1.2 GB of benchmark tools.", said)
+            free[0] = 21000.0
+            self.assertIn("(kept, measured 2026-12-28). Fewer where memory holds fewer", plan()[0])
+            self.assertIn("2 questions at once", plan("--slots", "2")[0])  # a number given by hand is that number
+            prepared[0] = True
+            for name, panel in index.TIERS["quick"].items():
+                pinned = lane.load_panel(panel)
+                if "sha256" in pinned["dataset"]:
+                    placed(lane.harness_home(lane.harness_pins(lane.load_pins(), pinned["harness"]), cache) / "scorers" / pinned["benchmark"] / pinned["dataset"]["file"], pinned["dataset"]["size_bytes"])
+            said = plan()
+            self.assertIn("Nothing needs downloading: the model, the server, the benchmark tools and their data are here.", said)
+            self.assertFalse([line for line in said if line.startswith(("Downloads", "Benchmark data"))])
+            placed(files / model["file"], 5)  # another file of that name
+            self.assertIn("Downloads that a run here still needs: the model (2.6 GB).", plan())
+
+    def test_a_measurement_is_no_look_at_the_memory(self):
+        """Release Engineering's and Astra's case: the memory falls while the number at once is measured, and the measurement succeeds or fails."""
+        run, together, _ = self.with_a_queue()
+        burst, asked, plain = index.at_once_measured.burst, [], lane.run
+
+        def alone(request, *given, **named):
+            asked.append(request.get("concurrency", 1))
+            return plain(request, *given, **named)
+
+        for fails in (False, True):
+            for left, places in ((15200.0, 9 if fails else 8), (7000.0, 2), (6000.0, 1), (4500.0, 0), (None, 0)):  # by the figures of this stand-in: nine, two, one and none. And no reading at all
+                for words in (("--one-queue",), ()):
+                    with self.subTest((fails, left, words)):
+                        measured = []
+
+                        def reading(*given):
+                            measured.append(1)  # noqa: B023 - called here and now
+                            if fails:  # noqa: B023
+                                raise OSError("the server went away")
+                            return burst(*given)
+                        together.clear()
+                        asked.clear()
+                        shutil.rmtree(self.root / "cache", ignore_errors=True)  # nothing is kept of the case before
+                        name = "%s-%s-%d" % (fails, left, len(words))
+                        with mock.patch.object(index.escalate, "free_mac_mib", lambda _seen: left if measured else 15200.0), mock.patch.object(index.at_once_measured, "burst", reading), mock.patch.object(lane, "run", alone):  # noqa: B023
+                            code, said = run(name, "--unattended", "--measure-again", *words)
+                        self.assertTrue(measured)
+                        if not places:
+                            self.assertEqual((code, together, asked, "capability index: %s" % (index.UNAVAILABLE if left is None else index.OVER_BUDGET + ": ") in said), (2, [], [], True), said)
+                            continue
+                        shared = [(4, places)] if words and places > 1 else []
+                        self.assertEqual((code, together, asked), (0, shared, [] if shared else [places] * 4), said)
+                        row, text = self.ran(name)[1]["components"][0], (self.root / name / "index-report.txt").read_text()
+                        chosen = 9 if fails else 8
+                        capped = {"from": chosen, "to": places, "because": "less_memory_was_free_at_the_start"} if places < chosen and (shared or not words) else None
+                        self.assertEqual((row["slots"], row["at_once_chosen"]["used"], row["at_once_chosen"].get("capped")), (places, places, capped))
+                        self.assertEqual("GPQA Diamond %d instead of %d" % (places, chosen) in text, bool(capped))
+                        self.assertEqual("GPQA Diamond %d instead of %d" % (places, chosen) in (self.root / name / "index-report.html").read_text(), bool(capped))
 
     def test_readings_that_rank_the_numbers_at_once_are_in_no_speed_and_no_time(self):
         run, _, _ = self.with_a_queue()

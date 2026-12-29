@@ -12,6 +12,7 @@ Where the recorded text comes from (card ids replaced, columns that are not aske
 - No program on any card: empty, with exit code 1 from R595 on. github.com/hao-ai-lab/JetSpec issue 49.
 What nvidia-smi prints in this table for a lost card is not recorded anywhere we found, so every form is tried.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import errno
 import json

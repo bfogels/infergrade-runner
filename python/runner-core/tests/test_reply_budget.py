@@ -10,6 +10,7 @@ another draw says so for single questions.
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import io
 import itertools
 import json
@@ -440,7 +441,7 @@ class RunTests(unittest.TestCase):
         self.model.write_text(json.dumps({"label": "m-q4_k_m", "path": str(self.root / "M-Q4_K_M.gguf"), "sampler": SAMPLER}))
         self.asked, self.requests, self.interrupt = [], [], None
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             lane.validate_request(request)
             limit = request["limits"]["output_tokens_per_item"]
             self.asked.append((request["panel"], limit, resume))

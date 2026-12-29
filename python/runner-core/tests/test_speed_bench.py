@@ -6,6 +6,7 @@ llama-batched-bench output (tiny model, depths 256 and 512, 16 generated
 tokens, 2 repetitions, context 768); paths and device names are removed.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
 import http.client

@@ -3,6 +3,7 @@
 No card, image or model is involved, so nothing here is evidence about CUDA. The logs under
 fixtures/vllm/ say where their wording comes from. Tests with real AIPerf or real Docker are opt-in.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import hashlib

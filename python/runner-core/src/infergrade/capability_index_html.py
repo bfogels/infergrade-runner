@@ -18,6 +18,7 @@ import re
 import time
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from . import capability_index_at_once as at_once_measured
 from . import capability_index_batches as batches
 from . import capability_index_definition as definition
 from . import capability_index_evidence as evidence
@@ -530,6 +531,12 @@ def page(summary: Mapping[str, Any]) -> str:
         under += ["Not in those hours, because this run did not ask them: %s" % "; ".join("%s %s" % (TIER_NAMES.get(name, name), ", ".join(names)) for name, names in lacks.items())] if lacks else []
     if any(((one.get("at_once_chosen") or {}).get("memory") or {}).get("estimate_exceeded") for one in components):
         under.append("The memory estimate was exceeded when the run began. A person started it all the same, one at a time")
+    for words in dict.fromkeys("%d at once: %s" % (one["at_once_chosen"]["used"], at_once_measured.when_measured(one["at_once_chosen"])) for one in components
+                               if (one.get("at_once_chosen") or {}).get("because") == at_once_measured.MEASURED):
+        under.append(words)
+    smaller = [(one["name"], one["at_once_chosen"]["capped"]) for one in components if (one.get("at_once_chosen") or {}).get("capped")]
+    if smaller:
+        under.append("Started with fewer at once than was chosen, because less memory was free by then: %s" % ", ".join("%s %d instead of %d" % (name, why["to"], why["from"]) for name, why in smaller))
     if setup.get("shared_machine"):
         under.append("This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence")
     out.append(closed("All figures", "".join(table) + notes(under), "every number, with its decimal"))

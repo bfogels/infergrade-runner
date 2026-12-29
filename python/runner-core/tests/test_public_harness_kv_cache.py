@@ -3,6 +3,7 @@
 Every report here is written by the lane's own code, against the stand-in server and a stand-in harness.
 No model runs, so no score here says anything about a model or about a cache type.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import hashlib
 import json

@@ -1,4 +1,5 @@
 """One queue: several benchmarks of a run at one server, with a stand-in server and a stand-in harness. No real model, harness or network is used."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
 import http.client

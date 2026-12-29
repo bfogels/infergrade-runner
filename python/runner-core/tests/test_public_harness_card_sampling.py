@@ -2,6 +2,7 @@
 
 No real model, harness, card or network is used. The log lines in LogTests are copied from real logs of llama-server b13368 on an RTX 4090.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import json
 import os

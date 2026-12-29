@@ -4,6 +4,7 @@ Scoring with the real bundle runs only where one has been built (set
 INFERGRADE_NATIVE_IFEVAL_BUNDLE and INFERGRADE_PUBLIC_EVALUATORS_BUNDLE).
 Everything else uses tiny made-up replies and needs no bundle.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import hashlib
 import importlib.util

@@ -758,7 +758,7 @@ def run(args: argparse.Namespace) -> int:
             count += 1
             say("[%d of %d] %s, %s" % (count, len(setups) * len(panels), one["name"], panel))
             folder = output / "runs" / one["name"] / panel
-            note = index.run_component(folder, request_for(panel, one, found, kind, slots, args.reply_limit, args.hours), cards, say, cache)
+            note = index.run_component(folder, request_for(panel, one, found, kind, slots, args.reply_limit, args.hours), cards, say, cache, clear=index.not_watched)
             notes.setdefault(one["name"], {})[panel] = note
             write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
             if note.get("outcome") in ("interrupted", "killed"):

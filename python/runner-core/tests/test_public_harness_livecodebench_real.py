@@ -7,6 +7,7 @@ Opt-in, because it needs the prepared harness, the benchmark's data (124 MB) and
   INFERGRADE_TEST_LIVECODEBENCH=1 python3 -m unittest test_public_harness_livecodebench_real
 No model runs, so no score here says anything about a model, and no program here was written by one.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import os
 from pathlib import Path

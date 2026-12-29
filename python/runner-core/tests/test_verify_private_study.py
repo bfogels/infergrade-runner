@@ -1,5 +1,6 @@
 """Tests for scripts/verify_private_study.py (synthetic bundles only; no inference, network or real data)."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
 import importlib.util

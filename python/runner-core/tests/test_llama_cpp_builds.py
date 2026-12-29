@@ -1,4 +1,5 @@
 """The table of llama.cpp builds that the capability index runs on, and the script that moves it. No network: GitHub is a stand-in."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import datetime
 import hashlib

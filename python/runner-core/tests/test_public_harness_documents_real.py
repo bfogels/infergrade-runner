@@ -4,6 +4,7 @@ Opt-in, like test_public_harness_real, and it also needs the data:
   infergrade public-benchmark prepare --harness evalscope --data longbench_v2
 No model runs, so no score here says anything about a model.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import json
 import os

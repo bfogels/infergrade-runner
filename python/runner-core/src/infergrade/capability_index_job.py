@@ -519,7 +519,7 @@ class _Lines(io.TextIOBase):
 
 class OutOfRoom(lane.HarnessError):
     """The run has answers, and stopped where the memory estimate had no room for the next start. The same job continues in its folder.
-    `asked`: whether this attempt asked anything, or only found that there is still no room."""
+    `asked`: whether this attempt counts as one. It does not where it asked nothing and only found that there is still no room."""
 
     def __init__(self, words: str, asked: bool) -> None:
         super().__init__(words)
@@ -539,12 +539,12 @@ STOPPED = "stopped.json"  # in the job's folder: why its last attempt here start
 
 
 def earlier_ending(folder: Path) -> Optional[str]:
-    """For the line that says that a job is taken up again: what memory had to do with how it ended here before. One of three, which are three events: it was
-    not attempted; it had begun and nothing more was started; or the memory guard ended a benchmark while it was being asked. None where it was none of them."""
+    """For the line that says that a job is taken up again: what memory had to do with how it ended here before. One of four, which are four events: it was
+    not attempted; it had begun and nothing more was started; it was not known whether there was room; or the memory guard ended a benchmark while it was being asked. None where it was none of them."""
     for name in ("failed.json", STOPPED):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):
             reason = lane._load(folder / name)["reason"]
-            if reason.startswith((index_run().OVER_BUDGET, index_run().STOPPED_OVER_BUDGET)):
+            if reason.startswith((index_run().OVER_BUDGET, index_run().STOPPED_OVER_BUDGET, index_run().UNAVAILABLE)):
                 return reason
     for path in sorted((folder / "index" / "runs").glob("*/report.json")):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):
@@ -626,7 +626,7 @@ _FIELDS = frozenset("""index tier protocol version written commit runtime compon
     model_file panel panels harness benchmark unit floor_is regraded_by source repository revision provider accelerator system machine os chip python driver_version cards
     processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed
     level levels value build k v clock chains against kind""".split())
-_CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by stopped_by re_asks re_asks_why
+_CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by measured_by stopped_by re_asks re_asks_why
     re_asks_checked reason caveat says_below""".split())  # one word of a program's. More than one word is a reason
 _REASONS = frozenset(("problem", "regrade", "regrade_problem", "left_out"))
 _OWN_SENTENCES = frozenset("""why_not_counted words remarks read_before not_measured not_in_this_run beside holds unfinished diagnostics_unfinished cut_off_much thinking_much
@@ -740,6 +740,13 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
     return sendable(value, "")
 
 
+def for_the_hub(report: Mapping[str, Any]) -> Dict[str, Any]:
+    """An index report as it is sent. The Hub's queue takes a report of any kind only with `publishable: false`, its mark for what is none of its older, verified result
+    bundles, and refuses every other one with HTTP 400. So the mark is put on here, on the way out. The report itself does not have it, because there it says nothing true:
+    a run that is sent is public by the Hub's own rule, as WORKER_NOTICE and DELIVER_NOTICE say. It can go when no Hub asks for it any more."""
+    return {**report, "publishable": False}
+
+
 def local_folders(folder: Path, setup: Mapping[str, Any], machine: Machine = Machine()) -> List[Path]:
     """The folders of this machine that a report's reasons can name, for the accounts in them: the home folder, the jobs, what the run fetches, this checkout,
     the harnesses, and where the model file is. A model file can be a link, as in Hugging Face's cache, and the run names the file it leads to."""
@@ -845,6 +852,8 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
         raise lane.HarnessError(err.refusal)  # the Hub gets what stands before the colon
     if err.refusal is not None and err.refusal.startswith(getattr(index, "STOPPED_OVER_BUDGET", "\0")):
         raise OutOfRoom(err.refusal, _attempts(folder / "index" / "runs") != asked)
+    if err.refusal is not None and err.refusal.startswith(getattr(index, "UNAVAILABLE", "\0")):
+        raise OutOfRoom(err.refusal, True)  # it counts as an attempt: a figure that never comes would otherwise be waited for without end
     if err.refusal is not None:
         raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start", known), err.refusal))
     try:

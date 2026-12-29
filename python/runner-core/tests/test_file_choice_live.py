@@ -8,6 +8,7 @@ clock is injected and ticks a fixed step per reading: every timing here is a cou
 nothing.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import http.server

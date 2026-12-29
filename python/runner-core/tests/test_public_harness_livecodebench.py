@@ -2,6 +2,7 @@
 
 test_public_harness_livecodebench_real.py runs the real EvalScope on programs that the test wrote.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import argparse
 import collections
 import contextlib

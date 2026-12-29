@@ -1,4 +1,5 @@
 """A benchmark that a person starts directly never runs beside a measurement or a Hub job on the same machine."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import os

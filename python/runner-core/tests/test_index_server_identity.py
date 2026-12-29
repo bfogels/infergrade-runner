@@ -2,6 +2,7 @@
 
 No network, no model and no real server: two inert archives, the table of builds that names them, and the lane's stand-in of the index's tests.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import hashlib
 import io
@@ -143,6 +144,23 @@ class Reopened(TwoBuilds, made.CandidateFiveRunTests):
     def pair_of(self, build):
         held = self.table["builds"][build]["archives"]["metal"]
         return {"server_sha256": held["server_sha256"], "beside_binary_sha256": held["beside_server_sha256"]}
+
+    def test_an_older_folder_that_goes_on_after_the_pin_moved_keeps_its_build_and_gets_no_field_it_did_not_have(self):
+        folder = self.made_with(OLD, "--components", "ifbench")
+        record = json.loads((folder / "index-run.json").read_text())
+        gone = [name for name, usual in index.USUAL.items() if name in record["setup"] and record["setup"][name] == usual]
+        for name in gone:
+            del record["setup"][name]
+        (folder / "index-run.json").write_text(json.dumps(record))
+        self.assertIn("one_queue", gone)
+        self.pin(NEW)
+        code, said = self.run_tier("quick", "--server-binary", self.server(OLD))
+        self.assertEqual((code, "ifbench" in [one[0] for one in self.asked], len(self.asked) > 1), (0, False, True), said)
+        setup, held = json.loads((folder / "index-run.json").read_text())["setup"], self.table["builds"][OLD]["archives"]["metal"]
+        self.assertEqual((setup["runtime"], setup["server_archive_sha256"], setup["server_expected"]["archive_sha256"], setup["beside_binary_sha256"]),
+                         (builds.runtime_id("metal", OLD), held["sha256"], held["sha256"], held["beside_server_sha256"]))
+        # What this call brought, the second model of a conversation, is written. A usual value that the folder never recorded is not.
+        self.assertEqual(({name for name in gone if name in setup and setup[name] == index.USUAL[name]}, [one for one in setup["overrides"] if one["name"] == "server_binary"]), (set(), []))
 
     def test_a_report_has_both_digests_on_every_row_and_says_what_ran_by_them(self):
         folder = self.made_with(OLD, "--components", "ifbench")

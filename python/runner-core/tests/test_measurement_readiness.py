@@ -5,6 +5,7 @@ keep the prior behavior. Offline only. A scripted fake host supplies machine-sta
 changes when the fake adapter loads, answers or measures. No model, runtime, host command or network is used.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json

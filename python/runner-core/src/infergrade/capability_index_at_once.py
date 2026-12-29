@@ -252,12 +252,27 @@ def busy(shared: bool = False) -> Optional[str]:
         time.sleep(2)
 
 
+def kept(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any], cache: Path, settings: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """For `plan`, which starts no server: {"used", "measured", "untried"} from the readings that `measured` would find kept, or None where it would find none that
+    choose. `untried`: the numbers up to `ceiling` that a run would still measure first."""
+    settings = {**SETTINGS, **(settings or {})}
+    counts, found = counts_to_try(ceiling, settings["counts"]), {}  # type: ignore[var-annotated]
+    with contextlib.suppress(lane.HarnessError, OSError, ValueError):
+        found = _kept(cache / KEPT, key_of(request, machine, settings))
+    readings = found.get("readings") or {}
+    known = [count for count in counts if count in readings and (count == counts[0] or count - 1 in readings)]
+    if len(known) < 2 or known[0] != counts[0]:
+        return None
+    return {"used": choice(readings, known)[0], "measured": found["measured"], "untried": [count for count in counts if count not in known]}
+
+
 def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any], cache: Path, say: Callable[[str], None], *, afresh: bool = False,
-             locked: bool = False, settings: Optional[Mapping[str, Any]] = None, most: Optional[int] = None) -> Dict[str, Any]:
+             locked: bool = False, settings: Optional[Mapping[str, Any]] = None, most: Optional[int] = None, gate: Optional[Callable[[int, int], lane.Go]] = None) -> Dict[str, Any]:
     """{"used", "tried", "seconds", "kept", ...} for the most that memory allows, or {"not_measured": why}. Never raises for a machine or a server that
     cannot be measured; a stop is the lane's own "interrupted" error. `request` is a benchmark's, for the model, the server and the context of one
     question: nothing that it asks is asked here, and its sampler is not used. `locked`: the caller holds the lane's lock already.
-    `most`: numbers above it are left out, for a ceiling that was given by hand and that memory does not hold."""
+    `most`: numbers above it are left out, for a ceiling that was given by hand and that memory does not hold.
+    `gate(places, context)`: the memory gate's answer for each server that is started here. Where there is no room, nothing was measured."""
     settings = {**SETTINGS, **(settings or {})}
     counts = [count for count in counts_to_try(ceiling, settings["counts"]) if not most or count <= most]
     if len(counts) < 2:
@@ -287,7 +302,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
                 @contextlib.contextmanager
                 def server(places: int) -> Any:
                     port = lane._free_port()
-                    with lane.leashed(lane.server_command(request, port, places), lane._base_env({"HOME": str(scratch)}), scratch / "server.log", scratch) as process:
+                    with lane.serving(request, port, places, lane._base_env({"HOME": str(scratch)}), scratch / "server.log", scratch, go=gate(places, request["server"]["context_tokens"]) if gate else None) as process:
                         lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, deadline, lambda: None)
                         yield "http://127.0.0.1:%d" % port
                 try:
@@ -317,6 +332,12 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
         return {"not_measured": str(error)}
     except (OSError, ValueError, urllib.error.URLError) as error:
         return {"not_measured": "the measurement could not be made (%s)" % type(error).__name__}
+
+
+def when_measured(chosen: Mapping[str, Any]) -> str:
+    """For a report's reader, of a row's `at_once_chosen`: whose measurement chose the number, and when that was. A report from before this was recorded says only when."""
+    when = chosen.get("measured_at") or (chosen.get("measurement") or {}).get("measured") or "at a time that was not recorded"
+    return "%s, %s" % ({"this_run": "Measured by this run", "an_earlier_measurement": "Kept from an earlier measurement"}.get(str(chosen.get("measured_by")), "Measured"), when)
 
 
 def shown(readings: Mapping[int, Sequence[float]]) -> List[Dict[str, Any]]:

@@ -427,7 +427,7 @@ class Queue:
         self.port, self.start, self.address = 0, 0, ""
 
     @contextlib.contextmanager
-    def serves(self, request: Mapping[str, Any], stop: Any, say: Callable[[str], None]) -> Iterator[None]:
+    def serves(self, request: Mapping[str, Any], stop: Any, say: Callable[[str], None], go: Optional[lane.Go] = None) -> Iterator[None]:
         """The one model server, with the settings that every benchmark of the queue names."""
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         (self.folder / "home").mkdir(exist_ok=True, mode=0o700)
@@ -439,7 +439,7 @@ class Queue:
         write_json_atomic(str(self.folder / STARTS), {"starts": sorted({*before["starts"], self.start}),
                                                          "asked": sorted({*before["asked"], *(os.path.relpath(str(one.private), str(self.folder)) for one in self.benchmarks)})})
         self.address = "http://127.0.0.1:%d" % self.port
-        with lane.leashed(lane.server_command(request, self.port, self.places), lane._base_env({"HOME": str(self.folder / "home")}), log, self.folder) as process:
+        with lane.serving(request, self.port, self.places, lane._base_env({"HOME": str(self.folder / "home")}), log, self.folder, go=go) as process:
             self.process = process
             say("loading the model")
             lane._wait_ready(self.address + "/health", process, stop, time.monotonic() + 600, lambda: None)
@@ -475,7 +475,7 @@ def request_problem(requests: Sequence[Mapping[str, Any]], places: int) -> Optio
 
 
 def run(asked: Sequence[Tuple[str, Mapping[str, Any], Path]], folder: Path, cache: Path, *, say: Callable[[str], None] = lambda line: None,
-        poll_seconds: float = 1.0, beside_others: bool = False) -> Dict[str, Any]:
+        poll_seconds: float = 1.0, beside_others: bool = False, go: Optional[lane.Go] = None) -> Dict[str, Any]:
     """Run or continue these benchmarks (name, request, folder) at one server. For each name its report, or the error that ended it.
 
     A stop reaches every benchmark, and each leaves a folder that the same call continues. If a program that LiveCodeBench tested may
@@ -514,7 +514,7 @@ def run(asked: Sequence[Tuple[str, Mapping[str, Any], Path]], folder: Path, cach
             finally:
                 one.asked = one.done = True
 
-        with lane._Stop() as stop, queue.serves(requests[0], stop, say):
+        with lane._Stop() as stop, queue.serves(requests[0], stop, say, go):
             try:
                 while not all(one.done for one in queue.benchmarks):
                     if any(isinstance(one.error, lane.CleanupUnconfirmed) for one in queue.benchmarks):

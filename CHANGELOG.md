@@ -14,12 +14,19 @@ incremental changes only — see the git history.
   candidate as before, and jobs that name it run as before. A worker offers both.
 - **An index report shows how its run was asked.** Its setup has the context of each benchmark, the types of the KV cache, the server build beside the one that Runner pins, where and how it sampled,
   the versions of the benchmark tools, and `overrides`, a list of everything that was set otherwise than the index says. It also says how long one question took: the time that half and that nine in ten stayed within.
+  Whether a run was asked in one queue, by a given number at once, with one limit or as a batch is written for every new run, also where it was not.
   The report's format is `infergrade.capability_index_run.candidate_8`, so a Hub has to know that name before it takes such a report. Older run folders are read as before.
 - **A level of reasoning counts as confirmed only by evidence.** The server has to render another prompt for another level that the model's maker documents. A failed or refused rendering, or a level
   that nobody documents, no longer counts. For a model with a switch, thinking on and off have to render two prompts, and every plain question is checked to have reached the model the selected way. The report names the kind of proof.
 - **The worker starts no index run that the memory estimate has no room for,** not even with one question at a time. The job fails with `memory estimate exceeded available budget, run not attempted`, and
   has no score. A run by hand still starts, with a warning, and its report says so. The memory is looked at before every later start too: a job that has no room for its next benchmark stops there, goes back
-  to the queue with what it has, and continues. A number at once that a job names is never lowered.
+  to the queue with what it has, and continues. A number at once that a job names is never lowered. One that the run chose by itself is held against the free memory again when its server is about to start,
+  also after the measurement that chose it: a run that has not asked yet begins with as many as fit then, and its report says so. Once it has asked, it keeps that number. Where a Mac's free memory or the model's own figure cannot be read, the worker starts nothing and says that.
+- **An index report no longer says `publishable`.** It was false in every report and read as if a delivered run stayed private, which the notice before sending says it does not.
+- **An index report counts as never answered only replies that hold no answer.** One that the limit cut off in the middle of its answer was among them, though it is graded as it stands. No score, interval or
+  comparison used that count. The report also says whether the number at once was measured by this run or kept from before it, and when.
+- **`capability-index plan` says what holds on this machine.** Its hours are at a speed and it says whose, this model's own on this machine where a run beside it measured it, and they are no longer called the most.
+  It names the number at once that `run` would take from a kept measurement, and only the downloads that are still missing (`--files` as for `run`).
 - **Index results are public, and Runner says so.** `capability-index deliver` says it before anything is sent and waits for a yes (`--yes` for scripts), and a worker that offers
   the index says it when it starts, or at the latest before it sends an index report. A run that is not delivered sends nothing.
 - **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most

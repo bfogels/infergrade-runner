@@ -1,4 +1,5 @@
 """Exercise Runner's HTTP serializers and parsers over synthetic, in-memory data only."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import base64
 import io
 import json

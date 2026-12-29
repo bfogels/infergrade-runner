@@ -5,6 +5,7 @@ No model, server or harness runs here. Reports are written by the test in the la
 
 from __future__ import annotations
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import errno
 import io
 import json
@@ -476,7 +477,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertIn("tau2 retail        tau2-retail-12-v1                      12            8,192 120,000\n", text)  # 12 conversations of about 10,000 tokens, not 12 replies
         self.assertIn("tau2 retail is whole conversations with a customer, one at a time. A second model plays the customer: spark-x2.6-4b-q4_k_m, on the processor with 4 threads,\n"
                       "in about 5 GB of memory beside the model.", text)
-        self.assertIn("Downloads: the model (9.1 GB), the customer model (2.6 GB), the pinned llama-server", text)
+        self.assertIn("Downloads that a run here still needs: the model (9.1 GB), the customer model (2.6 GB), the pinned llama-server, about 1.2 GB of benchmark tools.", text)
         code, text = planned(64.0, "--tool-use-diagnostic", kind="cuda")
         self.assertIn("BFCL multi-turn    bfcl-multi-turn-40-v1                  40            8,192 600,000\n", text)
         self.assertIn("BFCL multi-turn is a diagnostic: shown beside the index, never counted. Each of its replies reads the whole conversation again.", text)
@@ -485,7 +486,7 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True), mock.patch.object(index, "accelerator", return_value="cuda"), \
                 mock.patch.object(index, "memory_gb", return_value=64.0):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b"]), 0)
-        self.assertIn("Downloads: the model (2.6 GB), the pinned llama-server", out.getvalue())
+        self.assertIn("Downloads that a run here still needs: the model (2.6 GB), the pinned llama-server, about 1.2 GB of benchmark tools.", out.getvalue())
 
     def test_a_large_file_is_asked_fewer_questions_at_once(self):
         self.assertEqual(index.default_slots("cuda", index.MODELS["spark-x2.6-4b"]), 4)
@@ -2187,7 +2188,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
             self.save(folder, {**self.setup(components=("ifbench",)), "protocol": "reference_v1"})
             saved = json.loads((folder / "index-report.json").read_text())
-            self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
+            self.assertEqual((saved["version"], saved["experimental"], "publishable" in saved), (index.VERSION, True, False))
             # Whether an estimated number may travel is not decided here: the field stays, and stays true.
             self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
             words = "Experimental. The run uploads nothing. Only a worker that took it as a Hub job, or `deliver`, sends the report, and there it is public."
@@ -2196,7 +2197,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)
             code, _ = self.compared(folder, folder, "--json", folder / "pairs.json", "--html", folder / "pairs.html")
             pairs = json.loads((folder / "pairs.json").read_text())
-            self.assertEqual((code, pairs["experimental"], pairs["publishable"]), (0, True, False))
+            self.assertEqual((code, pairs["experimental"], "publishable" in pairs), (0, True, False))
             self.assertIn("<li>Experimental. This comparison stays on this machine: nothing uploads it.</li>", (folder / "pairs.html").read_text())
 
     def test_a_folder_reported_under_the_older_format_name_is_still_reported_and_compared(self):
@@ -2272,7 +2273,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.memory, self.requests = 64.0, []  # the stand-in machine's memory in GB, and every request that reached the lane
         self.room, self.at_once = 99, []  # how many questions at once the stand-in cards hold, and what each call asked for
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             panel = lane.load_panel(request["panel"])
             at_once = request.get("concurrency", 1)
             self.at_once.append(at_once)
@@ -2304,7 +2305,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}),
                 (index, "wait_until_free", lambda say, shared=False: self.busy), (index, "memory_gb", lambda: self.memory),
                 (index, "MEASURED_ON", ()),  # and none to see how fast it is with so many at once
-                (index.escalate, "memory_of", lambda request, cache, say: None),  # no server is started to see what a model takes, so nothing is known of it
+                (index.escalate, "memory_of", lambda request, cache, say, go=None: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -2381,18 +2382,26 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             code, words = self.call()
         self.assertEqual((code, words.count(said)), (0, 1))
 
-    def test_a_plan_never_averages_the_speeds_of_two_machines(self):
-        def row(speed, card):
-            return {"component": "ifbench", "name": "IFBench", "state": "complete", "tokens_per_second": speed, "machine": card and {"cards": [{"name": card}], "processor": "p", "system": "Linux"}}
+    def test_a_plan_takes_only_this_machines_own_speed_and_says_whose_it_is(self):
+        def row(speed, chip, **more):
+            return {"component": "ifbench", "name": "IFBench", "state": "complete", "tokens_per_second": speed, "machine": chip and {"cards": [{"name": chip}], "processor": chip, "system": "Darwin"}, **more}
 
-        def hours(*rows):
-            with mock.patch.object(index, "earlier_runs", lambda folders, label: [("run", {"setup": {"tier": "quick"}, "components": [one]}) for one in rows]):
-                return index.cost_lines(4, self.root, "m")
-        note = "Earlier runs were on several machines: the slowest one's speed is used."
-        self.assertEqual(hours(row(100, "A"), row(300, "A"))[:12], hours(row(200, "A"))[:12])  # one machine: its mean
-        several = hours(row(100, "A"), row(300, "B"))
-        self.assertIn(note, several)
-        self.assertEqual([line for line in several if line != note], hours(row(100, "A")))
+        def lines(*rows, here={"gpus": [], "chip": "Apple A", "system": "Darwin"}, **summary):
+            with mock.patch.object(index, "earlier_runs", lambda folders, label: [("run", {"setup": {"tier": "quick"}, "components": [one], **summary}) for one in rows]):
+                return [line for line in index.cost_lines(4, self.root, "m", here) if line.startswith(("quick     IFBench", "The hours", "Without"))]
+        plain, own = lines(), lines(row(200, "Apple A"))
+        self.assertIn("With * it is this model's own speed on this machine (Apple A)", own[0])
+        self.assertIn("tokens a second one at a time", plain[1])
+        self.assertFalse(any("at most" in line for line in (*plain, *own)))
+        self.assertEqual((plain[2].endswith("*"), own[2].endswith("*"), plain[2] == own[2]), (False, True, False))
+        self.assertEqual(lines(row(100, "Apple A"), row(300, "Apple A")), own)  # its mean
+        self.assertEqual(lines(row(200, "Apple A"), row(9, "Apple B")), own)  # another machine's speed is not averaged in
+        for other in (row(200, "Apple B"), row(200, None), row(200, "Apple A", state="incomplete")):
+            self.assertEqual(lines(other), plain)
+        cards = {"gpus": [{"name": "Apple A"}, {"name": "other"}], "chip": None, "system": "Darwin"}
+        self.assertEqual(lines(row(200, "Apple A"), here=cards)[2], own[2])
+        together = {"one_queue": {"whole": {"tokens_per_second": 200}}}  # benchmarks of one queue have no speed of their own
+        self.assertEqual(lines(row(None, "Apple A", one_queue={"replies": 1}), **together), own)
 
     def test_where_a_model_file_came_from_is_kept_when_its_address_says_so_and_is_no_part_of_the_setup(self):
         """Who made the quantization: the owner of the Hugging Face repository that the file was fetched from. Known only from such an address."""
@@ -2409,7 +2418,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         # A local GGUF file: the run's record and its report hold no source, and the page says nothing of a provider.
         self.assertEqual(self.call()[0], 0)
         saved = json.loads((self.root / "run/index-run.json").read_text())
-        self.assertNotIn("source", saved["setup"]["model"])
+        self.assertIsNone(saved["setup"]["model"]["source"])
         # What was sent is kept beside what the card says, with the settings that the card does not name.
         self.assertEqual(saved["setup"]["model"]["sampler"]["settings"], {"temperature": 0.6, "top_p": 0.95})
         self.assertEqual(saved["setup"]["model"]["sampler_sent"], {**lane.NEUTRAL, "temperature": 0.6, "top_p": 0.95, "top_k": 0, "min_p": 0.0})
@@ -2483,7 +2492,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         panel, real = index.TIERS["quick"]["bfcl_single"], lane.run
         self.METRIC = {**self.METRIC, "bfcl_single_turn": "correct"}
 
-        def breaks(request, folder, cache, resume=False, say=None, beside_others=False):
+        def breaks(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             if request["panel"] != panel:
                 return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
             folder.mkdir(parents=True, exist_ok=True)
@@ -2551,7 +2560,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_a_finished_component_is_regraded_once_and_not_again_on_every_call(self):
         real, graded = lane.run, []
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             report = real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
             report["identity_sha256"] = "9" * 64  # the lane's reports carry it
             (folder / "report.json").write_text(json.dumps(report))
@@ -2771,7 +2780,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((code, self.asked), (0, [("ifbench", False)]))
             self.assertIn("tau2 retail is left out and tool use is not measured: " + why, said)
             summary = json.loads((self.root / "run/index-report.json").read_text())
-            self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"], "customer" in summary["setup"]), (True, True, False))
+            self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"], summary["setup"].get("customer") is not None), (True, True, False))
             self.assertIn("Tool use (no room for the customer model: %s)" % why, summary["index"]["not_measured"])
             self.assertIn("1 of the tier's 2 counted components. Not in this run: tau2 retail", said)
             # On a machine with room the same folder goes on with the conversations.
@@ -2783,7 +2792,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_a_run_that_the_lane_cannot_continue_is_not_started_again(self):
         real, starts = lane.run, []
 
-        def refuses(request, folder, cache, resume=False, say=None, beside_others=False):
+        def refuses(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             if "tau2" not in request["panel"]:
                 return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
             starts.append(resume)
@@ -2936,7 +2945,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         # raises a plain RuntimeError, which is none of its own refusals.
         real, held = lane.run, {"mmlu_pro": 99}
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             name = lane.load_panel(request["panel"])["benchmark"]
             if held.get(name, 0) > 0:
                 held[name] -= 1
@@ -2959,7 +2968,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                          (0, [("mmlu_pro", False), ("bbeh_mini", False)], [index.BUSY_POLL] * 2, 1))
         # Every other RuntimeError is a fault and is not taken for a busy machine.
         with mock.patch.object(lane, "run", side_effect=RuntimeError("something else")), self.assertRaises(RuntimeError):
-            index.run_component(self.root / "other", {"panel": "ifbench-30-v1"}, None, lambda line: None, self.root / "cache")
+            index.run_component(self.root / "other", {"panel": "ifbench-30-v1"}, None, lambda line: None, self.root / "cache", clear=index.not_watched)
         # A regrade that finds its lock held is a regrade that failed, not the end of the run.
         (self.root / "run/runs/ifbench/rescore.json").unlink()
         with mock.patch.object(lane, "rescore", side_effect=RuntimeError("This run is being regraded already.")):
@@ -3832,7 +3841,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         folder, summary = self.made("swapped", "quick", shares={"automation_bench": 0.75})
         row = summary["components"][-1]
         self.assertEqual((row["component"], row["counted"], row["diagnostic"], row["score"], row["passed"], row["also_reported"]), ("automation_bench", True, False, 0.75, 9, {"partial_credit": 0.875}))
-        self.assertEqual((summary["index"]["index"], summary["index"]["categories"]["tool_use"], summary["index"]["value"], "customer" in summary["setup"]),
+        self.assertEqual((summary["index"]["index"], summary["index"]["categories"]["tool_use"], summary["index"]["value"], summary["setup"].get("customer") is not None),
                          ("capability-index-v1.0-candidate.6", {"value": 75.0, "components": ["automation_bench"]}, 56.2, False))
         text = (folder / "index-report.txt").read_text()
         self.assertIn("            Tool use                    75.0   from AutomationBench\n", text)
@@ -3846,9 +3855,11 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertIn("of 12 tasks", said)
 
     def test_a_counted_score_with_more_than_a_quarter_of_its_replies_cut_off_is_said_beside_the_index(self):
-        # As in the three real runs behind IFBench's limit: 20 of 30 replies at the limit, the model still thinking.
+        # Both kinds of a reply that the limit cut off: 12 where the model was still thinking, and 8 in the middle of the answer, of which 5 passed as they stood.
         panel = index.TIERS["quick"]["ifbench"]
         cut = lane_report(panel, "prompt_level_loose", 15, [500] * 10 + [16384] * 20, 16384)
+        for number, item in enumerate(cut["items"]):
+            item.update(empty_answer=number >= 18, reasoning_characters=900)
         plain = self.made("plain", "quick")[1]
         folder, summary = self.made("cut", "quick", reports={"ifbench": cut})
         # No number changes: the index, its interval and every score are what they are without the warning.
@@ -3861,13 +3872,15 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         first = next(number for number, line in enumerate(lines) if line.startswith("INDEX "))
         # With the index, above everything else: that it is an estimate, and that replies never reached an answer. Two lines and no more.
         self.assertEqual([line.strip()[:14] for line in lines[first:first + 4]], ["INDEX     50.0", "* Estimated: M", "Never answered", "Mean of 4 of t"])
-        self.assertEqual(lines[first + 2].strip(), "Never answered, graded wrong: IFBench 20 of 30 replies")
+        self.assertEqual(lines[first + 2].strip(), "Never answered, graded wrong: IFBench 12 of 30 replies")
+        self.assertIn("points they earned: 5)", text)
+        self.assertIn("IFBench 20 of 30 (12 still thinking, 8 answering)", text)
         self.assertEqual(([one["caveat"] for one in summary["index"]["says_first"]], summary["index"]["never_answered"], plain["index"]["never_answered"]),
-                         (["estimated", "never_answered"], [{"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 20}], []))
+                         (["estimated", "never_answered"], [{"component": "ifbench", "name": "IFBench", "replies": 30, "never_answered": 12}], []))
         self.assertIn("  The index        " + said, lines)  # the standing sentence about a reply limit, in full, where the rest is
         # On the page the count stands where the score stands, on its row, before anything that is closed. It is not said again as a line under
         # the number, nor as a line of the index among the notes: IFBench's own note has the count, and what the replies that ended scored.
-        self.assertIn('<span class="mark">20 of 30 hit the reply limit</span>', page)
+        self.assertIn('<span class="mark">20 of 30 hit the reply limit, 12 still thinking</span>', page)
         self.assertLess(page.index("20 of 30 hit the reply limit"), page.index('<details class="card">'))
         for gone in ("Never answered", "REPLY LIMIT"):
             self.assertNotIn(gone, page)
@@ -4045,7 +4058,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         rows = {one["component"]: one["reply_budget"] for one in summary["components"]}
         self.assertEqual(rows["gpqa_diamond"], {
             "replies": 50, "reached_an_answer": 34, "reached_an_answer_share": 0.68, "reached_an_answer_means": "the reply ended on its own, within the reply limit, and holds an answer outside its thinking: text, or for a request with tools a call",
-            "no_reached_an_answer_because": None, "ran_out_of_tokens": 16, "ran_out_of_tokens_share": 0.32, "ran_out_before_an_answer": 16, "ran_out_while_thinking": 0, "ran_out_while_answering": 0})
+            "no_reached_an_answer_because": None, "ran_out_of_tokens": 16, "ran_out_of_tokens_share": 0.32, "no_answer": 16, "ran_out_before_an_answer": 16, "ran_out_while_thinking": 0, "ran_out_while_answering": 0})
         # The score is untouched by it: 31 of 50, as the harness graded them. Of the replies that reached an answer, 31 of 34 are right, which the report does not turn into a score.
         self.assertEqual(({one["component"]: one["score"] for one in summary["components"]}["gpqa_diamond"], summary["index"]["value"]), (0.62, 50.5))
         self.assertEqual([rows["ifbench"][key] for key in ("reached_an_answer", "ran_out_of_tokens", "ran_out_before_an_answer")], [26, 3, 0])
@@ -4310,7 +4323,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.file.write_bytes(b"gguf")
         self.asked, self.requests, self.breaks, self.unprepared, self.regraded = [], [], {}, {}, []
 
-        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             chosen = {name: panel for name, one in index.DEFINITION["on_request"].items() for panel in one.get("panels", {}).values() if panel == request["panel"]}
             component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in (*index.TIERS.values(), index.ON_REQUEST, chosen)))
             self.asked.append(component)
@@ -4335,7 +4348,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64 if "path" in model else "3" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}), (index, "wait_until_free", lambda say, shared=False: None),
                 (index, "MEASURED_ON", ()),  # and none to see how fast it is with so many at once
-                (index.escalate, "memory_of", lambda request, cache, say: None),  # no server is started to see what a model takes, so nothing is known of it
+                (index.escalate, "memory_of", lambda request, cache, say, go=None: None),  # no server is started to see what a model takes, so nothing is known of it
                 (lane, "run", lane_run), (lane, "rescore", lane_rescore)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -4546,7 +4559,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         summary = json.loads((self.root / "run/index-report.json").read_text())
         self.assertEqual((summary["setup"]["left_out"], summary["index"]["not_measured"], summary["index"]["value"]), ({}, ["MRCR (not part of the quick tier)"], 50.0))
         # A sandbox that turns out not to work when the lane tries it leaves the component without a score, in the lane's words, and the run is not done.
-        def refuses(request, folder, cache, resume=False, say=None, beside_others=False):
+        def refuses(request, folder, cache, resume=False, say=None, beside_others=False, go=None):
             raise lane.HarnessError("the sandbox does not let the harness run programs, so nothing can be graded in it: Operation not permitted")
         with mock.patch.object(lane, "run", refuses):
             code, said = self.run_tier("quick", "--components", "livecodebench", output="tried")
@@ -4881,7 +4894,7 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         self.assertEqual((code, self.asked), (0, ["gpqa_diamond", "ifbench"]))
         summary = json.loads((self.root / "run/index-report.json").read_text())
         self.assertEqual(sorted(summary["setup"]["left_out"]), ["livecodebench", "tau2_retail"])
-        self.assertEqual((summary["index"]["value"], summary["index"]["categories_measured"], summary["index"]["estimated"], "customer" in summary["setup"]), (55.0, 2, True, False))
+        self.assertEqual((summary["index"]["value"], summary["index"]["categories_measured"], summary["index"]["estimated"], summary["setup"].get("customer") is not None), (55.0, 2, True, False))
         self.assertEqual([line.split(" (")[0] for line in summary["index"]["not_measured"]], ["MRCR", "Coding", "Tool use"])
 
 
@@ -5565,7 +5578,7 @@ class ExtensionRunTests(CandidateFiveRunTests):
         super().setUp()
         self.agent_requests, self.agent_ends, self.fetched = [], {}, []
 
-        def agent_run(request, folder, cache, resume=False, say=None):
+        def agent_run(request, folder, cache, resume=False, say=None, go=None):
             benchmark = request.get("benchmark", "terminal-bench-2.1")
             component = {"terminal-bench-2.1": "terminal_bench", "terminal-bench-4.1": "terminal_bench_4"}[benchmark]
             self.agent_requests.append(request)

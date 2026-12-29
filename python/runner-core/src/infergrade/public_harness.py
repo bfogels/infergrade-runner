@@ -36,7 +36,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1138,6 +1138,70 @@ def leashed(command: List[str], env: Mapping[str, str], log: Path, cwd: Path):
         process.wait()
 
 
+# Memory before a start ---------------------------------------------------------------------------
+# An index run starts model servers in several places, some of them minutes after the memory was looked at. Every such start goes through `serving`, which takes
+# the answer of the run's memory gate (`capability_index.Gate`) for exactly this start. While a run holds `every_start_needs_an_answer`, a start without one is refused.
+FRESH_SECONDS = 5.0  # an answer whose reading is older than this is asked for again, whatever took the time: a file's digest, a lock, a wait
+
+
+class NoRoom(HarnessError):
+    """A model server was not started, because there is no room in memory for it now."""
+
+
+class NoReading(NoRoom):
+    """The same where it is not known whether there is room: the free memory, or what this model takes, could not be learned. That is no word on either being too little."""
+
+
+class NotCleared(RuntimeError):
+    """A model server was about to be started without the gate's answer for it. That is a fault in this code and no finding about the machine, so nothing may pass it over."""
+
+
+class Go:
+    """The gate's answer for one start of a server with `at_once` places of `context_tokens` each, by a reading that was made for it. It is good for one start.
+
+    `look(at_once, context_tokens, reading)` reads the memory again and raises NoRoom. `ask(at_once, context_tokens, begun)` gives the answer for another start of the
+    same run. `capped` is set where the gate allowed fewer than were asked for: how many that was, and the figures."""
+
+    def __init__(self, at_once: int, context_tokens: int, look: Callable[[int, int, Any], None], ask: Optional[Callable[[int, int, bool], "Go"]] = None,
+                 capped: Optional[Mapping[str, Any]] = None, read: bool = True) -> None:
+        self.at_once, self.context_tokens, self.look, self.ask, self.capped = at_once, context_tokens, look, ask, capped
+        self.until = time.monotonic() + FRESH_SECONDS if read else None
+
+    def spend(self, at_once: int, context_tokens: int, reading: Any = None) -> None:
+        """Called right before the start. `reading` is one that the caller made in this moment."""
+        if (at_once, context_tokens) != (self.at_once, self.context_tokens):
+            raise NotCleared("the memory was looked at for %d at once with %d tokens each, and a server for %d with %d was to be started" % (self.at_once, self.context_tokens, at_once, context_tokens))
+        if reading is not None or self.until is None or time.monotonic() > self.until:
+            self.look(at_once, context_tokens, reading)
+        self.until = None
+
+    def beside(self, model: Path) -> None:
+        """Whether a second server may be started beside this one, on the processors. What it takes is not known, so it goes by the least: its model file."""
+        self.look(0, 0, model)
+
+
+_HELD: List[bool] = []
+
+
+@contextlib.contextmanager
+def every_start_needs_an_answer() -> Iterator[None]:
+    """While an index run goes on. Not for one thread alone: one queue asks from several."""
+    _HELD.append(True)
+    try:
+        yield
+    finally:
+        _HELD.pop()
+
+
+def serving(request: Mapping[str, Any], port: int, places: int, env: Mapping[str, str], log: Path, cwd: Path, *, go: Optional[Go], command: Optional[List[str]] = None, reading: Any = None) -> Any:
+    """`leashed` for the model server of an index run or of anything that shares its lanes. `go` has to be given: None says that no gate watches this start."""
+    if go is not None:
+        go.spend(places, request["server"]["context_tokens"], reading)
+    elif _HELD:
+        raise NotCleared("a model server was to be started without a look at the memory")
+    return leashed(command or server_command(request, port, places), env, log, cwd)
+
+
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -1987,10 +2051,10 @@ def _trim_partial_line(path: Path) -> None:
 
 def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False,
         say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0, beside_others: bool = False,
-        by_this_macs_memory: bool = False, settle: Optional[Callable[..., Any]] = None, no_room: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
+        by_this_macs_memory: bool = False, settle: Optional[Callable[..., Any]] = None, go: Optional[Go] = None) -> Dict[str, Any]:
     """`beside_others` starts although another benchmark or model server is running. Only a caller that has given this run
     cards of its own may say so. The other run needs its own cache folder, and times measured beside it are no timing evidence.
-    `by_this_macs_memory`, `settle` and `no_room` are for limits that escalate: see public_harness_escalate.run_locked."""
+    `by_this_macs_memory` and `settle` are for limits that escalate: see public_harness_escalate.run_locked. `go`: the memory gate's answer for this start."""
     if os.name != "posix":
         raise HarnessError("this experimental command supports macOS and Linux only")
     request = validate_request(request_payload, cache_types=True, vllm=True)
@@ -2010,8 +2074,8 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
             raise HarnessError(lcb.saved_problem(saved))
         if ESCALATION in request:
             from infergrade import public_harness_escalate  # here, because it builds on this module
-            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others, by_this_macs_memory, settle, no_room)
-        return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
+            return public_harness_escalate.run_locked(request, output, cache, resume, say, poll_seconds, beside_others, by_this_macs_memory, settle, go)
+        return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others, go=go)
 
 
 def check_files(request: Mapping[str, Any]) -> None:
@@ -2024,7 +2088,7 @@ def check_files(request: Mapping[str, Any]) -> None:
 
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                 say: Callable[[str], None], poll_seconds: float, beside_others: bool = False, rung: Optional[Mapping[str, Any]] = None,
-                lent: Any = None) -> Dict[str, Any]:
+                lent: Any = None, go: Optional[Go] = None) -> Dict[str, Any]:
     """`lent` is a server that this benchmark shares with others, with the door in front of it (public_harness_queue.Benchmark).
     `rung` makes this one rung of a run with escalating reply limits (public_harness_escalate.py): `asks` names the items of the
     panel that are asked, `left` the wall time and output tokens that the whole run has left for this rung, and `names` is what its
@@ -2173,7 +2237,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 def launched(how: Mapping[str, Any]) -> Any:
                     """The server, ready to be asked. One that does not get there is stopped before this ends."""
                     with contextlib.ExitStack() as opening:
-                        server = opening.enter_context(leashed(server_command(how, port, slots), _base_env({"HOME": str(private / "home")}), server_log, private))
+                        server = opening.enter_context(serving(how, port, slots, _base_env({"HOME": str(private / "home")}), server_log, private, go=go))
                         say("loading the model")
                         _wait_ready(base[:-3] + "/health", server, stop, min(time.monotonic() + 600, deadline), tick)
                         stack.enter_context(opening.pop_all())
@@ -2181,8 +2245,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 if on_card and attempt[card_sampling.FIELD]["option_given"]:
                     try:
                         process = launched(request)
-                    except HarnessError:
-                        if stop.reason or time.monotonic() > deadline:
+                    except HarnessError as error:
+                        if stop.reason or time.monotonic() > deadline or isinstance(error, NoRoom):
                             raise
                         attempt[card_sampling.FIELD] = {"option_given": False, "left_off_because": card_sampling.set_aside(server_log, log_start)}
                         say("the server did not start with sampling on the card; starting it without")
@@ -2222,7 +2286,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             if second:  # started for this start of the harness, and stopped with it
                 say("loading the customer's model")
                 customer = stack.enter_context(tau2.customer(request, panel, second, private, attempt, lambda url, server: _wait_ready(
-                    url, server, stop, min(time.monotonic() + 600, deadline), tick)))
+                    url, server, stop, min(time.monotonic() + 600, deadline), tick), go))
                 extra.update(customer.environment)
             if lent:
                 lent.begins(len(panel["item_ids"]) - done_before)

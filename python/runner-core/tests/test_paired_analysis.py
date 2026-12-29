@@ -1,5 +1,6 @@
 """Synthetic tests for infergrade.paired_analysis (no archives, no inference, no real data)."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import itertools
 import json
 import math

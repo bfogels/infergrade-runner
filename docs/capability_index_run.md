@@ -15,7 +15,7 @@ python3 scripts/capability_index.py run --model spark-x2.6-4b --batch next
 python3 scripts/capability_index.py pool index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard index-runs/spark-x2.6-4b-q4_k_m-v0.2-standard-batch-2
 ```
 
-`plan` shows what would be asked and changes nothing. `run` begins, or continues a run that was stopped.
+`plan` shows what would be asked and changes nothing. It names only the downloads that this machine still lacks, by what is in the harness cache and in the folder for models and servers (`--files`, as for `run`). `run` begins, or continues a run that was stopped.
 `report` writes the report again from the saved runs. `run --batch next` asks the next part of each benchmark, and
 `pool` reports the runs of one setup together ([batches](#batches)).
 
@@ -472,7 +472,7 @@ that list too: an option and the list have to agree, and the command says so if 
 | Time | `--hours`: at most 12 for one component, all its limits together. A run that reaches it has no score. The extension's tasks get the time their own limits allow, whatever `--hours` says |
 
 **Several questions at once** shorten a run without changing a question, a limit or a score rule. They cost one
-thing: a reply can no longer be reproduced from its seed, because the server batches differently each time.
+thing: a reply can no longer be reproduced from its seed, because the server batches differently each time. Two runs of one file with one seed and 8 at once had 96 of 160 replies in common.
 `--slots 1` gives that back and takes proportionally longer.
 
 **How a run chooses.** Each question in progress needs its own context on the cards, of the benchmark's own size. The run loads the model
@@ -513,7 +513,8 @@ highest look and which looks decided (`decided_by`), and `at_once_chosen.memory`
 
 **What a person can do about it.** Where closing other programs would bring more within reach, the run says so before it asks anything, and so does `plan`:
 "Memory: 4 at once fit now. Other programs hold 14.0 GB. With them closed about 15 would fit". On a terminal the three largest programs are named beside it. Their names
-are in no file, no report and nothing that is sent.
+are in no file, no report and nothing that is sent. Where a measurement of the number at once is kept for this model file, server and machine,
+the first line of `plan` names that number and the day it was measured: "8 at once is the number that this server wrote fastest with on this machine (kept, measured 2026-12-28)".
 
 From the smaller one, 3% and 512 MiB are left alone as on cards, and the model comes off. What remains is divided by one
 question's context: at most the tier's 16, at least 1. A Mac with little free memory therefore asks one at a time, and
@@ -521,13 +522,17 @@ closing other programs before a run can raise the number, and closing them later
 **Where not even one question fits** by these figures, a run that you start goes on one at a time, with a warning line and a note in its report. Its memory guard, which stops it when memory pressure
 is critical, is then the protection. With `--unattended`, as the worker starts it, nothing is asked: "memory estimate exceeded available budget, run not attempted". It looks first before anything is
 fetched, by what this model took when it was last loaded here, or else by the size of its file alone, and again when its server has said what it takes. Pages that are only mapped from the file are
-counted in full. The same look comes before every later start of a server. Where it finds no room after some benchmarks are complete, the run stops there, says which are complete, keeps what was asked, and
+counted in full. With `--unattended` the memory is read anew right before every start of a server, for the number at once that it is started with, also after the measurement of that number. Fewer than the run chose
+by itself are taken only before it has asked with that number, and the report says from what to what. After that every later benchmark of the same context is asked with that number (`at_once_chosen.because` is
+`as_this_run_began` where nothing else is known of it), or nothing more is started. Where such a look finds no room after some benchmarks are complete, the run stops there, says which are complete, keeps what was asked, and
 the same command goes on. A number given with `--slots` then has to fit as it is and is never lowered. None of these endings says that the file cannot run on this machine.
 
-If Metal or macOS does not give a figure, the run asks one at a time and says that the free memory could not be learned.
+If Metal or macOS does not give a figure, the run asks one at a time and says that the free memory could not be learned. With `--unattended` on a Mac nothing is started then: only the load that shows what
+the model takes may begin without that figure, and also that needs a reading of the free memory.
 
 That number is a ceiling. The setup says `at_once.chosen_by: this_macs_free_memory` with the tier's most, and each row's
-`at_once_chosen` has the figures.
+`at_once_chosen` has the figures. Where a measurement chose the number, `measured_by` is `this_run` or `an_earlier_measurement`, whose result was kept, and `measured_at` is when it was made. The text report and
+the page say the same.
 
 #### The fastest number below the ceiling
 
@@ -766,8 +771,8 @@ no difference between them on that benchmark. Both runs and all their scores are
   below its tier's last.
 
 **`plan` prints the most a tier can write,** a ceiling and not the time to expect, for every tier and benchmark: every reply running to its limit, on
-every limit of the tier, in tokens and in hours at the speeds the definition records or at the model's own where an
-earlier run beside this one measured it. Below it, what each earlier run of the model in that folder wrote: its
+every limit of the tier, in tokens and in hours. The tokens are the ceiling. The hours are what they take at a speed: this model's own on this machine where an
+earlier run beside this one measured it (`*`), and otherwise the one that the definition records, with the machine it was measured on. Yours may be slower or faster. Below it, what each earlier run of the model in that folder wrote: its
 limits, tokens, minutes, tokens a second, and the replies that had not ended at the last limit. `--output` names
 the folder that `run` would use; the runs beside it are read.
 
@@ -1215,8 +1220,8 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
     with no answer at all (still thinking, or for programs without one). The page shows both shares under each
     benchmark's name and both counts in its table.
 - **Replies that never reached an answer are said with the index.** Where more than a tenth of a counted
-  benchmark's replies reached none, the line `Never answered, graded wrong:` stands with the number in the text report, with
-  the counts (`never_answered` in the JSON). Every row with more than a tenth of its replies cut off says so under
+  benchmark's replies hold no answer, because they were empty or cut off while the model was still thinking, the line `Never answered, graded wrong:` stands with the number in the text report, with
+  the counts (`never_answered` in the JSON, `no_answer` in a row's `reply_budget`). A reply that was cut off in the middle of its answer is not among them: it is graded as it stands. Every row with more than a tenth of its replies cut off says so under
   "Read before using a score", with what the replies that ended scored. Where more than a quarter of a counted
   benchmark's replies were cut off, a line `REPLY LIMIT:` stands among the index's lines there, and `cut_off_much`
   holds it in the JSON: such a score may say how often the model stops in time and not what its benchmark measures,
@@ -1414,10 +1419,11 @@ Further down, in full: `Not measured: Tool use (tau2 retail, asked and shown: it
   `infergrade.capability_index_pool.candidate_1`. `report`, `compare` and `pool` read the run folders again, so a
   folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
-  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. A report
+  (`"experimental": true`: the index is new, and its method can still change), and the text report and the page end with that line. A report
   leaves the machine in two ways only: the experimental worker sends it when the run was a job from a Hub
   (`docs/experimental_worker.md`), and [`deliver`](#send-a-finished-run-to-the-hub) sends it when you say so. Both send
-  `index-report.json` with this machine's folder names removed.
+  `index-report.json` with this machine's folder names removed. Whether a delivered run is public is decided by the Hub and stated by the notice that both show, never by a field of the report. Reports before
+  this format said `"publishable": false`, which was no promise that a run stays private. On its way to the Hub a report still gets that mark, because the Hub's queue refuses a report of any kind without it.
 
 ### What shows how a run was asked
 
@@ -1435,6 +1441,23 @@ with the benchmarks' ids as its keys.
 | `reasoning_confirmed` | `confirmed` (true, false or null), `kind`, `against`, `because` and `prompts`, see below | prompts that the server rendered before the first question, and every plain question after the last |
 | `harnesses` | By benchmark: `name`, `lock_sha256` and `packages`, a list of `name` and `version` | the lane's check of the installed tools |
 | `overrides` | A list of `{"name", "value"}`: what was set otherwise than the index says. Empty where nothing was | what the run does, not the words of its command line |
+
+These fields say how the run was asked, and every new run writes them, also where the value is the usual one:
+
+| In `setup` | What it says |
+|---|---|
+| `one_queue` | true where the run was asked with `--one-queue`, otherwise false. Which benchmarks then shared a server is on their rows |
+| `slots_given` | true where `--slots` or the job named the number at once, otherwise false |
+| `at_once` | Whose memory decided the number at once, and the most. Null where memory did not decide |
+| `asked_once` | true where the tier names one reply limit alone, otherwise false |
+| `batch`, `round` | The batch and which asking of it this is, from 1. Without a batch `batch` is null and there is no `round` |
+| `customer`, `terminal_bench_turns` | The second model of a conversation, and the turns set for agent tasks. Null where there is none |
+| `reasoning` | The level and how it was asked. Null under an index that says nothing of levels |
+| `model.source` | The repository of the file, where its address says so, otherwise null |
+| `escalation.one_limit_where_it_fits` | true or false, where limits escalate |
+
+A report without one of them is of a folder that an earlier version began: what it did not record is not known, and a missing field does not mean false or none. Runner leaves it out there too when it
+continues such a folder, and matches it for `--batch next` and `pool` as before. The format is still `candidate_8`, which no release had written when this was added.
 
 A folder that an earlier version began has no `overrides`, and `expected` and `pinned` are null: what was set then is not known. On a row the same stands as `server` and `harness`.
 The level itself, the levels that the maker documents and the page that says so are in `setup.reasoning` (`asked`, `level`, `levels`, `source`).
@@ -1455,7 +1478,8 @@ nothing and differs from nothing, and neither does a level that nobody documents
 - **The benchmark's own requests have to be the selected ones.** For every kind a request with every field that the benchmark's tool sends has to render the selected prompt. Where a benchmark
   asks plain questions, each question with a saved answer is checked too, as the answers come and once more when the benchmark ends, however it ends: the server renders it again, and it has to be exactly
   as many tokens as the server counted when it was really asked. So `questions` is the row's `answered`, also of a benchmark that did not finish, and of a continued one with the answers from before.
-  `prompts` has it: `questions`, `as_rendered`, and `told_apart`, how many would have another length the other way. For a switch at least one has to be told apart. Two levels can be two words of one
+  `prompts` has it: `questions`, `as_rendered`, and `told_apart`. That last one is a count of questions too: those whose prompt would have another number of tokens the other way, so that the check would have
+  noticed if they had been asked that way. It is no count of faults, and 0 does not say that the level could not be shown: the report's line says which it is. For a switch at least one has to be told apart. Two levels can be two words of one
   length, and then `told_apart` is 0 and decides nothing. A conversation or a question with tools is shown by the request's form alone: its row has `prompts` null.
   A benchmark without a saved answer has no `server` at all: there is nothing to show.
 - **No question is asked** where a model has two or more documented levels, or a declared marker, and the server does not show the level.

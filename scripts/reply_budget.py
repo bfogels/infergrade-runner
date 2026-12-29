@@ -707,7 +707,7 @@ def run(args: argparse.Namespace) -> int:
 
     for number, (panel, limit) in enumerate(todo, 1):
         say("[%d of %d] %s, replies of up to %s tokens" % (number, len(todo), panel, tokens(limit)))
-        note = index.run_component(rung_folder(output, panel, limit), request_for(panel, panels[panel], limit, model, found, kind, slots, args.seed, args.hours), cards, say, cache)
+        note = index.run_component(rung_folder(output, panel, limit), request_for(panel, panels[panel], limit, model, found, kind, slots, args.seed, args.hours), cards, say, cache, clear=index.not_watched)
         notes.setdefault(panel, {})[str(limit)] = note
         write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
         result = write()  # after every rung, so that a stopped ladder has a report of what is there
