@@ -31,7 +31,7 @@ CANDIDATE_16 = "capability-index-v1.0-candidate.16"
 V01 = definition.DRAFT
 FIRST = ["gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench"]
 SHORT, LONG = [8192, 32768], [8192, 32768, 65536]
-RUNTIME = "llama-cpp-b13368-linux-x86_64-cuda"
+RUNTIME = index.RUNTIMES["cuda"]  # a run of today: `migrate` compares its build with the pinned one
 HARNESSES = lane._load(ROOT / "runtime/public_harness/harnesses.json")["harnesses"]
 
 
