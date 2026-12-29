@@ -269,7 +269,9 @@ def worth(index: Any, folder: Path, tier: Optional[str]) -> Dict[str, Any]:
     began = ["infergrade capability-index run"] + (["--index", index.INDEX] if index.INDEX != definition.CURRENT else []) + ["--model", label]
     commands = [" ".join([*began, *definition.tier_arguments(found, tier), *(["--components", ",".join(one["component"] for one in whole)] if len(whole) < len(carried) else []), "--output", "TOP-UP"])] if whole else []
     commands += [" ".join([*began, *definition.tier_arguments(found, first), "--batch", str(number), "--components", ",".join(names), "--output", "TOP-UP-%d" % number]) for number, names in sorted(parts.items())]
-    if commands and len(whole) < len(carried):  # the new runs first: `pool` holds the others to the first one's setup
+    # A result can be the same measurement under two definitions. `pool` still makes no one index of runs that were asked under two, so it is offered only within one.
+    one_definition = batches.asked_by(setup) == {"index": index.INDEX, "sha256": found["sha256"]}
+    if commands and len(whole) < len(carried) and one_definition:
         commands.append(" ".join(["infergrade capability-index pool", *(["TOP-UP"] if whole else []), *("TOP-UP-%d" % number for number in sorted(parts)), str(folder)]))
     asked = summary["asked_under"]["index"]
     tier_asked = json.loads((folder / "index-run.json").read_text(encoding="utf-8"))["setup"]["tier"]
@@ -278,7 +280,7 @@ def worth(index: Any, folder: Path, tier: Optional[str]) -> Dict[str, Any]:
             "tier": tier, "tier_name": index.tier_shown(tier), "index": {key: value.get(key) for key in ("value", "interval", "estimated", "not_measured", "questions", "verified")},
             "benchmarks": carried, "beside": [{"component": name, "name": row["name"], "score": row["score"], "now": named(found, where(found, name))} for name, row in rows.items() if name not in index.TIERS[tier] and row["score"] is not None],
             "top_up": {"components": [one["component"] for one in ask], "questions": sum(one["to_ask"] for one in ask), "seconds": sum(one["seconds"] or 0 for one in ask),
-                       "at_least": any(one.get("at_least") for one in ask), "without_a_time": [one["name"] for one in ask if one["seconds"] is None], "commands": commands},
+                       "at_least": any(one.get("at_least") for one in ask), "without_a_time": [one["name"] for one in ask if one["seconds"] is None], "commands": commands, "one_definition": one_definition},
             "then": {"estimated": bool(left), "not_measured": [index.COMPONENTS[name]["name"] for name in left]}}
 
 
@@ -351,6 +353,10 @@ def worth_text(found: Mapping[str, Any], index_name: str) -> str:
                                                         ". No time from this run for %s" % ", ".join(top["without_a_time"]) if top["without_a_time"] else ""), *("  " + line for line in top["commands"])]
         if any("--model MODEL" in line for line in top["commands"]):
             lines.append("  MODEL is the same file and sampler as this run's.")
+    if top["components"] and not top["one_definition"]:
+        lines.append("`pool` does not put these runs together into one index, because this one was asked under %s. For an index of %s ask every benchmark under it. `compare` sets the runs side by side." % (
+            short(found["asked_under"] or "an index that it does not record"), name))
+        return "\n".join(lines) + "\n"
     lines.append("Its index is then %s." % ("an estimate still, because %s does not ask %s" % (found["tier_name"], ", ".join(found["then"]["not_measured"])) if found["then"]["estimated"] else "complete"))
     return "\n".join(lines) + "\n"
 

@@ -97,6 +97,14 @@ class TheDraft(unittest.TestCase):
         self.assertEqual(definition.same_tier(definition.load("capability-index-v1.0-candidate.15"), "full", self.old), "full")
 
 
+def as_one_definition(folder, other, tier=None):
+    """This run's record as if it had been asked under the definition of the other, in the tier that asks the same there."""
+    saved = json.loads((folder / "index-run.json").read_text())
+    saved["setup"]["definition"] = json.loads((other / "index-run.json").read_text())["setup"]["definition"]
+    saved["setup"]["tier"] = tier or saved["setup"]["tier"]
+    (folder / "index-run.json").write_text(json.dumps(saved))
+
+
 class Runs(made.MadeUpRuns):
     """Made-up runs with the settings that the lane records, so that `pool` and `migrate` have what they have for a real one."""
 
@@ -230,12 +238,12 @@ class SavedRunsOfBoth(Runs):
         code, said = self.said("report", "--output", draft, "--index", CANDIDATE_16)
         self.assertEqual((code, "tier quick" in said, "This run was asked under %s and is read here with %s" % (V01, CANDIDATE_16) in said), (0, True, True), said)
 
-    def test_a_quick_run_and_a_standard_run_of_the_draft_are_one_setup_in_pool_and_compare(self):
+    def test_a_quick_run_and_a_standard_run_of_the_draft_are_compared_whole_and_never_one_pool(self):
         first = self.run_of("first", CANDIDATE_16, "quick", label="m")
         again = self.run_of("again", V01, "standard", label="m", seed=2)
         self.said("pool", first, again, "--json", self.root / "pool.json")
         found = json.loads((self.root / "pool.json").read_text())
-        self.assertEqual((found["separated"], [len(one["runs"]) for one in found["components"]]), ([], [2] * 4))
+        self.assertEqual((found["index"], {tuple(part.split(" (")[0] for part in one["differs_in"]) for one in found["separated"]}), (None, {("definition",)}))  # one measurement, asked under two
         self.said("compare", first, again, "--json", self.root / "compare.json")
         self.assertEqual(json.loads((self.root / "compare.json").read_text())["components_used"], FIRST)
 
@@ -315,10 +323,14 @@ class OneRun(Runs):
         self.assertEqual((run["tier"], run["top_up"]["components"], run["top_up"]["questions"], run["then"]), ("complete", ["tau2_retail"], 36, {"estimated": False, "not_measured": []}))
         self.assertEqual([one["component"] for one in run["beside"]], ["mrcr"])
         self.assertIn("another measurement: the model's own earlier reasoning: none, now all", said)
-        self.assertEqual(run["top_up"]["commands"], ["infergrade capability-index run --index %s --model MODEL --tier complete --components tau2_retail --output TOP-UP" % V01,
-                                                     "infergrade capability-index pool TOP-UP %s" % folder.resolve()])
-        # And that is enough: the new run and the older one together are a whole index, with the new conversations in it and the older ones named apart.
+        top_up = "infergrade capability-index run --index %s --model MODEL --tier complete --components tau2_retail --output TOP-UP" % V01
+        self.assertEqual((run["top_up"]["commands"], run["top_up"]["one_definition"]), ([top_up], False))
+        self.assertIn("`pool` does not put these runs together into one index, because this one was asked under candidate.16. For an index of v0.1 ask every benchmark under it. `compare` sets the runs side by side.", said)
+        self.assertNotIn("Its index is then", said)
+        # Within one definition that is enough: the new run and the older one together are a whole index, with the new conversations in it and the older ones named apart.
         new = self.run_of("new", V01, "complete", components=("tau2_retail",), label="older")
+        as_one_definition(folder, new, "complete")
+        self.assertEqual(self.told(folder)[1]["run"]["top_up"]["commands"], [top_up, "infergrade capability-index pool TOP-UP %s" % folder.resolve()])
         self.said("pool", new, folder, "--json", self.root / "pool.json")
         pooled = json.loads((self.root / "pool.json").read_text())
         self.assertEqual((pooled["index"]["estimated"], sorted(pooled["index"]["components_counted"])), (False, sorted([*FIRST, "tau2_retail"])))
@@ -343,8 +355,9 @@ class OneRun(Runs):
                    "harness": lambda report: report["identity"]["harness"].update(lock_sha256="b" * 64), "limits": lambda report: report["identity"]["escalation"].update(limits=[8192, 16384, 32768]),
                    "no scoring version": lambda report: report["identity"]["runner"].pop("scoring_version")}
         for name, change in changes.items():
-            older = self.run_of(name, CANDIDATE_16, "quick", components=("gpqa_diamond",), label="m", change={"gpqa_diamond": change})
+            older = self.run_of(name, CANDIDATE_16, "quick", components=("gpqa_diamond",), label="m", seed=2, change={"gpqa_diamond": change})
             state = self.told(older)[1]["run"]["benchmarks"][0]["state"]
+            as_one_definition(older, now, "standard")  # `pool` takes no two definitions together, and what else it goes by is what carries over
             self.said("pool", now, older, "--json", self.root / "pool.json")
             together = len(json.loads((self.root / "pool.json").read_text())["components"][0]["runs"]) == 2
             self.assertEqual((state == "carries over", together), (name == "nothing",) * 2, name)
