@@ -2,10 +2,12 @@
 """Materialize the pinned, self-contained Python runtime used by Desktop Runner."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
@@ -19,6 +21,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = ROOT / "runtime" / "desktop_python_runtime.json"
+DISTRUSTED_ROOTS = ROOT / "runtime" / "distrusted_ca_roots.json"
 DEFAULT_OUTPUT = ROOT / "apps" / "desktop-runner" / "src-tauri" / "desktop-python"
 RECEIPT_NAME = "infergrade-python-runtime-receipt.json"
 PLACEHOLDER_CONTENT = "# Generated at build time; do not commit runtime contents.\n"
@@ -52,6 +55,33 @@ def _load_manifest(path):
     if payload.get("schema_version") != "infergrade.desktop_python_runtime.v1":
         raise ValueError("unsupported Desktop Python runtime manifest")
     return payload, hashlib.sha256(raw).hexdigest()
+
+
+def _distrusted_roots(path=DISTRUSTED_ROOTS):
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if payload.get("schema_version") != "infergrade.distrusted_ca_roots.v1":
+        raise ValueError("unsupported list of distrusted CA roots")
+    roots = {str(item["sha256"]): str(item["name"]) for item in payload["roots"]}
+    if not roots or any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in roots):
+        raise ValueError("the list of distrusted CA roots is empty or holds an invalid SHA-256")
+    return roots
+
+
+def check_ca_bundle(path, distrusted=None):
+    """Refuse a PEM bundle that holds a distrusted root. Return how many certificates it has.
+
+    Certificates are compared by the SHA-256 of their DER bytes, not by the names in the file's comments.
+    """
+    distrusted = _distrusted_roots() if distrusted is None else distrusted
+    text = Path(path).read_text(encoding="utf-8")
+    blocks = re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", text, re.DOTALL)
+    if not blocks or len(blocks) != text.count("-----BEGIN "):
+        raise ValueError("CA bundle has no certificates, or holds something else that this check cannot read: %s" % path)
+    present = {hashlib.sha256(base64.b64decode("".join(block.split()), validate=True)).hexdigest() for block in blocks}
+    found = sorted(name for digest, name in distrusted.items() if digest in present)
+    if found:
+        raise ValueError("CA bundle holds distrusted root certificates (%s): %s" % (", ".join(found), path))
+    return len(blocks)
 
 
 def _safe_member(member):
@@ -253,6 +283,8 @@ def prepare_runtime(manifest_path, target, output, cache_dir, archive_override=N
     prune_paths = list(selected.get("prune_paths", []))
     output = Path(output)
     if _runtime_is_current(output, target, expected_sha, manifest_sha, executable, prune_paths):
+        # The list of distrusted roots can have grown since this runtime was prepared.
+        check_ca_bundle(output / ca_bundle)
         (output / ".gitkeep").write_text(PLACEHOLDER_CONTENT, encoding="utf-8")
         print("desktop_python_runtime=%s" % output)
         print("desktop_python_runtime_status=current")
@@ -285,6 +317,7 @@ def prepare_runtime(manifest_path, target, output, cache_dir, archive_override=N
         for required in (executable_path, ca_path, license_path):
             if not required.is_file():
                 raise ValueError("Desktop Python runtime is missing required file: %s" % required.relative_to(runtime))
+        check_ca_bundle(ca_path)
         environment = os.environ.copy()
         environment["PYTHONHOME"] = str(runtime)
         environment["SSL_CERT_FILE"] = str(ca_path)
@@ -353,8 +386,18 @@ def main(argv=None):
         metavar="TRANSFORM",
         help="Reseal a prepared runtime after a reviewed packaging transform.",
     )
+    parser.add_argument(
+        "--check-ca-bundle",
+        metavar="PEM",
+        action="append",
+        help="Only check this CA bundle, for example one in a built app, for distrusted roots. Can be given more than once.",
+    )
     args = parser.parse_args(argv)
     try:
+        if args.check_ca_bundle:
+            for bundle in args.check_ca_bundle:
+                print("ca_bundle_status=clean certificates=%d path=%s" % (check_ca_bundle(bundle), bundle))
+            return 0
         if args.refresh_receipt:
             refresh_runtime_receipt(Path(args.output), args.refresh_receipt)
             print("desktop_python_runtime=%s" % Path(args.output))
