@@ -1,5 +1,6 @@
 """The documentation holds together: links resolve, every page is in the index, and generated pages are fresh."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import importlib.util
 import re
 import subprocess
