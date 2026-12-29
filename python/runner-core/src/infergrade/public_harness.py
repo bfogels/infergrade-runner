@@ -1941,6 +1941,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     # Read before any folder is made, so a missing dataset leaves nothing behind. Inspect loads its own pinned dataset.
     rows: List[Dict[str, Any]] = part if part is not None else read_rows(home, panel) if panel["harness"] == "evalscope" else []
     private = output / "private"
+    if not previous:  # before any other file, so that a Runner that dies in the next seconds leaves a folder that can be continued, and says that nothing was asked in it
+        write_json_atomic(str(record_path), {"identity": identity, "identity_sha256": _digest(identity), "state": "incomplete", "attempts": []})
     for folder in (private, private / "dataset", private / "harness", private / "home"):
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts

@@ -654,6 +654,26 @@ class EscalationTests(Lane):
         report = self.run_lane(request, resume=True)
         self.assertEqual((report["state"], [attempt["rung"] for attempt in report["attempts"]]), ("complete", [256, 512, 1024]), "the first limit is not asked again")
 
+    def test_a_folder_that_a_kill_left_before_the_server_was_started_is_continued(self):
+        """The moment between two benchmarks or two limits: the folder is being made ready, and no attempt is on record yet."""
+        request, real = self.request(), lane._write_dataset
+        for number, asked in ((1, False), (2, True)):  # while the first limit's folder was made, and the second's
+            left, calls = self.work / ("killed-%d" % number), []
+
+            def copied(*given):
+                calls.append(given)
+                real(*given)
+                if len(calls) == number:
+                    shutil.copytree(self.out, left)
+
+            self.out = self.work / ("whole-%d" % number)
+            with mock.patch.object(lane, "_write_dataset", side_effect=copied):
+                self.run_lane(request)
+            self.assertEqual((index.unclear(left), index.asked_before(left)), (None, asked), "it is known whether anything was asked in it")
+            self.out = left
+            report = self.run_lane(request, resume=True)
+            self.assertEqual((report["state"], [attempt["rung"] for attempt in report["attempts"]]), ("complete", [256, 512, 1024]))
+
     def test_a_regrade_grades_every_rung_again_and_compares_the_final_replies(self):
         report = self.run_lane(self.request())
         again = self.rescore()
