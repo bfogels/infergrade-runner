@@ -61,8 +61,10 @@ one user on one machine: a Runner in a container or of another user is not seen.
 ## What is sent
 
 For an ordinary run: the bundle's manifest, summary, validation, results and runtime receipt. They describe the model
-file, the settings, the hardware and the scores. **Model files, raw replies and logs stay on this machine,** and so does a
-saved Hugging Face token.
+file, the settings, the hardware and the scores. **Model files and the separate files of raw replies and logs are not
+uploaded,** and neither is a saved Hugging Face token. The results list the outcome of each question. For some benchmarks
+that includes the answer that Runner read from the reply, such as the letter of a multiple-choice answer. A check that
+failed adds its error message, which can quote what a program on this machine printed.
 
 A run can be public or private on the Hub. You choose that there.
 

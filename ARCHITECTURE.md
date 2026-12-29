@@ -15,7 +15,8 @@ Two decisions shape everything else:
    [docs/contributing/contracts.md](docs/contributing/contracts.md).
 2. **Local execution is primary, and each platform gets its best real path.**
    Apple Silicon runs `llama.cpp` natively so Metal is actually exercised;
-   Linux prefers containerized CUDA/ROCm; CPU-only paths are labeled as such.
+   Linux and Windows run it natively too, with CUDA on NVIDIA and Vulkan on AMD;
+   CPU-only paths are labeled as such.
    Docker is optional for the first local benchmark and required only for
    sandboxed capability lanes.
 
