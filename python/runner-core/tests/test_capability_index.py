@@ -3303,6 +3303,19 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual((get(taken), (taken / index.RECEIPTS).read_text()), (place, "mine"))
         self.assertEqual(index.source_of({"url": link, "path": "m.gguf"}, folder / "m.gguf", sha), {**place, "known_from": "stated"})
 
+    def test_a_failed_download_never_quotes_an_address(self):
+        import http.client
+        import urllib.error
+        away = "https://cdn.example.com/m.gguf?Signature=SECRET"  # where a server sends the download on to
+        for error in (http.client.InvalidURL("URL can't contain control characters. '/m.gguf?Signature=SECRET' (found at least ' ')"), http.client.InvalidURL("nonnumeric port: 'SECRET@example.com'"),
+                      urllib.error.HTTPError(away, 302, "Found - Redirection to url '%s' is not allowed" % away, {}, None), urllib.error.HTTPError(away, 404, "Not Found", {}, None), OSError("no route to %s" % away)):
+            with self.subTest(str(error)), mock.patch.object(index.urllib.request, "urlopen", side_effect=error), mock.patch.object(index.time, "sleep"):
+                said = []
+                with self.assertRaises(index.IndexError_) as refused:
+                    REAL_FETCH(away, self.root / "files/m.gguf", "1" * 64, 4, said.append)
+                self.assertNotIn("SECRET", "%s %s" % (refused.exception, said))
+                self.assertIn("could not fetch m.gguf", str(refused.exception))
+
     def test_an_address_that_is_no_public_locator_is_written_nowhere(self):
         import hashlib
         whole, commit = b"gguf", "c" * 40
@@ -3338,7 +3351,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         # What an earlier version left in a folder is not repeated either.
         place = self.root / "run-0/index-run.json"
         record = json.loads(place.read_text())
-        record["setup"]["model"].update(file="m.gguf?download=true&token=SECRET", source={"repository": "org/repo", "revision": "main", "provider": "org"})
+        record["setup"]["model"].update(file="m.gguf?file=m.gguf&token=SECRET", source={"repository": "org/repo", "revision": "main", "provider": "org"})
         place.write_text(json.dumps(record))
         with redirect_stdout(io.StringIO()):
             self.assertEqual(index.main(["report", "--output", str(self.root / "run-0")]), 0)

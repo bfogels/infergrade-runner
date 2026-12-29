@@ -233,12 +233,18 @@ def source_of(model: Mapping[str, Any], file: Path, sha256: str) -> Optional[Dic
     return {**found, **({"known_from": "fetched"} if {key: receipt.get(key) for key in whole} == whole else {})}
 
 
+def without_a_query(name: str) -> str:
+    """A model file's name up to the first `?` or `#`: a key can stand behind either. A file of a person's own that has one of the two in its name loses a part of it in
+    reports, which is the smaller harm."""
+    return re.split(r"[?#]", name)[0].strip() or "model.gguf"
+
+
 def without_an_address(setup: Mapping[str, Any]) -> Dict[str, Any]:
     """The setup of an earlier version's folder without what an address left in it. The file's name was once taken from the whole address, with the key that a query can
     hold, and a source could name a branch."""
     model = dict(setup["model"])
     if isinstance(model.get("file"), str):
-        model["file"] = re.sub(r"(\.gguf)[?#].*", r"\1", model["file"], flags=re.IGNORECASE | re.DOTALL)
+        model["file"] = without_a_query(model["file"])
     held = model.get("source")
     if held and held.get("repository") and not re.fullmatch(r"[0-9a-f]{40}", str(held.get("revision"))):
         model["source"] = dict(NOT_PUBLIC)
@@ -665,6 +671,13 @@ def watched(listener: Callable[[Optional[str], int, int], None]) -> Iterator[Non
         watching = before
 
 
+def _went_wrong(error: Exception) -> str:
+    """What a failed try says, without an address: neither the one that was asked for nor one that a server sent the download on to."""
+    if isinstance(error, urllib.error.HTTPError):
+        return "HTTP Error %s: %s" % (error.code, http.client.responses.get(error.code, "an answer without a name"))
+    return re.sub(r"\S*://\S*", "an address", str(error))
+
+
 def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None], tell: Callable[[int], None] = lambda there: None) -> bool:
     """Get one pinned file. A broken connection continues where it stopped. The digest decides. `tell` hears how many bytes of it are there.
 
@@ -708,7 +721,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                                 shown = time.monotonic()
                                 say("  %s: %.1f of %.1f GB" % (target.name, handle.tell() / 1e9, size / 1e9))
             except http.client.InvalidURL:  # its words quote the address
-                raise _Refused("could not fetch %s: its url is no address that a file can be fetched from" % target.name) from None
+                raise _Refused("could not fetch %s: its url, or one that it leads to, is no address that a file can be fetched from" % target.name) from None
             except (OSError, http.client.HTTPException) as failed:
                 error = failed
             # A pass that left no more of the file than there was is a failed try, whatever the server answered: one that ignores the
@@ -719,8 +732,8 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                 continue
             tries += 1
             if tries > 8:
-                raise IndexError_("could not fetch %s: %s" % (target.name, error or "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
-                    format(now, ","), format(size, ",")))) from error
+                raise IndexError_("could not fetch %s: %s" % (target.name, _went_wrong(error) if error else "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
+                    format(now, ","), format(size, ",")))) from None  # the error itself can quote an address
             time.sleep(min(60, 5 * tries))
         if not pinned_files.is_this_file(partial, sha256, size):
             raise _Refused("%s is not the pinned file" % target.name)
@@ -950,6 +963,8 @@ def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] 
     if "path" not in model:
         _usable(model["url"])
     model.setdefault("file", Path(model["path"]).name if "path" in model else _name_in(model["url"]))
+    if "path" not in model:
+        model["file"] = without_a_query(model["file"])
     return model
 
 
