@@ -16,15 +16,20 @@ from unittest import mock
 from test_public_harness import make_request
 from test_server_packet_a import COMMIT, lane, packet, panel_regrade, panel_result, perf, stage_clock
 
-# Sends the prompts like AIPerf and writes the three files Runner reads, with the same names and fields.
+# Sends the prompts like AIPerf and writes the three files Runner reads, with the same names and fields. The first requests of a level are sent only once
+# all that it asks at one time have begun: these replies are so short that on a busy machine one could end before the last thread had started.
 CLIENT = '''
-import concurrent.futures, datetime, json, pathlib, sys, time, urllib.request
+import concurrent.futures, datetime, json, pathlib, sys, threading, time, urllib.request
 url, prompts, output, workers, fixed = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]), int(sys.argv[4]), json.loads(sys.argv[5])
 rows = [json.loads(line)["text"] for line in open(prompts)][:int(sys.argv[6])]
 output.mkdir(parents=True)
+at_once = min(workers, len(rows))
+all_begun = threading.Barrier(at_once, timeout=60)
 def ask(number):
     payload = {**fixed, "stream": True, "messages": [{"role": "user", "content": rows[number]}]}
     start, wall, seen = time.perf_counter_ns(), time.time_ns(), []
+    if number < at_once:
+        all_begun.wait()
     with urllib.request.urlopen(urllib.request.Request(url + "/v1/chat/completions", json.dumps(payload).encode(), {"Content-Type": "application/json"})) as reply:
         for line in reply:
             if line.startswith(b"data: "):
