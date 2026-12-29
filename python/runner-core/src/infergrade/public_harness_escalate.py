@@ -245,32 +245,42 @@ def falling(looks: List[float]) -> bool:
     """Whether what is free goes down all the time: every look of the last third is below every one of the first, and the middle third lies between them.
     So it is while programs take back what a load of ours, or a server that just ended, had pushed out of memory. A moment's dip at the end is not that."""
     third = len(looks) // 3
-    if not third:
+    if not third:  # too few to tell
         return False
     first, between, last = looks[:third], statistics.median(looks[third:-third]), looks[-third:]
     return max(last) < min(first) and statistics.median(last) < between < statistics.median(first)
 
 
-def mac_memory(within: Optional[Tuple[float, float]] = None) -> Optional[Dict[str, Any]]:
+def mac_memory(enough: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """`mib`: what can be used, from MAC_LOOKS looks, with the `looks`, the `lowest`, `middle` and `highest` of them, the `seconds` they took, and what `others` hold.
 
     The middle look, because a moment in which another program borrows memory is what the part that is kept for everything else is there for, and one look at such a
-    moment would take it off twice. But never more than the lowest look and that kept part together: then the model still fits when such a moment comes again.
-    The lowest look where they are `falling`. `within` (lowest, highest): end early, with `early`, once three looks in a row were in there. None where macOS does not say."""
-    began, looks, last, early = time.monotonic(), [], None, False
-    for number in range(MAC_LOOKS):
-        if number:
+    moment would take it off twice. But never more than:
+
+    - the lowest look and that kept part together: then the model still fits when such a moment comes again;
+    - the lowest look, where they are `falling`;
+    - the lowest of the last three, where all three are below the middle one. A drop that is not over has not been shown to be a moment. So up to MAC_LOOKS more looks are
+      taken until it is over, and if it is not by then it counts.
+
+    `enough`: a figure from earlier looks, which stands (`stands`) where the first three find as much and do not fall. As soon as one is lower every look is taken. None where macOS does not say."""
+    began, looks, last = time.monotonic(), [], None  # type: ignore[var-annotated]
+
+    def unfinished() -> bool:
+        return max(looks[-3:]) < statistics.median(looks)
+
+    while len(looks) < MAC_LOOKS or len(looks) < 2 * MAC_LOOKS and unfinished() and not falling(looks):
+        if looks:
             time.sleep(MAC_LOOK_SECONDS)
         last = mac_look()
         if last is None:
             return None
         looks.append(last["free"])
-        early = within is not None and len(looks) >= 3 and all(within[0] <= look <= within[1] for look in looks[-3:])
-        if early:
+        if len(looks) == 3 and enough is not None and min(looks) >= enough and not falling(looks):
             break
     middle = statistics.median(looks)
-    return {"mib": min(looks) if falling(looks) else min(middle, min(looks) + (kept_mac_mib() or 0.0)), "lowest": min(looks), "middle": middle, "highest": max(looks),
-            "seconds": round(time.monotonic() - began, 1), "looks": [round(look) for look in looks], "others": last["others"] if last else 0.0, "early": early}
+    stands = len(looks) == 3 < MAC_LOOKS
+    return {"mib": min(looks) if falling(looks) else min(middle, min(looks) + (kept_mac_mib() or 0.0), min(looks[-3:]) if unfinished() else math.inf), "lowest": min(looks), "middle": middle,
+            "highest": max(looks), "seconds": round(time.monotonic() - began, 1), "looks": [round(look) for look in looks], "others": last["others"] if last else 0.0, "stands": stands}
 
 
 def settled_mac_memory(before: Mapping[str, Any], after: Mapping[str, Any]) -> Tuple[Mapping[str, Any], float, str]:
@@ -280,11 +290,11 @@ def settled_mac_memory(before: Mapping[str, Any], after: Mapping[str, Any]) -> T
     looks after it count for more only where every one of them is above the figure from before, and they do not fall: then in all that time nobody wanted it back. And of
     them the lowest counts. Unless even that is above every look before, a moment as bad as the worst one before has to fit as well, with the part kept for everything else used up.
     Where they are lower the lower figure counts, and otherwise the one from before."""
-    if not after["early"] and after["lowest"] > before["mib"] and not falling(after["looks"]):
+    if after["lowest"] > before["mib"] and not falling(after["looks"]):
         worst = math.inf if after["lowest"] > before["highest"] else before["lowest"] + (kept_mac_mib() or 0.0)
         if min(after["lowest"], worst) > before["mib"]:
             return after, min(after["lowest"], worst), AFTER_THE_LOAD
-    if not after["early"] and after["mib"] < before["mib"]:
+    if after["mib"] < before["mib"]:
         return after, after["mib"], AFTER_THE_LOAD
     return before, before["mib"], BEFORE_THE_LOAD
 
@@ -299,11 +309,10 @@ def free_mac_mib(seen: Optional[Mapping[str, Any]]) -> Optional[float]:
     if not seen or not seen.get("working_set_mib"):
         return None
     time.sleep(MAC_SETTLES_SECONDS)
-    # Not below what the looks at the beginning found: then nothing says that other programs have taken more since, and that figure stands.
-    now = mac_memory((seen["settled_lowest"], math.inf) if "settled_lowest" in seen else None)
+    now = mac_memory(enough=seen.get("settled_mib"))
     if now is None:
         return None
-    left = seen["settled_mib"] if now["early"] else min(now["mib"], seen.get("settled_mib", now["mib"]))
+    left = seen["settled_mib"] if now["stands"] else min(now["mib"], seen.get("settled_mib", now["mib"]))  # what is lower now always counts
     return max(0.0, min(seen["working_set_mib"], left - seen["processor_mib"]))
 
 
@@ -366,7 +375,7 @@ def memory_of(request: Mapping[str, Any], cache: Path, say: Callable[[str], None
             return seen
         time.sleep(MAC_SETTLES_SECONDS)
         say("looking at the free memory again, now that the model was loaded once")
-        after = mac_memory((before["lowest"], before["mib"]))  # no more than was found before: then there is nothing higher to learn
+        after = mac_memory()  # all of them: a load of ours has just moved everything about
         if after is None:
             return seen
         decides, mib, by = settled_mac_memory(before, after)

@@ -110,6 +110,15 @@ class Machine(unittest.TestCase):
 
 
 class ServerTests(Machine):
+    """With a stand-in server that is really started and asked."""
+
+    def setUp(self):
+        super().setUp()
+        try:
+            lane._free_port()
+        except OSError as error:
+            self.skipTest("this machine allows no address of its own (loopback): %s" % error)
+
     def test_a_whole_measurement_on_one_server_and_then_the_kept_result(self):
         request = self.request()
         found = self.measure(request)
@@ -200,7 +209,8 @@ class ServerTests(Machine):
 class BoundTests(Machine):
     @contextlib.contextmanager
     def bursts(self, speed):
-        with mock.patch.object(lane, "leashed", lambda *_: contextlib.nullcontext()), mock.patch.object(lane, "_wait_ready"), mock.patch.object(at_once, "burst", speed):
+        with mock.patch.object(lane, "leashed", lambda *_: contextlib.nullcontext()), mock.patch.object(lane, "_wait_ready"), mock.patch.object(lane, "_free_port", return_value=1), \
+                mock.patch.object(at_once, "burst", speed):
             yield
 
     def test_readings_that_do_not_settle_are_not_kept_and_end_after_the_most_rounds(self):

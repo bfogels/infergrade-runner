@@ -569,7 +569,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.bursts.append((count, tokens, request["server"]["context_tokens"]))
             return table[count] * (1 + 0.002 * (len(self.bursts) % 3))
         patches = contextlib.ExitStack()
-        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda: busy), (measured.lane, "_wait_ready", lambda *_: None),
+        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda: busy), (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "_free_port", lambda: 1),
                                     (measured.lane, "leashed", lambda *_: contextlib.nullcontext()), (measured.lane, "default_cache", lambda: self.root / "cache")):
             patches.enter_context(mock.patch.object(target, name, value))
         return patches

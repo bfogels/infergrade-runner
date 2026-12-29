@@ -390,7 +390,9 @@ while it loads: it pushes the Mac into swap. The model's Metal buffers may take 
 **It looks for 45 seconds, before it loads the model for the first time and after.** The middle look counts, but never more than the lowest one and the part kept for
 everything else together. One look can fall into a moment in which another program borrows gigabytes: macOS's own on-device model was seen to
 wire 2 GB for 5 to 30 seconds about once a minute. That moment is what the kept part is for. Where the looks fall all the time, the lowest counts: so it is while
-other programs take back what a server that just ended had pushed out.
+other programs take back what a server that just ended had pushed out. Where the last three are all below the middle one, it looks on for up to 45 more seconds, and if the
+drop is not over by then it counts. Before each later benchmark or reply limit it looks again. Three looks as high as the figure in use, and not falling, are enough for that
+figure to stand. As soon as one is lower all looks are taken, and what is lower counts.
 
 A load can show memory that macOS gives back only when something large asks. It also pushes other programs out, and what they lost looks free until they want it back. So
 the looks after the load count for more only where every one of them is above the figure from before and they do not fall, and of them the lowest counts.
