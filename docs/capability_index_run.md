@@ -377,22 +377,29 @@ while it loads: it pushes the Mac into swap. The model's Metal buffers may take 
 
 - **What Metal recommends** (its working set), from the server's log: `MTL0 : Apple M1 Pro (12124 MiB, 12123 MiB free)`.
   The first figure counts. The second leaves out only what that server itself holds, not what other programs use.
-- **What nobody needs now**: the empty pages and the pages of files, from `vm_stat`. macOS can drop a file's page and
-  read it again. What programs hold themselves is not counted, even if it was idle for long, because macOS could only
-  compress it or write it to swap. Taken off are the server's own buffers on the processor, and an eighth of the Mac's
-  memory (`sysctl hw.memsize`) but at least 2 GiB. That part is for macOS, the programs in use, the benchmark tools and
-  what the server keeps outside its large buffers, such as copies of its prompts' caches. The run reads this figure
-  before it loads the model for the first time too and never counts more than that: on a full Mac the load itself
-  pushes other programs into swap, and what they lost would look free.
-  It looks once a second for 45 seconds and takes the middle of those looks, but never more than the lowest look and the part kept for
-  everything else together. One look can fall into a moment in which another program borrows gigabytes: macOS's own on-device model was seen
-  to wire 2 GB for 5 to 30 seconds about once a minute, and one look at such a moment allowed one question at a time where six fit. That moment is
-  what the kept part is for. The report says the lowest, middle and highest look. After the load it looks again, only until three looks in a row
-  are within what it saw before, and waits up to 45 seconds for that; if other programs have taken more and keep it, the lower figure counts.
+- **What macOS can give without compressing or swapping anything**: the empty pages, the pages of files, which it can drop and read again, and the pages that
+  programs have marked as not needed (purgeable and reusable), from `vm_stat` and `sysctl vm.page_reusable_count`. What programs hold themselves is not
+  counted, even if it was idle for long. macOS does compress it when something large asks, but whoever it belongs to can want it back in the next moment.
+  Taken off are the server's own buffers on the processor, and an eighth of the Mac's memory (`sysctl hw.memsize`) but at least 2 GiB. That part is for macOS, the
+  programs in use, the benchmark tools and what the server keeps outside its large buffers, such as copies of its prompts' caches.
 
   This is what Linux calls `MemAvailable`: what a new program can have without swapping. The free pages alone are nearly always few on a Mac, by
-  design. The percentage of `memory_pressure` is no such figure, because it counts pages that would have to be compressed. The pressure level says
-  only that memory is short now, and a run does not start while it is raised.
+  design. `kern.memorystatus_level`, the percentage of `memory_pressure`, is no such figure: it counts everything that is neither wired nor compressed already, also what
+  programs are using. The pressure level says only that memory is short now, and a run does not start while it is raised.
+
+**It looks for 45 seconds, before it loads the model for the first time and after.** The middle look counts, but never more than the lowest one and the part kept for
+everything else together. One look can fall into a moment in which another program borrows gigabytes: macOS's own on-device model was seen to
+wire 2 GB for 5 to 30 seconds about once a minute. That moment is what the kept part is for. Where the looks fall all the time, the lowest counts: so it is while
+other programs take back what a server that just ended had pushed out.
+
+A load can show memory that macOS gives back only when something large asks. It also pushes other programs out, and what they lost looks free until they want it back. So
+the looks after the load count for more only where every one of them is above the figure from before and they do not fall, and of them the lowest counts.
+If other programs have taken more meanwhile, the lower figure counts. Otherwise the figure from before stands. The report says the lowest, middle and
+highest look and which looks decided (`decided_by`), and `at_once_chosen.memory` has every look (`looks_before`, `looks_after`).
+
+**What a person can do about it.** Where closing other programs would bring more within reach, the run says so before it asks anything, and so does `plan`:
+"Memory: 4 at once fit now. Other programs hold 14.0 GB. With them closed about 15 would fit". On a terminal the three largest programs are named beside it. Their names
+are in no file, no report and nothing that is sent.
 
 From the smaller one, 3% and 512 MiB are left alone as on cards, and the model comes off. What remains is divided by one
 question's context: at most the tier's 16, at least 1. A Mac with little free memory therefore asks one at a time, and
