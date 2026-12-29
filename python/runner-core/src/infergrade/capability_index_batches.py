@@ -298,6 +298,17 @@ def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
         planned_limits(one, name) == planned_limits(other, name) for name in limits)
 
 
+def other_setup(mine: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
+    """What keeps a run of this model from being a batch of this setup, by what `same_run_setup` holds the two to, in words about the other run."""
+    def place(setup: Mapping[str, Any]) -> str:
+        return counts_as(card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR, setup["model"].get("sampler_sent"))  # type: ignore[return-value]
+    settings, ways = [(setup["model"].get("sampler") or {}).get("settings") for setup in (mine, other)], [way_asked(setup.get("one_queue"), setup) for setup in (mine, other)]
+    limits = [name for name in mine.get("reply_limits", {}) if name in other.get("reply_limits", {})]
+    return [*([level_words(level_of(other))] if level_of(mine) != level_of(other) else []), *(["another sampler"] if settings[0] != settings[1] else []),
+            *(["another mode"] if mine.get("protocol") != other.get("protocol") else []), *([ways[1]] if ways[0] != ways[1] else []),
+            *(["other reply limits"] if any(planned_limits(mine, name) != planned_limits(other, name) for name in limits) else []), *(["sampled in another way"] if place(mine) != place(other) else [])]
+
+
 def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mapping[str, str]], finished: Callable[[Path], Sequence[str]],
               skip: Optional[Path] = None, declared: Optional[Mapping[str, Any]] = None, round_: int = 1) -> Dict[str, Dict[int, str]]:
     """The batches that the run folders in `folders` hold for this setup, with a score: for each benchmark, batch number to folder name.

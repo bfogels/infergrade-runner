@@ -220,8 +220,8 @@ notes that one level is not recorded.
 - **Where the levels come from.** Each listed model has them in its entry with the link to its maker's page: LFM3 1.7B, MiniCPM5 15B and Ornith 1.5 35B have on and off, Spark X2.6 4B has low and high. For another file say
   `--thinking-levels low,high` (the lowest first), `on` or `none`, with `--thinking-source` and the link at a fixed revision. A model file in JSON has the same in `reasoning`. A line that says nothing is not refused: the model is asked
   at its template's default, and `plan`, `run` and the report say that its levels are not declared. A job of a Hub that links a model is such a case today, because a job has no field for it.
-- **Sampler without thinking.** Where the maker names other settings for it, as for MiniCPM5 15B, `--thinking off` uses those.
-- **Setups.** Runs at two levels are never pooled. `compare` sets two levels of one file side by side and says that the difference is also that of the levels. The default folder of a run that is not at the highest ends in `-thinking-off` or its level.
+- **Sampler without thinking.** Where the maker names other settings for it, as for MiniCPM5 15B, `--thinking off` uses those. Then a run with thinking and one without it differ in two things, and `plan`, `run`, the report and `compare` name both.
+- **Setups.** Runs at two levels are never pooled. `compare` sets two levels of one file side by side and says that the difference is also that of the levels, and in which sampler settings the two differ or that the sampler is the same. The default folder of a run that is not at the highest ends in `-thinking-off` or its level.
 - **Not for the extension.** Agent tasks are asked at the template's default. With `--thinking off` or a named level they are refused.
 
 **Replies that are cut off** are graded by the harness as they stand and counted for every benchmark. In the report's JSON each row's `reply_budget` has `ran_out_of_tokens` of `replies`, and for single-reply
@@ -361,7 +361,7 @@ What happens to a script that says `--tier standard`, which is 416 questions in 
 `plan` and `run` begin with the index, the tier as shown and as stored, and the questions of each benchmark. `plan --json FILE` writes
 the same as data. A program that wants the same tier again hands back `tier.arguments` from it, such as
 `["--index", "capability-index-v0.1-stable-ids", "--tier-name", "complete"]`, and never has to choose between id and name. The
-text plan prints them too, as "To select this tier again". Batches and extras are not in it.
+text plan prints them too, as "To select this tier again", with `--batch N` where a batch is asked. In the data the batch stands by itself (`batch`), and extras are in neither.
 
 `migrate` reads and prints, and changes no run. It says what two versions differ in, benchmark by benchmark, and what
 a finished run is worth under another one: which results are the same measurement, which are not and why, and the smallest
@@ -773,6 +773,13 @@ no difference between them on that benchmark. Both runs and all their scores are
 - **Another last limit is another measurement.** It leaves more or fewer replies without an answer. So a quick and a
   standard run are kept apart on GPQA Diamond, MMLU-Pro, IFBench and LiveCodeBench, and so is a run with a fixed limit
   below its tier's last.
+
+**`plan` takes its time from a run like this one where there is one:** a finished run beside `--output` of the same model file, server build, machine, settings and number at once, over as many questions of each benchmark. It names that run, and
+gives the time that its questions took and the tokens that it wrote. Runs in one queue and runs that asked one benchmark after another have a line each. In one queue no benchmark has a time of its own, so the table of what the runs wrote has
+one row for the whole queue. The speeds with * then come from such runs alone.
+
+**`plan --batch` says what the batch goes on from:** whether its questions are others than those of the batches before it, by the panels; which runs beside `--output` are finished batches of this setup; and which runs of the model are not, with what
+differs, such as `off (thinking off, another sampler)`.
 
 **`plan` prints the most a tier can write,** a ceiling and not the time to expect, for every tier and benchmark: every reply running to its limit, on
 every limit of the tier, in tokens and in hours. The tokens are the ceiling. The hours are what they take at a speed: this model's own on this machine where an
@@ -1444,7 +1451,7 @@ with the benchmarks' ids as its keys.
 | `sampling` | By benchmark: `ran_on` (`card`, `processor`, `both` or null), `chains`, the sampler chain as the server logged it, and `settings`, the values that were in force. `settings` is null where two servers differ. `servers` has the same for each server that was asked, in order: `attempt`, `replies` (how many it wrote), `ran_on`, `chains` and `settings`, both lists. In a chain `?` marks a sampler that did nothing and `+` one that ran on the card. An agent task's server is not in it: that lane keeps no chain | the server's log of its replies |
 | `reasoning_confirmed` | `confirmed` (true, false or null), `kind`, `against`, `because` and `prompts`, see below | prompts that the server rendered before the first question, and every plain question after the last |
 | `harnesses` | By benchmark: `name`, `lock_sha256` and `packages`, a list of `name` and `version` | the lane's check of the installed tools |
-| `overrides` | A list of `{"name", "value"}`: what was set otherwise than the index says. Empty where nothing was | what the run does, not the words of its command line |
+| `overrides` | A list of `{"name", "value"}`: what was set otherwise than the index says. Empty where nothing was. An entry can have `follows`: what else changed with it, see below | what the run does, not the words of its command line |
 
 These fields say how the run was asked, and every new run writes them, also where the value is the usual one:
 
@@ -1499,6 +1506,10 @@ read when it is unpacked, and a folder that no longer holds it is refused.
 
 An override is what a person or a job set, and what can change an answer, a grade or what is asked. `plan`, and `run` before it fetches anything, have a line for each, such as `By hand: thinking off; the index's own is
 its highest level. This run will count as other settings, not as a reference run.`
+
+What follows from an override is no override of its own. Where the maker names other sampler settings for answering without thinking, `--thinking off` asks with those, and nobody gave them by hand. So the `thinking` entry has them in `follows`:
+a list of `name` (`sampler`), `value` (`settings` and `source`, the page that names them) and `instead_of` (the same of the sampler with thinking). It is absent where the maker gives one sampler for both. The setup line, "By hand" and the lines of
+`plan` and `run` print both samplers' values.
 
 | Option of `run` | Field of a job | |
 |---|---|---|
@@ -1597,6 +1608,8 @@ the compared scores, one item each) and "How to read this".
     (`sampling_place`).
   - **tau2 retail with and without the model's own earlier reasoning** (`reasoning_history`): between two model files it
     leaves nothing out and is said (`noted`). For one model file it is another measurement (`left_out`).
+  - **Two runs of one model file** are also held against each other in their sampler (`sampler`, with every setting that differs), and in context, KV cache types, server build and seed (`settings`). Both leave nothing out (`noted`).
+    Where the reasoning differs too, its own entry has the sampler's settings in `sampler`: empty where they are the same, null where a run does not record them.
   - **Every run's index is always shown.** Where some benchmark does not match between all runs, the index column is
     each run's own index, in the order given, and a sentence says that it ranks none (`index_column` is
     `each_runs_own`). A pair without any benchmark that matches has no difference and is named
