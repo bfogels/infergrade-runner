@@ -254,6 +254,19 @@ def without_a_key(model: Mapping[str, Any]) -> Dict[str, Any]:
     return {**model, "file": kept, **({"label": label_from(kept)} if model.get("label") == label_from(file) else {})}
 
 
+NAMED = "model_names"  # in a folder's own record alone, never in a report: how the names of its model were made since the folder was begun
+NAMED_BY_PATH = "infergrade.model_names.1"  # from the path of an address or of a file, or by a person
+
+
+def names_known(setup: Mapping[str, Any]) -> bool:
+    """Whether nothing of an address can stand in the names of a saved run's model: the folder was begun by a version that never takes a name from a whole address, or the names
+    are the ones that Runner itself has for a file that it lists. A name does not show where it is from: the end of a query can look like any file. Continuing an older folder
+    makes nothing known, because its earlier part keeps what it had."""
+    model = setup["model"]
+    listed = ({key: one.get(key) for key in ("label", "file", "sha256")} for one in MODELS.values())
+    return setup.get(NAMED) == NAMED_BY_PATH or {key: model.get(key) for key in ("label", "file", "sha256")} in listed
+
+
 def without_an_address(setup: Mapping[str, Any]) -> Dict[str, Any]:
     """The setup of an earlier version's folder without what an address left in it. The file's name was once taken from the whole address, with the key that a query can
     hold, and a source could name a branch."""
@@ -261,7 +274,7 @@ def without_an_address(setup: Mapping[str, Any]) -> Dict[str, Any]:
     held = model.get("source")
     if held and held.get("repository") and not re.fullmatch(r"[0-9a-f]{40}", str(held.get("revision"))):
         model["source"] = dict(NOT_PUBLIC)
-    return {**setup, "model": model}
+    return {**{key: value for key, value in setup.items() if key != NAMED}, "model": model}
 
 
 def _name_in(address: str) -> str:
@@ -4451,6 +4464,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             say("this copy of Runner's benchmark lane does not escalate reply limits yet: %s asked with the first limit alone, which the report says beside each score" % (
                 ", ".join("%s is" % COMPONENTS[name]["name"] for name in rising) if len(rising) == 1 else ", ".join(COMPONENTS[name]["name"] for name in rising) + " are"))
     version, unknown, given_before = VERSION, False, []  # type: ignore[var-annotated]
+    named: Optional[str] = NAMED_BY_PATH  # a folder that is begun now. One of an earlier version stays without it
     saved, earlier = output / "index-run.json", None
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
@@ -4508,6 +4522,9 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         if "server_expected" not in before and begun:
             del setup["server_expected"], setup["server_archive_sha256"]
         given_before = before.get("overrides") or []
+        named = before.get(NAMED)
+    if named:
+        setup[NAMED] = named
     if not unknown:
         setup["overrides"] = set_by_hand(args, setup, quoted, found["model_sha256"], given_before)
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}

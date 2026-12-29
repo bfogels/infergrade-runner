@@ -1728,6 +1728,20 @@ class DeliverTests(RealRunHere):
     def files(self):
         return {str(path.relative_to(self.output)): path.read_bytes() for path in sorted(self.output.rglob("*")) if path.is_file()}
 
+    def test_a_folder_of_an_earlier_version_shows_and_sends_no_name_of_its_model(self):
+        self.assertEqual(self.by_hand(), 0)
+        self.assertNotIn(delivery.NAMES_WITHHELD, self.deliver()[1])
+        place = self.output / "index-run.json"
+        record = json.loads(place.read_text())
+        del record["setup"][index.NAMED]
+        record["setup"]["model"].update(file="made-up-key.gguf", label="made-up-key")
+        place.write_text(json.dumps(record))
+        self.bodies.clear()
+        code, out, err = self.deliver()
+        self.assertEqual((code, err, out.count(delivery.NAMES_WITHHELD)), (0, "", 1))
+        self.assertIn("delivering withheld, tier", out)
+        self.assertNotIn("made-up-key", out + json.dumps(self.bodies))
+
     def test_a_finished_run_is_delivered_with_what_a_job_would_have_said_and_twice_is_once(self):
         self.assertEqual(self.by_hand("--hours", "2.5"), 0)
         before = self.files()
