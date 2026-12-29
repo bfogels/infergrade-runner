@@ -189,12 +189,12 @@ def server_of(folder: Path, report: Mapping[str, Any], level: Optional[str] = No
 
 
 def with_cache(folder: Path, setup: Mapping[str, Any]) -> Dict[str, Any]:
-    """A run folder's own setup with the types of its KV cache, by its servers' logs: `kv_cache` as its report would have it, null where a log does not show it or two differ."""
-    found = []
+    """A run folder's own setup with the types of each benchmark's KV cache, by its server's log: `kv_cache_by_benchmark`, as its report has it."""
+    found = {}
     for saved in sorted(folder.glob("runs/*/report.json")):
         with contextlib.suppress(OSError, ValueError):
-            found.append(server_of(saved.parent, json.loads(saved.read_text(encoding="utf-8")))["kv_cache"])
-    return {**setup, "kv_cache": found[0] if found and None not in found and all(one == found[0] for one in found) else None}
+            found[saved.parent.name] = server_of(saved.parent, json.loads(saved.read_text(encoding="utf-8")))["kv_cache"]
+    return {**setup, "kv_cache_by_benchmark": found}
 
 
 def harness_of(identity: Mapping[str, Any]) -> Optional[Dict[str, Any]]:

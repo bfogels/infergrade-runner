@@ -3667,7 +3667,8 @@ def batch_lines(args: argparse.Namespace, model: Mapping[str, Any], limits: Mapp
                 continue
             setup = evidence.with_cache(saved.parent, setup)
             apart, done = batches.other_setup(mine, setup), finished_here(saved.parent)
-            has = {name: batches.covers(held[name], panel) or [] for name, panel in setup["panels"].items() if name in held and name in done}
+            unknown = batches.cache_of_a_run(setup["kv_cache_by_benchmark"])[1]
+            has = {name: batches.covers(held[name], panel) or [] for name, panel in setup["panels"].items() if name in held and name in done and name not in unknown}
             numbers, part = sorted({one for found in has.values() for one in found}), [name for name in TIERS[definition.first_tier(DEFINITION)] if name in held and name not in has]
             if apart or not batches.same_run_setup(mine, setup):
                 others.append("%s (%s)" % (saved.parent.name, ", ".join(apart) or "other settings"))
@@ -4856,7 +4857,10 @@ def settings_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> Dict[str
         return (", ".join("%s %s" % (name, format(size, ",")) for name, size in held.items()) if len(set(held.values())) > 1 else format(next(iter(held.values())), ",")) if held and all(held.values()) else None
 
     def cache(setup: Mapping[str, Any]) -> Optional[str]:
-        return None if "kv_cache" not in setup else "keys %(k)s, values %(v)s" % setup["kv_cache"] if setup["kv_cache"] else "not recorded"
+        if "kv_cache_by_benchmark" not in setup:
+            return None
+        whole, unknown = batches.cache_of_a_run(setup["kv_cache_by_benchmark"])
+        return batches._cache_words(whole) + (", not recorded for %s" % ", ".join(COMPONENTS[name]["name"] for name in unknown if name in COMPONENTS) if unknown else "")
     found = {what: [read(one), read(other)] for what, read in (("context in tokens", context), ("KV cache", cache), ("server build", build), ("seed", lambda setup: str(setup["seed"])))}
     if "server build" not in batches.run_wide_apart(*map(batches.recorded_setup, (one, other))):  # one build has other files on another kind of machine
         del found["server build"]

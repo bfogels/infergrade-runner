@@ -499,7 +499,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             if "concurrency" in request:  # as the lane records it
                 report["identity"]["concurrency"] = request["concurrency"]
                 made.left_by_the_lane(folder, report, regrade=None)
-                (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {"concurrency": request["concurrency"]}, "attempts": [{"asked": True}]}))
+                (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {"concurrency": request["concurrency"]}, "attempts": made.served(folder)}))
             return report
 
         def look(request, cache, say, go=None):
@@ -1384,6 +1384,27 @@ class PoolTests(made.MadeUpRuns):
         setups = [index.evidence.with_cache(folder, json.loads((folder / "index-run.json").read_text())["setup"]) for folder in (f16, q8, unknown)]
         self.assertEqual([batches.other_setup(setups[0], one) for one in setups], [[], ["another KV cache"], ["its KV cache is not recorded"]])
         self.assertEqual([batches.same_run_setup(setups[0], one) for one in setups], [True, False, False])
+        # The reviewer's case, with servers' logs: one benchmark shows nothing, and its neighbours in the folder do not speak for it.
+        partly = part("partly", self.REST, "f16")
+        (partly / "runs/ifbench/private/server.log").write_text("a log without that line\n")
+        report = index.read_run(partly)["setup"]
+        self.assertEqual((report["kv_cache"], report["kv_cache_by_benchmark"]["ifbench"], batches.cache_of_a_run(report["kv_cache_by_benchmark"])), (None, None, ({"k": "f16", "v": "f16"}, ["ifbench"])))
+        for order in ((f16, partly), (partly, f16)):
+            code, said, found = self.pool(*order)
+            self.assertEqual((code, sorted(found["pooled_runs"]), sorted(one["component"] for one in found["components"])), (0, ["f16", "partly"], ["gpqa_diamond", "livecodebench", "mmlu_pro"]), said)
+            self.assertIn("partly, IFBench: its server did not show the types of its KV cache, and those of this run's other benchmarks say nothing of it", said)
+            self.assertIn("IFBench", found["index"]["not_measured"])
+        record = index.evidence.with_cache(partly, json.loads((partly / "index-run.json").read_text())["setup"])
+        self.assertEqual((batches.other_setup(setups[0], record), batches.same_run_setup(setups[0], record), batches.other_setup(setups[0], report)), ([], True, []))
+        held = batches.held_here(self.root, setups[0], index.TIERS, index.finished_here, declared=declared(), recorded=index.evidence.with_cache)
+        self.assertEqual((held["mmlu_pro"].get(1) is not None, "partly" in held.get("ifbench", {}).values()), (True, False))  # so `--batch next` asks IFBench again
+        two = part("two", self.REST, "f16")
+        (two / "runs/ifbench/private/server.log").write_text((q8 / "runs/ifbench/private/server.log").read_text())
+        for order in ((f16, two), (two, f16)):
+            code, said, found = self.pool(*order)
+            self.assertEqual((code, found["index"]), (2, None), said)
+        both = index.evidence.with_cache(two, json.loads((two / "index-run.json").read_text())["setup"])
+        self.assertEqual(batches.other_setup(setups[0], both), ["another KV cache"])
 
     def test_the_largest_set_of_runs_of_one_setup_is_pooled_whatever_order_they_are_named_in(self):
         at = lambda level: {"reasoning": {"asked": "highest", "level": level, "levels": ["low", "high"], "source": "x", "server": [], "sent": {}}}  # noqa: E731

@@ -298,6 +298,24 @@ def asked_by(setup: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     return {"index": held["index"], "sha256": held["sha256"]} if held.get("index") and held.get("sha256") else None
 
 
+def cache_of_a_run(by_benchmark: Mapping[str, Any]) -> Tuple[Any, List[str]]:
+    """(the types of a run's KV cache, the benchmarks that have no word on theirs), from what each benchmark's own server showed. `pool`, `compare`, `--batch next` and a report's
+    reader all take it from here.
+
+    Each benchmark has a server of its own, so what one shows says nothing of another. Where some show the types, the benchmarks that do not are named: their scores go with no
+    other run's. Where none does, the types are None, which is alike only with another run that shows none. Where two differ, they are both, which is alike with no single one."""
+    shown = {digest(one): one for one in by_benchmark.values() if one}
+    if not shown:
+        return None, []
+    return next(iter(shown.values())) if len(shown) == 1 else {"differ": [shown[key] for key in sorted(shown)]}, [name for name, one in by_benchmark.items() if not one]
+
+
+def _cache_words(one: Any) -> str:
+    if one and "differ" in one:
+        return "differs between its benchmarks: %s" % " and ".join(_cache_words(each) for each in one["differ"])
+    return "keys %s, values %s" % (one.get("k"), one.get("v")) if one else "not recorded"
+
+
 def recorded_setup(setup: Mapping[str, Any]) -> Dict[str, Any]:
     """The run-wide part of a setup (`RUN_WIDE`) by the run folder's own record, before a benchmark's record is read: by the very function that reads one, `setup_of`.
     `server build` is None where the record names no server. The types of the KV cache are there only where the setup has a word on them, which can be that they are not recorded."""
@@ -305,7 +323,7 @@ def recorded_setup(setup: Mapping[str, Any]) -> Dict[str, Any]:
     ran = (setup.get("server_build") or {}).get("ran") or {}  # a report's setup has both digests, a folder's own record that of the program
     server = {"binary_sha256": setup.get("server_sha256") or ran.get("server_sha256"), "beside_binary_sha256": setup.get("beside_binary_sha256") or ran.get("beside_binary_sha256")}
     whole = setup_of({"server": server, "one_queue": setup.get("one_queue")}, setup, {}, counts_as(place, setup["model"].get("sampler_sent")))
-    return {**{name: whole[name] for name in RUN_WIDE if name not in (DEFINED, CACHE)}, DEFINED: asked_by(setup), "server build": whole["server build"] if setup.get("runtime") else None, **({CACHE: setup["kv_cache"]} if "kv_cache" in setup else {})}
+    return {**{name: whole[name] for name in RUN_WIDE if name not in (DEFINED, CACHE)}, DEFINED: asked_by(setup), "server build": whole["server build"] if setup.get("runtime") else None, **({CACHE: cache_of_a_run(setup["kv_cache_by_benchmark"])[0]} if "kv_cache_by_benchmark" in setup else {CACHE: setup["kv_cache"]} if "kv_cache" in setup else {})}
 
 
 def run_wide_apart(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
@@ -351,10 +369,11 @@ def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mappi
         if skip is not None and saved.parent.resolve() == skip:
             continue
         try:
-            other = json.loads(saved.read_text(encoding="utf-8"))["setup"]
-            if not same_run_setup(setup, recorded(saved.parent, other)) or other.get("round", 1) != round_:
+            other = recorded(saved.parent, json.loads(saved.read_text(encoding="utf-8"))["setup"])
+            if not same_run_setup(setup, other) or other.get("round", 1) != round_:
                 continue
-            done = finished(saved.parent)
+            unknown = cache_of_a_run(other.get("kv_cache_by_benchmark") or {})[1]  # `pool` would not take their scores, so they are still to be asked
+            done = [name for name in finished(saved.parent) if name not in unknown]
             for component, panel in other["panels"].items():
                 for number in (covers(batches[component], panel) or ()) if component in batches and component in done else ():
                     found.setdefault(component, {}).setdefault(number, saved.parent.name)
@@ -516,7 +535,7 @@ def differs_in(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
         if name == "reply limits":
             found.append("%s (%s; %s tokens)" % (name, limits_words(mine), limits_words(theirs or [None])))
         elif name == CACHE:
-            found.append("%s (%s)" % (name, "; ".join("keys %s, values %s" % (one.get("k"), one.get("v")) if one else "not recorded" for one in (mine, theirs))))
+            found.append("%s (%s)" % (name, "; ".join(map(_cache_words, (mine, theirs)))))
         elif isinstance(mine, dict) and isinstance(theirs, dict):
             inside = sorted(key for key in {*mine, *theirs} if mine.get(key) != theirs.get(key))
             sent = [(part.get("generate") or {}).get("reasoning_history", "none") for part in (mine, theirs)]
@@ -572,7 +591,7 @@ def _whole_run(entries: Sequence[Mapping[str, Any]], one_limit: bool) -> Tuple[D
     found: Dict[str, Any] = {}
     mixed: List[str] = []
     for name in RUN_WIDE:
-        values = {digest(one["setup"][name]): one["setup"][name] for one in entries if name != CACHE or one["setup"][name] is not None}
+        values = {digest(one["setup"][name]): one["setup"][name] for one in entries}
         if name == "sampling counts" and len(values) > 1:  # a benchmark with tools samples on the processor also where the others do on the card
             values = {"": CARD_NOT_PLAIN}
         if len(values) > 1:
@@ -643,6 +662,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     separated: List[Dict[str, Any]] = []
     entries: List[Dict[str, Any]] = []  # every score that could be pooled, in the order of the index and then of the names
     copies = _copies(folders, names)
+    unshown = {name: cache_of_a_run({row["component"]: (row.get("server") or {}).get("kv_cache") for row in summary["components"] if row["score"] is not None})[1] for name, (_, summary) in zip(names, summaries)}
     for component, spec in index.COMPONENTS.items():
         for name, (folder, summary) in zip(names, summaries):
             row = next((one for one in summary["components"] if one["component"] == component), None)
@@ -673,6 +693,9 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
                 continue
             if (row.get("sampling") or {}).get("counts_as") is None:  # unknown is like nothing known, also where nobody else asked this benchmark. Its own report stands
                 separated.append({**about, "differs_in": ["sampling counts"], "why": "how it sampled is not known (%s), so it is not known to be like any other run's" % place_words(row)})
+                continue
+            if component in unshown[name]:
+                separated.append({**about, "differs_in": [CACHE], "why": "its server did not show the types of its KV cache, and those of this run's other benchmarks say nothing of it"})
                 continue
             defined = asked_by(summary["setup"])
             if defined is None:
