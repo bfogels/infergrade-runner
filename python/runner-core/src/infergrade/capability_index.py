@@ -788,7 +788,7 @@ def thinking_line(model: Mapping[str, Any]) -> Optional[str]:
 def load_model(name: str, sampler: Optional[str] = None, source: Optional[str] = None, label: Optional[str] = None, levels: Optional[str] = None,
                levels_source: Optional[str] = None) -> Dict[str, Any]:
     """`_load_model`, with what the command line says of the model's thinking, which goes before what its entry says."""
-    model = _load_model(name, sampler, source, label)
+    model = known_by_digest(_load_model(name, sampler, source, label))
     if levels or levels_source:
         model["reasoning"] = reasoning_from(levels or "", levels_source)
     elif "reasoning" not in model:  # a file that Runner lists, given by its path or link
@@ -797,6 +797,15 @@ def load_model(name: str, sampler: Optional[str] = None, source: Optional[str] =
     if "reasoning" in model and reasoning_problem(model["reasoning"]):
         raise IndexError_("the model file's %s" % reasoning_problem(model["reasoning"]))
     return model
+
+
+def known_by_digest(model: Dict[str, Any]) -> Dict[str, Any]:
+    """The model with its file's digest where that file may be one that Runner lists, whatever name or path it was given by. Only a file of a listed one's exact size is read."""
+    path = Path(model["path"]).expanduser() if model.get("path") and not model.get("sha256") else None
+    if path is None or not path.is_file() or path.stat().st_size not in {one["bytes"] for one in MODELS.values()}:
+        return model
+    digest = sha256_of(path)
+    return {**model, "sha256": digest} if any(one["sha256"] == digest for one in MODELS.values()) else model
 
 
 def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] = None, label: Optional[str] = None) -> Dict[str, Any]:
@@ -3904,14 +3913,11 @@ def by_hand(args: argparse.Namespace, asked: Mapping[str, Any], panels: Mapping[
     model, before, server = model_of(args), {}, getattr(args, "server_binary", None)  # type: ignore[var-annotated]
     with contextlib.suppress(OSError, ValueError, KeyError):
         before = json.loads((output / "index-run.json").read_text(encoding="utf-8"))["setup"] if output else {}
-    sha256, path = model.get("sha256"), Path(model["path"]).expanduser() if model.get("path") else None
-    if not sha256 and path and path.is_file() and path.stat().st_size in {one["bytes"] for one in MODELS.values()}:  # perhaps a file that Runner lists, given by its path
-        sha256 = sha256_of(path)
     binary, limits = Path(server).expanduser() if server else None, reply_limits(args)
     setup = {"panels": {**(before.get("panels") or {}), **panels}, "left_out": {**(before.get("left_out") or {}), **left}, "reply_limits": {name: limits[name] for name in panels}, "reply_ceilings": reply_ceilings(args),
              "reasoning": asked.get("thinking"), "batch": getattr(args, "batch", None), "hours": getattr(args, "hours", None) or evidence.HOURS,
              "server_sha256": sha256_of(binary) if binary and binary.is_file() else "", "terminal_bench_turns": (getattr(args, "terminal_bench_turns", None) or None) if "terminal_bench" in panels else None}
-    return evidence.by_hand_lines(set_by_hand(args, setup, model, sha256, before.get("overrides") or []), lambda name: COMPONENTS[name]["name"], {name: spec["reply"] for name, spec in COMPONENTS.items()})
+    return evidence.by_hand_lines(set_by_hand(args, setup, model, model.get("sha256"), before.get("overrides") or []), lambda name: COMPONENTS[name]["name"], {name: spec["reply"] for name, spec in COMPONENTS.items()})
 
 
 def plan(args: argparse.Namespace) -> int:

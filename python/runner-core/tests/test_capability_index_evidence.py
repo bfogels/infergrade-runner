@@ -473,6 +473,20 @@ class WhatARunRecords(v01.Runs):
         self.assertEqual((words.count("and with another sampler: "), words.count("Their sampler is the same")), (1, 1), words)
         self.assertEqual(words.count("asked one model file with another sampler: "), 1, words)
 
+    def test_a_listed_file_is_known_whatever_path_it_is_given_by(self):
+        place, alias = self.root / "renamed.gguf", self.root / "alias.gguf"
+        place.write_bytes(b"a listed file")
+        alias.symlink_to(place)
+        listed = {**index.MODELS["minicpm5-15b-a2.5b"], "bytes": 13, "sha256": index.sha256_of(place)}
+        with mock.patch.dict(index.MODELS, {"minicpm5-15b-a2.5b": listed}):
+            for path in (place, alias):
+                self.assertEqual(index.load_model(str(path), "temperature=0.6", SOURCE)["reasoning"], listed["reasoning"])
+            place.write_bytes(b"another file!")  # as long as that one
+            self.assertEqual([name for name in ("reasoning", "sha256") if name in index.load_model(str(alias), "temperature=0.6", SOURCE)], [])
+            place.write_bytes(b"of another length")
+            with mock.patch.object(index, "sha256_of", side_effect=AssertionError("not read")):
+                index.load_model(str(place), "temperature=0.6", SOURCE)
+
     def test_thinking_on_and_off_are_never_one_setup(self):
         run, _ = self.begin()
         for kind, words in (("two", self.a_model("two", off_settings=self.OFF_SETTINGS)), ("one", self.a_model("one"))):
