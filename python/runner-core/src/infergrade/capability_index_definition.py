@@ -105,8 +105,14 @@ def of_folders(folders: Sequence[Path]) -> Optional[str]:
 
 def reader_of(folders: Sequence[Path]) -> Optional[str]:
     """The index to read these run folders with where the line names none: their own where all were asked under one that `--index` takes, the
-    last candidate where all are runs of candidates, as it was while that was the current index, and otherwise None, the current one."""
-    asked = [of_folders([folder]) for folder in folders]
+    last candidate where all are runs of candidates, as it was while that was the current index, and otherwise None, the current one.
+    A report's file by itself is read with the index that it was made with."""
+    def of_report(path: Path) -> Optional[str]:
+        try:
+            return str(json.loads(path.read_text(encoding="utf-8"))["index"]["index"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+    asked = [of_report(folder) if folder.is_file() else of_folders([folder]) for folder in folders]
     if len(set(asked)) == 1 and asked[0] in offered():
         return asked[0]
     return LAST_CANDIDATE if asked and all(one is None or one.startswith("capability-index-v1.0-candidate.") for one in asked) else None

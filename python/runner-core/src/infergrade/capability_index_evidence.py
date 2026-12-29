@@ -232,6 +232,22 @@ def of_setup(setup: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> Dic
 
 # What was set by hand -----------------------------------------------------------------------------------------
 
+def off_sampler(model: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """What changes with thinking off, by a model's entry. Nobody gives it by hand: it is the sampler that the maker names for answering that way. Empty where that is the same one."""
+    held, without = model.get("sampler") or {}, (model.get("reasoning") or {}).get("off_settings")
+    return [] if not without or without == held.get("settings") else [
+        {"name": "sampler", "value": {"settings": dict(without), "source": model["reasoning"]["source"]}, "instead_of": {"settings": dict(held["settings"]), "source": held.get("source")}}]
+
+
+def with_what_followed(setup: Mapping[str, Any], listed: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The setup with `follows` on its thinking override, for a run from before that was recorded. Only where Runner lists this very file (`listed`) and the run asked with
+    exactly the sampler that its maker names for thinking off."""
+    given, follows = setup.get("overrides") or [], off_sampler(listed)
+    if not follows or (setup["model"].get("sampler") or {}).get("settings") != follows[0]["value"]["settings"]:
+        return setup
+    return {**setup, "overrides": [{**one, FOLLOWS: follows} if one["name"] == "thinking" and one["value"] == batches.OFF and FOLLOWS not in one else one for one in given]}
+
+
 def overrides(setup: Mapping[str, Any], *, tier: Mapping[str, str], own_limits: Mapping[str, int], rises: Sequence[str], agents: Sequence[str], custom_server: bool, listed: Optional[Mapping[str, Any]],
               model: Mapping[str, Any], turns: Optional[int], python: Optional[str], earlier: Sequence[Mapping[str, Any]] = ()) -> List[Dict[str, Any]]:
     """Every setting of this run that a person or a job gave otherwise than the definition, and that can change an answer, a grade or what is asked.
@@ -251,9 +267,8 @@ def overrides(setup: Mapping[str, Any], *, tier: Mapping[str, str], own_limits: 
     thinking = setup.get("reasoning") or {}
     if thinking and thinking.get("asked") != "highest":
         given("thinking", thinking["asked"])
-        without = (model.get("reasoning") or {}).get("off_settings")
-        if thinking["asked"] == batches.OFF and without and without != model["sampler"]["settings"]:  # nobody gave this by hand: it is what the maker names for the way that was asked for
-            found[-1][FOLLOWS] = [{"name": "sampler", "value": {"settings": dict(without), "source": model["reasoning"]["source"]}, "instead_of": {"settings": dict(model["sampler"]["settings"]), "source": model["sampler"].get("source")}}]
+        if thinking["asked"] == batches.OFF and off_sampler(model):
+            found[-1][FOLLOWS] = off_sampler(model)
     if thinking and model.get("reasoning") and model["reasoning"] != (listed or {}).get("reasoning"):
         given("thinking_levels", {"levels": list(model["reasoning"]["levels"]), "source": model["reasoning"]["source"]})
     if model["sampler"]["settings"] != ((listed or {}).get("sampler") or {}).get("settings"):

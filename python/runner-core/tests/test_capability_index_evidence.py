@@ -474,6 +474,35 @@ class WhatARunRecords(v01.Runs):
         self.assertEqual((words.count("and with another sampler: "), words.count("Their sampler is the same")), (1, 1), words)
         self.assertEqual(words.count("asked one model file with another sampler: "), 1, words)
 
+    def test_report_gives_an_earlier_folder_what_a_new_report_has_and_asks_nothing(self):
+        run, _ = self.begin()
+        listed = index.MODELS["minicpm5-15b-a2.5b"]
+        two = self.a_model("two", off_settings=self.OFF_SETTINGS)
+        same = {key: json.loads(Path(two[1]).read_text())[key] for key in ("sampler", "reasoning")}
+        with mock.patch.dict(index.MODELS, {"minicpm5-15b-a2.5b": {**listed, **same, "sha256": "2" * 64}}):  # the stand-in lane's file
+            for name, words in (("on", ()), ("off", ("--thinking", "off"))):
+                self.assertEqual(run(name, *two, *words)[0], 0)
+                now, record = self.found(name), json.loads((self.root / name / "index-run.json").read_text())
+                for one in record["setup"]["overrides"]:
+                    one.pop("follows", None)
+                (self.root / name / "index-run.json").write_text(json.dumps(record))
+                (self.root / name / "index-report.json").unlink()
+                saved = {path: path.read_bytes() for path in (self.root / name).rglob("*") if path.is_file() and not path.name.startswith("index-report")}
+                with mock.patch.object(lane, "run", side_effect=AssertionError("nothing is asked")), mock.patch.object(index, "server_files", side_effect=AssertionError("nothing is fetched")):
+                    code, said = self.said("report", "--output", self.root / name)
+                self.assertEqual(code, 0, said)
+                self.assertEqual({**self.found(name), "written": None}, {**now, "written": None})
+                self.assertEqual({path: path.read_bytes() for path in saved}, saved)
+                self.assertTrue(all(row["passed_by_question"].count("1") == row["passed"] for row in self.found(name)["components"]))
+            follows = next(one for one in self.found("off")["setup"]["overrides"] if one["name"] == "thinking")["follows"]
+            self.assertEqual(follows[0]["value"]["settings"], self.OFF_SETTINGS)
+            record["setup"]["model"]["sampler"]["settings"]["temperature"] = 0.65  # another one than the maker's for off: nothing says that it followed
+            (self.root / "off/index-run.json").write_text(json.dumps(record))
+            self.said("report", "--output", self.root / "off")
+            self.assertNotIn("follows", next(one for one in self.found("off")["setup"]["overrides"] if one["name"] == "thinking"))
+            code, said = self.said("compare", self.root / "on/index-report.json", self.root / "off/index-report.json")
+            self.assertEqual(code, 0, said)
+
     def test_a_listed_file_is_known_whatever_path_it_is_given_by(self):
         place, alias = self.root / "renamed.gguf", self.root / "alias.gguf"
         place.write_bytes(b"a listed file")

@@ -1499,6 +1499,55 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertNotIn("<b>short</b>", page)
             self.assertIn("&lt;b&gt;short&lt;/b&gt;", page)
 
+    def test_two_reports_alone_give_the_same_intervals_as_the_two_run_folders(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, passed in (("strong", (24, 24, 30)), ("weak", (12, 12, 31))):
+                self.write(root / name, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", passed[0], [500] * 30, 16384))
+                self.write(root / name, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", passed[1], [300] * 28, 8192))
+                self.write(root / name, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", passed[2], [900] * 46, 16384))
+                self.save(root / name, {**self.setup(asked=BBEH_46), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384}, "model": {"label": name, "sha256": "2" * 64}})
+                report = json.loads(json.dumps(index.read_run(root / name)))
+                for row in report["components"]:
+                    if row["score"] is None:
+                        continue
+                    self.assertEqual((len(row["passed_by_question"]), row["passed_by_question"].count("1"), set(row["passed_by_question"]) - {"0", "1"}), (row["questions"], row["passed"], set()))
+                    saved = json.loads((root / name / "runs" / row["component"] / "report.json").read_text())
+                    told = dict(zip(map(str, lane.load_panel(row["panel"])["item_ids"]), row["passed_by_question"]))  # the panel's order, whatever the harness's was
+                    self.assertEqual(told, {str(item["item_id"]): "%d" % (item["scores"][index.COMPONENTS[row["component"]]["metric"]] >= 1) for item in saved["items"]})
+                (root / (name + ".json")).write_text(json.dumps(report))
+            three, files = ["ifbench", "mmlu_pro", "bbeh_mini"], (root / "strong.json", root / "weak.json")
+            for alpha in (0.05, 0.05 / 3):
+                self.assertEqual(index.difference(*files, three, alpha), index.difference(root / "strong", root / "weak", three, alpha))
+            told = []
+            for pair in ((root / "strong", root / "weak"), files):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(index.main(["compare", *map(str, pair)]), 0)
+                told.append(out.getvalue())
+            self.assertEqual(*told)
+            # What does not add up, is of another set of questions, or was never said, pairs nothing.
+            for change in ({"passed_by_question": None}, {"passed": 23}, {"items_sha256": "0" * 64}, {"passed_by_question": "1" * 24}, {"passed_by_question": "1" * 24 + "x" * 6}):
+                report = json.loads(files[0].read_text())
+                next(row for row in report["components"] if row["component"] == "ifbench").update(change)
+                (root / "changed.json").write_text(json.dumps(report))
+                with self.assertRaisesRegex(index.IndexError_, "does not say which questions of IFBench passed"):
+                    index.difference(root / "changed.json", files[1], ["ifbench"])
+
+    def test_which_questions_passed_is_said_only_where_one_character_can_say_it(self):
+        for component, why in (("mrcr", "scores_in_parts"), ("scicode", "problems_of_several_steps"), ("terminal_bench", "agent_tasks")):
+            self.assertEqual(index.by_question(component, "any", {}), {"passed_by_question": None, "passed_by_question_because": why})
+        panel = "tau2-retail-36-v1"  # a conversation is one question
+        names = list(map(str, lane.load_panel(panel)["item_ids"]))
+        self.assertEqual(index.by_question("tau2_retail", panel, {name: (float(at == 2), 1) for at, name in enumerate(names)})["passed_by_question"], "001" + "0" * 33)
+        # Two reports are paired by the digest of their questions, which has no order: so no two panels of the same questions may have two orders.
+        orders = {}
+        for path in sorted((index.ROOT / "runtime/public_harness/panels").glob("*.json")):
+            held = json.loads(path.read_text(encoding="utf-8"))
+            if held.get("item_ids"):
+                asked = list(map(str, held["item_ids"]))
+                self.assertEqual(orders.setdefault((held["benchmark"], tuple(sorted(asked))), asked), asked, path.name)
+
     def test_two_models_are_compared_on_the_same_questions(self):
         with tempfile.TemporaryDirectory() as temporary:
             strong, weak, other = Path(temporary) / "strong", Path(temporary) / "weak", Path(temporary) / "other"
