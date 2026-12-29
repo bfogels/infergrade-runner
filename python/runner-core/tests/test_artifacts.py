@@ -981,7 +981,7 @@ class ArtifactAddressTests(unittest.TestCase):
         for number, address in enumerate(self.PRIVATE):
             with self.subTest(address), contextlib.ExitStack() as earlier:
                 # A run as 0.4.3 made it: nothing cut, nothing refused.
-                for module, name, stand_in in ((models, "without_secrets", lambda given: given), (artifacts, "without_secrets", lambda given: given), (artifacts, "require_fetchable", lambda given: None)):
+                for module, name, stand_in in ((models, "shown_address", lambda given: given), (artifacts, "shown_address", lambda given: given), (artifacts, "require_fetchable", lambda given: None)):
                     earlier.enter_context(mock.patch.object(module, name, stand_in))
                 folder = os.path.join(self.root, "run-%d" % number)
                 result, _ = self.run_whole(address, run={"output_dir": folder})
@@ -1087,6 +1087,48 @@ class ArtifactAddressTests(unittest.TestCase):
                 self.assertNotIn(self.KEY, json.dumps(doctor._artifact_reference_check(self.request(self.SIGNED))))
         self.assertEqual(self.asked, [self.SIGNED])
         self.assertNotIn(self.KEY, json.dumps(doctor._artifact_reference_check(self.request("https://user:%s@example.com/m.gguf" % self.KEY))))
+
+    BARE = "MADE-UP-KEY-that-is-long"  # as a signature is
+
+    def errors_that_quote_the_value_alone(self):
+        signed = "https://bucket.example.com/models/m.gguf?X-Amz-Signature=%s" % self.BARE
+        return signed, (urllib_error.URLError("the signature %s was refused" % self.BARE), urllib_error.URLError(OSError(22, "refused %s" % self.BARE)), OSError("the signature %s was refused" % self.BARE),
+                        PermissionError(13, "refused %s" % self.BARE, "/%s" % self.BARE), urllib_error.HTTPError(signed, 403, "%s was refused" % self.BARE, {}, None), ConnectionResetError(54, signed))
+
+    def test_doctor_shows_no_part_of_an_address_that_an_error_quotes_alone(self):
+        signed, errors = self.errors_that_quote_the_value_alone()
+        request = self.request(signed)
+        for error in errors:
+            with self.subTest(repr(error)), mock.patch.object(doctor, "open_artifact_request", side_effect=error):
+                found = doctor._artifact_reference_check(request)
+                self.assertEqual((found["status"], self.holds(found)), ("error", False), found)
+                self.assertRegex(found["details"]["error"], "withheld|%s$" % re.escape(self.CLEAN))  # what is left still says what happened
+                out = io.StringIO()
+                with mock.patch.object(cli, "_request_for_doctor", return_value=request), mock.patch.object(doctor, "_execution_mode_guidance_checks", return_value=[]), contextlib.redirect_stdout(out):
+                    self.assertEqual(cli.main(["doctor", "--json"]), 1)  # as a person asks for it
+                self.assertIn("quant_artifact", out.getvalue())
+                self.assertFalse(self.holds(out.getvalue()))
+
+    def test_a_run_raises_the_same_error_without_what_it_quotes(self):
+        signed, errors = self.errors_that_quote_the_value_alone()
+        for number, error in enumerate(errors):
+            for curl in (None, "curl"):
+                with self.subTest(repr(error), curl=curl):
+                    kind, codes, folder = type(error), (getattr(error, "errno", None), getattr(error, "code", None)), os.path.join(self.root, "run-%d-%s" % (number, curl))
+                    asked, done = [], subprocess.CompletedProcess([], 22, "", "curl: (22) refused %s" % self.BARE)
+                    with mock.patch.object(runner, "get_adapter", return_value=AddressStandIn()), mock.patch.object(runner, "resolve_runtime_lock", return_value=None), \
+                            mock.patch.object(artifacts, "open_artifact_request", side_effect=error), mock.patch.object(artifacts.shutil, "which", return_value=curl), \
+                            mock.patch.object(artifacts.subprocess, "run", side_effect=lambda command, **more: asked.append(command[-1]) or done), self.assertRaises(Exception) as raised:
+                        runner.run_infergrade(self.request(signed, run={"output_dir": folder}), emit_progress=asked.append)
+                    found = raised.exception
+                    if curl and isinstance(error, urllib_error.URLError):
+                        self.assertIn(signed, asked)  # curl had the whole address, and only its own words are cleaned
+                        self.assertIn("curl failed while downloading %s: curl: (22) refused [withheld]" % self.CLEAN, str(found))
+                    else:
+                        self.assertIs(found, error)
+                        self.assertEqual((type(found), (getattr(found, "errno", None), getattr(found, "code", None))), (kind, codes))
+                    self.assertFalse(self.holds("".join(traceback.format_exception(type(found), found, found.__traceback__)) + repr(found) + str(vars(found))), repr(found))
+                    self.assertEqual(self.places_of_the_key(), [])
 
     def test_two_files_that_differ_only_behind_the_question_mark_are_two_files(self):
         for name in ("a", "b", "a"):

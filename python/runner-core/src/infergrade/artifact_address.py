@@ -49,7 +49,7 @@ def is_plain(address: Any) -> bool:
     return parts is None or not parts[3] and "@" not in parts[1] and _usable(address)
 
 
-def without_secrets(address: Any) -> Any:
+def shown_address(address: Any) -> Any:
     """An address without user name, password, query and fragment. A plain one, and a local path, stay as they are."""
     if is_plain(address):
         return address
@@ -92,14 +92,14 @@ def require_fetchable(address: Any) -> None:
 def download_address(request: Any) -> Any:
     """The whole address of a request's model file, for the download and for nothing else."""
     whole = getattr(request, "quant_artifact_address", None)
-    return whole if whole and without_secrets(whole) == request.quant_artifact else request.quant_artifact
+    return whole if whole and shown_address(whole) == request.quant_artifact else request.quant_artifact
 
 
 def error_text(error: Any) -> str:
     """What an error says, with every address in it cut to what may be shown. It can quote one a server redirected to."""
     if isinstance(error, http.client.InvalidURL):
         return "The model file's address, or one that it leads to, is none that a file can be fetched from."
-    return _IN_TEXT.sub(lambda found: without_secrets(found.group()) if re.search(r"[?#@]", found.group()) else found.group(), str(error))
+    return _IN_TEXT.sub(lambda found: shown_address(found.group()) if re.search(r"[?#@]", found.group()) else found.group(), str(error))
 
 
 def cleaned(value: Any, secrets: Iterable[str] = ()) -> Any:
@@ -114,6 +114,31 @@ def cleaned(value: Any, secrets: Iterable[str] = ()) -> Any:
     for secret in sorted({secret for secret in secrets if isinstance(secret, str) and len(secret) >= 8}, key=len, reverse=True):
         said = said.replace(secret, "[%s]" % WITHHELD)
     return said
+
+
+def clean_error(error: Optional[BaseException], secrets: Iterable[str]) -> None:
+    """Take addresses and these credentials out of an error before it is raised onward. It stays the same error of the same type, with its codes, so whoever handles it does as before.
+    What it was raised from is cleaned too, because a traceback shows that."""
+    secrets, seen, waiting = list(secrets), set(), [error]
+    while waiting:
+        one = waiting.pop()
+        if not isinstance(one, BaseException) or id(one) in seen:
+            continue
+        seen.add(id(one))
+        args = (error_text(one),) if isinstance(one, http.client.InvalidURL) else tuple(cleaned(part, secrets) if isinstance(part, (str, dict, list, tuple)) else part for part in one.args)
+        if args != one.args:
+            one.args = args
+        waiting += [part for part in one.args if isinstance(part, BaseException)]
+        for name in ("strerror", "filename", "filename2", "reason", "msg", "url"):  # what an OSError, a URLError and an HTTPError print beside their args
+            try:
+                held = getattr(one, name, None)
+                if isinstance(held, BaseException):
+                    waiting.append(held)
+                elif isinstance(held, str) and cleaned(held, secrets) != held:
+                    setattr(one, name, cleaned(held, secrets))
+            except (AttributeError, KeyError, TypeError):  # read only, or none on this error
+                continue
+        waiting += [one.__cause__, one.__context__]
 
 
 def without_traces(value: Any, address: Any) -> Any:
@@ -134,5 +159,5 @@ def without_traces(value: Any, address: Any) -> Any:
             return {key: walk(inner) for key, inner in item.items()}
         if isinstance(item, list):
             return [walk(inner) for inner in item]
-        return pattern.sub("", without_secrets(item)) if isinstance(item, str) else item
+        return pattern.sub("", shown_address(item)) if isinstance(item, str) else item
     return walk(value)

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from infergrade.artifact_address import without_secrets
+from infergrade.artifact_address import shown_address
 
 
 @dataclass
@@ -58,8 +58,8 @@ class RunRequest:
 
     def __post_init__(self) -> None:
         self.quant_artifact_address = self.quant_artifact
-        self.quant_artifact = without_secrets(self.quant_artifact)
-        self.model = without_secrets(self.model)
+        self.quant_artifact = shown_address(self.quant_artifact)
+        self.model = shown_address(self.model)
 
 
 @dataclass

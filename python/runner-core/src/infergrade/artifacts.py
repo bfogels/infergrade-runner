@@ -13,7 +13,7 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from infergrade.artifact_address import credentials_in, download_address, error_text, require_fetchable, without_secrets
+from infergrade.artifact_address import clean_error, cleaned, credentials_in, download_address, require_fetchable, shown_address
 from infergrade.cache_control import cache_read_lease, process_lock, record_install, touch_managed
 from infergrade.cache_budget import download_budget
 from infergrade.models import RunRequest
@@ -44,14 +44,14 @@ class ResolvedArtifact:
     def to_dict(self) -> Dict[str, object]:
         """Return a JSON-friendly receipt for bundle provenance."""
         return {
-            "original_uri": without_secrets(self.original_uri),
+            "original_uri": shown_address(self.original_uri),
             "resolved_path": self.resolved_path,
             "sha256": self.sha256,
             "filename": self.filename,
             "cache_hit": self.cache_hit,
             "source_kind": self.source_kind,
             "cache_dir": self.cache_dir,
-            "download_url": without_secrets(self.download_url),
+            "download_url": shown_address(self.download_url),
             "size_bytes": self.size_bytes,
         }
 
@@ -384,7 +384,7 @@ def artifact_to_download_url(uri: str, revision: Optional[str] = None) -> str:
         )
     if uri.startswith("http://") or uri.startswith("https://"):
         return uri
-    raise ValueError("Unsupported remote artifact reference: %s" % without_secrets(uri))
+    raise ValueError("Unsupported remote artifact reference: %s" % shown_address(uri))
 
 
 def canonicalize_hf_artifact_reference(uri: str) -> str:
@@ -435,8 +435,7 @@ def _download_remote_artifact(
         return
     except Exception as exc:
         if not _should_fallback_to_curl(exc):
-            if error_text(exc) != str(exc):
-                raise RuntimeError(error_text(exc)) from None  # the error itself quotes an address, which can carry a key
+            clean_error(exc, download_credentials(download_url))  # it can quote an address, which can carry a key
             raise
     _download_with_curl(download_url, destination_path, expected_size_bytes=expected_size_bytes)
 
@@ -479,7 +478,7 @@ def _download_with_curl(
     if completed.returncode != 0:
         message = (completed.stderr or completed.stdout or "").strip()
         raise RuntimeError(
-            "curl failed while downloading %s: %s" % (without_secrets(download_url), error_text(message) or "unknown error")
+            "curl failed while downloading %s: %s" % (shown_address(download_url), cleaned(message, download_credentials(download_url)) or "unknown error")
         )
 
 
@@ -521,7 +520,7 @@ def _download_with_bounded_curl(download_url: str, destination_path: str, expect
         if returncode != 0:
             raise RuntimeError(
                 "curl failed while downloading %s: %s"
-                % (without_secrets(download_url), error_text(stderr) or "unknown error")
+                % (shown_address(download_url), cleaned(stderr, download_credentials(download_url)) or "unknown error")
             )
         _verify_expected_size(destination_path, copied, expected_size_bytes)
     finally:
@@ -851,7 +850,7 @@ def _require_secure_remote_artifact(uri: str, expected_sha256: Optional[str]) ->
         if not expected_sha256:
             raise ValueError(
                 "Refusing to download artifact over cleartext http:// without a "
-                "pinned quant_artifact_sha256: %s" % without_secrets(uri)
+                "pinned quant_artifact_sha256: %s" % shown_address(uri)
             )
         return
     # Any other scheme is rejected upstream by ``artifact_to_download_url``.

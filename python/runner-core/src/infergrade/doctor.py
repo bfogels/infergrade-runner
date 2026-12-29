@@ -10,13 +10,14 @@ from urllib import request as urllib_request
 
 from infergrade import __version__
 from infergrade.adapters.llama_cpp import LlamaCppAdapter
-from infergrade.artifact_address import download_address, error_text
+from infergrade.artifact_address import cleaned, download_address, error_text
 from infergrade.artifacts import (
     artifact_cache_status,
     artifact_request_headers,
     open_artifact_request,
     artifact_to_download_url,
     default_artifact_cache_dir,
+    download_credentials,
     min_artifact_cache_free_bytes,
 )
 from infergrade.capabilities import capability_images_for_request
@@ -683,7 +684,7 @@ def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
             "quant_artifact",
             "error",
             "Quant artifact reference is invalid.",
-            {"artifact": request.quant_artifact, "error": str(exc)},
+            {"artifact": request.quant_artifact, "error": _said(exc, download_address(request))},
         )
     cache_dir = os.path.expanduser(request.quant_artifact_cache_dir or default_artifact_cache_dir())
     if _artifact_appears_cached(request, cache_dir):
@@ -725,7 +726,7 @@ def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
                 "artifact": request.quant_artifact,
                 "probe_url": probe_url,
                 "http_status": exc.code,
-                "error": error_text(exc.reason or exc),
+                "error": _said(exc.reason or exc, download_url),
             },
         )
     except Exception as exc:
@@ -736,7 +737,7 @@ def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
             {
                 "artifact": request.quant_artifact,
                 "probe_url": probe_url,
-                "error": error_text(exc),
+                "error": _said(exc, download_url),
             },
         )
     declared_size = _remote_probe_size(content_range, content_length, status)
@@ -766,6 +767,11 @@ def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
             "declared_size_bytes": declared_size,
         },
     )
+
+
+def _said(error: Any, address: str) -> str:
+    """An error for the report, without what stands in the model file's address and without this machine's token."""
+    return cleaned(error_text(error), download_credentials(address))
 
 
 def _artifact_appears_cached(request: RunRequest, cache_dir: str) -> bool:
