@@ -1556,7 +1556,7 @@ class RealRun(RealRunHere):
             outcome, hub, bodies = run(self.by_model(model, index.INDEX))
             self.assertEqual((outcome["status"], hub.status, asked_for), ("completed", "completed", [model["url"]]))
             kept = place / ("Example-Model-Q4_K_M-%s.gguf" % model["sha256"][:12])
-            self.assertEqual((kept.read_bytes(), sorted(path.name for path in place.glob("*.gguf*"))), (content, [kept.name, kept.name + index.FETCHED_FROM]))
+            self.assertEqual((kept.read_bytes(), sorted(path.name for path in place.glob("*.gguf*"))), (content, [kept.name]))
             named = bodies[0]["setup"]["model"]
             self.assertEqual((named["label"], named["sha256"], named["sampler"], named["source"]),
                              (model["label"], model["sha256"], JOB["sampler"], {"repository": "example-org/example-model-GGUF", "revision": model["url"].split("/")[6], "provider": "example-org", "known_from": "fetched"}))
@@ -1585,7 +1585,7 @@ class RealRun(RealRunHere):
             outcome, hub, bodies = run(self.by_model(other, index.INDEX))
             self.assertEqual((outcome["status"], outcome["reason"], hub.status, bodies, self.asked),
                              ("failed", "the fetched model file is not the one its sha256 names", "failed", [], []))
-            self.assertEqual(sorted(path.name for path in place.glob("*.gguf*")), sorted(["somebody's.gguf", kept.name + index.FETCHED_FROM]))  # the note of the file that was renamed
+            self.assertEqual(sorted(path.name for path in place.glob("*.gguf*")), ["somebody's.gguf"])
             # Both names that a linked file could get hold other data: they stay as they are, and the model gets a third name.
             third, taken = self.linked(b"GGUF, a third model"), {}
             for end in ("", "-2"):
