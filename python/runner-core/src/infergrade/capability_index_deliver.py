@@ -67,6 +67,7 @@ def finished(output: Path, index: Any) -> Dict[str, Any]:
             _refuse(index, IN_USE % output)
         before = saved.read_bytes()
         report = json.loads(json.dumps(index.read_run(output)))
+        report["setup"] = index.with_measured_size(output, report["setup"])
         notes = json.loads(before).get("notes", {})
         if saved.read_bytes() != before or _in_use(output, index):
             _refuse(index, IN_USE % output)
@@ -98,7 +99,7 @@ def described(report: Mapping[str, Any], index: Any) -> Dict[str, Any]:
         fixed = {name: limit for name, limit in setup["reply_limits"].items() if name in setup["panels"] and name not in rising
                  and (limit != index.COMPONENTS[name]["reply"] or index.COMPONENTS[name].get("reply_ceiling"))}
         return {"index": report["index"]["index"], "tier": setup["tier"], "protocol": setup["protocol"], "sampler": setup["model"]["sampler"], "slots": setup["slots"],
-                "limits": {"component_wall_seconds": int(setup["hours"] * 3600)}, "model": {"label": setup["model"]["label"], "sha256": setup["model"]["sha256"]},
+                "limits": {"component_wall_seconds": int(setup["hours"] * 3600)}, "model": {"label": setup["model"]["label"], "sha256": setup["model"]["sha256"], **({"size_bytes": setup["model"]["size_bytes"]} if "size_bytes" in setup["model"] else {})},
                 **({"batch": setup["batch"]} if setup.get("batch") else {}), **({"round": setup["round"]} if setup.get("round", 1) > 1 else {}), **({"reply_limits": fixed} if fixed else {})}
     except KeyError as error:
         raise index.IndexError_("the saved run has no %s, which the Hub needs. An earlier version made it; ask that model again in a new folder" % error) from None

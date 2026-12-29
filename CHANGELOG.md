@@ -22,6 +22,10 @@ incremental changes only — see the git history.
   question, for thinking off as for a level.
 - **`plan` takes its time from a finished run of the same setup, and says whose it is.** A run in one queue counts with its whole time and tokens. For a batch it says whether the questions are others than the earlier batches', which runs count as
   batches of this setup and what keeps the others out, and the line that selects it again has the batch.
+- **A model of which nobody declared the levels is confirmed to think** where its template renders another prompt with thinking off. It is asked at its template's default as before, and the report says which named level that is, where the template shows it.
+- **`--model-source` says where a local model file is from,** as the person's statement (`model.source.known_from`: `stated` or `fetched`). A setup has the measured size of the model file (`size_bytes`), and the notice before a report is sent says that InferGrade looks the file up there.
+- **`pool` refuses to call one run a pool.** Where no two of the named runs are of one setup it says so with the reasons, prints no index and ends with exit code 2. Where some are left out, that comes first. A setting that differs is named with
+  both of its values, also inside the request settings.
 - **An index report says which questions passed,** as `passed_by_question`: one character for each question of a benchmark, in the order of its panel. Two reports can then be paired question by question without their run folders, and `compare` takes
   such report files too. It holds no question, reply or id, is not shown, and the notice before a report is sent says that it goes along.
 - **Thinking off names the sampler that comes with it.** Where a model's maker gives other settings for answering without thinking, they were used and not mentioned. `plan`, `run` and the report now print both samplers. The report's JSON has the

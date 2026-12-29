@@ -86,7 +86,7 @@ for as long as it takes. The Hub hands out this machine's oldest job first, so i
 a job up again says which of the four it was: `this machine had this job before: ...`.
 
 **Index results are public.** A worker that offers the capability index says so once when it starts, before it asks for a job: what anyone can read, what is never shown (your
-name, this machine's name and the model's answers), which questions were answered right (by their place, sent to compare runs and not shown), and that a run by hand sends nothing. One that no longer offers the index and still has an index report to send says it before it sends that. The desktop app shows none of the worker's lines but the one of the job that it runs.
+name, this machine's name and the model's answers), which questions were answered right (by their place, sent to compare runs and not shown), that InferGrade looks the model file up in the Hugging Face repository that the report names, and that a run by hand sends nothing. One that no longer offers the index and still has an index report to send says it before it sends that. The desktop app shows none of the worker's lines but the one of the job that it runs.
 
 A job that ends otherwise has a line that says so with the reason, such as `failed job ...: the model file could not be
 fetched` or `gave job ... back to the queue: interrupted`. While nothing changes, `waiting for jobs`, or why the

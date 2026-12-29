@@ -1546,15 +1546,34 @@ class RunTests(unittest.TestCase):
         self.assertEqual(off(lambda on, level: 400 if level else "<on>" if on else "<off>", ())[0], {"apart": True, "asks_at": None, "because": "on_and_off_render_differently"})  # a template without levels
         self.assertEqual(self.shown(lambda on, level: plain(on, level) if on else "<low>")["thinking_off_proof"]["asks_at"], "low")  # a run at a level shows it too
 
+    def test_what_a_template_makes_of_the_usual_names_is_a_fact_and_chooses_no_level(self):
+        def names(answer):
+            seen = self.shown(answer, None)
+            self.assertNotIn("reasoning_effort_confirmed", seen)
+            return seen["level_names"], lane.level_names_words(seen["level_names"])
+        known = lambda default, *others: lambda on, level: "<off>" if not on else 400 if level not in (None, default, *others) else "<%s>" % (level or default)  # noqa: E731
+        self.assertEqual(names(known("high", "low", "xhigh")), ({"unknown_name": "refused", "default_is": ["high"], "names": ["low", "high", "xhigh"]},
+                                                                "The template's default is its `high`: it renders the same prompt at that name, and refuses a name that does not exist"))
+        self.assertEqual(names(known("plain", "low", "high"))[1], "The template has `low`, `high`, and its default is none of these")
+        self.assertEqual(names(known("plain"))[1], "The template takes none of the usual names of a level")
+        self.assertEqual(names(lambda on, level: "<on>" if on else "<off>"), ({"unknown_name": "the_default", "default_is": [], "names": []}, "The template renders one prompt whatever level is named"))
+        self.assertEqual(names(lambda on, level: "<%s>" % (level or "medium")), ({"unknown_name": "a_prompt_of_its_own", "default_is": [], "names": []},  # LLM-jp's kind: also no switch
+                                                                                 "The template renders a prompt of its own for any name of a level, also for one that does not exist, so it does not show which levels it has"))
+        # An unknown name gets the default: `medium` may be one of those, so nothing says that the default is called so.
+        self.assertEqual(names(lambda on, level: "<%s>" % (level if level in ("low", "high") else "other"))[0], {"unknown_name": "the_default", "default_is": [], "names": ["low", "high"]})
+        self.assertIsNone(self.shown(lambda on, level: 500, None)["level_names"])
+        self.assertNotIn("level_names", self.shown(known("high", "low")))  # a run at a declared level asks nothing more
+        self.assertNotIn("level_names", self.shown(known("high", "low"), None, thinking="off"))
+
     def test_the_proof_of_the_setting_that_is_asked_is_said_before_the_first_question(self):
         quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
         another = "Shown before the first question: the server's prompt is another one than "
         for behavior, more, server, line in (
                 ({"thinks": "if_asked"}, {"thinking": "off"}, {}, "asked with thinking off. %swith thinking on" % another),
                 ({"thinks": "if_asked", "levels": ["low", "high"]}, {"thinking": "off"}, {"reasoning_levels": ["low", "high"]}, "asked with thinking off. %swith thinking on and than at low, high effort" % another),
-                ({"thinks": True}, {}, {}, "asked with thinking on. %swith thinking off" % another),
+                ({"thinks": True}, {}, {}, "asked with thinking on. %swith thinking off. The template renders one prompt whatever level is named" % another),
                 ({"thinks": True, "levels": ["low", "high"]}, {}, {"reasoning_effort": "high", "reasoning_levels": ["low", "high"]}, "asked with thinking at high effort. %sat low effort" % another),
-                ({"thinks": True, "switch": False}, {}, {}, "asked with thinking on. NOT SHOWN before the first question: on and off render alike")):
+                ({"thinks": True, "switch": False}, {}, {}, "asked with thinking on. NOT SHOWN before the first question: on and off render alike. The template renders one prompt whatever level is named")):
             with self.subTest(line):
                 request, said = dict(make_request(self.work, **behavior), protocol="reference_v1", sampler=quoted, **more), []
                 request["server"].update(server)

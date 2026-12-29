@@ -455,6 +455,23 @@ def _short(value: Any) -> str:
     return "none" if value is None else text if len(text) <= 40 else text[:16] + "..."
 
 
+def _two(mine: Any, theirs: Any) -> str:
+    """Two values that differ, so that a reader sees in what: whole where both are short, else the part around the first place where they part."""
+    whole = [json.dumps(value, sort_keys=True) if value is not None and type(value) is not int and not isinstance(value, str) else _short(value) if not isinstance(value, str) else value for value in (mine, theirs)]
+    if max(map(len, whole)) <= 40:
+        return "%s and %s" % tuple(whole)
+    at = next((place for place, (one, other) in enumerate(zip(*whole)) if one != other), min(map(len, whole)))
+    start = 0 if at < 16 else at - 8
+    return "%s and %s" % tuple("%s%s%s" % ("..." if start else "", text[start:start + (16 if not start else 32)], "..." if len(text) > start + (16 if not start else 32) else "") for text in whole)
+
+
+def _apart(mine: Any, theirs: Any, path: str) -> List[str]:
+    """Where two values differ, each place by its whole name: inside a part that both have as an object, only what differs in it."""
+    if isinstance(mine, dict) and isinstance(theirs, dict):
+        return [told for key in sorted({*mine, *theirs}) if mine.get(key) != theirs.get(key) for told in _apart(mine.get(key), theirs.get(key), "%s.%s" % (path, key))]
+    return ["%s: %s" % (path, _two(mine, theirs))]
+
+
 def history_sent(held: Mapping[str, Any]) -> Any:
     """From a row's `reasoning_history`: "all" or "none". The harness's own default counts as what it comes to."""
     return held.get("resolves_to") or held.get("sent")
@@ -492,9 +509,9 @@ def differs_in(one: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
                 found.append("the model's own earlier reasoning (%s and %s)" % tuple(HISTORY_WORDS.get(value, value) for value in sent))
                 inside.remove("generate")
             if inside:
-                found.append("%s (%s)" % (name, "; ".join("%s: %s and %s" % (key, _short(mine.get(key)), _short(theirs.get(key))) for key in inside)))
+                found.append("%s (%s)" % (name, "; ".join(told for key in inside for told in _apart(mine.get(key), theirs.get(key), key))))
         else:
-            found.append("%s (%s and %s)" % (name, _short(mine), _short(theirs)))
+            found.append("%s (%s)" % (name, _two(mine, theirs)))
     return found
 
 
@@ -667,9 +684,27 @@ def by_benchmark(words: Mapping[str, str]) -> str:
     return next(iter(words.values())) if len(set(words.values())) == 1 else ", ".join("%s %s" % pair for pair in words.items())
 
 
+def left_out_lines(found: Mapping[str, Any]) -> List[str]:
+    """What of the named runs is not in the pool, a line for each run and reason, with the benchmarks that it holds for."""
+    why: Dict[Tuple[str, str], List[str]] = {}
+    for one in found["separated"]:
+        why.setdefault((one["run"], one["why"]), []).append(one["name"])
+    return ["  %s, %s: %s" % (run, ", ".join(names), reason) for (run, reason), names in why.items()]
+
+
+def not_pooled(found: Mapping[str, Any]) -> Optional[str]:
+    """Why these runs make no pool, or None: fewer than two of them are of one setup."""
+    if len(found["pooled_runs"]) >= 2:
+        return None
+    return "nothing was pooled: %s" % ("a pool takes two runs of one setup or more, and one was named" if len(found["runs"]) < 2 else
+                                       "of the %d runs named, no two are of one setup.\n%s" % (len(found["runs"]), "\n".join(left_out_lines(found))))
+
+
 def pooled_text(found: Mapping[str, Any]) -> str:
     index = found["index"]
-    lines = ["InferGrade %s, pooled over %d run%s of one setup (%s, %s): measured on this model file, on the machines of these runs" % (
+    gone = [name for name in found["runs"] if name not in found["pooled_runs"]]
+    lines = ["LEFT OUT: %s. This is a pool of the other %d runs. The reasons are below." % (", ".join(gone), len(found["pooled_runs"])), ""] if gone else []
+    lines += ["InferGrade %s, pooled over %d run%s of one setup (%s, %s): measured on this model file, on the machines of these runs" % (
                  found.get("index_words") or "capability index",
                  len(found["pooled_runs"]), "" if len(found["pooled_runs"]) == 1 else "s", "experimental draft" if found.get("state") == "draft" else "experimental", index["index"]), "",
              "Model     %s  (sha256 %s...)" % (found["model"]["label"], str(found["model"]["sha256"])[:16]),
@@ -709,7 +744,7 @@ def pooled_text(found: Mapping[str, Any]) -> str:
                   for one in found["far_from_the_others"]]
     if found["separated"]:
         lines += ["", "Left out of the pool:"]
-        lines += ["  %s, %s: %s" % (one["run"], one["name"], one["why"]) for one in found["separated"]]
+        lines += left_out_lines(found)
     if found["pooled_all_the_same"]:
         lines += ["", "These runs differ in %s, and are pooled all the same: none of it changes what a model is asked or what its replies are drawn from." % ", ".join(
             "%s (%s)" % (name, "; ".join(dict.fromkeys(str(value) if name in ("at once", "where sampling ran") else _short(value) for value in values))) for name, values in found["pooled_all_the_same"].items())]
