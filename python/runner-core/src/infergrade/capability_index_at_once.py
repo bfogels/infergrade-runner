@@ -234,13 +234,23 @@ def _kept(folder: Path, key: Mapping[str, Any]) -> Dict[str, Any]:
     return {}
 
 
-def kept_for(cache: Path, model_sha256: Any, here: Callable[[Mapping[str, Any]], bool]) -> Dict[int, List[float]]:
+def are_speeds(found: Mapping[str, Any], sampler: Optional[Mapping[str, Any]]) -> bool:
+    """Whether a measurement's readings are the speeds of a run with this sampler. Not where it was made with another one, nor where it says itself that its readings
+    are something else (`readings_are`): then they rank the numbers at once and nothing more. One that names no sampler was made with the run's own."""
+    return not found.get("readings_are") and (not found.get("sampler") or sampler is None or found["sampler"] == sampler)
+
+
+def kept_for(cache: Path, model_sha256: Any, here: Callable[[Mapping[str, Any]], bool], speeds_with: Optional[Mapping[str, Any]] = None) -> Dict[int, List[float]]:
     """The readings, by how many at once, of the newest kept measurement of this model file on a machine that `here` accepts, or nothing. For an
-    estimate alone, so whatever its server build and context were: a run goes by `key_of`."""
+    estimate alone, so whatever its server build and context were: a run goes by `key_of`. They rank the numbers. With `speeds_with` only readings that are speeds with
+    that sampler."""
     newest: Tuple[str, Dict[int, List[float]]] = ("", {})
     for path in sorted((cache / KEPT).glob("*.json")) if model_sha256 else ():
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
-            key = lane._load(path)["key"]
+            saved = lane._load(path)
+            key = saved["key"]
+            if speeds_with is not None and not (key.get("sampler") and are_speeds({**saved, "sampler": key["sampler"]}, speeds_with)):
+                continue
             found = _kept(path.parent, key) if key["version"] == VERSION and key["model_sha256"] == model_sha256 and here(key["machine"]) else {}
             if found and found["measured"] >= newest[0]:
                 newest = found["measured"], found["readings"]
@@ -339,7 +349,7 @@ def _told(found: Mapping[str, Any], counts: Sequence[int], ceiling: int, kept: b
     readings = {count: found["readings"][count] for count in needed(counts)}
     used, apart, against = choice(readings, counts)
     return {"used": used, "ceiling": ceiling, "tried": shown(readings), "told_apart_from": round(apart, 4), "against": against, "words": against_words(used, against), "seconds": found["seconds"], "measured": found["measured"], "kept": kept,
-            "context_tokens": request["server"]["context_tokens"], "texts": settings["texts"], "first_seed": settings["first_seed"]}
+            "context_tokens": request["server"]["context_tokens"], "texts": settings["texts"], "first_seed": settings["first_seed"], "sampler": lane.sampler(request)}
 
 
 def as_kept(request: Mapping[str, Any], machine: Mapping[str, Any], cache: Path) -> Dict[str, Any]:

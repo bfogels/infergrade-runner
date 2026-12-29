@@ -32,7 +32,6 @@ import platform
 import re
 import shutil
 import signal
-import statistics
 from statistics import NormalDist
 import subprocess
 import sys
@@ -3323,10 +3322,11 @@ def expected_time(args: argparse.Namespace, panels: Mapping[str, str], model: Ma
     if closed:
         at_once += ". " + closed.split(". ", 1)[1]
     asked = {name: list(ladders.get(name) or [limits[name]]) for name in panels}
-    runs, unused = estimate.runs_beside(sys.modules[__name__], runs_folder(args), model, now)
+    sampler = lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})
+    runs, unused = estimate.runs_beside(sys.modules[__name__], runs_folder(args), model, now, sampler)
+    speeds, holding = speed_report.kept_for(cache, model.get("sha256"), here, sampler)  # not `kept`, which can be readings that only rank the numbers
     unused = ". " + unused if unused else ""
-    found = estimate.expect(sys.modules[__name__], panels, asked, args.tier == definition.first_tier(DEFINITION), count, runs,
-                            {number: statistics.median(speeds) for number, speeds in kept.items()}, speed_report.kept_holding(cache, model.get("sha256"), here))
+    found = estimate.expect(sys.modules[__name__], panels, asked, args.tier == definition.first_tier(DEFINITION), count, runs, speeds, holding)
     if found is None or found["rests_on"] == "another_kind_and_model":
         whole = time_line(args, panels, model, kind) or ""
         if whole.startswith("Time: "):  # the definition's own whole runs, on cards like these

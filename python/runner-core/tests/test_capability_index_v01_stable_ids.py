@@ -509,7 +509,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
             not_now["found"] = None
             said.append(self.said("measure-at-once", "--model", self.root / "model.gguf", "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE, "--files", self.root / "files", *more)[1])
         # The speed report, by the index in use: once with everything in it, and once on a machine that cannot be measured now.
-        read = {"build": "b1", "reading": [{"prompt_tokens": 512, "tokens_per_second": 2000.0, "first_token_seconds": 0.3, "readings": 3}], "measured": "now",
+        read = {"build": "b1", "reading": [{"prompt_tokens": 512, "tokens_per_second": 2000.0, "first_token_seconds": 0.3, "readings": 3}], "measured": "now", "writing": None,
                 "holding": {"context_tokens": 8192, "one_at_a_time": 60.0, "at_once": 8, "together": 200.0}}
         for found in (read, {"not_measured": "another local model server or benchmark is running"}):
             with mock.patch.object(index.speed_report, "probe", lambda *_, found=found: found), index.working_by(STABLE):

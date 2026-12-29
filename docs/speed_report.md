@@ -13,7 +13,8 @@ nothing about what the model can do.
 
 | Line | What it is |
 |---|---|
-| One at a time, Best at once | [The measurement that an index run makes](capability_index_run.md#the-fastest-number-below-the-ceiling) to choose its number at once. A kept one is used here, and a run uses this one |
+| One at a time, Best at once | [The measurement that an index run makes](capability_index_run.md#the-fastest-number-below-the-ceiling) to choose its number at once. A kept one is used here, and a run uses this one. "Speeds from" says where the two speeds are from |
+| Tried | The numbers at once that were compared. Where that was done with a sampler of the measurement's own, its readings only rank the numbers: they are not shown, and the two speeds above are read again with the model's sampler (`ranking` in the JSON, apart from `writing`) |
 | First token | The server's own clock for a prompt of 512 and of 8,192 tokens, with nobody waiting before it. Not what a program that asks sees: its own waiting and the way there come on top |
 | Reads prompts | The same two prompts, in tokens a second |
 | Long context | How fast it writes when each place holds 8,192 tokens already. The long replies of a run are written at about this speed |

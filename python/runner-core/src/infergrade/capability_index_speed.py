@@ -4,7 +4,8 @@ It is a measurement of a setup and says nothing about what the model can do: no 
 kept or graded. Every figure is the server's own (`timings` in llama-server's answers), so the time that a request spends on the way is in none.
 
 - **Tokens a second, one at a time and with several at once**, are the kept measurement that a run makes to choose its number at once
-  (`capability_index_at_once`). It is used where it is there, made where it is not, and never made twice.
+  (`capability_index_at_once`). It is used where it is there, made where it is not, and never made twice. Only where it
+  was made with the run's own sampler are its readings speeds. Otherwise they rank the numbers, and this report reads one at a time and the chosen number itself.
 - **How fast a prompt is read, and the time to the first token**, at a short and at a long prompt (`probe`). The server's clock for a prompt
   ends when the first token is there, so one reading gives both.
 - **Writing with a long context held.** Every token costs more the more tokens a place holds. Each place reads a long prompt first. Then all of them
@@ -36,7 +37,7 @@ from infergrade import public_harness_queue as queue
 from infergrade.atomic_json import write_json_atomic
 
 VERSION = "infergrade.speed_report.experimental_1"
-PROBE = "infergrade.speed_probe.v1"
+PROBE = "infergrade.speed_probe.v2"  # v1 had no speeds of its own at several at once
 KEPT, REPORT = "speed", "speed-report"  # the folder in the harness cache, and the name of the report's three files
 ENGINE = "llama.cpp"  # by the name that the engine has on the branch that adds a second one (feat/engine-vllm)
 SETTINGS: Dict[str, Any] = {"short": 512, "long": 8192, "tokens": 128, "rounds": 3, "seconds": 300}  # tokens of the two prompts, tokens written, readings of the short prompt
@@ -50,34 +51,36 @@ WHAT = "A measurement of this setup. It says nothing about what the model can do
 
 # The measurement -----------------------------------------------------------------------------------
 
-def _asks(base: str, request: Mapping[str, Any], place: int, prompt: Sequence[int], tokens: int, left: float) -> Dict[str, float]:
-    """The server's timings of one request in this place. Afterwards the place holds this prompt, so that a longer one can go on from it."""
-    body = {**at_once._body(request, tokens, place, ("", 1)), "prompt": list(prompt), "cache_prompt": True}
+def _asks(base: str, request: Mapping[str, Any], place: int, prompt: Any, tokens: int, left: float, seed: int = 1) -> Dict[str, float]:
+    """The server's timings of one request in this place, with the run's own sampler. Afterwards the place holds this prompt, a text or a list of tokens, so that a longer one can go on from it."""
+    config = lane.generation_config(request)
+    body = {"n_predict": tokens, "ignore_eos": True, "id_slot": place, "seed": seed, "temperature": config["temperature"],
+            **{name: value for name, value in config["extra_body"].items() if name != "chat_template_kwargs"}, "prompt": prompt, "cache_prompt": True}
     timings = lane._http_json(base + "/completion", body, timeout=max(1.0, left))["timings"]
     return {name: float(timings[name]) for name in ("prompt_n", "prompt_ms", "predicted_n", "predicted_ms")}
 
 
-def _together(base: str, request: Mapping[str, Any], prompts: Sequence[Sequence[int]], tokens: int, left: float) -> Optional[float]:
-    """Tokens a second of all these places at once, each going on from what it holds. None where one of them read its prompt again."""
+def _together(base: str, request: Mapping[str, Any], prompts: Sequence[Tuple[Any, int]], tokens: int, left: float, reads_at_most: float = math.inf) -> Optional[float]:
+    """Tokens a second of all these places at once, each with its (prompt, seed). None where one was not answered as asked, or read more of its prompt than that."""
     found: List[Optional[Dict[str, float]]] = [None] * len(prompts)
     barrier = threading.Barrier(len(prompts))
 
     def ask(place: int) -> None:
         with contextlib.suppress(threading.BrokenBarrierError, OSError, ValueError, KeyError, TypeError):
             barrier.wait(10)
-            found[place] = _asks(base, request, place, prompts[place], tokens, left)
+            found[place] = _asks(base, request, place, prompts[place][0], tokens, left, prompts[place][1])
     threads = [threading.Thread(target=ask, args=(place,), daemon=True) for place in range(len(prompts))]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    if not all(one and one["prompt_n"] <= GOES_ON and one["predicted_n"] == tokens and one["predicted_ms"] > 0 for one in found):
+    if not all(one and one["prompt_n"] <= reads_at_most and one["predicted_n"] == tokens and one["predicted_ms"] > 0 for one in found):
         return None
     return math.fsum(1000 * tokens / one["predicted_ms"] for one in found if one)
 
 
-def probe_key(request: Mapping[str, Any], machine: Mapping[str, Any], places: int, alone: bool) -> Dict[str, Any]:
-    return {**at_once.key_of(request, machine, {**SETTINGS, "places": places, "also_writes_one_at_a_time": alone}), "version": PROBE}
+def probe_key(request: Mapping[str, Any], machine: Mapping[str, Any], places: int, own: bool) -> Dict[str, Any]:
+    return {**at_once.key_of(request, machine, {**SETTINGS, "places": places, "own_speeds": own}), "version": PROBE, "sampler": lane.sampler(request)}
 
 
 def _kept(cache: Path, key: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -88,22 +91,30 @@ def _kept(cache: Path, key: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def kept_holding(cache: Path, model_sha256: Any, here: Callable[[Mapping[str, Any]], bool]) -> Dict[str, Any]:
-    """For an estimate: what the newest kept probe of this model file here says of writing with a long context held, or nothing."""
-    newest: Dict[str, Any] = {}
+def kept_for(cache: Path, model_sha256: Any, here: Callable[[Mapping[str, Any]], bool], sampler: Mapping[str, Any]) -> Tuple[Dict[int, float], Dict[str, Any]]:
+    """For an estimate: ({how many at once: tokens a second}, what was measured of writing with a long context held) of this model file with this sampler. The speeds are
+    the measurement at once where its readings are speeds, and this report's own."""
+    speeds: Dict[int, float] = {}
+    holding: Dict[str, Any] = {}
+    latest = ["", ""]
     for path in sorted((cache / KEPT).glob("*.json")) if model_sha256 else ():
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
             saved = lane._load(path)
             key, found = saved["key"], saved["found"]
-            if key["version"] == PROBE and key["model_sha256"] == model_sha256 and here(key["machine"]) and found["holding"] and found["measured"] >= newest.get("measured", ""):
-                newest = {**found["holding"], "measured": found["measured"]}
-    return newest
+            if key["version"] != PROBE or key["model_sha256"] != model_sha256 or key["sampler"] != sampler or not here(key["machine"]):
+                continue
+            if found.get("writing") and found["measured"] >= latest[0]:
+                latest[0], speeds = found["measured"], {**speeds, **{int(count): float(one) for count, one in found["writing"].items()}}
+            if found.get("holding") and found["measured"] >= latest[1]:
+                latest[1], holding = found["measured"], dict(found["holding"])
+    bursts = at_once.kept_for(cache, model_sha256, here, sampler)
+    return {**speeds, **{count: statistics.median(found) for count, found in bursts.items()}}, holding
 
 
-def probe(request: Mapping[str, Any], machine: Mapping[str, Any], places: int, alone: bool, cache: Path, say: Callable[[str], None], afresh: bool = False) -> Dict[str, Any]:
-    """How prompts are read, and how fast `places` places write with a long context held, or {"not_measured": why}. `alone`: also how fast one at a
-    time writes, where no measurement at once has said it. Bounded in time: what does not fit into it is left out."""
-    key, began = probe_key(request, machine, places, alone), time.monotonic()
+def probe(request: Mapping[str, Any], machine: Mapping[str, Any], places: int, own: bool, cache: Path, say: Callable[[str], None], afresh: bool = False) -> Dict[str, Any]:
+    """How prompts are read, and how fast `places` places write with a long context held, or {"not_measured": why}. `own`: also how fast it writes
+    in short bursts, one at a time and in all these places, where the measurement at once gives no speeds with the run's sampler. Bounded in time: what does not fit into it is left out."""
+    key, began = probe_key(request, machine, places, own), time.monotonic()
     known = None if afresh else _kept(cache, key)
     if known:
         return {**known, "kept": True}
@@ -112,7 +123,7 @@ def probe(request: Mapping[str, Any], machine: Mapping[str, Any], places: int, a
         return {"not_measured": problem}
     short, long, tokens = SETTINGS["short"], min(SETTINGS["long"], request["server"]["context_tokens"] - 2 * SETTINGS["tokens"]), SETTINGS["tokens"]
     say("measuring how fast prompts of %s and %s tokens are read, and how fast it writes after the long one" % (format(short, ","), format(long, ",")))
-    deadline, holding = began + SETTINGS["seconds"], {}  # type: ignore[var-annotated]
+    deadline, holding, writing = began + SETTINGS["seconds"], {}, {}  # type: ignore[var-annotated]
     try:
         with at_once.own_server(request, cache, deadline) as (server, stop):
             def left() -> float:
@@ -132,17 +143,21 @@ def probe(request: Mapping[str, Any], machine: Mapping[str, Any], places: int, a
 
                     build = lane.observe_server(base, request, None)["build"]
                     _asks(base, request, 0, text_of(99, 64), 16, left())  # thrown away: the engine builds its code for it then
-                    shorts = [_asks(base, request, 0, text_of(turn, short), tokens if alone else 1, left()) for turn in range(SETTINGS["rounds"])]
+                    shorts = [_asks(base, request, 0, text_of(turn, short), 1, left()) for turn in range(SETTINGS["rounds"])]
+                    for count in sorted({1, places}) if own else ():
+                        bursts = [_together(base, request, at_once.texts(at_once.SETTINGS["first_seed"], turn)[:count], tokens, left()) for turn in range(SETTINGS["rounds"] + 1)][1:]  # the first is thrown away
+                        if all(bursts):
+                            writing[str(count)] = round(statistics.median(one_ for one_ in bursts if one_), 1)
                     started, filled = time.monotonic(), [text_of(50 + place, long) for place in range(places)]
                     longs = [_asks(base, request, 0, filled[0], 1, left())]
                     each = time.monotonic() - started
-                    goes_on = [[*held, *text_of(80 + place, 1)] for place, held in enumerate(filled)]
-                    one = _together(base, request, goes_on[:1], tokens, left())
+                    goes_on = [([*held, *text_of(80 + place, 1)], 1) for place, held in enumerate(filled)]
+                    one = _together(base, request, goes_on[:1], tokens, left(), GOES_ON)
                     if one:
                         holding = {"context_tokens": long, "one_at_a_time": round(one, 1), "at_once": places, "together": round(one, 1) if places == 1 else None}
                     if one and places > 1 and places * each < left() / 2:
                         longs += [_asks(base, request, place, filled[place], 1, left()) for place in range(places)]  # the first one too: it wrote meanwhile
-                        several = _together(base, request, goes_on, tokens, left())
+                        several = _together(base, request, goes_on, tokens, left(), GOES_ON)
                         holding["together"] = several and round(several, 1)
                 except (OSError, lane.HarnessError):
                     left()  # a stop, or the time that is over, is why
@@ -162,7 +177,7 @@ def probe(request: Mapping[str, Any], machine: Mapping[str, Any], places: int, a
         return {"prompt_tokens": length, "tokens_per_second": round(statistics.median(1000 * one_["prompt_n"] / one_["prompt_ms"] for one_ in whole), 1),
                 "first_token_seconds": round(statistics.median(one_["prompt_ms"] for one_ in whole) / 1000, 3), "readings": len(whole)} if whole else {}
     found = {"build": build, "reading": [one_ for one_ in (reading(short, shorts), reading(long, longs)) if one_], "holding": holding or None,
-             "one_at_a_time": round(statistics.median(1000 * one_["predicted_n"] / one_["predicted_ms"] for one_ in shorts), 1) if alone and all(one_["predicted_ms"] > 0 for one_ in shorts) else None,
+             "writing": writing or None,
              "seconds": round(time.monotonic() - began, 1), "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if not found["reading"]:
         return {"not_measured": "the server gave no usable timings"}
@@ -176,21 +191,24 @@ def probe(request: Mapping[str, Any], machine: Mapping[str, Any], places: int, a
 
 def report_of(model: Mapping[str, Any], machine: Mapping[str, Any], request: Mapping[str, Any], runtime: str, chosen: Mapping[str, Any], probed: Mapping[str, Any]) -> Dict[str, Any]:
     """The report's data. `chosen` is what the measurement at once gave, `probed` what `probe` did. Either can be {"not_measured": why}."""
-    best = chosen.get("used")
-    tried = {one["at_once"]: one["tokens_per_second"] for one in chosen["tried"]} if best else {}
+    best, sampler = chosen.get("used"), lane.sampler(request)
+    speeds = bool(best) and at_once.are_speeds(chosen, sampler)  # otherwise its readings only rank the numbers, and are shown nowhere as speeds
+    fast = {one["at_once"]: one["tokens_per_second"] for one in chosen["tried"]} if speeds else {int(count): one for count, one in (probed.get("writing") or {}).items()}
     # Everything that makes two of these reports comparable, and nothing that was measured: another report can name a setup by the digest of it.
     setup = {"engine": {"name": ENGINE, "build": probed.get("build"), "runtime": runtime, "sha256": request["server"]["binary_sha256"],
                         "libraries_sha256": lane._libraries_digest(Path(request["server"]["binary"]))}, "model": dict(model),
-             "sampler": lane.sampler(request), "sampled_on_card": card_sampling.asked(request),  # asked for: whether a server did that is in its log
+             "sampler": sampler, "sampled_on_card": card_sampling.asked(request),  # asked for: whether a server did that is in its log
              "context_tokens": request["server"]["context_tokens"], "kv_cache": dict(request["server"].get(kv_cache.FIELD) or {"k": "f16", "v": "f16"}), "gpu_layers": request["server"]["gpu_layers"]}
     return {
         "version": VERSION, "experimental": True, "what": WHAT, "thinking": dict(THINKING), "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "machine": dict(machine),
         "setups": [{
             "setup_sha256": lane._digest({**setup, "engine": {**setup["engine"], "build": None}, "model": model["sha256"], "sampler": {name: float(value) if isinstance(value, (int, float)) else value for name, value in setup["sampler"].items()}}), **setup,
-            "writing": {"one_at_a_time": tried.get(1) or probed.get("one_at_a_time"),
-                        "best": {"at_once": best, "tokens_per_second": tried[best], "each": round(tried[best] / best, 1), "words": chosen["words"],
-                                 "most_that_memory_held": best == chosen["ceiling"] and best < MOST} if best else None,
-                        "tried": list(chosen.get("tried") or []), "measured": chosen.get("measured"), "not_measured": chosen.get("not_measured")},
+            "writing": {"one_at_a_time": fast.get(1), "best": {
+                "at_once": best, "tokens_per_second": fast.get(best), "each": round(fast[best] / best, 1) if best in fast else None, "words": chosen["words"], "most_that_memory_held": best == chosen["ceiling"] and best < MOST,
+                "not_measured": None if best in fast else probed.get("not_measured") or "memory holds %d now" % max(fast, default=1)} if best else None,
+                "source": ("measurement_at_once" if speeds else "this_report") if fast else None, "measured": chosen.get("measured") if speeds else probed.get("measured"), "not_measured": chosen.get("not_measured")},
+            # What chose the number at once, apart from the speeds. `readings_are_speeds` false: made with a sampler of its own, to rank the numbers and nothing else.
+            "ranking": {"tried": list(chosen["tried"]), "words": chosen["words"], "sampler": chosen.get("sampler") or sampler, "readings_are_speeds": speeds, "measured": chosen.get("measured")} if best else None,
             "reading": {"clock": "server", "prompts": list(probed.get("reading") or []), "measured": probed.get("measured"), "not_measured": probed.get("not_measured")},
             "holding": probed.get("holding")}]}
 
@@ -211,6 +229,7 @@ def _rows(report: Mapping[str, Any]) -> List[Tuple[str, str]]:
     if writing["one_at_a_time"]:
         rows.append(("One at a time", "%s tokens a second" % _number(writing["one_at_a_time"])))
     rows.append(("Best at once", "not measured: %s" % writing["not_measured"] if not best else "1: more at once was not faster" if best["at_once"] == 1 else
+                 "%d, by the ranking. How fast that is with this sampler was not measured: %s" % (best["at_once"], best["not_measured"]) if not best["tokens_per_second"] else
                  "%d: %s tokens a second together, %s each%s" % (best["at_once"], _number(best["tokens_per_second"]), _number(best["each"]), ". Memory held no more" if best["most_that_memory_held"] else "")))
     if prompts:
         rows.append(("First token", "after %s, by the server's clock" % ", ".join("%s for a prompt of %s tokens" % (_seconds(one["first_token_seconds"]), format(one["prompt_tokens"], ",")) for one in prompts)))
@@ -220,8 +239,13 @@ def _rows(report: Mapping[str, Any]) -> List[Tuple[str, str]]:
     if holding:
         rows.append(("Long context", "with %s tokens held: %s tokens a second%s" % (
             format(holding["context_tokens"], ","), _number(holding["one_at_a_time"]), ", or %s at %d at once" % (_number(holding["together"]), holding["at_once"]) if holding["together"] and holding["at_once"] > 1 else "")))
-    if best and len(writing["tried"]) > 1:
-        rows.append(("Tried", "%s. %s" % (", ".join("%s at %d" % (_number(one["tokens_per_second"]), one["at_once"]) for one in writing["tried"]), best["words"])))
+    ranking = setup["ranking"]
+    if writing["source"]:
+        rows.append(("Speeds from", "%s, with the sampler below" % ("the measurement of the number at once" if writing["source"] == "measurement_at_once" else "this report's own readings")))
+    if ranking and len(ranking["tried"]) > 1:
+        numbers = [str(one["at_once"]) for one in ranking["tried"]]
+        rows.append(("Tried", "%s. %s" % (", ".join("%s at %d" % (_number(one["tokens_per_second"]), one["at_once"]) for one in ranking["tried"]) if ranking["readings_are_speeds"] else
+                                          "%s and %s at once, only to rank them, with a sampler of the measurement's own (%s)" % (", ".join(numbers[:-1]), numbers[-1], sampler_words(ranking["sampler"])), ranking["words"])))
     return rows
 
 
@@ -252,7 +276,7 @@ def page(report: Mapping[str, Any]) -> str:
     setup, label = report["setups"][0], report["setups"][0]["model"]["label"]
     alone, best, prompts = setup["writing"]["one_at_a_time"], setup["writing"]["best"], setup["reading"]["prompts"]
     tiles = [("One at a time", _number(alone), "tokens a second")] if alone else []
-    if best:
+    if best and best["tokens_per_second"]:
         tiles.append(("Best together", _number(best["tokens_per_second"]), "tokens a second, %d at once" % best["at_once"]))
     if prompts:
         tiles += [("First token", _seconds(prompts[0]["first_token_seconds"]), "for a prompt of %s tokens" % format(prompts[0]["prompt_tokens"], ",")),
@@ -300,7 +324,7 @@ def command(args: Any, index: Any) -> int:
 
     def measure() -> Tuple[Dict[str, Any], Dict[str, Any]]:
         chosen = {} if args.measure_again else at_once.as_kept(request, machine, cache)
-        probed = _kept(cache, probe_key(request, machine, chosen["used"], False)) if chosen else None
+        probed = _kept(cache, probe_key(request, machine, chosen["used"], not at_once.are_speeds(chosen, lane.sampler(request)))) if chosen else None
         if probed:
             return chosen, probed
         memory: List[Optional[Dict[str, float]]] = []
@@ -316,7 +340,7 @@ def command(args: Any, index: Any) -> int:
             "not_measured": "how many fit in memory is not known here" if why["because"] == escalate.NO_FIGURES else "memory holds one at a time now"}
         # With less memory than at an earlier measurement that one is still this setup's. Only a server with fewer places can be started now.
         chosen = now if now.get("used", 0) >= chosen.get("used", 1) else chosen or now
-        return chosen, probe(request, machine, min(fits, chosen.get("used", 1)), "used" not in chosen, cache, say, args.measure_again)
+        return chosen, probe(request, machine, min(fits, chosen.get("used", 1)), "used" not in chosen or not at_once.are_speeds(chosen, lane.sampler(request)), cache, say, args.measure_again)
 
     try:
         chosen, probed = index.packet.on_gpus(cards, measure)
@@ -362,9 +386,12 @@ def of_run(summary: Mapping[str, Any], specs: Mapping[str, Mapping[str, Any]]) -
     run: Dict[str, Any] = {"tokens_per_second": round(tokens / seconds, 1), "output_tokens": tokens, "seconds": round(seconds, 1), "at_once": sorted({one["slots"] for one in alone + shared if one.get("slots")}),
                            # Known of one queue alone: there one log holds every question.
                            "all_places_busy": round(told["full"]["seconds"] / told["whole"]["seconds"], 3) if shared and not alone else None, "thinking": HOW.get(summary["setup"].get("protocol")), "machine_shared": bool(summary["setup"].get("shared_machine"))}
+    sent = (summary["setup"].get("model") or {}).get("sampler_sent")
     before, why_not = None, next(filter(None, (_measurement(one).get("not_measured") for one in rows)), None)
     measured = next((one for one in map(_measurement, rows) if one.get("tried") and "not_measured" not in one), None)
-    if measured:
+    if measured and not at_once.are_speeds(measured, sent):
+        why_not = "the one that chose the number at once only ranks the numbers, with a sampler of its own"
+    elif measured:
         tried = {one["at_once"]: one["tokens_per_second"] for one in measured["tried"]}
         before = {"one_at_a_time": tried.get(1), "several": [{"at_once": count, "tokens_per_second": tried[count]} for count in run["at_once"] if count > 1 and count in tried]}
     found = {"what": "Of this setup, and no part of the index.", "run": run, "before": before, "not_measured": None if before else why_not}

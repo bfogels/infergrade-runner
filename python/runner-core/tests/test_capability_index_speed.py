@@ -47,7 +47,7 @@ class ProbeTests(bursts.Machine):
         found = self.probe(request)
         self.assertEqual([(one["prompt_tokens"], one["tokens_per_second"], one["first_token_seconds"]) for one in found["reading"]], [(512, 4000.0, 0.128), (8192, 4000.0, 2.048)], found)
         self.assertEqual(found["holding"], {"context_tokens": 8192, "one_at_a_time": 55.0, "at_once": 2, "together": 87.5})
-        self.assertEqual((found["build"], found["one_at_a_time"], found["kept"]), ("fake", None, False))
+        self.assertEqual((found["build"], found["writing"], found["kept"]), ("fake", None, False))
         sent = self.sent()
         self.assertEqual({body["temperature"] for body in sent}, {0.0})  # with the run's sampler, as the measurement at once
         self.assertEqual({len(body["prompt"]) for body in sent}, {64, 512, 8192, 8193})
@@ -62,7 +62,7 @@ class ProbeTests(bursts.Machine):
 
     def test_one_place_alone_also_says_how_fast_it_writes(self):
         found = self.probe(self.request(), 1, True)
-        self.assertEqual((found["one_at_a_time"], found["holding"]["together"], found["holding"]["at_once"]), (110.0, 110.0, 1))
+        self.assertEqual((found["writing"], found["holding"]["together"], found["holding"]["at_once"]), ({"1": 110.0}, 110.0, 1))
 
     def test_a_busy_machine_a_slow_server_and_one_that_does_not_start_leave_a_reason_and_keep_nothing(self):
         request = self.request()
@@ -110,7 +110,7 @@ class CommandTests(ProbeTests):
                       "Long context   with 8,192 tokens held: 55 tokens a second, or 210 at 8 at once\n", "9 at once was 16.2% slower than 8 with every place busy, so 8\n", "Machine        Apple M1 Pro, 16 GB, 27.2\n",
                       "Thinking       neither on nor off: plain prompts", "Engine         llama.cpp fake, 40,960 tokens of context each, KV cache f16\n", "It says nothing about what the model can do."):
             self.assertIn(words, text)
-        self.assertLessEqual(len(text.splitlines()), 18)
+        self.assertLessEqual(len(text.splitlines()), 19)
         for words in ('name="viewport"', "InferGrade speed · experimental", '<p class="ci-tile-value">421</p>', "KV cache f16", "nothing about what the model can do"):
             self.assertIn(words, page)
         self.assertNotIn(str(self.work), text + page + report)
@@ -136,6 +136,53 @@ class CommandTests(ProbeTests):
         code, said = self.speed()
         self.assertEqual(code, 0, said)
         self.assertIn("One at a time  110 tokens a second\nBest at once   not measured: memory holds one at a time now\nFirst token    after 128 ms", said)
+
+    def ranked(self, scale=1.7):
+        """The measurement at once as it is on the branch where it has a cheap sampler of its own: its readings rank the numbers and are no speeds. A stand-in,
+        with the two fields by which that branch records it (feat/index-measured-at-once at 1338e4ef): `sampler` and `readings_are`."""
+        cheap = {**lane.NEUTRAL, **lane.OPEN, "temperature": 0.8, "top_k": 40, "samplers": list(lane.SAMPLER_ORDER)}
+
+        def as_ranking(plain):
+            def wrapped(*given, **named):
+                found = plain(*given, **named)
+                return {**found, "sampler": cheap, "readings_are": "to rank", "tried": [{**one, "tokens_per_second": scale * one["tokens_per_second"]} for one in found["tried"]]} if found.get("used") else found
+            return wrapped
+        for name in ("measured", "as_kept"):
+            patch = mock.patch.object(at_once, name, as_ranking(getattr(at_once, name)))
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_readings_that_only_rank_the_numbers_are_never_shown_as_speeds(self):
+        self.ranked()
+        code, said = self.speed()
+        self.assertEqual(code, 0, said)
+        text, page = ((self.work / "speed" / (speed.REPORT + end)).read_text() for end in (".txt", ".html"))
+        found = json.loads((self.work / "speed/speed-report.json").read_text())["setups"][0]
+        # 110 and 421 are what the server writes with the run's sampler. The ranking has 187 and 716.
+        for words in ("One at a time  110 tokens a second\n", "Best at once   8: 421 tokens a second together, 53 each\n", "Speeds from    this report's own readings, with the sampler below\n",
+                      "Tried          1, 2, 3, 4, 7, 8 and 9 at once, only to rank them, with a sampler of the measurement's own (temperature 0.8, top k 40). 9 at once was"):
+            self.assertIn(words, text)
+        for number in ("187", "716"):
+            self.assertNotIn(number, text + page)
+        self.assertEqual((found["writing"]["source"], found["writing"]["best"]["tokens_per_second"], found["ranking"]["readings_are_speeds"], found["ranking"]["sampler"]["top_k"]), ("this_report", 421.0, False, 40))
+        own = [body for body in self.sent() if body["temperature"] == 0.6 and isinstance(body["prompt"], str) and body["cache_prompt"]]
+        self.assertEqual(len(own), 4 * (1 + 8))  # one round thrown away and three, at one and at eight, with the run's sampler
+        sent = len(self.sent())
+        self.assertEqual((self.speed()[0], len(self.sent())), (0, sent))  # and kept as its own
+
+    def test_the_speed_of_the_chosen_number_is_left_open_where_memory_does_not_hold_it_now(self):
+        self.assertEqual(self.speed()[0], 0)
+        self.ranked()
+        self.fits = 2
+        code, said = self.speed()
+        self.assertEqual(code, 0, said)
+        self.assertIn("One at a time  110 tokens a second\nBest at once   8, by the ranking. How fast that is with this sampler was not measured: memory holds 2 now\n", said)
+
+    def test_the_kept_measurement_with_the_runs_own_sampler_is_named_as_the_source(self):
+        said = self.speed()[1]
+        self.assertIn("Speeds from    the measurement of the number at once, with the sampler below\n", said)
+        found = json.loads((self.work / "speed/speed-report.json").read_text())["setups"][0]
+        self.assertEqual((found["writing"]["source"], found["ranking"]["readings_are_speeds"], found["ranking"]["sampler"]["temperature"]), ("measurement_at_once", True, 0.6))
 
     def test_a_machine_that_stays_busy_measures_nothing_and_says_why(self):
         with mock.patch.object(index, "look_at_memory", lambda *_: {"outcome": None, "problem": "gave up after 30 minutes: another local model server or benchmark is running"}):
@@ -195,6 +242,15 @@ class RunSection(v01.Runs):
         self.assertIn("<h2>Speed</h2>", page)
         self.assertIn("<li>In short bursts before it: 100 one at a time, 210 at 4 at once.</li>", page)
 
+    def test_a_measurement_that_only_ranks_the_numbers_gives_the_run_no_short_speed(self):
+        cheap = {"temperature": 0.8, "top_k": 40}
+        for number, (extra, sent) in enumerate((({"readings_are": "to rank", "sampler": cheap}, None), ({"sampler": cheap}, {"temperature": 0.1}))):
+            one = {"at_once_chosen": {"used": 4, "because": at_once.MEASURED, "memory": {}, "measurement": {"ceiling": 4, "words": "w", **extra, "tried": [{"at_once": 4, "tokens_per_second": 668.0}]}}}
+            summary = self.rows("ranked%d" % number, notes={"gpqa_diamond": one})[1]
+            found = speed.of_run({**summary, "setup": {**summary["setup"], "model": {**summary["setup"]["model"], **({"sampler_sent": sent} if sent else {})}}}, index.COMPONENTS)
+            self.assertIsNone(found["before"])
+            self.assertEqual(found["words"][1], "No short measurement before it: the one that chose the number at once only ranks the numbers, with a sampler of its own")
+
     def test_without_a_measurement_it_says_what_is_known_from_the_run_alone(self):
         self.assertEqual(self.rows("plain")[1]["speed"]["words"][1], "No short measurement before it")
         found = self.rows("busy", notes={"gpqa_diamond": {"at_once_chosen": {"used": 4, "because": "memory_estimate", "measurement": {"not_measured": "another local model server or benchmark is running"}}}})[1]
@@ -243,7 +299,7 @@ class EstimateTests(v01.Runs):
         for runs, readings, rests_on, words in (
                 ([other, kind, here], READINGS, "run_on_matching_hardware", "from this model's run on matching hardware"), ([other, kind], READINGS, "run_on_the_same_kind", "from this model's run on the same kind of machine"),
                 ([other], READINGS, "measurement_on_matching_hardware", "from the speed measured on matching hardware and how much this model wrote in an earlier run"), ([], READINGS, "measurement_on_matching_hardware", "No run of this model yet"),
-                ([other], {}, "run_on_another_kind", "as on Apple M5 Max, where this model ran. It asked 4 at once then and this one asks 8. This is another kind of machine, so it can be far off"), ([], {}, "another_kind_and_model", "Nothing was measured here, so it can be far off")):
+                ([other], {}, "run_on_another_kind", "as on Apple M5 Max, where this model ran. It asked 4 at once then and this one asks 8. This is another kind of machine, so it can be far off"), ([], {}, "another_kind_and_model", "No speed was measured here, so it can be far off")):
             found = self.expect(runs, readings)
             self.assertEqual((found["rests_on"], words in found["words"]), (rests_on, True), found)
         with index.working_by(STABLE):  # agent tasks alone: their own limits say how long, and nothing here does
@@ -389,6 +445,15 @@ class WhichFile(EstimateTests):
         said = self.planned(digest=lambda path: "2" * 64)  # the made-up runs' own
         self.assertEqual((self.hashed.call_count, "from this model's run" in said, "An earlier run" in said), (1, True, False), said)
 
+    def test_a_run_of_this_file_with_another_sampler_is_not_used(self):
+        folder = self.run_on("prior", MAC).folder
+        saved = json.loads((folder / "index-run.json").read_text())
+        for temperature, used in ((0.6, True), (1.0, False)):
+            saved["setup"]["model"]["sampler_sent"] = {**lane.NEUTRAL, **lane.OPEN, "temperature": temperature}
+            (folder / "index-run.json").write_text(json.dumps(saved))
+            said = self.planned(digest=lambda path: "2" * 64)
+            self.assertEqual(("from this model's run" in said, "was asked with another sampler, so it is not used" in said), (used, not used), said)
+
     def test_without_both_digests_nothing_is_borrowed_and_it_says_so(self):
         folder = self.run_on("prior", MAC).folder
         unknown = "An earlier run with this name is not used, because nothing says that it was of the same file"
@@ -421,12 +486,13 @@ class PlanTests(made.MadeUpRuns):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def keep(self, model="spark-x2.6-4b", readings=READINGS, takes=True):
+    def keep(self, model="spark-x2.6-4b", readings=READINGS, takes=True, **more):
         """A measurement of this model as a run leaves it."""
         folder, digest = self.root / "cache" / at_once.KEPT, index.MODELS[model]["sha256"]
         folder.mkdir(parents=True, exist_ok=True)
-        key = {"version": at_once.VERSION, "model_sha256": digest, "machine": {name: value for name, value in MAC.items() if name != "python"}}
-        at_once._place(folder, key).write_text(json.dumps({"key": key, "readings": {str(count): [one] for count, one in readings.items()}, "seconds": 1, "measured": "2026-12-28T00:00:00Z"}))
+        sampler = lane.sampler({"protocol": index.PROTOCOL, "sampler": index.MODELS[model]["sampler"]})
+        key = {"version": at_once.VERSION, "model_sha256": digest, "sampler": sampler, "machine": {name: value for name, value in MAC.items() if name != "python"}}
+        at_once._place(folder, key).write_text(json.dumps({**more, "key": key, "readings": {str(count): [one] for count, one in readings.items()}, "seconds": 1, "measured": "2026-12-28T00:00:00Z"}))
         if takes:
             (folder / (index.TAKES % digest[:32])).write_text(json.dumps({"cache_mib_per_token": 0.01, "other_mib": 3000.0, "working_set_mib": 27648.0, "processor_mib": 0.0}))
 
@@ -451,7 +517,7 @@ class PlanTests(made.MadeUpRuns):
         told = [line.split(None, 1) for line in self.said(*words)[1].splitlines()]
         told = {line[0]: line[1] for line in told}
         self.assertEqual(told["At"], "once   as many as this Mac's free memory holds when the run starts, at most 16. It first measures which number is fastest")
-        self.assertRegex(told["Time"], r"^about \d.* on one RTX 4090.*Nothing was measured here, so it can be far off\. `infergrade capability-index speed` measures")
+        self.assertRegex(told["Time"], r"^about \d.* on one RTX 4090.*No speed was measured here, so it can be far off\. `infergrade capability-index speed` measures")
         self.keep()
         said = self.said(*words)[1]
         self.assertIn("\nAt once   8, the fastest measured on matching hardware. Memory holds 12 now, so the run first tries 12 too. Other programs hold 19.5 GB. With them closed about 16 would fit\n", said)
@@ -460,12 +526,26 @@ class PlanTests(made.MadeUpRuns):
         with mock.patch.object(index.escalate, "mac_look", lambda: {"free": 4000.0, "others": 20000.0}):
             self.assertIn("\nAt once   1: memory holds no more now. Other programs hold 19.5 GB. With them closed about 16 would fit\n", self.said(*words)[1])
 
+    def test_a_ranking_chooses_the_number_and_gives_no_time(self):
+        self.keep(readings_are="to rank")
+        said = self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", "--output", self.root / "runs/new")[1]
+        self.assertIn("\nAt once   8, the fastest measured on matching hardware", said)
+        self.assertIn("No speed was measured here", said)
+        # The speed report's own readings with the run's sampler are speeds.
+        folder, model = self.root / "cache" / speed.KEPT, index.MODELS["spark-x2.6-4b"]
+        folder.mkdir()
+        key = {"version": speed.PROBE, "model_sha256": model["sha256"], "machine": MAC, "sampler": lane.sampler({"protocol": index.PROTOCOL, "sampler": model["sampler"]})}
+        (folder / "one.json").write_text(json.dumps({"key": key, "found": {"reading": [1], "holding": None, "writing": {"1": 60.0, "8": 200.0}, "measured": "2026-12-28"}}))
+        said = self.said("plan", "--index", STABLE, "--model", "spark-x2.6-4b", "--output", self.root / "runs/new")[1]
+        self.assertIn("from the speed measured on matching hardware", said)
+
     def test_a_file_named_by_its_path_finds_its_own_measurement(self):
         file = self.root / "My-Model.gguf"
+        words = ",".join("%s=%s" % one for one in index.MODELS["spark-x2.6-4b"]["sampler"]["settings"].items())
         file.write_bytes(b"gguf")
         with mock.patch.dict(index.MODELS, {"spark-x2.6-4b": {**index.MODELS["spark-x2.6-4b"], "sha256": index.sha256_of(file)}}):
             self.keep()
-        said = self.said("plan", "--model", file, "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE)[1]
+        said = self.said("plan", "--model", file, "--sampler", words, "--sampler-source", made.CandidateFiveRunTests.SOURCE)[1]
         self.assertIn("the fastest measured on matching hardware", said)
         self.assertIn("from the speed measured on matching hardware", said)
 

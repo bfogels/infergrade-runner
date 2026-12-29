@@ -103,15 +103,17 @@ def by_name(folders: Path, model: Mapping[str, Any]) -> bool:
     return any(setup["model"]["label"] == model["label"] or name and setup["model"].get("file") == name for _, setup in _setups(folders))
 
 
-def runs_beside(index: Any, folders: Path, model: Mapping[str, Any], now: Mapping[str, Any]) -> Tuple[List[Run], str]:
+def runs_beside(index: Any, folders: Path, model: Mapping[str, Any], now: Mapping[str, Any], sampler: Optional[Mapping[str, Any]] = None) -> Tuple[List[Run], str]:
     """(the finished runs in this folder that help, what to say of a run that has this model's name and is not used). They are those of this
     model file, by its digest and that of the run's file and never by a name, and those of any model on matching hardware or its kind."""
-    found, unlike, unknown = [], False, False
+    found, unlike, unknown, otherwise = [], False, False, False
     for folder, setup in _setups(folders):
         theirs, place = setup["model"], where(setup["machine"], now)
         mine = bool(theirs.get("sha256") and theirs.get("sha256") == model.get("sha256"))
         if not mine and theirs["label"] == model["label"]:
             unlike, unknown = unlike or bool(theirs.get("sha256") and model.get("sha256")), unknown or not (theirs.get("sha256") and model.get("sha256"))
+        if mine and sampler and theirs.get("sampler_sent") and theirs["sampler_sent"] != sampler:  # another sampler has another speed, and other replies
+            mine, otherwise = False, True
         mine = mine and setup.get("protocol", index.PROTOCOL) == index.PROTOCOL  # with thinking the other way it writes another amount
         if not mine and place == OTHER:
             continue
@@ -122,7 +124,8 @@ def runs_beside(index: Any, folders: Path, model: Mapping[str, Any], now: Mappin
         if not summary["setup"].get("machines") and any(one.get("state") == "complete" and speed.tokens_of(one) for one in summary["components"]):  # not the speeds of several machines together
             found.append(Run(folder, summary, place, mine, (summary.get("speed") or {}).get("run") or {}))
     note = "" if any(one.mine for one in found) else "An earlier run with this name was of another file, so it is not used" if unlike else \
-        "An earlier run with this name is not used, because nothing says that it was of the same file" if unknown else ""
+        "An earlier run with this name is not used, because nothing says that it was of the same file" if unknown else \
+        "An earlier run of this file was asked with another sampler, so it is not used" if otherwise else ""
     return found, note
 
 
@@ -286,7 +289,7 @@ def expect(index: Any, panels: Mapping[str, str], limits: Mapping[str, Sequence[
 
 
 def elsewhere(there: str) -> str:
-    return "at the speed of %s. Nothing was measured here, so it can be far off. %s" % (there, MEASURE_IT)
+    return "at the speed of %s. No speed was measured here, so it can be far off. %s" % (there, MEASURE_IT)
 
 
 def _as_long(run: Run, panels: Mapping[str, str], limits: Mapping[str, Sequence[int]]) -> bool:
