@@ -189,8 +189,8 @@ unchanged, byte for byte in its records. The pooled report is `infergrade.capabi
 ### How the next batch is chosen
 
 **On one machine.** `--batch next` reads the run folders beside this run's own (`index-runs/`, or the folder
-that holds `--output`). A folder counts for this setup when its model label, sampler, mode and reply limits are
-this run's. For each benchmark it notes the batches that such folders hold with a score, a standard run's
+that holds `--output`). A folder counts for this setup when its definition, model label, sampler, mode, server and
+reply limits are this run's. For each benchmark it notes the batches that such folders hold with a score, a standard run's
 included. The batch asked is the lowest of which something is still to be asked, and what is held already is
 left out with the folder's name. A run that was stopped is continued by the same command. When nothing is left,
 the command says so and names `pool`. This first check is by label; `pool` then checks the whole setup from

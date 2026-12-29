@@ -261,13 +261,16 @@ def asked_by(setup: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
-    """Whether two run folders hold the same setup, as far as their own records say before anything is asked: the model by its
-    label, the sampler, the mode, what the sampling that they ask for counts as, and the reply limits of each benchmark that both name, in order. `pool` checks more, from what the lane recorded of each run."""
+    """Whether two run folders hold the same setup, as far as their own records say before anything is asked: the definition that they were asked under, the model by its
+    label, the sampler, the mode, what the sampling that they ask for counts as, the server, and the reply limits of each benchmark that both name, in order. A server that one
+    side does not name is no difference. `pool` checks more, from what the lane recorded of each run."""
     limits = [name for name in one.get("reply_limits", {}) if name in other.get("reply_limits", {})]
     def held(setup: Mapping[str, Any]) -> Tuple[Any, ...]:
         place = card_sampling.CARD if (setup.get("sampling_on_card") or {}).get("asked") else card_sampling.PROCESSOR
-        return (setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")))
-    return held(one) == held(other) and all(
+        return (asked_by(setup), setup["model"]["label"], (setup["model"].get("sampler") or {}).get("settings"), setup.get("protocol"), counts_as(place, setup["model"].get("sampler_sent")))
+    builds, files = [build_of(setup.get("runtime")) for setup in (one, other)], [setup.get("server_sha256") for setup in (one, other)]
+    another_server = None not in builds and (builds[0] != builds[1] or builds[0] == CUSTOM_SERVER and None not in files and files[0] != files[1])
+    return held(one) == held(other) and not another_server and all(
         planned_limits(one, name) == planned_limits(other, name) for name in limits)
 
 

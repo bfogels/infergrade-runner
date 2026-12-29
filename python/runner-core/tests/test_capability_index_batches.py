@@ -279,6 +279,21 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said = self.batch("next", "other", "--reply-limit", "gpqa_diamond=16384")
         self.assertEqual((code, self.read("other", "index-run.json")["setup"]["batch"], "round" in self.read("other", "index-run.json")["setup"], len(self.asked)), (0, 1, False, 4))
 
+    def test_a_run_on_another_server_is_no_batch_of_this_setup(self):
+        self.assertEqual(self.batch("next", "a")[0], 0)
+        given = self.root / "llama-server"
+        given.write_bytes(b"another server")
+        served = {"server": str(given), "server_sha256": index.sha256_of(given), "runtime": batches.CUSTOM_SERVER}
+        with mock.patch.object(index, "server_files", lambda files, kind, binary, say: served):
+            for output, number in (("mine", 1), ("mine-2", 2)):  # its own batch 1, and then the one after it
+                code, said = self.batch("next", output, "--server-binary", str(given))
+                self.assertEqual((code, self.read(output, "index-run.json")["setup"]["batch"]), (0, number), said)
+        self.assertEqual(self.batch("next", "b")[0], 0)
+        self.assertEqual(self.read("b", "index-run.json")["setup"]["batch"], 2)  # and the pinned server goes on after its own batch 1
+        setup = self.read("mine", "index-run.json")["setup"]
+        self.assertFalse(batches.same_run_setup(setup, {**setup, "server_sha256": "9" * 64}))
+        self.assertTrue(batches.same_run_setup(setup, {**setup, "server_sha256": None}))  # what is not named is no difference
+
     def test_runs_that_asked_other_benchmarks_with_other_options_are_no_pool(self):
         """From the command line to the pool: `run --components` twice, the second time with another option."""
         rest = ",".join(QUICK[1:])
@@ -560,7 +575,8 @@ class BatchRunTests(made.CandidateFiveRunTests):
             found = json.loads((self.root / "compare.json").read_text())
             self.assertEqual((code, len(found["pairs"]), found["components_left_out"], {(note["what"], note["done"]) for note in found["notes"]}),
                              (0, 1, [], {("at_once", "noted"), ("sampling_place", "noted")}), said)
-        self.assertTrue(batches.same_run_setup(*(self.read(name, "index-run.json")["setup"] for name in ("old", "new"))))
+        setups = [self.read(name, "index-run.json")["setup"] for name in ("old", "new")]
+        self.assertEqual([batches.same_run_setup(one, setups[1]) for one in (setups[0], {**setups[0], "definition": setups[1]["definition"]})], [False, True])
 
     def test_how_many_at_once_goes_by_each_benchmarks_own_context(self):
         code, said, _, _ = self.on_cards("some", free=8000.0, tier="standard")

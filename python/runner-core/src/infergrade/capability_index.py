@@ -2683,7 +2683,9 @@ def choose_batch(args: argparse.Namespace, model: Mapping[str, Any], limits: Map
     declared = DEFINITION.get("batches")
     named = Path(args.output).resolve() if getattr(args, "output", None) else None
     folders = named.parent if named else Path("index-runs").resolve()
-    mine = {"model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
+    given = Path(args.server_binary).expanduser() if getattr(args, "server_binary", None) else None  # a run on another server is no batch of this setup, as `pool` says too
+    server = {"runtime": RUNTIMES.get(accelerator())} if given is None else {"runtime": batches.CUSTOM_SERVER, "server_sha256": sha256_of(given) if given.is_file() else None}
+    mine = {**server, "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "model": {"label": model["label"], "sampler": model["sampler"], "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]})}, "protocol": PROTOCOL, "reply_limits": limits,
             "reply_ladders": reply_ladders(args), "reply_ceilings": reply_ceilings(args), "escalation": {"by_the_lane": lane_escalates()},
             "sampling_on_card": card_for_sampling(args.tier, accelerator(), model)}
     first_seed = getattr(args, "seed", 1)
