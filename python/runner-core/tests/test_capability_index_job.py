@@ -23,6 +23,7 @@ import unittest
 from unittest import mock
 
 from infergrade import capability_index_job as index_job
+from with_linux_servers import setUpModule, tearDownModule  # noqa: E402,F401
 from infergrade import cleanup_hold, cli, experimental_jobs as jobs, experimental_setup
 from infergrade import public_harness as lane
 from test_experimental_jobs import EXAMPLES, FakeHub
