@@ -288,6 +288,13 @@ class Queue:
 
     def __init__(self, api_url: str, api_token: Optional[str] = None) -> None:
         self.api_url, self.api_token = api_url, api_token
+        self.said_public = False  # whether this worker has said that index results are public
+
+    def say_public(self, say: Callable[[str], None]) -> None:
+        """Before the first index report that this worker sends, wherever the report comes from. One that offers the index has said it when it started."""
+        if not self.said_public:
+            say(index_job.WORKER_NOTICE)
+            self.said_public = True
 
     def call(self, path: str, payload: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:
         try:
@@ -515,8 +522,6 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
             raise JobError("the Hub sent an unexpected job id")
         say("job %s%s" % (job_id, asked_for(claimed.get("job"))))
         if isinstance(claimed.get("job"), dict) and claimed["job"].get("type") == index_job.JOB_TYPE:
-            if index_job.JOB_TYPE not in types:  # it finishes a job from before, and said nothing of the index when it started
-                say(index_job.WORKER_NOTICE)
             before = index_job.earlier_ending(state / job_id)
             if before:
                 say("this machine had this job before: %s" % before)
@@ -569,6 +574,8 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             return "unconfirmed", "worker access refused"
         if stop.reason == "lost":
             return "lost", None
+        if job["type"] == index_job.JOB_TYPE:
+            queue.say_public(say)
         if queue.complete(job_id, claim_id, report):
             return "completed", None
         say("the Hub did not confirm the result; it is saved and will be sent again")
@@ -672,6 +679,8 @@ def command(args: argparse.Namespace, api_url: str) -> int:
             raise JobError(problem)
         for line in beginning(api_url, machine, types, offered, state):
             say(line)
+            if line == index_job.WORKER_NOTICE:
+                queue.said_public = True
         seldom = Seldom(say)
         while True:
             try:

@@ -21,7 +21,7 @@ incremental changes only — see the git history.
   has no score. A run by hand still starts, with a warning, and its report says so. The memory is looked at before every later start too: a job that has no room for its next benchmark stops there, goes back
   to the queue with what it has, and continues. A number at once that a job names is never lowered.
 - **Index results are public, and Runner says so.** `capability-index deliver` says it before anything is sent and waits for a yes (`--yes` for scripts), and a worker that offers
-  the index says it when it starts. A run that is not delivered sends nothing.
+  the index says it when it starts, or at the latest before it sends an index report. A run that is not delivered sends nothing.
 - **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
   16, where it asked one at a time. It counts only memory that no program needs, keeps an eighth of the Mac's memory
   (at least 2 GiB) for everything else, and says in the report what decided the number. `--slots` still sets it by hand.

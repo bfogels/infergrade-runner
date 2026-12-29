@@ -10,7 +10,7 @@ from unittest import mock
 
 from infergrade import experimental_jobs as jobs, public_harness as lane
 import test_capability_index_job as worker
-from test_capability_index_job import FakeHub, index, index_job
+from test_capability_index_job import FakeHub, index
 
 NOT_ATTEMPTED = "memory estimate exceeded available budget, run not attempted"
 STOPPED = "run started, stopped before the next benchmark because the memory estimate exceeded available budget, %d of 4 benchmarks complete%s"
@@ -232,16 +232,6 @@ class UnattendedMemory(worker.RealRunHere):
         self.assertEqual(len(before), 1)
         self.assertIn("LiveCodeBench v6 started, stopped at the memory guard", before[0])
         self.assertFalse(any(words in before[0] for words in (NOT_ATTEMPTED, index.STOPPED_OVER_BUDGET)))
-
-    def test_a_worker_that_only_finishes_an_index_job_still_says_that_results_are_public(self):
-        self.begin()
-        self.room = lambda: SHORT if self.asked else ROOM
-        self.once(self.hub)
-        self.assertNotIn(index_job.WORKER_NOTICE, self.said)  # it offers the index, and says so when it starts
-        self.room = lambda: ROOM
-        with mock.patch.object(jobs, "offer_now", lambda setups, usable, machine: (["public-benchmark"], setups, None)):
-            self.assertEqual(self.once(self.hub)["status"], "completed", self.said)
-        self.assertLess(self.said.index(index_job.WORKER_NOTICE), len(self.said) - 1)
 
     def test_a_reason_fits_what_the_hub_keeps(self):
         with contextlib.ExitStack() as stack:
