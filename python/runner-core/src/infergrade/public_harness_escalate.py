@@ -495,7 +495,7 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
         raise lane.HarnessError("the earlier run used a different %s; start a new folder" % ", ".join(changed))
     limits = limits_of(request)
     record = {"identity": identity, "identity_sha256": lane._digest(identity), "state": "incomplete", "attempts": (previous or {}).get("attempts", [])}
-    write_json_atomic(str(record_path), record)
+    write_json_atomic(str(record_path), record, durable=True)
     asks, stopped = list(whole["item_ids"]), None
     several = request.get("concurrency", 1) if request["server"]["mode"] == "managed" else 1  # a server that somebody else started keeps its re-asks one at a time
     try:
@@ -545,13 +545,13 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
     finally:
         made = assemble(request, whole, output)
         record["attempts"] = made["attempts"] if made else [{**attempt, "rung": limit} for limit in limits for attempt in (_saved(_folder(output, limit))[1] or {}).get("attempts") or []]
-        write_json_atomic(str(record_path), record)
+        write_json_atomic(str(record_path), record, durable=True)
     if not made:
         raise lane.HarnessError("interrupted before the first question" if stopped == "interrupted" else "the first rung left no report")
     report = _report(identity, whole, made, stopped)
     record["state"] = report["state"]
-    write_json_atomic(str(output / "report.json"), report)
-    write_json_atomic(str(record_path), record)
+    write_json_atomic(str(output / "report.json"), report, durable=True)
+    write_json_atomic(str(record_path), record, durable=True)
     return report
 
 

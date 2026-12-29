@@ -674,6 +674,27 @@ class EscalationTests(Lane):
             report = self.run_lane(request, resume=True)
             self.assertEqual((report["state"], [attempt["rung"] for attempt in report["attempts"]]), ("complete", [256, 512, 1024]))
 
+    def test_what_a_run_is_continued_by_reaches_the_disk_and_the_servers_log_first(self):
+        """No power can be cut here. This holds the order of the writes that a cut would find."""
+        wrote, write, flush = [], lane.write_json_atomic, lane._to_disk
+
+        def written(path, payload, **more):
+            wrote.append((Path(path).name, more.get("durable", False), payload))
+            write(path, payload, **more)
+
+        def flushed(path):
+            wrote.append((path.name, path.is_file(), None))
+            flush(path)
+
+        with mock.patch.object(lane, "write_json_atomic", written), mock.patch.object(escalate, "write_json_atomic", written), mock.patch.object(lane, "_to_disk", flushed), \
+                mock.patch.object(lane, "_HEARTBEAT_SECONDS", 0.0):
+            self.run_lane(self.request())
+        kept = [entry for entry in wrote if entry[0] in ("run.json", "report.json")]
+        self.assertTrue(kept and all(durable for _name, durable, _payload in kept), "a record that is only in memory is lost with everything it names")
+        beats = [place for place, (name, _there, _payload) in enumerate(wrote) if name == "server.log"]
+        self.assertGreater(len(beats), 3)
+        self.assertTrue(all(wrote[place + 1][0] == "run.json" for place in beats))
+
     def test_a_regrade_grades_every_rung_again_and_compares_the_final_replies(self):
         report = self.run_lane(self.request())
         again = self.rescore()

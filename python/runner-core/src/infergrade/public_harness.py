@@ -1816,6 +1816,16 @@ def _without_lengths(evidence: Mapping[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in evidence.items() if key != "lengths"}
 
 
+def _to_disk(path: Path) -> None:
+    """What another program has written to this file so far, out of the system's memory. A power cut or a reset loses what is only there, a kill does not."""
+    with contextlib.suppress(OSError):
+        file = os.open(str(path), os.O_RDONLY)
+        try:
+            os.fsync(file)
+        finally:
+            os.close(file)
+
+
 def _trim_partial_line(path: Path) -> None:
     """Drop an unterminated last line, or the harness would append the next reply to it."""
     if path.is_file():
@@ -1942,7 +1952,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     rows: List[Dict[str, Any]] = part if part is not None else read_rows(home, panel) if panel["harness"] == "evalscope" else []
     private = output / "private"
     if not previous:  # before any other file, so that a Runner that dies in the next seconds leaves a folder that can be continued, and says that nothing was asked in it
-        write_json_atomic(str(record_path), {"identity": identity, "identity_sha256": _digest(identity), "state": "incomplete", "attempts": []})
+        write_json_atomic(str(record_path), {"identity": identity, "identity_sha256": _digest(identity), "state": "incomplete", "attempts": []}, durable=True)
     for folder in (private, private / "dataset", private / "harness", private / "home"):
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
@@ -1979,7 +1989,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         attempt[card_sampling.FIELD] = {"option_given": not left_off, **({"left_off_because": left_off} if left_off else {})}
     record = {"identity": identity, "identity_sha256": _digest(identity), "state": "incomplete",
               "attempts": attempts + [attempt]}
-    write_json_atomic(str(record_path), record)
+    write_json_atomic(str(record_path), record, durable=True)
     saved = [time.monotonic()]
 
     def tick() -> None:
@@ -1987,7 +1997,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         attempt["wall_seconds"] = round(time.monotonic() - started, 3)
         if time.monotonic() - saved[0] >= _HEARTBEAT_SECONDS:
             saved[0] = time.monotonic()
-            write_json_atomic(str(record_path), record)
+            _to_disk(server_log)  # first: a saved reply without the server's own line about it has no score, and could not be asked again
+            write_json_atomic(str(record_path), record, durable=True)
 
     process: Any = None
     customer: Any = None  # a tau2 run's second server
@@ -2041,7 +2052,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 raise HarnessError("the wall time limit was reached before the first question")
             # On disk before the first question, so replies always have a recorded author.
             attempt.update(server=seen, asked=True, **({"server_log_start": log_start} if documents.load_of(request) else {}))
-            write_json_atomic(str(record_path), record)
+            write_json_atomic(str(record_path), record, durable=True)
             extra = _inspect_env(home, panel, base, private, request["limits"]["request_timeout_seconds"]) if panel["harness"] == "inspect" else {}
             if panel["benchmark"] == "scicode":
                 extra.update(stack.enter_context(scicode.bench(private, cache)))
@@ -2135,7 +2146,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         if container:
             attempt["server_logged"] = on_vllm.logged(vllm._text(server_log), count, last_count)
             attempt["server_removed"] = process.stopped if process else None
-        write_json_atomic(str(record_path), record)
+        write_json_atomic(str(record_path), record, durable=True)
     items = _logged(private, label, panel, rows, request["limits"]["output_tokens_per_item"])
     summary = summarize(items, METRICS[panel["benchmark"]])
     # A harness that ends between two checks must not slip past a limit.
@@ -2205,8 +2216,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         report["no_score"] = no_score(summary, reason)
     if ESCALATION in identity:  # asked for on a benchmark that keeps a fixed limit: the report says that it did, and why
         report[ESCALATION] = public_harness_escalate_fixed(identity)
-    write_json_atomic(str(output / "report.json"), report)
-    write_json_atomic(str(record_path), record)
+    write_json_atomic(str(output / "report.json"), report, durable=True)
+    write_json_atomic(str(record_path), record, durable=True)
     return report
 
 
