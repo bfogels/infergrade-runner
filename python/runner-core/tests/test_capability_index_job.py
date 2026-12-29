@@ -1756,6 +1756,8 @@ class DeliverTests(RealRunHere):
         self.assertIn(index_job.DELIVER_NOTICE, self.deliver()[1])  # also where the yes was given in advance
         for words in ("public", "whatever it scored", "Your name, this machine's name and the model's answers are never shown", "a run that is not delivered sends nothing"):
             self.assertIn(words, index_job.DELIVER_NOTICE)
+        for notice in (index_job.DELIVER_NOTICE, index_job.WORKER_NOTICE):  # `passed_by_question` is in every report that is sent
+            self.assertIn("The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown.", notice)
 
     def test_the_report_is_built_from_the_records_and_never_taken_from_the_file(self):
         self.by_hand()

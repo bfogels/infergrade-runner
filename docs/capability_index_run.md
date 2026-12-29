@@ -1508,7 +1508,7 @@ read when it is unpacked, and a folder that no longer holds it is refused.
 **Which questions passed.** Each row with a score has `passed_by_question`, a string with one character for each question, in the order of `item_ids` in the row's panel file: `1` where it passed and `0` where it did not. A question
 without a reply or without a grade is `0`, as in the score. It is as long as `questions`, and its ones are `passed`. In tau2 retail, AutomationBench and BFCL multi-turn one character is one whole conversation or task, which passed or did not.
 It is null, with the reason in `passed_by_question_because`, where one character cannot say it: `scores_in_parts` (MRCR), `problems_of_several_steps` (SciCode) and `agent_tasks` (Terminal-Bench, whose tasks `compare` pairs by name and never
-in the index). `not_the_questions_of_its_panel` is a fault: the saved report asked other questions than its panel holds. It says which questions of a public benchmark the model got right, by their place, and nothing else: no question, no reply and no id.
+in the index). `not_the_questions_of_its_panel` is a fault: the saved report asked other questions than its panel holds. It tells InferGrade which questions of a public benchmark were answered right, by their place in it and without their text, reply or id. That is used to compare runs and is not shown: the notice before anything is sent says so.
 
 - **A report of an earlier version.** `infergrade capability-index report --output FOLDER` writes a finished folder's report again, in this version's format and with these fields, from its saved replies and grades. It asks nothing, starts no server and
   leaves everything but the three `index-report` files as it was.
@@ -1752,7 +1752,7 @@ the Hub must have its capability index queue switched on for the owner's account
 
 - **Index results are public.** Before anything is sent, `deliver` says so and waits for a yes. `--yes` says it in advance, for a script. Without a terminal and without
   `--yes` nothing is sent. It says: "This sends the report to InferGrade, where index results are public. Anyone can read its scores, the model file, how it was asked and the kind of
-  machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. It cannot be deleted there, only retracted. To keep it to yourself, stop here:
+  machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown. It cannot be deleted there, only retracted. To keep it to yourself, stop here:
   nothing was sent, and a run that is not delivered sends nothing."
 - **The report is built again from the folder's records,** as `report` builds it. `index-report.json` is not trusted, and
   nothing is written into the folder. Only its time of writing is kept, if everything else in it is what the records say.
