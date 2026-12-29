@@ -2173,7 +2173,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             else:
                 _wait_ready(base + "/models", None, stop, min(time.monotonic() + 10, deadline), tick)
             if not container:
-                seen = observe_server(base, request, server_log if managed else None, log_start, production=managed)
+                seen = observe_server(base, request, server_log if managed else None, log_start, **({"production": True} if managed else {}))
             if documents.load_of(request) and not managed and not container:
                 with contextlib.suppress(Exception):
                     seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
