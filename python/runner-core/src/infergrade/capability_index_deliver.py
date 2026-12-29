@@ -139,11 +139,25 @@ def send(api_url: str, body: Mapping[str, Any], index: Any) -> Dict[str, Any]:
     return answer
 
 
+def refuse_an_address(body: Mapping[str, Any], index: Any) -> None:
+    """A name of the model that still has a part of an address in it is not sent: a key can stand there. The refusal does not repeat it."""
+    report = body["report"]
+    setup = report["setup"]
+    held = [("setup.model.file", setup["model"].get("file")), ("setup.model.label", setup["model"].get("label")),
+            ("setup.customer.label", (setup.get("customer") or {}).get("label")), ("measured_on.model_file", (report.get("measured_on") or {}).get("model_file")),
+            ("run.model.label", body["run"]["model"]["label"])]
+    for field, value in held:
+        if isinstance(value, str) and (re.search(r"[?#]", value) or re.search(r"://|:[^/]*@", value)):
+            _refuse(index, "%s of this report has a part of an address in it, and a key can stand there, so it is not sent. Ask that model again in a new folder, with a plain label" % field)
+
+
 def prepared(output: Path, index: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """What is sent for this folder, and the report as it stays here."""
     report = finished(output, index)
     sent = index_job.for_the_hub(without_this_machine(report, output))
-    return {"run": described(sent, index), "report": sent, "report_sha256": lane._digest(sent)}, report
+    body = {"run": described(sent, index), "report": sent, "report_sha256": lane._digest(sent)}
+    refuse_an_address(body, index)
+    return body, report
 
 
 def agreed() -> bool:

@@ -582,13 +582,20 @@ def distance(mine: Sequence[float], others: Sequence[float]) -> Optional[float]:
     return (a - b) / error if error > 1e-12 else None
 
 
-def _copies(folders: Sequence[Path], names: Sequence[str]) -> Dict[str, str]:
-    """The folders that are copies of another one named, by their own record and every benchmark's report, byte for byte: each with the one that stands for them, the first by name."""
-    held: Dict[str, List[str]] = {}
-    for folder, name in zip(folders, names):
-        files = [folder / "index-run.json", *sorted(folder.glob("runs/*/report.json"))]
-        held.setdefault(digest([[path.relative_to(folder).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest()] for path in files]), []).append(name)
-    return {name: min(same) for same in held.values() for name in same if name != min(same)}
+def _copies(folders: Sequence[Path], names: Sequence[str], scored: Sequence[Sequence[str]]) -> Dict[Tuple[str, str], str]:
+    """The scores that are another named folder's very replies, as in a folder that was copied: (run, benchmark) to the run that stands for them. `scored` has each run's benchmarks with a score.
+
+    By the lane's report of each benchmark, byte for byte. It is written when the last question is answered and never after, and holds every item's result and when each attempt
+    began and how long it took: a copy has the same one, and a run that asked anew has another, also with the same seed and score. The folder's own record says nothing here,
+    since every later `run` on the folder writes it again. Of folders that share replies the one with more scores stands for them, then the first by name."""
+    first: Dict[Tuple[str, str], str] = {}
+    found: Dict[Tuple[str, str], str] = {}
+    for _, name, folder, held in sorted((-len(held), name, folder, held) for name, folder, held in zip(names, folders, scored)):
+        for component in held:
+            kept = first.setdefault((component, hashlib.sha256((folder / "runs" / component / "report.json").read_bytes()).hexdigest()), name)
+            if kept != name:
+                found[name, component] = kept
+    return found
 
 
 def _limit_by_hand(index: Any, component: str, summary: Mapping[str, Any], asked: Sequence[Any]) -> Optional[str]:
@@ -680,7 +687,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     components: List[Dict[str, Any]] = []
     separated: List[Dict[str, Any]] = []
     entries: List[Dict[str, Any]] = []  # every score that could be pooled, in the order of the index and then of the names
-    copies = _copies(folders, names)
+    copies = _copies(folders, names, [[row["component"] for row in summary["components"] if row["score"] is not None] for _, summary in summaries])
     unshown = {name: cache_of_a_run({row["component"]: (row.get("server") or {}).get("kv_cache") for row in summary["components"] if row["score"] is not None})[1] for name, (_, summary) in zip(names, summaries)}
     for component, spec in index.COMPONENTS.items():
         for name, (folder, summary) in zip(names, summaries):
@@ -699,8 +706,8 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
                 separated.append({**about, "why": "its grades are in doubt, so it is not counted: %s" % next(
                     why["words"] for why in row["not_verified"] if why["reason"] in ("regrade_differs", "regrade_contradicted"))})
                 continue
-            if name in copies:  # a folder that was copied would count its replies, and itself, twice
-                separated.append({**about, "why": "it is a copy of %s: the same saved replies" % copies[name]})
+            if (name, component) in copies:  # a folder that was copied would count its replies, and itself, twice
+                separated.append({**about, "why": "it is a copy of %s: the same saved replies" % copies[name, component]})
                 continue
             identity = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8")).get("identity") or {}
             if limits_path(identity) is None:  # it is pooled with nothing

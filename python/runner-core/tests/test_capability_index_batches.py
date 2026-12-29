@@ -287,6 +287,43 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said = self.batch("next", "other", "--reply-limit", "gpqa_diamond=16384")
         self.assertEqual((code, self.read("other", "index-run.json")["setup"]["batch"], self.read("other", "index-run.json")["setup"]["round"] > 1, len(self.asked)), (0, 1, False, 4))
 
+    def test_a_copy_stays_a_copy_whatever_a_later_run_writes_into_the_folder(self):
+        """`run` on a finished folder asks nothing and records the version that was called last. The answers are the ones that the copy has."""
+        def pooled(*names):
+            code, said = self.said("pool", *(self.root / "runs" / name for name in names), "--json", self.root / "pool.json")
+            return code, json.loads((self.root / "pool.json").read_text()), said
+        parts = ("--components", "mmlu_pro,ifbench", "--slots", "1")
+        for name in (definition.CURRENT, "capability-index-v1.0-candidate.15"):
+            index.use(definition.load(name))
+            try:
+                run, copy, again = ("%s-%s" % (what, name[-2:]) for what in ("run", "copy", "again"))
+                with mock.patch.object(index, "commit", lambda: "v0.4.3"):
+                    self.assertEqual(self.run_tier("quick", *parts, output="runs/" + run)[0], 0)
+                shutil.copytree(self.root / "runs" / run, self.root / "runs" / copy)
+                del self.asked[:]
+                with mock.patch.object(index, "commit", lambda: "v0.4.4"):
+                    self.assertEqual(self.run_tier("quick", *parts, output="runs/" + run)[0], 0)
+                self.assertEqual((self.asked, self.read(run, "index-run.json") == self.read(copy, "index-run.json")), ([], False))
+                self.said("report", "--output", self.root / "runs" / run)  # writes the folder's own reports again
+                for part in parts[1].split(","):
+                    self.assertEqual(*((self.root / "runs" / folder / "runs" / part / "report.json").read_bytes() for folder in (run, copy)))
+                for order in ((run, copy), (copy, run)):
+                    code, found, said = pooled(*order)
+                    self.assertEqual((code, found["index"], "it is a copy of %s: the same saved replies" % copy in said), (2, None, True), said)
+                # Asked again, with the same seed and to the same score: two runs, each question once.
+                self.assertEqual(self.run_tier("quick", *parts, output="runs/" + again)[0], 0)
+                self.assertEqual([one["score"] for one in self.read(again)["components"]], [one["score"] for one in self.read(run)["components"]])
+                for order in ((run, again), (again, run)):
+                    code, found, said = pooled(*order)
+                    self.assertEqual((code, found["pooled_runs"], found["separated"], [one["asked_more_than_once"] for one in found["components"]]), (0, list(order), [], [50, 30]), said)
+                # The folder goes on with another benchmark, and the copy does not: still one run, and the one that holds more stands for both.
+                self.assertEqual(self.run_tier("quick", "--components", "gpqa_diamond", "--slots", "1", output="runs/" + run)[0], 0)
+                for order in ((run, copy), (copy, run)):
+                    code, found, said = pooled(*order)
+                    self.assertEqual((code, found["index"], found["pooled_runs"], "it is a copy of %s: the same saved replies" % run in said), (2, None, [run], True), said)
+            finally:
+                index.use(definition.load())
+
     def test_next_does_not_ask_again_what_a_standard_run_of_the_setup_holds(self):
         # Where the standard tier asks with the limits of the quick tier, as every tier did up to candidate.6, its run is of the same setup
         # as a batch: it holds batches 1 and 2 of two benchmarks and 1 to 3 of three.

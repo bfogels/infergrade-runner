@@ -8,8 +8,10 @@ from __future__ import annotations
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import errno
 import io
+import itertools
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -109,10 +111,15 @@ def served(folder, kind="f16"):
     return [{"asked": True, "server": {}, "server_log_start": 0}]
 
 
+STARTS = itertools.count(1766000000)  # when an attempt began, as the lane records it: no two runs that were asked have one attempt
+
+
 def left_by_the_lane(target, report, regrade=True, authors=None):
     """One component's folder as the lane leaves it: the report with the digest of its settings, which every report of the lane
     carries, and a regrade of that report. `regrade` says whether it gave the same grades; None leaves the folder without one."""
     target.mkdir(parents=True, exist_ok=True)
+    for attempt in report["attempts"] if isinstance(report.get("attempts"), list) else ():
+        attempt.setdefault("started_unix", next(STARTS))
     report.setdefault("identity_sha256", lane._digest(report.get("identity")))
     (target / "report.json").write_text(json.dumps(report), encoding="utf-8")
     if regrade is not None and report["state"] == "complete":
@@ -3318,6 +3325,85 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                     REAL_FETCH(away, self.root / "files/m.gguf", "1" * 64, 4, said.append)
                 self.assertNotIn("SECRET", "%s %s" % (refused.exception, said))
                 self.assertIn("could not fetch m.gguf", str(refused.exception))
+
+    KEY = "made-up-key"  # of made-up addresses
+
+    def with_an_address(self, url, output="run", files="files", **more):
+        """`run` with a model file in JSON that names this address, down to the download itself. Returns the exit code and all that the terminal showed."""
+        import hashlib
+        described = self.root / "described.json"
+        described.write_text(json.dumps({"label": "model", "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95}, "source": self.SOURCE}, "url": url,
+                                         "sha256": hashlib.sha256(b"gguf").hexdigest(), "bytes": 4, **more}))
+        plain = lane.run
+
+        def with_a_log(request, folder, *given, **named):  # llama-server writes the path of its model, and the lane keeps that log
+            report = plain(request, folder, *given, **named)
+            report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
+            left_by_the_lane(folder, {**report, "identity_sha256": lane._digest(report["identity"])}, regrade=None)
+            (folder / "private").mkdir(exist_ok=True)
+            (folder / "private/server.log").write_text("0.00.076.047 I srv    load_model: loading model '%s'\n" % request["model"]["path"])
+            return report
+
+        def urlopen(request, timeout=None):
+            answer = io.BytesIO(b"gguf")
+            answer.status, answer.headers = 200, {}
+            return answer
+        out = io.StringIO()
+        with redirect_stdout(out), __import__("contextlib").redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(lane, "run", with_a_log), \
+                mock.patch.object(index.urllib.request, "urlopen", urlopen):
+            code = index.main(["run", "--model", str(described), "--tier", "quick", "--components", "ifbench", "--output", str(self.root / output), "--files", str(self.root / files)])
+        return code, out.getvalue()
+
+    def places_of_the_key(self, *folders):
+        """Every file whose name or content holds it, by its place."""
+        found = sorted(path for folder in folders for path in (self.root / folder).rglob("*"))
+        return [str(path.relative_to(self.root)) for path in found if self.KEY in path.name or path.is_file() and self.KEY.encode() in path.read_bytes()]
+
+    def holds(self, text):
+        """Whether the key is in it, also as a label is made of a name: in lower case and with other separators."""
+        def plain(said):
+            return re.sub(r"[^a-z0-9]", "", said.lower())
+        return plain(self.KEY) in plain(text if isinstance(text, str) else json.dumps(text))
+
+    def test_the_name_is_from_the_path_alone_also_where_a_query_has_a_slash_and_a_suffix(self):
+        for number, tail in enumerate(("?sig=%s/part.gguf", "?sig=%s/.gguf", "#%s/x.gguf", "?a=b/%s.gguf")):
+            with self.subTest(tail):
+                _, said = self.with_an_address("https://example.com/files/m.gguf" + tail % self.KEY, "run-%d" % number, "files-%d" % number)
+                body, _ = delivery.prepared(self.root / ("run-%d" % number), index)
+                self.assertEqual((body["report"]["setup"]["model"]["file"], body["report"]["measured_on"]["model_file"]), ("m.gguf", "m.gguf"))
+                self.assertFalse(self.holds(body) or self.holds(said) or self.places_of_the_key("run-%d" % number, "files-%d" % number))
+        self.assertEqual([index._name_in("https://example.com/" + path) for path in ("a/.gguf", "", "a/b%3Fkey.gguf")], ["model.gguf", "model.gguf", "b"])
+
+    def test_a_file_that_was_kept_under_its_whole_address_gives_no_label_with_the_key(self):
+        path = self.root / ("m.gguf?sig=%s.gguf" % self.KEY)
+        path.write_bytes(b"gguf")
+        model = index.load_model(str(path), "temperature=0.6", self.SOURCE)
+        self.assertEqual((model["label"], model["file"], model["path"]), ("m", "m.gguf", str(path)))
+        # A folder of an earlier version has both names from the whole address.
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
+        place = self.root / "run/index-run.json"
+        record = json.loads(place.read_text())
+        record["setup"]["model"].update(file=path.name, label="m.gguf-sig-%s" % self.KEY)
+        place.write_text(json.dumps(record))
+        body, _ = delivery.prepared(self.root / "run", index)
+        self.assertFalse(self.holds(body), body["run"])
+        self.assertEqual((body["run"]["model"]["label"], body["report"]["setup"]["model"]["label"]), ("m", "m"))
+        self.assertFalse(any(map(self.holds, self.again()[1:])))
+
+    def test_deliver_refuses_a_name_that_still_has_a_part_of_an_address(self):
+        self.assertEqual(self.with_an_address("https://example.com/m.gguf")[0], 0)
+        place = self.root / "run/index-run.json"
+        record = json.loads(place.read_text())
+        for label in ("m?token=%s", "m#%s"):
+            record["setup"]["model"]["label"] = label % self.KEY
+            place.write_text(json.dumps(record))
+            with self.subTest(label), self.assertRaisesRegex(index.IndexError_, r"^setup\.model\.label of this report") as refused:
+                delivery.prepared(self.root / "run", index)
+            self.assertFalse(self.holds(str(refused.exception)))
+        for label in ("https://user:%s@example.com/m", "user:%s@example.com"):  # left out whole, as a path and an account are
+            record["setup"]["model"]["label"] = label % self.KEY
+            place.write_text(json.dumps(record))
+            self.assertFalse(self.holds(delivery.prepared(self.root / "run", index)[0]))
 
     def test_an_address_that_is_no_public_locator_is_written_nowhere(self):
         import hashlib

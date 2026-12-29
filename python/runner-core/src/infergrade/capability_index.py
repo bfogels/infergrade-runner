@@ -237,15 +237,28 @@ def source_of(model: Mapping[str, Any], file: Path, sha256: str) -> Optional[Dic
 def without_a_query(name: str) -> str:
     """A model file's name up to the first `?` or `#`: a key can stand behind either. A file of a person's own that has one of the two in its name loses a part of it in
     reports, which is the smaller harm."""
-    return re.split(r"[?#]", name)[0].strip() or "model.gguf"
+    kept = re.split(r"[?#]", name)[0].strip()
+    return "model.gguf" if kept in ("", ".gguf") else kept  # a suffix alone is the end of an address, and no name
+
+
+def label_from(name: str) -> str:
+    """A short name for a model file that was given none."""
+    return re.sub(r"[^a-z0-9._-]+", "-", Path(name).stem.lower()).strip("-.")[:64]
+
+
+def without_a_key(model: Mapping[str, Any]) -> Dict[str, Any]:
+    """A saved run's model as it may be reported. Earlier versions made the file's name from the whole address, and a label from that name."""
+    file = model.get("file")
+    kept = without_a_query(file) if isinstance(file, str) else file
+    if file == kept:
+        return dict(model)
+    return {**model, "file": kept, **({"label": label_from(kept)} if model.get("label") == label_from(file) else {})}
 
 
 def without_an_address(setup: Mapping[str, Any]) -> Dict[str, Any]:
     """The setup of an earlier version's folder without what an address left in it. The file's name was once taken from the whole address, with the key that a query can
     hold, and a source could name a branch."""
-    model = dict(setup["model"])
-    if isinstance(model.get("file"), str):
-        model["file"] = without_a_query(model["file"])
+    model = without_a_key(setup["model"])
     held = model.get("source")
     if held and held.get("repository") and not re.fullmatch(r"[0-9a-f]{40}", str(held.get("revision"))):
         model["source"] = dict(NOT_PUBLIC)
@@ -254,7 +267,7 @@ def without_an_address(setup: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _name_in(address: str) -> str:
     """The file's name in an address, without its query, its fragment and all else that is no name."""
-    return Path(urllib.parse.unquote(urllib.parse.urlsplit(address).path)).name or "model.gguf"
+    return without_a_query(Path(urllib.parse.unquote(urllib.parse.urlsplit(address).path)).name)
 
 
 def _usable(address: Any) -> str:
@@ -1099,9 +1112,9 @@ def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] 
     if path.suffix.lower() == ".gguf":
         if not sampler:
             raise IndexError_("a GGUF file needs --sampler and --sampler-source, quoted from its model card")
-        named = label or re.sub(r"[^a-z0-9._-]+", "-", path.stem.lower()).strip("-.")[:64]
+        named = label or label_from(without_a_query(path.name))  # a browser can keep a file under its whole address
         # A file that leaves no room for a context on one 24 GB card gets both, unless --cards says otherwise.
-        return {"label": named, "path": str(path), "file": path.name, "cards": "0,1" if path.stat().st_size >= 18e9 else "0",
+        return {"label": named, "path": str(path), "file": without_a_query(path.name), "cards": "0,1" if path.stat().st_size >= 18e9 else "0",
                 "sampler": sampler_from(sampler, source)}
     model = json.loads(path.read_text(encoding="utf-8"))
     missing = [key for key in ("label", "sampler") if key not in model]
@@ -4656,7 +4669,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              **libraries_in(found),
              "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": (llama_cpp_builds.archive(kind) or {}).get("sha256"), **{name: found[name] if found.get("server_archive_sha256") else None for name in ("server_sha256", "beside_binary_sha256")}}, "server_archive_sha256": found.get("server_archive_sha256"),
-             "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"],
+             "model": {"label": model["label"], "sha256": found["model_sha256"], "file": without_a_query(Path(found["model"]).name), "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
                        "size_bytes": Path(found["model"]).stat().st_size,  # measured on the file that runs
                        "source": source_of(model, Path(found["model"]), found["model_sha256"])},  # null for a local file of which nobody said it, or another address
@@ -4686,6 +4699,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     saved, earlier = output / "index-run.json", None
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
+        before["model"] = without_a_key(before["model"])
         earlier = before.get("commit")  # the version of the last call in this folder
         as_begun(setup, before)
         same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours", "batch", "round", "at_once", queue.FIELD)
