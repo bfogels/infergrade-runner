@@ -431,17 +431,26 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
     if os.path.lexists(partial) and (partial.is_symlink() or not partial.is_file()):
         raise IndexError_("%s is no file that a download could continue. It was left as it is; move it away" % partial.name)
     say("fetching %s, %.1f GB" % (target.name, size / 1e9))
+    from_before = partial.is_file() and partial.stat().st_size > 0
     try:
         while True:
             have = partial.stat().st_size if partial.is_file() else 0
             tell(min(have, size))
             if have >= size:
-                break
+                whole = pinned_files.is_this_file(partial, sha256, size)
+                if whole or not from_before:
+                    break
+                # A computer that died while it fetched can leave a part with holes in it. That is no fault of the server, so the whole file is asked for once.
+                say("  the part of %s that an earlier download left is damaged; fetching the whole file" % target.name)
+                partial.unlink()
+                from_before = False
+                continue
             error: Any = None
             try:
                 request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
                 with urllib.request.urlopen(request, timeout=60) as response:
                     start, left = _bytes_to_take(response, have, size, target.name)
+                    from_before = from_before and start > 0
                     with partial.open("ab" if start else "wb") as handle:
                         shown = time.monotonic()
                         while True:
@@ -469,7 +478,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                 raise IndexError_("could not fetch %s: %s" % (target.name, error or "the server sent %s of its %s bytes and no more. Is the link the file itself, and not a page about it?" % (
                     format(now, ","), format(size, ",")))) from error
             time.sleep(min(60, 5 * tries))
-        if not pinned_files.is_this_file(partial, sha256, size):
+        if not whole:
             raise _Refused("%s is not the pinned file" % target.name)
     except _Refused as refused:
         partial.unlink(missing_ok=True)

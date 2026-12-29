@@ -3090,6 +3090,11 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                         {"Content_Range": "bytes 10-5/30000"}, {"Content_Range": "bytes 10-29999/30000", "Content_Length": "7"}, {}):
             self.assertIn("could not fetch m.gguf: the server sent another part", fetch(Answer(whole[10:], 206, **headers), begun=whole[:10]))
         self.assertIn("another part", fetch(Answer(whole, 206, Content_Range="bytes 0-29999/30000")))
+        # A part that a crashed computer left damaged costs the whole download once, and not the job. A server's own wrong bytes are not asked for again.
+        self.assertIsNone(fetch(Answer(whole[500:], 206, Content_Range="bytes 500-29999/30000"), Answer(whole), begun=bytes(500)))
+        self.assertEqual(asked, ["bytes=500-", None])
+        self.assertIsNone(fetch(Answer(whole), begun=bytes(size)))
+        self.assertIn("is not the pinned file", fetch(Answer(b"x" * 29500, 206, Content_Range="bytes 500-29999/30000"), Answer(b"x" * size), begun=whole[:500]))
         # The right number of other bytes: the digest decides.
         self.assertIn("m.gguf is not the pinned file. What was fetched of it was removed", fetch(Answer(b"x" * size)))
         self.assertFalse(partial.exists())
