@@ -9,11 +9,14 @@ import sys
 import textwrap
 import unittest
 from unittest.mock import patch
+from datetime import date, timedelta
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from scripts.sync_versions import sync_versions
 from scripts.check_public_release_readiness import (
+    MAX_DESKTOP_PYTHON_AGE_DAYS,
+    check_desktop_python_age,
     check_public_identity_hygiene,
     check_secret_filenames,
     main as check_public_release_readiness,
@@ -1955,12 +1958,39 @@ esac
             self.assertIn("No signature file found", str(raised.exception))
             self.assertFalse(output.exists())
 
+    def _on_the_day_of_the_python_pin(self):
+        """The real check compares the pin with the calendar. These tests must not start to fail by it."""
+        release = json.loads((ROOT / "runtime/desktop_python_runtime.json").read_text(encoding="utf-8"))["release"]
+        pinned = date(int(release[:4]), int(release[4:6]), int(release[6:]))
+        return patch("scripts.check_public_release_readiness._today", return_value=pinned)
+
+    def test_public_release_readiness_fails_for_an_old_desktop_python(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "runtime/desktop_python_runtime.json"
+            manifest.parent.mkdir()
+            pinned = date(2026, 1, 31)
+            manifest.write_text(json.dumps({"release": "20260131"}), encoding="utf-8")
+            last = pinned + timedelta(days=MAX_DESKTOP_PYTHON_AGE_DAYS)
+            self.assertEqual("pass", check_desktop_python_age(root, pinned).status)
+            self.assertEqual("pass", check_desktop_python_age(root, last).status)
+            old = check_desktop_python_age(root, last + timedelta(days=1))
+            self.assertEqual("fail", old.status)
+            self.assertIn("trusted certificate authorities", old.detail)
+            self.assertEqual("fail", check_desktop_python_age(root, pinned - timedelta(days=1)).status)
+            for text in ('{"release": "latest"}', '{"release": 20260131}', "{}", "[]", "no JSON"):
+                manifest.write_text(text, encoding="utf-8")
+                with self.subTest(text):
+                    self.assertEqual("fail", check_desktop_python_age(root, pinned).status)
+            manifest.unlink()
+            self.assertEqual("fail", check_desktop_python_age(root, pinned).status)
+
     def test_public_release_readiness_reports_local_checks_and_manual_gates(self):
         old_argv = sys.argv
         try:
             sys.argv = ["check_public_release_readiness", "--root", str(ROOT)]
             stdout = io.StringIO()
-            with contextlib.redirect_stdout(stdout):
+            with contextlib.redirect_stdout(stdout), self._on_the_day_of_the_python_pin():
                 self.assertEqual(check_public_release_readiness(), 0)
         finally:
             sys.argv = old_argv
@@ -1974,6 +2004,7 @@ esac
         self.assertIn("pass\tdesktop_release_workflow\t", output)
         self.assertIn("pass\tsecret_filename_scan\t", output)
         self.assertIn("pass\tpublic_identity_hygiene\t", output)
+        self.assertIn("pass\tdesktop_python_age\t", output)
         self.assertIn("manual\tgithub_settings\t", output)
         self.assertIn("manual\tsigning_credentials\t", output)
         self.assertNotIn("release_signing_notarization=pass", output)
@@ -2007,7 +2038,7 @@ esac
         try:
             sys.argv = ["check_public_release_readiness", "--root", str(ROOT), "--json"]
             stdout = io.StringIO()
-            with contextlib.redirect_stdout(stdout):
+            with contextlib.redirect_stdout(stdout), self._on_the_day_of_the_python_pin():
                 self.assertEqual(check_public_release_readiness(), 0)
         finally:
             sys.argv = old_argv

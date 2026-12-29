@@ -9,7 +9,8 @@ import subprocess
 PROTOCOL_ID = 'ifeval_native_packaged_v1'
 RECEIPT_NAME = 'infergrade-native-ifeval-receipt.json'
 # Updated only with a reviewed packaging manifest; never supplied by a job.
-MANIFEST_SHA256 = '8416331ef3b540c7dde4adbf3137de6d680857f8a07c3d0be9331533e6783a81'
+PYTHON_VERSION = '3.12.16'
+MANIFEST_SHA256 = '9a1e630bcb013d6605913a1c349d9064147539c7b30e6f1c6e6a49f01205d1e9'
 
 
 def _digest(path):
@@ -74,7 +75,7 @@ def verify_bundle(root=None):
     if (receipt.get('schema_version') != 'infergrade.native_ifeval_receipt.v1'
             or receipt.get('protocol_id') != PROTOCOL_ID
             or receipt.get('container_parity') != 'unqualified_distinct_protocol'
-            or receipt.get('python_version') != '3.12.13'
+            or receipt.get('python_version') != PYTHON_VERSION
             or receipt.get('manifest_sha256') != MANIFEST_SHA256
             or receipt.get('target') != _target()):
         raise ValueError('native IFEval receipt identity or platform is not reviewed')
@@ -159,7 +160,7 @@ def _execute(root, receipt, args, timeout=300, bootstrap=None, label='packaged n
 def preflight(root=None):
     root, receipt, identity = verify_bundle(root)
     probe = json.loads(_execute(root, receipt, ['probe'], timeout=30))
-    if probe.get('python_version') != '3.12.13' or probe.get('fixture_count') != 541:
+    if probe.get('python_version') != PYTHON_VERSION or probe.get('fixture_count') != 541:
         raise ValueError('native IFEval interpreter or fixture probe failed')
     if probe.get('manifest_sha256') != MANIFEST_SHA256:
         raise ValueError('native IFEval dependency probe identity failed')

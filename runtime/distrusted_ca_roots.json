@@ -1,0 +1,32 @@
+{
+  "schema_version": "infergrade.distrusted_ca_roots.v1",
+  "purpose": "Root certificates that no trust list shipped with the Runner may hold. scripts/prepare_desktop_python_runtime.py refuses a Python runtime whose CA bundle holds one of them. The digest is SHA-256 over the DER certificate.",
+  "roots": [
+    {
+      "name": "emSign ECC Root CA - G3",
+      "sha256": "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b",
+      "reason": "Intermediates under it were revoked for a key compromise in October 2026. Removed in certifi 2026.10.18 and not restored.",
+      "source": "https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2"
+    },
+    {
+      "name": "emSign Root CA - C1",
+      "sha256": "125609aa301da0a249b97a8239cb6a34216f44dcac9f3954b14292f2e8c8608f",
+      "reason": "Removed in certifi 2026.10.18, restored in 2026.10.19, and removed again in 2026.10.23 after its owner asked Mozilla to remove it.",
+      "source": "https://bugzilla.mozilla.org/show_bug.cgi?id=2083709"
+    },
+    {
+      "name": "emSign ECC Root CA - C3",
+      "sha256": "bc4d809b15189d78db3e1d8cf4f9726a795da1643ca5f1358e1ddb0edc0d7eb3",
+      "reason": "Removed in certifi 2026.10.18, restored in 2026.10.19, and removed again in 2026.10.23 after its owner asked Mozilla to remove it.",
+      "source": "https://bugzilla.mozilla.org/show_bug.cgi?id=2083709"
+    }
+  ],
+  "reviewed_and_not_listed": [
+    {
+      "name": "emSign Root CA - G1",
+      "sha256": "40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367",
+      "reason": "Removed in certifi 2026.10.18 as a precaution and restored in 2026.10.19 as unaffected. certifi 2026.11.20 and webpki-roots 1.0.12 still trust it, so listing it would refuse every current bundle.",
+      "source": "https://github.com/certifi/python-certifi/pull/440"
+    }
+  ]
+}

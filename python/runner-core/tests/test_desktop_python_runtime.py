@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import io
 import json
@@ -10,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from urllib.error import HTTPError
+
+from infergrade import native_ifeval
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -26,6 +29,47 @@ SIGNER_PATH = ROOT / "scripts" / "sign_desktop_macos_runtime.py"
 SIGNER_SPEC = importlib.util.spec_from_file_location("sign_desktop_macos_runtime", SIGNER_PATH)
 SIGNER = importlib.util.module_from_spec(SIGNER_SPEC)
 SIGNER_SPEC.loader.exec_module(SIGNER)
+
+# Two public certificates as certifi published them. The first is on the list of distrusted roots, the second is not.
+EMSIGN_ECC_G3 = """-----BEGIN CERTIFICATE-----
+MIICTjCCAdOgAwIBAgIKPPYHqWhwDtqLhDAKBggqhkjOPQQDAzBrMQswCQYDVQQG
+EwJJTjETMBEGA1UECxMKZW1TaWduIFBLSTElMCMGA1UEChMcZU11ZGhyYSBUZWNo
+bm9sb2dpZXMgTGltaXRlZDEgMB4GA1UEAxMXZW1TaWduIEVDQyBSb290IENBIC0g
+RzMwHhcNMTgwMjE4MTgzMDAwWhcNNDMwMjE4MTgzMDAwWjBrMQswCQYDVQQGEwJJ
+TjETMBEGA1UECxMKZW1TaWduIFBLSTElMCMGA1UEChMcZU11ZGhyYSBUZWNobm9s
+b2dpZXMgTGltaXRlZDEgMB4GA1UEAxMXZW1TaWduIEVDQyBSb290IENBIC0gRzMw
+djAQBgcqhkjOPQIBBgUrgQQAIgNiAAQjpQy4LRL1KPOxst3iAhKAnjlfSU2fySU0
+WXTsuwYc58Byr+iuL+FBVIcUqEqy6HyC5ltqtdyzdc6LBtCGI79G1Y4PPwT01xyS
+fvalY8L1X44uT6EYGQIrMgqCZH0Wk9GjQjBAMB0GA1UdDgQWBBR8XQKEE9TMipuB
+zhccLikenEhjQjAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAKBggq
+hkjOPQQDAwNpADBmAjEAvvNhzwIQHWSVB7gYboiFBS+DCBeQyh+KTOgNG3qxrdWB
+CUfvO6wIBHxcmbHtRwfSAjEAnbpV/KlK6O3t5nYBQnvI+GDZjVGLVTv7jHvrZQnD
++JbNR6iC8hZVdyR+EhCVBCyj
+-----END CERTIFICATE-----
+"""
+EMSIGN_G1 = """-----BEGIN CERTIFICATE-----
+MIIDlDCCAnygAwIBAgIKMfXkYgxsWO3W2DANBgkqhkiG9w0BAQsFADBnMQswCQYD
+VQQGEwJJTjETMBEGA1UECxMKZW1TaWduIFBLSTElMCMGA1UEChMcZU11ZGhyYSBU
+ZWNobm9sb2dpZXMgTGltaXRlZDEcMBoGA1UEAxMTZW1TaWduIFJvb3QgQ0EgLSBH
+MTAeFw0xODAyMTgxODMwMDBaFw00MzAyMTgxODMwMDBaMGcxCzAJBgNVBAYTAklO
+MRMwEQYDVQQLEwplbVNpZ24gUEtJMSUwIwYDVQQKExxlTXVkaHJhIFRlY2hub2xv
+Z2llcyBMaW1pdGVkMRwwGgYDVQQDExNlbVNpZ24gUm9vdCBDQSAtIEcxMIIBIjAN
+BgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAk0u76WaK7p1b1TST0Bsew+eeuGQz
+f2N4aLTNLnF115sgxk0pvLZoYIr3IZpWNVrzdr3YzZr/k1ZLpVkGoZM0Kd0WNHVO
+8oG0x5ZOrRkVUkr+PHB1cM2vK6sVmjM8qrOLqs1D/fXqcP/tzxE7lM5OMhbTI0Aq
+d7OvPAEsbO2ZLIvZTmmYsvePQbAyeGHWDV/D+qJAkh1cF+ZwPjXnorfCYuKrpDhM
+tTk1b+oDafo6VGiFbdbyL0NVHpENDtjVaqSW0RM8LHhQ6DqS0hdW5TUaQBw+jSzt
+Od9C4INBdN+jzcKGYEho42kLVACL5HZpIQ15TjQIXhTCzLG3rdd8cIrHhQIDAQAB
+o0IwQDAdBgNVHQ4EFgQU++8Nhp6w492pufEhF38+/PB3KxowDgYDVR0PAQH/BAQD
+AgEGMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAFn/8oz1h31x
+PaOfG1vR2vjTnGs2vZupYeveFix0PZ7mddrXuqe8QhfnPZHr5X3dPpzxz5KsbEjM
+wiI/aTvFthUvozXGaCocV685743QNcMYDHsAVhzNixl03r4PEuDQqqE/AjSxcM6d
+GNYIAwlG7mDgfrbESQRRfXBgvKqy/3lyeqYdPV8q+Mri/Tm3R7nrft8EI6/6nAYH
+6ftjk4BAtcZsCjEozgyfz7MjNYBBjWzEN3uBL4ChQEKF6dk4jeihU80Bv2noWgby
+RQuQ+q7hv53yrlc8pa6yVvSLZUDp/TGBLPQ5Cdjua6e0ph0VpZj3AYHYhX3zUVxx
+iN66zB+Afko=
+-----END CERTIFICATE-----
+"""
 
 
 class DesktopPythonRuntimeTests(unittest.TestCase):
@@ -68,7 +112,7 @@ class DesktopPythonRuntimeTests(unittest.TestCase):
 
     def test_manifest_pins_supported_desktop_targets(self):
         manifest, digest = MODULE._load_manifest(ROOT / "runtime" / "desktop_python_runtime.json")
-        self.assertEqual(manifest["python_version"], "3.12.13")
+        self.assertRegex(manifest["python_version"], r"^3\.12\.[0-9]+$")
         self.assertEqual(len(digest), 64)
         self.assertEqual(
             set(manifest["targets"]),
@@ -78,8 +122,11 @@ class DesktopPythonRuntimeTests(unittest.TestCase):
                 "x86_64-unknown-linux-gnu",
             },
         )
-        for target in manifest["targets"].values():
-            self.assertTrue(target["url"].startswith("https://github.com/astral-sh/python-build-standalone/releases/download/20260728/"))
+        for triple, target in manifest["targets"].items():
+            self.assertEqual(target["archive"], "cpython-%s+%s-%s-%s.tar.gz" % (
+                manifest["python_version"], manifest["release"], triple, manifest["archive_flavor"]))
+            self.assertEqual(target["url"], "https://github.com/%s/releases/download/%s/%s" % (
+                manifest["distribution"], manifest["release"], target["archive"].replace("+", "%2B")))
             self.assertGreater(target["size_bytes"], 1_000_000)
             self.assertRegex(target["sha256"], r"^[a-f0-9]{64}$")
             self.assertTrue(target["executable"])
@@ -87,6 +134,81 @@ class DesktopPythonRuntimeTests(unittest.TestCase):
             self.assertTrue(target["license"].endswith("LICENSE.txt"))
         linux = manifest["targets"]["x86_64-unknown-linux-gnu"]
         self.assertIn("lib/python3.12/lib-dynload/_tkinter.cpython-312-x86_64-linux-gnu.so", linux["prune_paths"])
+
+    def test_evaluator_names_the_python_that_the_desktop_pin_unpacks(self):
+        desktop, _ = MODULE._load_manifest(ROOT / "runtime/desktop_python_runtime.json")
+        evaluator = ROOT / "runtime/native_ifeval_bundle.json"
+        self.assertEqual(json.loads(evaluator.read_text(encoding="utf-8"))["python_version"], desktop["python_version"])
+        self.assertEqual(native_ifeval.PYTHON_VERSION, desktop["python_version"])
+        self.assertEqual(native_ifeval.MANIFEST_SHA256, MODULE._sha256(evaluator))
+
+    def test_distrusted_roots_name_the_roots_that_certifi_removed(self):
+        self.assertLessEqual({
+            "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b": "emSign ECC Root CA - G3",
+            "125609aa301da0a249b97a8239cb6a34216f44dcac9f3954b14292f2e8c8608f": "emSign Root CA - C1",
+            "bc4d809b15189d78db3e1d8cf4f9726a795da1643ca5f1358e1ddb0edc0d7eb3": "emSign ECC Root CA - C3",
+        }.items(), MODULE._distrusted_roots().items())
+
+    def test_ca_bundle_with_a_distrusted_root_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = Path(temporary) / "cacert.pem"
+            bundle.write_text("# Label: another name\n" + EMSIGN_G1 + EMSIGN_ECC_G3, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "emSign ECC Root CA - G3"):
+                MODULE.check_ca_bundle(bundle)
+            with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+                MODULE.main(["--check-ca-bundle", str(bundle)])
+            self.assertIn("emSign ECC Root CA - G3", said.getvalue())
+
+            bundle.write_text(EMSIGN_G1, encoding="utf-8")
+            self.assertEqual(MODULE.check_ca_bundle(bundle), 1)
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(MODULE.main(["--check-ca-bundle", str(bundle)]), 0)
+            self.assertIn("ca_bundle_status=clean certificates=1", said.getvalue())
+
+            for unreadable in ("", "certificate", EMSIGN_G1 + EMSIGN_ECC_G3.replace("BEGIN CERTIFICATE", "BEGIN TRUSTED CERTIFICATE")):
+                bundle.write_text(unreadable, encoding="utf-8")
+                with self.subTest(unreadable[:20]), self.assertRaisesRegex(ValueError, "cannot read"):
+                    MODULE.check_ca_bundle(bundle)
+
+    def _prepare_stand_in(self, root, certificates):
+        """Prepare a small stand-in archive. Its program is never started."""
+        archive = root / "python.tar.gz"
+        with tarfile.open(archive, "w:gz") as bundle:
+            for name, text in (("bin/python3.12", "program"), ("certs/cacert.pem", certificates), ("LICENSE.txt", "license")):
+                member = tarfile.TarInfo("python/" + name)
+                member.size = len(text.encode())
+                bundle.addfile(member, io.BytesIO(text.encode()))
+        manifest = root / "manifest.json"
+        manifest.write_text(json.dumps({
+            "schema_version": "infergrade.desktop_python_runtime.v1", "distribution": "stand-in", "release": "20260101",
+            "python_version": "3.12.0", "targets": {"stand-in": {
+                "archive": archive.name, "url": "https://example.invalid/python.tar.gz", "size_bytes": archive.stat().st_size,
+                "sha256": MODULE._sha256(archive), "executable": "bin/python3.12", "ca_bundle": "certs/cacert.pem", "license": "LICENSE.txt"}},
+        }), encoding="utf-8")
+        answer = SimpleNamespace(stdout=json.dumps({"version": "3.12.0", "ssl": "stand-in"}))
+        with mock.patch.object(MODULE.subprocess, "run", return_value=answer) as run, contextlib.redirect_stdout(io.StringIO()):
+            try:
+                MODULE.prepare_runtime(manifest, "stand-in", root / "output", root / "cache", archive_override=archive)
+            finally:
+                self.started = run.call_count
+        return root / "output"
+
+    def test_preparing_refuses_an_archive_with_a_distrusted_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(ValueError, "emSign ECC Root CA - G3"):
+                self._prepare_stand_in(Path(temporary), EMSIGN_G1 + EMSIGN_ECC_G3)
+            self.assertEqual(self.started, 0)
+            self.assertFalse((Path(temporary) / "output").exists())
+
+    def test_prepared_runtime_is_checked_again_when_the_list_has_grown(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.assertTrue((self._prepare_stand_in(root, EMSIGN_G1) / "certs/cacert.pem").is_file())
+            self._prepare_stand_in(root, EMSIGN_G1)
+            self.assertEqual(self.started, 0)  # it was current
+            grown = {"40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367": "emSign Root CA - G1"}
+            with mock.patch.object(MODULE, "_distrusted_roots", return_value=grown), self.assertRaisesRegex(ValueError, "emSign Root CA - G1"):
+                self._prepare_stand_in(root, EMSIGN_G1)
 
     def test_archive_guard_rejects_traversal_and_external_links(self):
         MODULE._safe_member(tarfile.TarInfo("python/bin/python3"))

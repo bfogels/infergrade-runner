@@ -190,7 +190,7 @@
     }
   },
   "protocol_id": "ifeval_native_packaged_v1",
-  "python_version": "3.12.13",
+  "python_version": "3.12.16",
   "schema_version": "infergrade.native_ifeval_bundle.v1",
   "source_files": {
     "containers/capability-ifeval/runner.py": "76618d97e3a7270c310a17bc31962af7ce130786955aac5f2c531188a504b1a9",
