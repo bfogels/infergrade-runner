@@ -97,6 +97,54 @@ second one. Take one sooner when a popular new model needs it.
    accepts the update: `runtime status` reports `runtime_update`, and Desktop shows
    "Update llama.cpp" on Home.
 
+## The capability index's own pin
+
+Everything above is about the build that Runner installs for people. The capability index and the public-harness lane fetch a server of their
+own, from `runtime/llama_cpp_index_builds.json`: one `current` build, and the builds before it. A run fetches only the current one. The others
+stay in the table so that their results are still known as made on a pinned build. The two pins are moved separately, and may differ.
+
+**When it may move: before a collection of results starts, or after it ends. Never during one.** The build is part of the setup that results
+share, and two builds may word a reply differently, so results from both sides of a move are not pooled. An index definition does not name the
+build, so a new definition is no reason to move it, and a move needs no new definition.
+
+1. **Choose a release.** The newest that has been out for at least three days without a reported fault in what the index uses: chat templates and
+   the parsing of thinking and tool calls, sampling, the KV cache with several slots, Metal and CUDA. Any `bNNNNN` build will do; it need not be a
+   `vX.Y.Z` release. Compare `tools/server/README.md` and `common/arg.cpp` of the two builds for the options in `public_harness._plain_command`.
+
+2. **Write the entry**, on a branch. This is the only file that a move changes:
+
+   ```bash
+   python3 scripts/propose_llama_cpp_pin.py b13714
+   ```
+
+   It downloads the archives, computes their digests, compares them with GitHub's and prints what is left to do.
+
+3. **Linux.** InferGrade builds its own archives, because upstream's CUDA build does not start on Ubuntu 22.04. Until they are published, a run on
+   Linux stops and says that the build has no server for the machine. Push the branch, run the workflow on it (about two hours), publish both
+   archives and run the script again, which adds them:
+
+   ```bash
+   gh workflow run portable-linux-runtime.yml --ref <branch> -f index_build=b13714
+   gh run download <run> --dir linux
+   gh release create managed-llama-cpp-b13714-glibc228-<yyyymmdd> --prerelease linux/*/llama-b13714-bin-glibc228-*-x64.tar.gz
+   python3 scripts/propose_llama_cpp_pin.py b13714
+   ```
+
+4. **Compare old and new on each kind of machine that will collect results**, with one small model. `--server-binary` takes the old server,
+   which an earlier run left in its `--files` folder:
+
+   ```bash
+   infergrade capability-index measure-at-once --model lfm3-1.7b --files FILES --every-number --ceiling 16
+   infergrade capability-index run --model lfm3-1.7b --files FILES --tier quick --components mmlu_pro,ifbench \
+     --reply-limit mmlu_pro=3072 --reply-limit ifbench=3072 --slots 4 --seed 1 --output runs/new-1
+   ```
+
+   Run the second command twice on each build. A shorter limit is quicker, but then every reply of a thinking model is cut off and nothing is
+   graded. With several questions at once no build repeats all of its replies, so the old build against itself is the measure; with `--slots 1`
+   a build should. The new build has to start, finish and be verified, keep thinking apart from the answer, repeat its
+   own replies as well as the old one repeats its own, and be about as fast. Replies may differ between the builds. Look at each grade that changed.
+   [`engine-qualification`](engine_qualification.md) judges more, with written rules, and takes longer.
+
 ## What this does not cover yet
 
 - The Linux container image (`containers/llama-cpp`) is still on a March 2026 commit.
