@@ -617,8 +617,8 @@ class LaneTests(Lane, unittest.TestCase):
         self.assertEqual(kv_cache.pair_problem(first, longer, True), "a question reached the two servers at different lengths")
         self.assertIsNone(kv_cache.pair_problem(first, longer, False), "a conversation's later prompts hold the model's own earlier replies")
 
-    def test_the_server_packets_strict_reader_refuses_a_run_that_names_cache_types(self):
-        from test_server_packet_a import packet, panel_regrade
+    def test_the_packet_reader_refuses_a_run_that_names_cache_types(self):
+        from test_packet_a_verifier import packet, panel_regrade
         request = self.request("f16", build="b13368-x", tokens=40)
         request["server"].update(context_tokens=8192, gpu_layers=0)
         request["limits"] = packet.panel_limits("cpu")

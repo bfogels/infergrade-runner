@@ -27,7 +27,6 @@ from unittest import mock
 from infergrade import card_readings as cards, endpoint_performance as perf, public_harness as lane
 from test_managed_vllm import Host, vllm_request
 from test_public_harness import make_request
-from test_server_packet_a_speed import CLIENT
 
 TWO_BUSY = """0, GPU-aaaa, NVIDIA RTX A6000, 49140, 45045, 3495, 0, [N/A], [N/A]
 1, GPU-bbbb, NVIDIA RTX A6000, 49140, 45043, 3497, 0, [N/A], [N/A]
@@ -38,6 +37,32 @@ NO_MEMORY_PER_PROCESS = "GPU-aaaa, 1120, [N/A]\n"
 NVML_FAILED = "Failed to initialize NVML: Unknown Error\n"
 CARD_LOST = "Unable to determine the device handle for GPU1: 0000:03:00.0: Unknown Error\n"
 NAME = "NVIDIA GeForce RTX 4090"
+
+# Sends the prompts like AIPerf and writes the three files Runner reads, with the same names and fields.
+CLIENT = '''
+import concurrent.futures, datetime, json, pathlib, sys, time, urllib.request
+url, prompts, output, workers, fixed = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]), int(sys.argv[4]), json.loads(sys.argv[5])
+rows = [json.loads(line)["text"] for line in open(prompts)][:int(sys.argv[6])]
+output.mkdir(parents=True)
+def ask(number):
+    payload = {**fixed, "stream": True, "messages": [{"role": "user", "content": rows[number]}]}
+    start, wall, seen = time.perf_counter_ns(), time.time_ns(), []
+    with urllib.request.urlopen(urllib.request.Request(url + "/v1/chat/completions", json.dumps(payload).encode(), {"Content-Type": "application/json"})) as reply:
+        for line in reply:
+            if line.startswith(b"data: "):
+                seen.append({"perf_ns": time.perf_counter_ns(), "packets": [{"value": line[6:].decode().strip()}]})
+    first = next(one["perf_ns"] for one in seen if '"content": "Blue' in one["packets"][0]["value"])
+    meta = {"session_num": number, "x_request_id": str(number), "benchmark_phase": "profiling", "request_start_ns": wall, "request_end_ns": wall + seen[-1]["perf_ns"] - start}
+    took = lambda end: {"value": (end - start) / 1e6}
+    return ({"metadata": meta, "metrics": {"time_to_first_output_token": took(first), "time_to_first_token": took(first), "request_latency": took(seen[-1]["perf_ns"])}},
+            {"metadata": meta, "start_perf_ns": start, "status": 200, "payload": payload, "responses": seen})
+began = datetime.datetime.now()
+with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+    done = list(pool.map(ask, range(len(rows))))
+for name, place in (("profile_export.jsonl", 0), ("profile_export_raw.jsonl", 1)):
+    (output / name).write_text("".join(json.dumps(one[place]) + "\\n" for one in done))
+(output / "profile_export_aiperf.json").write_text(json.dumps({"start_time": began.isoformat(), "end_time": datetime.datetime.now().isoformat()}))
+'''
 
 
 class ReadingTests(unittest.TestCase):

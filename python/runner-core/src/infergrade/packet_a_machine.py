@@ -1,8 +1,7 @@
-"""What server packet A does on the machine itself that the capability index run does too.
+"""What a run does on the machine itself: read its hardware, unpack the pinned runtime, choose the cards.
 
-They are here, and not in `scripts/server_packet_a.py` where they ran on the two-GPU server, so that an installed
-Runner has them: the index run is part of the package and the script is not. The script takes them from here, as it
-takes its offline verdicts from `packet_a_verifier`, and they are word for word what they were there.
+The capability index run and `scripts/speed_grid.py` use these. They come word for word from the Packet A script, whose
+archives `packet_a_verifier` reads. That script is no longer in this repository.
 """
 from __future__ import annotations
 

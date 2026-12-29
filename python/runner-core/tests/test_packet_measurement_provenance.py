@@ -3,16 +3,12 @@ import os
 import unittest
 from unittest.mock import patch
 
-import test_server_packet_a as a
-import test_server_packet_b as b
+import test_packet_a_verifier as a
 
 
-AGENT = "strong-agent-native"
-
-
-@unittest.skipIf(os.name == "nt", "Linux packets, tested on POSIX")
+@unittest.skipIf(os.name == "nt", "Linux packet, tested on POSIX")
 class PacketProvenanceTests(unittest.TestCase):
-    def test_both_packets_require_server_coverage_across_all_attempts(self):
+    def test_a_packet_requires_server_coverage_across_all_attempts(self):
         for counts, valid in (([30], True), ([10, 20], True), ([11, 20], True),
                               ([0], False), ([29], False), ([31], False), ([30.0], False),
                               ([True, 29], False), ([None, 30], False), ([-1, 31], False), ([12, 20], False)):
@@ -28,15 +24,10 @@ class PacketProvenanceTests(unittest.TestCase):
                 self._check_panels(change, valid)
 
     def _check_panels(self, change, valid):
-        name = "small-ifbench-standard"
-        panel = a.panel_result(change=change)
-        report = b.text_report(name, change=change)
-        for packet, problem in (("A", a.packet.stage_problem("panel", panel, "cuda", a.SERVER)),
-                                ("B", b.packet.text_problem(name, report, b.regrade_of(report), "cuda", b.SERVER))):
-            with self.subTest(packet=packet):
-                self.assertEqual(problem is None, valid, problem)
+        problem = a.packet.stage_problem("panel", a.panel_result(change=change), "cuda", a.SERVER)
+        self.assertEqual(problem is None, valid, problem)
 
-    def test_panel_launch_must_match_the_pinned_request_in_both_packets(self):
+    def test_panel_launch_must_match_the_pinned_request(self):
         for case in ("original", "absent", "label", "empty", "alias", "context", "layers", "slots",
                      "port", "extra", "boolean", "float", "zero", "oversize"):
             def change(report):
@@ -139,23 +130,6 @@ class PacketProvenanceTests(unittest.TestCase):
             with self.subTest(first=first, final=final, amount=amount):
                 self._check_panels(change, valid)
 
-    def test_a_lost_reply_cannot_push_a_full_panel_over_its_budget(self):
-        name = "small-ifbench-standard"
-        cap = b.packet.settings(name, "cuda")["limits"]["output_tokens_per_item"]
-
-        def capped(report):
-            for item in report["items"]:
-                item.update(hit_token_cap=True, finish_reason="max_tokens")
-
-        report = b.text_report(name, tokens=lambda n: cap, change=capped)
-        self.assertIsNone(b.packet.text_problem(name, report, b.regrade_of(report), "cuda", b.SERVER))
-        lost = {"outcome": "killed", "wall_seconds": 0.0, "server_logged": {"generations": 1, "output_tokens": cap}}
-        # The budget holds the full panel and one lost reply for each attempt the reserve allows, not one more.
-        report["attempts"][:0] = [dict(lost) for _ in range(b.packet.LOST_REPLIES)]
-        self.assertIsNone(b.packet.text_problem(name, report, b.regrade_of(report), "cuda", b.SERVER))
-        report["attempts"].insert(0, dict(lost, server_logged={"generations": 1, "output_tokens": 1}))
-        self.assertIn("budget", b.packet.text_problem(name, report, b.regrade_of(report), "cuda", b.SERVER) or "")
-
     def test_sequential_panels_account_for_all_attempt_times(self):
         for case in ("zero_killed", "tolerance", "too_short", "too_long", "negative", "boolean", "zero_final"):
             def change(report):
@@ -195,34 +169,26 @@ class PacketProvenanceTests(unittest.TestCase):
         self._reject_archives(lambda report: report["attempts"][0]["server_logged"].pop("output_tokens"))
 
     def _reject_archives(self, missing):
-        first, second = a.PacketTests(), b.PacketTests()
-        for case in (first, second):
-            case.setUp()
-            self.addCleanup(case.doCleanups)
-        name = "small-ifbench-standard"
-        # Emulate a writer predating both checks. The offline readers below remain unpatched.
-        with patch("infergrade.packet_a_verifier.regrade_problem", return_value=None), patch.object(a.packet, "_time_problem", return_value=None):
-            self.assertTrue(first.run_packet({**a.good_results(), "panel": a.panel_result(change=missing)})["passed"])
-        with patch.object(b.packet.first, "regrade_problem", return_value=None), patch.object(b.packet, "_check_time", return_value=None):
-            self.assertTrue(second.run_packet(reports={name: b.text_report(name, change=missing)})["passed"])
-        with self.subTest(packet="A"), self.assertRaisesRegex(a.packet.PacketError, "verdict"):
-            a.packet.verify(first.out / "packet-a.tar.gz", a.COMMIT)
-        with self.subTest(packet="B"), self.assertRaisesRegex(b.packet.PacketError, "verdict"):
-            b.packet.verify(second.out / "packet-b.tar.gz", b.COMMIT)
+        case = a.PacketTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        # Emulate a writer predating both checks. The offline reader below remains unpatched.
+        with patch.object(a.packet, "regrade_problem", return_value=None), patch.object(a.packet, "_time_problem", return_value=None):
+            self.assertTrue(case.run_packet({**a.good_results(), "panel": a.panel_result(change=missing)})["passed"])
+        with self.assertRaisesRegex(a.packet.PacketError, "verdict"):
+            a.packet.verify(case.out / "packet-a.tar.gz", a.COMMIT)
 
-    def test_each_speed_request_and_agent_try_has_to_be_observed(self):
+    def test_each_speed_request_has_to_be_observed(self):
         for key, value in (("evidence_class", "replayed"), ("source", "estimated"),
                            ("simulated", True), ("response_cached", True), ("cached_tokens", 12)):
             with self.subTest(key=key):
-                speed, agent = a.speed_result(), b.agent_report()
+                speed = a.speed_result()
                 speed["report"]["levels"][0]["requests"][0][key] = value
-                agent["trials"][0][key] = value
-                for reason in (a.packet.stage_problem("gpu0", speed, "cuda", a.SERVER),
-                               b.packet.agent_problem(AGENT, agent, "cuda", b.SERVER)):
-                    if key == "cached_tokens":  # legitimate prompt reuse
-                        self.assertIsNone(reason)
-                    else:
-                        self.assertIn("evidence", reason or "")
+                reason = a.packet.stage_problem("gpu0", speed, "cuda", a.SERVER)
+                if key == "cached_tokens":  # legitimate prompt reuse
+                    self.assertIsNone(reason)
+                else:
+                    self.assertIn("evidence", reason or "")
 
     def test_packet_panels_and_endpoint_comparisons_agree_on_nested_provenance(self):
         from infergrade import endpoint_compare, public_harness
@@ -246,18 +212,6 @@ class PacketProvenanceTests(unittest.TestCase):
                     with self.assertRaisesRegex(public_harness.HarnessError, "completed measurement"):
                         endpoint_compare.check(speed)
 
-    def test_a_partial_replay_cannot_contribute_agent_cost_or_forecasts(self):
-        def stop(report):
-            report.update(state="incomplete", stopped_by="traffic_limit", wall_seconds=3000.0)
-            del report["trials"][4:]
-
-        report = b.agent_report(change=stop)
-        devices, added = b.placed(AGENT)
-        stage = dict(devices=devices, gpu_memory_added_mb=added)
-        self.assertIsNotNone(b.packet.finished_tasks(AGENT, stage, report, "cuda", b.SERVER))
-        report["trials"][2]["evidence_class"] = "replayed"
-        self.assertIsNone(b.packet.finished_tasks(AGENT, stage, report, "cuda", b.SERVER))
-
     def test_a_previously_accepted_speed_archive_cannot_pass_offline(self):
         case = a.PacketTests()
         case.setUp()
@@ -269,14 +223,3 @@ class PacketProvenanceTests(unittest.TestCase):
             self.assertTrue(case.run_packet(results)["passed"])
         with self.assertRaisesRegex(a.packet.PacketError, "verdict"):
             a.packet.verify(case.out / "packet-a.tar.gz", a.COMMIT)
-
-    def test_a_previously_accepted_agent_archive_cannot_pass_offline(self):
-        case = b.PacketTests()
-        case.setUp()
-        self.addCleanup(case.doCleanups)
-        report = b.agent_report()
-        report["trials"][0]["evidence_class"] = "replayed"
-        with patch.object(b.packet, "agent_problem", return_value=None):
-            self.assertTrue(case.run_packet(reports={AGENT: report})["passed"])
-        with self.assertRaisesRegex(b.packet.PacketError, "verdict"):
-            b.packet.verify(case.out / "packet-b.tar.gz", b.COMMIT)
