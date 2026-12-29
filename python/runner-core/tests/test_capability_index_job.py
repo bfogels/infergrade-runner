@@ -1690,6 +1690,30 @@ class RealRun(RealRunHere):
         self.assertEqual(self.asked, [])
 
 
+def refused_by_the_hub(run):
+    """Why the Hub does not take this description of a run, or None. Its own rules, at Hub commit c10d93dc under services/api/src/infergrade_api: `_closed` and `validate_run`
+    (experimental_jobs.py, lines 127 and 174), and `run_problem`, `job_problem` and `sampler_problem` (capability_index.py, lines 552, 535 and 475). A key that it does not know refuses the whole delivery."""
+    def closed(value, where, required, optional=()):
+        kinds = {**required, **dict(optional)}
+        if not isinstance(value, dict) or set(value) - set(kinds) or set(required) - set(value):
+            return "%s does not have exactly the allowed fields" % where
+        return next(("%s.%s has the wrong kind of value" % (where, name) for name, one in value.items() if type(one) is not kinds[name]), None)
+    model, sampler = run.get("model"), run.get("sampler")
+    problem = closed(run, "run", {"index": str, "tier": str, "protocol": str, "sampler": dict, "limits": dict, "slots": int, "model": dict}, {"batch": int, "round": int, "reply_limits": dict}) \
+        or closed(run["limits"], "run.limits", {"component_wall_seconds": int})
+    if problem:
+        return problem
+    if set(model) != {"label", "sha256"} or not (isinstance(model["label"], str) and 0 < len(model["label"]) <= 120 and model["label"].isprintable()) or not re.fullmatch(r"[0-9a-f]{64}", str(model["sha256"])):
+        return "run.model must have label and sha256"
+    if "round" in run and ("batch" not in run or run["round"] < 2):
+        return "run.round goes with a batch only, from the second asking on"
+    if run["protocol"] != "reference_v1":
+        return "the capability index runs under the reference_v1 protocol only"
+    if set(sampler) != {"settings", "source"} or len(sampler["source"]) > 300 or not re.fullmatch(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+", sampler["source"], re.ASCII):
+        return "sampler.source must be a Hugging Face file link at a fixed revision"
+    return None
+
+
 class DeliverTests(RealRunHere):
     """A run made by hand, and its report sent afterwards by `infergrade capability-index deliver`. The Hub is a stand-in."""
 
@@ -1723,6 +1747,7 @@ class DeliverTests(RealRunHere):
         if self.answer:
             return self.answer
         self.assertEqual((set(payload), payload["report_sha256"]), ({"run", "report", "report_sha256"}, lane._digest(payload["report"])))
+        self.assertIsNone(refused_by_the_hub(payload["run"]), payload["run"])
         again = payload["report_sha256"] in self.kept
         job_id = self.kept.setdefault(payload["report_sha256"], "xjob-%08d" % (len(self.kept) + 1))
         return 200, {"job_id": job_id, "status": "completed", "origin": "delivered_by_hand", "report_sha256": payload["report_sha256"], "already_delivered": again, "page": "/capability-index.html?job=" + job_id}
@@ -1750,6 +1775,42 @@ class DeliverTests(RealRunHere):
     def files(self):
         return {str(path.relative_to(self.output)): path.read_bytes() for path in sorted(self.output.rglob("*")) if path.is_file()}
 
+    def test_an_older_run_of_a_model_that_is_called_like_its_repository_can_be_delivered(self):
+        """Its label is in the link to the sampler's model card. That link is public by itself, and the Hub reads it."""
+        self.assertEqual(self.by_hand(), 0)
+        place = self.output / "index-run.json"
+        begun = json.loads(place.read_text())
+        card = "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+        for name in ("example-model", "other-model"):
+            for known in (True, False):
+                with self.subTest(name, known=known):
+                    record = json.loads(json.dumps(begun))
+                    record["setup"]["model"].update(file=name + ".gguf", label=name, sampler={**record["setup"]["model"]["sampler"], "source": card},
+                                                              source={"repository": "example-org/example-model", "revision": "0123456789abcdef" * 2 + "01234567", "provider": "example-org"})
+                    if not known:
+                        del record["setup"][index.NAMED]
+                    place.write_text(json.dumps(record))
+                    self.bodies.clear()
+                    code, out, err = self.deliver()
+                    self.assertEqual((code, err), (0, ""))
+                    run, setup = self.bodies[0]["run"], self.bodies[0]["report"]["setup"]
+                    self.assertEqual(setup["model"]["source"]["repository"], "example-org/example-model")
+                    self.assertEqual((run["model"]["label"], setup["model"]["label"], setup["model"]["file"]), (name, name, name + ".gguf") if known else ("withheld",) * 3)
+                    self.assertEqual((run["sampler"], setup["model"]["sampler"]["source"], set(run["model"]), setup["model"]["size_bytes"]), (setup["model"]["sampler"], card, {"label", "sha256"}, self.model.stat().st_size))
+
+    def test_an_older_run_is_not_sent_where_a_field_that_the_hub_reads_has_the_models_name_in_it(self):
+        self.assertEqual(self.by_hand(), 0)
+        place = self.output / "index-run.json"
+        record = json.loads(place.read_text())
+        del record["setup"][index.NAMED]
+        record["setup"]["model"].update(file="made-up-key.gguf", label="made-up-key")
+        for link in ("https://huggingface.co/example-org/made-up-key/blob/main/README.md", "https://example.com/made-up-key?x=1"):  # no public locator: no version of `run` takes such a link
+            record["setup"]["model"]["sampler"] = {**record["setup"]["model"]["sampler"], "source": link}
+            place.write_text(json.dumps(record))
+            code, out, err = self.deliver()
+            self.assertEqual((code, self.bodies, "made-up-key" in out + err), (2, [], False), out + err)
+            self.assertIn("report.setup.model.sampler.source of this report has the model's file name or label in it", err)
+
     def test_a_folder_of_an_earlier_version_shows_and_sends_no_name_of_its_model(self):
         self.assertEqual(self.by_hand(), 0)
         self.assertNotIn(delivery.NAMES_WITHHELD, self.deliver()[1])
@@ -1776,7 +1837,8 @@ class DeliverTests(RealRunHere):
         self.assertEqual(body["report"], {**json.loads(before["index-report.json"]), "publishable": False})  # the mark that the Hub asks for
         setup = body["report"]["setup"]
         self.assertEqual(body["run"], {"index": CURRENT, "tier": "quick", "protocol": "reference_v1", "sampler": JOB["sampler"], "slots": setup["slots"],
-                                       "limits": {"component_wall_seconds": 9000}, "model": {"label": "some-model-q4", "sha256": setup["model"]["sha256"], "size_bytes": self.model.stat().st_size}})
+                                       "limits": {"component_wall_seconds": 9000}, "model": {"label": "some-model-q4", "sha256": setup["model"]["sha256"]}})
+        self.assertEqual(setup["model"]["size_bytes"], self.model.stat().st_size)  # the size is in the report, and the description has no room for it
         code, out, err = self.deliver("--api-url", self.URL)
         self.assertEqual((code, err, self.bodies[1]), (0, "", body))
         self.assertIn("the Hub has this report already: result xjob-00000001\n", out)
