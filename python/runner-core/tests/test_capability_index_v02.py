@@ -280,6 +280,37 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
             setup, report = self.ran(name)
             self.assertEqual((setup["reasoning"]["level"], {tuple(row["reply_limits_asked"]) for row in report["components"]}, report["components"][2]["slots"]), ("high", {(32768,)}, 8))
 
+    def test_one_queue_that_nobody_watches_is_started_only_with_room(self):
+        run, together, _ = self.with_a_queue()
+        plain, free, looks = index.queue.run, [], []
+        look = lambda _seen: looks.append(1) or (free.pop(0) if len(free) > 1 else free[0])  # noqa: E731
+        complete = "run started, stopped before the next benchmark because the memory estimate exceeded available budget, 1 of 4 benchmarks complete (GPQA Diamond)"
+
+        def first_alone(asked, folder, cache, **named):  # its server ends after the first benchmark
+            ended = plain(asked[:1], folder, cache, **named)
+            shutil.rmtree(folder)
+            return {name: ended.get(name) for name, _, _ in asked}
+
+        for name, words, enough, short in (("fit", (), 15200.0, 4500.0), ("given", ("--slots", "4"), 15200.0, 7000.0)):  # none at once; two, where four were asked for
+            with mock.patch.object(index.escalate, "free_mac_mib", look), mock.patch.object(index, "warn_over_budget", side_effect=AssertionError("nobody would see it")):
+                for steady in (0, 1):  # after its server said what it takes, and when the queue is to be started
+                    together.clear()
+                    free[:] = [enough] * steady + [short]
+                    code, said = run("%s-%d" % (name, steady), "--one-queue", "--unattended", *words)
+                    self.assertEqual((code, together, "capability index: %s: " % index.OVER_BUDGET in said, (self.root / ("%s-%d" % (name, steady)) / "index-report.json").exists()), (2, [], True, False), said)
+                # Before it is started again after a breakdown. What was complete by then is kept, and the same command goes on.
+                looks.clear()
+                free[:] = [enough]
+                with mock.patch.object(index.queue, "run", lambda *given, **named: free.__setitem__(0, short) or first_alone(*given, **named)):  # noqa: B023 - called here and now
+                    code, said = run(name, "--one-queue", "--unattended", *words)
+                at_once = 4 if words else 8
+                self.assertEqual((code, together, "capability index: %s: " % complete in said), (2, [(1, at_once)], True), said)
+                self.assertEqual([row["component"] for row in self.ran(name)[1]["components"] if row["state"] == "complete"], ["gpqa_diamond"])
+                self.assertNotIn(index.OVER + '"', (self.root / name / "index-run.json").read_text())
+                free[:] = [enough]
+                code, said = run(name, "--one-queue", "--unattended", *words)
+                self.assertEqual((code, together), (0, [(1, at_once), (3, at_once)]), said)
+
     def test_readings_that_rank_the_numbers_at_once_are_in_no_speed_and_no_time(self):
         run, _, _ = self.with_a_queue()
         found = {}

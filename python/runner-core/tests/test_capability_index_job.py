@@ -1213,7 +1213,7 @@ class SetupFileTests(Worker):
 
 def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished"):
     """`lane.run` for the real index run: every panel of a tier answered by a made-up model, half of it right."""
-    def run(request, folder, cache, resume=False, say=None, beside_others=False):
+    def run(request, folder, cache, resume=False, say=None, beside_others=False, no_room=None):
         made = index.batches.plan(index.TIERS, index.DEFINITION["batches"])
         component = next(name for name in index.COMPONENTS if any(panels.get(name) == request["panel"] for panels in index.TIERS.values())
                          or (name in made and request["panel"] in [index.batches.panel_of(made[name], number) for number in range(1, len(made[name]["batches"]) + 1)]))
@@ -1287,7 +1287,7 @@ class RealRun(RealRunHere):
         sha256 = lane._sha256_file(self.model)
         kept = self.work / "cache" / index.at_once_measured.KEPT
         with mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index, "bytes_of", lambda model: 30 * 2 ** 30):
-            for known, room, refused in ((None, 20000.0, True), (self.TAKES, 7000.0, True), (self.TAKES, 9000.0, False)):
+            for known, room, refused in ((None, 20000.0, True), (self.TAKES, 7000.0, True), (self.TAKES, 9000.0, True), (self.TAKES, 16000.0, False)):  # 9,000 MiB hold one question, and not the four that the job names
                 with self.subTest((known, room)):
                     shutil.rmtree(self.work / "state", ignore_errors=True)
                     if known:  # what this very model took when it was loaded here before
@@ -1307,7 +1307,7 @@ class RealRun(RealRunHere):
                         self.assertEqual((outcome["status"], len(bodies)), ("completed", 1), self.said)
 
     def test_and_before_the_first_question_where_only_the_loaded_model_shows_it(self):
-        for room, refused in ((7000.0, True), (9000.0, False)):
+        for room, refused in ((7000.0, True), (9000.0, True), (16000.0, False)):
             with self.subTest(room), self.usable(room), mock.patch.object(lane, "default_cache", lambda: self.work / "cache"), mock.patch.object(index.escalate, "MAC_SETTLES_SECONDS", 0), \
                     mock.patch.object(index.escalate, "memory_of", lambda request, cache, say: dict(self.TAKES)):
                 shutil.rmtree(self.work / "state", ignore_errors=True)

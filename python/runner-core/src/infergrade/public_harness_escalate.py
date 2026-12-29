@@ -401,6 +401,10 @@ def _asked_any(folder: Path) -> bool:
     return any(attempt.get("asked") for attempt in (record or {}).get("attempts") or [])
 
 
+class NoRoom(lane.HarnessError):
+    """Nothing more is started, because the memory estimate has no room for it. Only a caller that gave `no_room` hears it."""
+
+
 def ran_out(item: Mapping[str, Any]) -> bool:
     """A reply of the model that reached its limit before it ended. Only such an item is asked again."""
     return bool(item.get("model_reply") and item.get("hit_token_cap"))
@@ -626,10 +630,12 @@ def _without_budgets(identity: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool, say: Callable[[str], None], poll_seconds: float,
-               beside_others: bool = False, by_this_macs_memory: bool = False, settle: Optional[Callable[..., Tuple[int, Dict[str, Any]]]] = None) -> Dict[str, Any]:
+               beside_others: bool = False, by_this_macs_memory: bool = False, settle: Optional[Callable[..., Tuple[int, Dict[str, Any]]]] = None,
+               no_room: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None) -> Dict[str, Any]:
     """Run or continue a request that names escalating reply limits. Called with the lane's locks held.
     `by_this_macs_memory`: how many at once a later limit asks is worked out from this Mac's memory. Otherwise a Mac asks as many as at first.
-    `settle(ceiling, why, request)` chooses below what memory holds at a later limit, and says why: the caller's own measurement."""
+    `settle(ceiling, why, request)` chooses below what memory holds at a later limit, and says why: the caller's own measurement.
+    `no_room(request)` says why the server of a later limit may not be started now, for one question at a time. Then this ends with `NoRoom`, and what was asked is kept."""
     whole = lane.load_panel(request["panel"])
     if not escalates(whole):  # one fixed limit, as without the field. The run's identity and report say that it was asked for, and why not
         return lane._run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
@@ -668,6 +674,9 @@ def run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                                               "output_token_limit" if used_tokens >= request["limits"]["total_output_tokens"] else None)
                     if stopped:
                         break
+                    words = no_room(rung_request(request, limit, place, 1)) if no_room and place else None
+                    if words:
+                        raise NoRoom(words)
                     at_once, chosen = 1, None
                     if place and several > 1:
                         begun = (_saved(folder)[1] or {}).get("identity") or {}

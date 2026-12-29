@@ -67,6 +67,20 @@ delivered the report of job xjob-0123456789abcdef to the Hub
 with `memory estimate exceeded available budget, run not attempted`, before anything is prepared or fetched where that is known by then. That is what this machine could give at that moment. It is no
 score, and does not say that the file cannot run here: `infergrade capability-index run` starts it with a warning. On NVIDIA cards the same is looked at once the model's server has said what it takes.
 
+The same rule holds before every later start of a model server in the job: the memory is looked at again, and where not even one question fits, nothing more is started. Where the job names a number at
+once (`slots`), that number has to fit. It is never lowered: too little memory for it ends the job in the same way, and a benchmark whose server cannot load the model for it has no score, with that as the reason.
+(Under an older index that asks again what ran out, a later, larger reply limit may ask fewer at once, as in a run by hand, and the report says so.) Memory has three endings, and they are three different events:
+
+| What is said | What happened | The job in the Hub |
+|---|---|---|
+| `memory estimate exceeded available budget, run not attempted` | Nothing was asked. | Failed. No report. |
+| `run started, stopped before the next benchmark because the memory estimate exceeded available budget, 2 of 4 benchmarks complete (GPQA Diamond, MMLU-Pro)` | The estimate had no room for the next start. Nothing that was running was ended. | Back in the queue with that reason. No report yet. What was asked stays in the job's folder, and the same job goes on from there on this machine and asks no finished benchmark again. |
+| `started, stopped at the memory guard, because memory pressure was critical`, beside a benchmark in the report | A benchmark was being asked, and the memory guard ended it, because the machine itself said that memory was short. | The report is sent, and that benchmark has no score. |
+
+A job that was given back is claimed again after a minute, and the memory is looked at before anything is started. An attempt that finds still no room asked nothing and does not count as one, so the job waits
+for as long as it takes. The Hub hands out this machine's oldest job first, so it also keeps the later ones waiting: cancel it in the Hub to let them through. A worker that takes
+a job up again says which of the three it was: `this machine had this job before: ...`.
+
 **Index results are public.** A worker that offers the capability index says so once when it starts, before it asks for a job: what anyone can read, what is never shown (your
 name, this machine's name and the model's answers), and that a run by hand sends nothing. The desktop app shows none of the worker's lines but the one of the job that it runs.
 
@@ -221,7 +235,7 @@ there, as `"fetching_model"` or `"fetching_server"`, and otherwise `"preparing"`
 A run on a Mac looks at its memory and measures how many questions at once are fastest before a benchmark's first question, once for each context that the benchmarks
 need. Meanwhile `progress` says `{"stage": "preparing"}`, also between two benchmarks. That takes one to three minutes where nothing is kept
 yet, and the measurement itself ends after 300 seconds at the latest. The claim is renewed every 15 seconds from a thread of its own all the while. The report says
-how the number was chosen. A job that names `slots` skips both, and its report says that.
+how the number was chosen. A job that names `slots` skips the measurement, and its report says that. The memory is still looked at, for whether it holds that number.
 
 `progress` is left out for other job types. A Hub that does not know the field ignores it. If one refuses it (HTTP 400 or 422), the worker sends the
 same message without it at once, leaves it out for the rest of that claim and says so once.
@@ -401,6 +415,7 @@ page. They stay there.
 
 | What happens | Then |
 |---|---|
+| The memory estimate has no room for the next benchmark | The job goes back to the queue with what it has measured, and continues there when there is room. See the three endings under "A model that this machine has no room for" above. |
 | The run is stopped, or the job is cancelled in the Hub | As for a panel. The same job, claimed again, continues in its folder, and no finished benchmark is asked again. |
 | The run stops because a program that the model wrote may still be running | The job fails and the machine is on hold until a person has looked, see [above](#when-a-program-may-still-be-running). |
 | The machine stays busy with another benchmark or model server for 30 minutes, or another run holds the benchmark lock, as the normal listener does from download to upload | The job goes back to the queue with what it has measured. This does not count as an attempt. |

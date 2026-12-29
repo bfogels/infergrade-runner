@@ -687,6 +687,21 @@ class EscalationTests(Lane):
             self.out = self.work / "by-hand"  # a number given by hand: every limit asks that many
             self.assertEqual([rung["at_once"] for rung in self.run_lane({**self.request(), "concurrency": 2})["escalation"]["rungs"]], [2, 2, 2])
 
+    def test_a_later_limit_is_not_started_without_room_and_goes_on_from_the_earlier_ones(self):
+        asked = []
+
+        def no_room(request):
+            asked.append((request["limits"]["output_tokens_per_item"], request.get("concurrency", 1)))
+            return "too little" if asked[-1][0] == 1024 else None
+
+        with self.assertRaisesRegex(escalate.NoRoom, "^too little$"):
+            self.run_lane({**self.request(), "concurrency": 2}, no_room=no_room)
+        self.assertEqual(asked, [(512, 1), (1024, 1)])  # the first limit is its caller's to look for
+        self.assertEqual(sorted(path.name for path in (self.out / "rungs").iterdir()), ["256", "512"])
+        kept = (self.out / "rungs/512/report.json").read_bytes()
+        report = self.run_lane({**self.request(), "concurrency": 2}, resume=True, no_room=lambda _request: None)
+        self.assertEqual((report["state"], [rung["at_once"] for rung in report["escalation"]["rungs"]], (self.out / "rungs/512/report.json").read_bytes()), ("complete", [2, 2, 2], kept))
+
     def test_a_server_that_cannot_load_for_as_many_is_tried_with_one_fewer_and_the_report_says_so(self):
         real, tried = lane._run_locked, []
 

@@ -368,7 +368,7 @@ def _setup(summary: Mapping[str, Any]) -> str:
             ("How it was asked", "%s, the makers' sampler%s" % (escape(sentence(batches.level_words(batches.level_of(setup)) if setup.get("reasoning") else "thinking on")), escape(": " + ", ".join("%s %s" % (key.replace("_", " "), value) for key, value in sampler["settings"].items()))
                                                                       if sampler.get("settings") else "")),
             ("Seed", escape(str(setup["seed"]))), ("Questions asked at once", escape((("at most %s, by this Mac's memory" if setup["at_once"].get("chosen_by") == "this_macs_free_memory" else "at most %s, by the cards' memory") if setup.get("at_once") else
-                                                                                                          "%s, given for this run. Memory was not looked at" if setup.get("slots_given") else "%s") % setup["slots"]))]
+                                                                                                          "%s, given for this run and not chosen by memory" if setup.get("slots_given") else "%s") % setup["slots"]))]
     if sampler.get("source"):
         rows.insert(5, ("The sampler is from", '<span class="mono">%s</span>' % escape(sampler["source"])))
     unnamed = [name for name in ("top_k", "top_p", "min_p") if name in (model.get("sampler_sent") or {}) and name not in (sampler.get("settings") or {})]

@@ -521,7 +521,8 @@ closing other programs before a run can raise the number, and closing them later
 **Where not even one question fits** by these figures, a run that you start goes on one at a time, with a warning line and a note in its report. Its memory guard, which stops it when memory pressure
 is critical, is then the protection. With `--unattended`, as the worker starts it, nothing is asked: "memory estimate exceeded available budget, run not attempted". It looks first before anything is
 fetched, by what this model took when it was last loaded here, or else by the size of its file alone, and again when its server has said what it takes. Pages that are only mapped from the file are
-counted in full. Neither ending says that the file cannot run on this machine.
+counted in full. The same look comes before every later start of a server. Where it finds no room after some benchmarks are complete, the run stops there, says which are complete, keeps what was asked, and
+the same command goes on. A number given with `--slots` then has to fit as it is and is never lowered. None of these endings says that the file cannot run on this machine.
 
 If Metal or macOS does not give a figure, the run asks one at a time and says that the free memory could not be learned.
 
