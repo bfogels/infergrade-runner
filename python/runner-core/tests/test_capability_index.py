@@ -20,6 +20,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "scripts"), str(Path(__file__).resolve().parent)]
 import capability_index as index  # noqa: E402
+from infergrade import capability_index_deliver as delivery  # noqa: E402
 import capability_index_batch as batch  # noqa: E402
 import capability_index_definition as definition  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402
@@ -3325,12 +3326,20 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             answer = io.BytesIO(whole)
             answer.status, answer.headers = 200, {}
             return answer
-        described = self.root / "described.json"
+        described, plain = self.root / "described.json", lane.run
+
+        def with_a_log(request, folder, *given, **named):  # llama-server writes the path of its model, and the lane keeps that log
+            report = plain(request, folder, *given, **named)
+            report["identity"]["model"] = {"sha256": request["model"]["sha256"]}
+            left_by_the_lane(folder, {**report, "identity_sha256": lane._digest(report["identity"])}, regrade=None)
+            (folder / "private").mkdir(exist_ok=True)
+            (folder / "private/server.log").write_text("srv    load_model: loading model '%s'\n" % request["model"]["path"])
+            return report
 
         def called(url, output):
             described.write_text(json.dumps({"label": "model", "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95}, "source": self.SOURCE}, "url": url, "sha256": sha, "bytes": len(whole)}))
             out = io.StringIO()
-            with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(index, "fetch", REAL_FETCH), \
+            with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(index, "fetch", REAL_FETCH), mock.patch.object(lane, "run", with_a_log), \
                     mock.patch.object(index.urllib.request, "urlopen", urlopen):
                 code = index.main(["run", "--model", str(described), "--tier", "quick", "--components", "ifbench", "--output", str(self.root / output), "--files", str(self.root / ("files-" + output))])
             return code, out.getvalue()
@@ -3344,6 +3353,9 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertFalse([path for path in everything if "SECRET" in path.name or path.is_file() and b"SECRET" in path.read_bytes()])
             self.assertFalse([path for path in everything if path.name == index.RECEIPTS])
             self.assertNotIn("SECRET", said)
+            body, _ = delivery.prepared(folder, index)  # the whole of what would be sent, wherever in it a name stands
+            self.assertNotIn("SECRET", json.dumps(body))
+            self.assertEqual((body["report"]["measured_on"]["model_file"], body["report"]["setup"]["model"]["file"]), ("m.gguf", "m.gguf"))
             self.assertNotIn("example.com", "".join(path.read_text(errors="replace") for path in everything if path.is_file()))
         for url in ("https://user:SECRET@huggingface.co/org/repo/resolve/%s/m.gguf" % commit, "https://huggingface.co:SECRET/m.gguf", "SECRET", "file:///SECRET", "https://example.com/a SECRET.gguf"):
             code, said = called(url, "refused")
@@ -3359,6 +3371,9 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertNotIn("SECRET", (self.root / "run-0" / name).read_text())
         model = json.loads((self.root / "run-0/index-report.json").read_text())["setup"]["model"]
         self.assertEqual((model["file"], model["source"]), ("m.gguf", index.NOT_PUBLIC))
+        body, _ = delivery.prepared(self.root / "run-0", index)
+        self.assertNotIn("SECRET", json.dumps(body))
+        self.assertEqual(body["report"]["measured_on"]["model_file"], "m.gguf")
 
     def test_a_download_writes_over_no_other_file_and_continues_only_its_own(self):
         import hashlib
