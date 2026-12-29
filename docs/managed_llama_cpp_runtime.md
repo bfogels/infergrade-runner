@@ -1,6 +1,6 @@
 # llama.cpp: The Managed Runtime
 
-Runner can install a pinned, checksum-verified `llama.cpp` build, or use one that you have. It never installs, upgrades or switches one silently. 
+Runner can install a pinned, checksum-verified `llama.cpp` build, or use one that you have. It never installs, upgrades or switches one silently.
 
 ## Commands
 
