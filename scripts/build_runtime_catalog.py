@@ -28,30 +28,44 @@ LOWER_HEX = frozenset("0123456789abcdef")
 OPENSSL_MINIMUM_VERSION = (3, 0)
 
 
+# Homebrew keeps OpenSSL 3 here and does not always link it onto PATH.
+OPENSSL_USUAL_PLACES = (
+    "/opt/homebrew/opt/openssl@3/bin/openssl",
+    "/usr/local/opt/openssl@3/bin/openssl",
+)
+
+
 @functools.lru_cache(maxsize=4)
 def _validated_openssl_binary(configured, path_value):
-    candidate = configured or "openssl"
-    resolved = shutil.which(candidate, path=path_value)
-    if not resolved:
-        raise SystemExit(
-            "OpenSSL 3.0 or newer is required for runtime catalog signing, but "
-            "%r was not found. Set OPENSSL_BIN to an OpenSSL 3 executable." % candidate
+    """Return the first OpenSSL 3: OPENSSL_BIN alone if set, else each one on PATH, else Homebrew's."""
+    if configured:
+        candidates = [configured]
+    else:
+        folders = [folder for folder in path_value.split(os.pathsep) if folder]
+        candidates = [os.path.join(folder, "openssl") for folder in folders]
+        candidates += OPENSSL_USUAL_PLACES
+    refused = []
+    for candidate in dict.fromkeys(candidates):
+        resolved = shutil.which(candidate, path=path_value)
+        if not resolved:
+            continue
+        result = subprocess.run(
+            [resolved, "version"],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
-    result = subprocess.run(
-        [resolved, "version"],
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        output = (result.stdout or result.stderr or b"").decode("utf-8", errors="replace").strip()
+        match = re.match(r"^OpenSSL\s+(\d+)\.(\d+)(?:\.\d+)?", output)
+        if result.returncode == 0 and match and tuple(map(int, match.groups())) >= OPENSSL_MINIMUM_VERSION:
+            return resolved
+        refused.append("%s reports %r" % (resolved, output or "no version"))
+    raise SystemExit(
+        "OpenSSL 3.0 or newer is required for Ed25519 runtime catalog signing; %s. "
+        "Install it (macOS: brew install openssl@3, Debian or Ubuntu: apt install openssl) "
+        "or set OPENSSL_BIN to an OpenSSL 3 executable."
+        % ("; ".join(refused) or "%r was not found" % (configured or "openssl"))
     )
-    output = (result.stdout or result.stderr or b"").decode("utf-8", errors="replace").strip()
-    match = re.match(r"^OpenSSL\s+(\d+)\.(\d+)(?:\.\d+)?", output)
-    if result.returncode != 0 or not match or tuple(map(int, match.groups())) < OPENSSL_MINIMUM_VERSION:
-        raise SystemExit(
-            "OpenSSL 3.0 or newer is required for Ed25519 runtime catalog signing; "
-            "%s reports %r. Set OPENSSL_BIN to an OpenSSL 3 executable."
-            % (resolved, output or "no version")
-        )
-    return resolved
 
 
 def openssl_binary():

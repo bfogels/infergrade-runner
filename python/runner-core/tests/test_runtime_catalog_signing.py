@@ -304,7 +304,7 @@ class RuntimeCatalogSigningTests(unittest.TestCase):
         CATALOG._validated_openssl_binary.cache_clear()
         with mock.patch.dict(os.environ, {"OPENSSL_BIN": "missing-openssl"}, clear=False):
             with mock.patch.object(CATALOG.shutil, "which", return_value=None):
-                with self.assertRaisesRegex(SystemExit, "Set OPENSSL_BIN"):
+                with self.assertRaisesRegex(SystemExit, "set OPENSSL_BIN"):
                     CATALOG.openssl_binary()
 
         CATALOG._validated_openssl_binary.cache_clear()
@@ -319,6 +319,30 @@ class RuntimeCatalogSigningTests(unittest.TestCase):
                 with mock.patch.object(CATALOG.subprocess, "run", return_value=completed):
                     with self.assertRaisesRegex(SystemExit, "OpenSSL 3.0 or newer"):
                         CATALOG.openssl_binary()
+
+    def test_openssl_search_skips_old_copies_and_honors_an_explicit_choice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            def fake(folder, version):
+                path = Path(temporary) / folder / "openssl"
+                path.parent.mkdir()
+                path.write_text("#!/bin/sh\necho '%s'\n" % version, encoding="utf-8")
+                path.chmod(0o755)
+                return str(path)
+
+            old = fake("old", "OpenSSL 1.1.1u  30 May 2023")
+            libre = fake("libre", "LibreSSL 3.3.6")
+            new = fake("new", "OpenSSL 3.6.3 9 Jun 2026")
+            brew = fake("brew", "OpenSSL 3.5.0 8 Apr 2025")
+            folders = [str(Path(path).parent) for path in (old, libre, new)]
+            find = CATALOG._validated_openssl_binary.__wrapped__
+            with mock.patch.object(CATALOG, "OPENSSL_USUAL_PLACES", (brew,)):
+                self.assertEqual(find("", os.pathsep.join(folders)), new)
+                self.assertEqual(find("", os.pathsep.join(folders[:2])), brew)
+                with self.assertRaisesRegex(SystemExit, "1.1.1u"):
+                    find(old, os.pathsep.join(folders))
+            with mock.patch.object(CATALOG, "OPENSSL_USUAL_PLACES", ()):
+                with self.assertRaisesRegex(SystemExit, "LibreSSL 3.3.6.*brew install openssl@3"):
+                    find("", os.pathsep.join(folders[:2]))
 
     def test_openssl_failure_surfaces_stderr(self):
         failure = CATALOG.subprocess.CalledProcessError(
