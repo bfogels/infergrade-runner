@@ -1127,9 +1127,6 @@ class PacketTests(unittest.TestCase):
         self.assertTrue(state["files_ready"])
         root = self.out.parent
         runtime = packet.RUNTIMES["cuda"]
-        (root / "runtime").mkdir()
-        release = {"runtime_id": runtime, "archive": {"size_bytes": 4}}
-        (root / "runtime/llama_cpp_native_releases.json").write_text(json.dumps({"runtimes": [release]}))
         folder = self.out / "assets"
         folder.mkdir(exist_ok=True)  # The download counter can precede either file.
         archive, model = folder / (runtime + ".tar.gz"), folder / packet.MODEL["file"]
@@ -1139,7 +1136,7 @@ class PacketTests(unittest.TestCase):
             ready = packet.start_packet(self.out, "cuda", COMMIT)["files_ready"]
             return packet.disk_problem(self.out, ready) is not None
 
-        with mock.patch.object(packet, "ROOT", root), mock.patch.dict(packet.MODEL, size_bytes=3), \
+        with mock.patch.object(packet.llama_cpp_builds, "archive", return_value={"size_bytes": 4}), mock.patch.dict(packet.MODEL, size_bytes=3), \
                 mock.patch.object(lane, "default_cache", return_value=root / "cache"), \
                 mock.patch.object(packet.shutil, "disk_usage", return_value=mock.Mock(free=3.5e9)), \
                 mock.patch.object(lane, "verify_prepared") as verify:
@@ -1549,10 +1546,10 @@ class PacketTests(unittest.TestCase):
                        "x:        CUDA1 model buffer size =   520.42 MiB\n")
         self.assertEqual(packet.devices_used(log), {"CPU": 205.08, "CUDA0": 520.40, "CUDA1": 520.42})
 
-    def test_pins_match_the_managed_runtime_manifest(self):
-        releases = {entry["runtime_id"]: entry for entry in json.loads((ROOT / "runtime/llama_cpp_native_releases.json").read_text())["runtimes"]}
-        for runtime_id in packet.RUNTIMES.values():
-            self.assertLess(releases[runtime_id]["archive"]["size_bytes"] + packet.MODEL["size_bytes"], packet.LIMITS["download_bytes"])
+    def test_the_packet_keeps_the_build_that_it_was_written_for(self):
+        self.assertEqual(packet.RUNTIMES, {"cuda": "llama-cpp-b13368-glibc228-x86_64-cuda", "cpu": "llama-cpp-b13368-glibc228-x86_64-cpu"})
+        for kind in packet.RUNTIMES:
+            self.assertLess(packet._runtime_archive(kind)["size_bytes"] + packet.MODEL["size_bytes"], packet.LIMITS["download_bytes"])
         self.assertRegex(packet.MODEL["url"], r"/resolve/[0-9a-f]{40}/")
 
 

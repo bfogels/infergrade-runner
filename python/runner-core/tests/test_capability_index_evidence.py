@@ -15,6 +15,7 @@ import capability_index as index  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402
 from infergrade import capability_index_evidence as evidence  # noqa: E402
 from infergrade import capability_index_job as index_job  # noqa: E402
+from infergrade import llama_cpp_builds  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_queue as queue  # noqa: E402
 import test_capability_index_v01 as v01  # noqa: E402
@@ -190,13 +191,13 @@ class TheServersOwnWord(unittest.TestCase):
         table = {"current": "b13714", "builds": {"b13714": {"archives": {"metal": {"server_sha256": "1" * 64, "beside_server_sha256": "7" * 64}}}, "b13368": {"archives": {
             "metal": {"server_sha256": "1" * 64, "beside_server_sha256": "5" * 64}, "cuda": {"server_sha256": "2" * 64, "beside_server_sha256": "8" * 64}}}}}
         (self.folder / "runtime").mkdir()
-        (self.folder / evidence.TABLE).write_text(json.dumps(table))
-        with mock.patch.object(evidence, "runner_root", lambda: self.folder):
-            found = evidence.known_builds()
+        (self.folder / llama_cpp_builds.TABLE).write_text(json.dumps(table))
+        with mock.patch.object(llama_cpp_builds, "runner_root", lambda: self.folder):
+            found = llama_cpp_builds.every_pair()
             self.assertEqual([found[pair] for pair in (("1" * 64, "7" * 64), ("1" * 64, "5" * 64), ("2" * 64, "8" * 64))], ["llama-cpp-b13714-macos-aarch64-metal", "llama-cpp-b13368-macos-aarch64-metal", "llama-cpp-b13368-glibc228-x86_64-cuda"])
             row = {"server_sha256": "1" * 64, "beside_binary_sha256": "5" * 64, "build": BUILD}
             self.assertEqual(evidence._server_build({"runtime": batches.CUSTOM_SERVER}, [row])["ran"]["runtime"], "llama-cpp-b13368-macos-aarch64-metal")  # a pinned build that was given by hand
-        self.assertEqual(set(evidence.known_builds().values()) >= {index.RUNTIMES["metal"]}, True)  # also without a table
+        self.assertLessEqual({index.RUNTIMES["metal"], "llama-cpp-b13368-macos-aarch64-metal"}, set(llama_cpp_builds.every_pair().values()))  # Runner's own table
 
 
 class HowLongATaskTakes(unittest.TestCase):
@@ -303,7 +304,7 @@ class WhatARunRecords(v01.Runs):
         self.assertEqual(setup["kv_cache_by_benchmark"], dict.fromkeys(SHARED, setup["kv_cache"]))
         self.assertEqual(setup["reasoning_confirmed"], {"confirmed": None, "kind": None, "against": None, "because": "its_levels_are_not_declared", "prompts": {"questions": 160, "as_rendered": 160, "told_apart": 160}})
         self.assertEqual(setup["server_build"]["expected"], {"runtime": index.RUNTIMES["metal"], "archive_sha256": index.runtime_pin("metal")["sha256"],
-                                                             **dict(zip(("server_sha256", "beside_binary_sha256"), next(iter(evidence.BUILDS))))})
+                                                             **dict(zip(("server_sha256", "beside_binary_sha256"), llama_cpp_builds.programs_of(index.RUNTIMES["metal"])))})
         self.assertEqual(setup["harnesses"]["ifbench"], {"name": "evalscope", "lock_sha256": v01.HARNESSES["evalscope"]["lock_sha256"], "packages": [{"name": "a_tool", "version": "1.2.3"}]})
         self.assertEqual({row["component"]: row["time_per_task"]["p90_seconds"] for row in report["components"]}, dict.fromkeys(SHARED, 18.0))
         self.assertEqual((report["time_per_task"]["median_seconds"], report["time_per_task"]["timed"], report["time_per_task"]["at_once"]), (14.5, 160, 4))

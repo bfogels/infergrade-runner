@@ -22,12 +22,12 @@ import statistics
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from infergrade import capability_index_batches as batches
+from infergrade import llama_cpp_builds
 from infergrade import public_harness as lane
 from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_escalate as escalate
 from infergrade import public_harness_kv_cache as kv_cache
 from infergrade import public_harness_queue as queue
-from infergrade.paths import runner_root
 
 HOURS = 12.0  # the most hours for one benchmark that a run has without --hours
 NOTHING = "nothing that can change an answer, a grade or what is asked"
@@ -175,28 +175,16 @@ def _whole(rows: Sequence[Mapping[str, Any]], pinned: Optional[bool]) -> Dict[st
     return {**found, "prompts": prompts}
 
 
-# The pinned builds by what ran, not by a name: llama-server can be the very same file in two builds, and what lies beside it differs. The table is Runner's own, where
-# this copy has it (`archives` of each build, by machine). The one entry here is of the archive that this Runner pins for Apple Silicon.
-TABLE = "runtime/llama_cpp_index_builds.json"
-MACHINES = {"metal": "macos-aarch64-metal", "cuda": "glibc228-x86_64-cuda", "cpu": "glibc228-x86_64-cpu"}
-BUILDS = {("b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f", "eb2a0ea77c9b574e24411aa7d4d22c03c9836ecaa2500a43782491b7c3e852ec"): "llama-cpp-b13368-macos-aarch64-metal"}
+# The pinned builds by what ran, not by a name: llama-server can be the very same file in two builds, and what lies beside it differs. They stand in Runner's own
+# table of builds, whose `beside_server_sha256` is what a report calls `beside_binary_sha256`.
 IN_NO_TABLE = "in no table of pinned builds"
-
-
-def known_builds() -> Dict[Tuple[str, str], str]:
-    """(SHA-256 of llama-server, SHA-256 of the libraries beside it) -> the runtime that it is."""
-    found = dict(BUILDS)
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
-        for build, one in lane._load(runner_root() / TABLE)["builds"].items():
-            found.update({(entry["server_sha256"], entry["beside_server_sha256"]): "llama-cpp-%s-%s" % (build, MACHINES[machine]) for machine, entry in one["archives"].items()})
-    return found
 
 
 def _server_build(setup: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """`expected`, what this Runner pins, `ran`, what the two digests on every row say that it was, and `pinned`, whether that is the same."""
     held, one = setup.get("server_expected"), {name: rows[0][name] if rows and all(row[name] == rows[0][name] for row in rows) else None for name in ("server_sha256", "beside_binary_sha256", "build")}
     expected = held and {name: held.get(name) for name in ("runtime", "archive_sha256", "server_sha256", "beside_binary_sha256")}
-    pair, builds = (one["server_sha256"], one["beside_binary_sha256"]), known_builds()
+    pair, builds = (one["server_sha256"], one["beside_binary_sha256"]), llama_cpp_builds.every_pair()
     if expected and not expected["server_sha256"]:  # no archive was unpacked for this run, because the server was given by hand: what is known of the pinned one
         expected.update(zip(("server_sha256", "beside_binary_sha256"), next((found for found, name in builds.items() if name == expected["runtime"]), (None, None))))
     elif expected:  # the pair in the archive that Runner checked against its pin and unpacked for this run

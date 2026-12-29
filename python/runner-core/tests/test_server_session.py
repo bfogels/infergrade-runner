@@ -781,7 +781,11 @@ class CheckTests(made_index.WithTheEarlierDefinition, unittest.TestCase):
     def test_the_downloads_are_counted_once_for_the_whole_session(self):
         with tempfile.TemporaryDirectory() as temporary:
             queue, where = session.load_queue(queue_file(temporary, EVERY_KIND)), session.Where(Path(temporary) / "s")
-            with mock.patch.object(lane, "default_cache", lambda: Path(temporary) / "no-tools-yet"):
+            with mock.patch.object(lane, "default_cache", lambda: Path(temporary) / "no-tools-yet"), \
+                    mock.patch.object(index, "runtime_pin", return_value={"size_bytes": 800_000_000}):  # a build may have no Linux archive yet
+                with mock.patch.object(index, "runtime_pin", side_effect=index.IndexError_("no archive yet")):
+                    unlisted = session.needed(queue, where, "cuda", ["0", "1"], True)
+                self.assertIn(("the pinned llama-server", 0, "no pinned server is listed for this machine"), unlisted["lines"])
                 found = session.needed(queue, where, "cuda", ["0", "1"], True)
                 small, large = index.MODELS["spark-x2.6-4b"], index.MODELS["minicpm5-15b-a2.5b"]
                 server = index.runtime_pin("cuda")["size_bytes"]

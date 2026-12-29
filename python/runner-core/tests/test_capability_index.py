@@ -554,10 +554,9 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
             with mock.patch.object(index.packet, "unpack_server", side_effect=AssertionError("unpacked again")):
                 self.assertEqual(index.unpacked_server(archive, folder, digest), server)
             self.assertEqual({path: path.stat().st_ino for path in before}, before)
-            note = json.loads((folder / ".infergrade-unpacked.json").read_text())  # the program that is asked is tied to the archive that was checked
-            self.assertEqual((note["archive_sha256"], note["server_sha256"]), (digest, hashlib.sha256(b"server").hexdigest()))
+            self.assertEqual(json.loads((folder / ".infergrade-unpacked.json").read_text())["archive_sha256"], digest)
             (folder / "build/bin/libllama.dylib").write_bytes(b"another")
-            with self.assertRaisesRegex(index.IndexError_, "no longer holds the server that was unpacked there"):
+            with self.assertRaisesRegex(index.IndexError_, "another or a damaged copy"):
                 index.unpacked_server(archive, folder, digest)
             (folder / "build/bin/libllama.dylib").write_bytes(b"library")
             # A changed file is refused, not repaired in place.

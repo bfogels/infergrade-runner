@@ -16,6 +16,7 @@ from unittest import mock
 from infergrade import cli, endpoint_performance as perf
 from infergrade import experimental_jobs as jobs
 from infergrade import public_harness as lane
+from with_linux_servers import setUpModule, tearDownModule  # noqa: E402,F401
 
 EXAMPLES = json.loads((Path(__file__).parent / "experimental_jobs_v1.examples.json").read_text())
 PANEL_JOB, SPEED_JOB = EXAMPLES["valid"][:2]

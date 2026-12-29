@@ -308,8 +308,7 @@ def cards_problem(name: str, accelerator: str) -> Optional[str]:
 
 
 def runtime_for(accelerator: str) -> Dict[str, Any]:
-    releases = json.loads((ROOT / "runtime/llama_cpp_native_releases.json").read_text())["runtimes"]
-    return next(entry for entry in releases if entry["runtime_id"] == first.RUNTIMES[accelerator])
+    return {"runtime_id": first.RUNTIMES[accelerator], "archive": first._runtime_archive(accelerator)}
 
 
 def _model_sizes(accelerator: str, steps: Sequence[str]) -> Dict[str, int]:

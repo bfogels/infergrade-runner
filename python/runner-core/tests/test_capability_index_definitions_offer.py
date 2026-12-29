@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 import test_capability_index_job as worker  # its stand-in machine, worker and Hub
+from with_linux_servers import setUpModule, tearDownModule  # noqa: E402,F401
 from test_capability_index_job import FakeHub, JOB, OFFER, index, index_job
 from infergrade import capability_index_definition as definition, cli, experimental_jobs as jobs
 

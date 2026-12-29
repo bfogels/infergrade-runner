@@ -10,10 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
-from . import capability_index_batches as batches, capability_index_definition as definition, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, llama_cpp_builds, public_harness as lane
 from .paths import runner_root
 
-SERVERS = "runtime/llama_cpp_native_releases.json"  # where the run reads which llama-server to fetch
+SERVERS = llama_cpp_builds.TABLE  # where the run reads which llama-server to fetch
 LANE = "runtime/public_harness/"
 PINS = LANE + "harnesses.json"
 STYLE = "runtime/capability_index/report.css"  # the look of the report page, which capability_index_html inlines: without it a page is plain

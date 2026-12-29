@@ -200,7 +200,7 @@ class Files(unittest.TestCase):
 
     def test_the_list_is_what_the_current_definition_asks(self):
         needed, tiers = files.needed(), files.needed(on_request=False)
-        self.assertEqual(needed[:3], ["runtime/capability_index/%s.json" % index.INDEX, "runtime/llama_cpp_native_releases.json", "runtime/public_harness/harnesses.json"])
+        self.assertEqual(needed[:3], ["runtime/capability_index/%s.json" % index.INDEX, "runtime/llama_cpp_index_builds.json", "runtime/public_harness/harnesses.json"])
         self.assertEqual(len(needed), len(set(needed)))
         panels = lambda found: {name[len(files.LANE + "panels/"):-len(".json")] for name in found if name.startswith(files.LANE + "panels/")}  # noqa: E731
         # An agent's benchmark names tasks of the task list, which is one of the listed files, and no panel file.

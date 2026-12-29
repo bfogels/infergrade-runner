@@ -639,6 +639,7 @@ def run(args: argparse.Namespace) -> int:
     where = "cards-%s" % cards.replace(",", "-") if cards else "cpu" if layers == 0 else kind
     output = Path(args.output or "speed-runs/%s-%s%s" % (model["label"], where, "-check" if args.check else "-quick" if args.quick else "")).resolve()
     files = Path(args.files).resolve() if args.files else output.parent / "files"
+    index.refuse_another_server(output, kind, args.server_binary, RECORD)
     output.mkdir(parents=True, exist_ok=True)
     files.mkdir(parents=True, exist_ok=True)
     say("speed grid: %s on %s -> %s" % (model["label"], where, output))
@@ -652,7 +653,7 @@ def run(args: argparse.Namespace) -> int:
     setup: Dict[str, Any] = {
         "accelerator": kind, "gpu_layers": layers, "cards": cards, "contexts": resolved(contexts, trained), "parallel": parallel, "quick": bool(args.quick),
         "reply_tokens": args.reply_tokens, "cell_minutes": args.cell_minutes or CELL_MINUTES[bool(args.quick)], "request_seconds": args.request_seconds,
-        "runtime": found["runtime"], "server_sha256": found["server_sha256"], "shared_machine": shared,
+        "runtime": found["runtime"], "server_sha256": found["server_sha256"], **index.libraries_in(found), "shared_machine": shared,
         "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "bytes": os.path.getsize(found["model"]), "trained_context": trained,
                   **({"source": index.model_source(model.get("url"))} if index.model_source(model.get("url")) else {})},  # where the file is from, when its address says so
         "memory_budget_bytes": budget, "memory_budget_is": budget_is, "machine": seen, "commit": index.commit(), **({"check": speed_check()["named"]} if args.check else {})}
@@ -661,8 +662,11 @@ def run(args: argparse.Namespace) -> int:
         before = json.loads(saved.read_text(encoding="utf-8"))
         same = ("accelerator", "gpu_layers", "cards", "quick", "reply_tokens", "server_sha256", "memory_budget_bytes", "request_seconds", "check")
         changed = [key for key in same if before["setup"].get(key) != setup.get(key)] + [key for key in ("sha256", "label") if before["setup"]["model"].get(key) != setup["model"][key]]
+        other = index.another_server([before["setup"]], found)
+        changed += ["llama-server"] if other and not any(name.startswith("server") for name in changed) else []
         if changed:
-            raise GridError("%s holds a grid with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
+            raise GridError("%s holds a grid with another setup (%s). Choose another --output, or the same options as before%s" % (output, ", ".join(changed), ". " + other if other else ""))
+        setup["runtime"] = before["setup"].get("runtime", setup["runtime"])  # the name that the folder has for this very server
         cells = before["cells"]
         # A grid can grow: the cells measured before stay, and the new ones are added.
         setup["contexts"] = sorted(set(before["setup"]["contexts"]) | set(setup["contexts"]))

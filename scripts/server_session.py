@@ -1132,7 +1132,7 @@ def needed(queue: Mapping[str, Any], where: Where, kind: str, cards_here: Sequen
         present = (where.files / index.RUNTIMES[kind]).is_dir()
         here += 0 if present else 2 * pin["size_bytes"]
         lines.append(("the pinned llama-server", pin["size_bytes"], "already here" if present else "to fetch, and as much again unpacked"))
-    except (KeyError, StopIteration, OSError, ValueError):
+    except (index.IndexError_, KeyError, OSError, ValueError):
         lines.append(("the pinned llama-server", 0, "no pinned server is listed for this machine"))
     # A tool folder that is there is taken to be complete. One that is not is installed on first use, with the data of its benchmarks.
     new_homes = [folder for folder in tool_homes.values() if not folder.is_dir()]
