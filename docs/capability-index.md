@@ -27,7 +27,9 @@ From a checkout, `python3 scripts/capability_index.py` takes the same commands.
 
 **The first run downloads** about 1.2 GB of benchmark tools, the questions, the pinned llama-server, the model if it is a
 listed one, and for the Complete tier a second model that plays a customer (2.6 GB). `plan` names what this machine still lacks. The
-tools need Python 3.11 to 3.13. If your `python3` is older, name one with `--python /usr/bin/python3.12`.
+tools need Python 3.11 to 3.13. The [Linux server install](install.md#a-linux-server) and the desktop app bring one, but the
+AppImage's cannot be used for them. There, and in a checkout, an older `python3` needs another one named: `--python
+/usr/bin/python3.12`. The extra `automation_bench` needs Python 3.13, which none of them brings.
 
 **The index has a llama.cpp build of its own,** apart from the one that Runner installs for other work. `infergrade doctor`
 says whether that build has a server for your machine. Where it has none yet, `plan` and `run` say so and stop, unless you name a

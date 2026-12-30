@@ -10,6 +10,9 @@ incremental changes only — see the git history.
 - **The versions of the index have a written history,** `runtime/capability_index/index_history.json`. The original benchmarks are version 0.1 and capability index v0.2 is version 0.2.
   Candidates and drafts are listed as development versions that were never released. No definition and no stored result changes.
 
+- **The Linux server install brings its own Python.** `install.sh` now runs Runner on the pinned Python 3.12 that the archive already carried, and no longer on the distribution's. So a server with Ubuntu 22.04,
+  whose `python3` is 3.10, can prepare the capability index's benchmark tools with nothing else installed. Run the install command again to get it. The download is no larger.
+
 ## 0.4.4
 
 - **Before updating**, finish any benchmark you need to continue with the same Runner and server. Keep the original folder
