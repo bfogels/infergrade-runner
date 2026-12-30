@@ -1,0 +1,163 @@
+{
+ "schema_version": "infergrade.capability_index_history.v1",
+ "about": "Every version of the index, oldest first. It describes and changes nothing: no stored result is renamed or moved by it. A new version is a new entry at the end of `versions`.",
+ "versions": [
+  {
+   "id": "0.1",
+   "name": "The original benchmarks",
+   "status": "earlier",
+   "current_from": "2026-03-31",
+   "current_until": "2026-12-28",
+   "measured": [
+    "Following instructions: IFEval, later also multi-turn and compositional checks",
+    "Coding: HumanEval+ and MBPP+, later also code repair and repository edits",
+    "Reasoning and knowledge: exact-answer reasoning, with MMLU-Pro and GPQA Diamond as references",
+    "Speed: chat, batch and long-context generation"
+   ],
+   "note": "A catalog of checks that grew and changed under this one name, so two of its results did not always answer the same questions. The first day is the earliest that InferGrade's repositories show. It can still be run, and a new run counts here. Its scores are not comparable with those of 0.2.",
+   "definition": null,
+   "catalog": {
+    "file": "schemas/capability_catalog.json",
+    "first_version": "2026-04-29",
+    "version_when_replaced": "2026-12-19-public-instruction-checks-v1"
+   }
+  },
+  {
+   "id": "0.2",
+   "name": "Capability index v0.2",
+   "status": "current",
+   "current_from": "2026-12-28",
+   "current_until": null,
+   "measured": [
+    "Reasoning and knowledge: GPQA Diamond and MMLU-Pro",
+    "Following instructions: IFBench",
+    "Coding: LiveCodeBench v6",
+    "Tool use, in the Complete tier alone: tau2 retail"
+   ],
+   "note": "One frozen list of questions, each asked once with one reply limit. Its scores are not comparable with those of 0.1.",
+   "definition": {
+    "index": "capability-index-v0.2",
+    "file": "runtime/capability_index/capability-index-v0.2.json",
+    "sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5"
+   },
+   "catalog": null
+  }
+ ],
+ "development": {
+  "about": "Steps on the way to 0.2. None was ever released. The two files with v0.1 in their name are drafts of December 2026 and have nothing to do with version 0.1 above.",
+  "definitions": [
+   {
+    "index": "capability-index-v1.0-candidate.3",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.3.json",
+    "sha256": "8ca10a8cd4de7d765b5be2a3fcc74a1c5e59dccf5a20f6ee943f044089a7ca1c",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.4",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.4.json",
+    "sha256": "b5bf23cbfb44ab26e5ab463cb9e3b6379a4a9e65c48157bb66ea0ded507e1b61",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.5",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.5.json",
+    "sha256": "d8501b044eceb56b52ebd35ff0bb2739417132691c9c5b42ffa7e33872b51beb",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.6",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.6.json",
+    "sha256": "e60538b93c6f41eb25b8690e1f9306051122fefec90d759ce9c66b8a457c4438",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.7",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.7.json",
+    "sha256": "ee9e261d7f92ffd68aef1942076ec88649dc82c0de7cae5d40eb88371977084e",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.8",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.8.json",
+    "sha256": "489fd769063f481aa5bd7f8a6522cc5cfb3b46142ce183a7565ed9da842c40dd",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.9",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.9.json",
+    "sha256": "f7dce50cd7238fbfb7cd5397047aecc858a6e5c1de45b746e19fbcaffd8e92f9",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.10",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.10.json",
+    "sha256": "5b3a4e5c2d7e3ea00ef9732691180a983d7bfb69b24333b097a01f3cf083e679",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.11",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.11.json",
+    "sha256": "010c698a81f886024c57f86367f6ec33d64cca708a24d2980c595f89cc724fbe",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.12",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.12.json",
+    "sha256": "4ebab8f77d011c8259a0a559ec33604c57aa06fa824a69039726c6843689ae55",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.13",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.13.json",
+    "sha256": "b491ed1697db949527988607b4e0ef266eec8e34596c5880ff4255ea2f2811fd",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.14",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.14.json",
+    "sha256": "32ee3a8e047741eb40b039fb5f69ce8d22675c6c84e0fcad44d92d75d2964f8c",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.15",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.15.json",
+    "sha256": "7062d51f89d56cd9dd7770716235e337e1256d982aec2810d51c0cfd04ca129e",
+    "state": "candidate",
+    "run_by_hand": false
+   },
+   {
+    "index": "capability-index-v1.0-candidate.16",
+    "file": "runtime/capability_index/capability-index-v1.0-candidate.16.json",
+    "sha256": "fd498df6e31e565ad6250a588e3582af77cb88ebe3ca98d32b9d87fe4c4cba22",
+    "state": "candidate",
+    "run_by_hand": true
+   },
+   {
+    "index": "capability-index-v0.1",
+    "file": "runtime/capability_index/capability-index-v0.1.json",
+    "sha256": "df1d78f46693b45912bc3b48c3981b10cffe29f07591ca30b3a44ac1f7baef8e",
+    "state": "draft",
+    "run_by_hand": true
+   },
+   {
+    "index": "capability-index-v0.1-stable-ids",
+    "file": "runtime/capability_index/capability-index-v0.1-stable-ids.json",
+    "sha256": "194986dc768697736d1fbe57ff9bfd234b3b07711e1a4338f01494f15986d77e",
+    "state": "draft",
+    "run_by_hand": true
+   }
+  ]
+ }
+}

@@ -25,8 +25,9 @@ Two decisions shape everything else:
 **Desktop includes Python.** The installer bundles the interpreter, Runner
 core and schemas. Users need no system Python, pip or source checkout. A native
 benchmark still needs model weights and a compatible inference runtime.
-The separate [headless Linux installer](scripts/install.sh) uses distribution
-Python and creates a virtual environment for each release.
+The separate [headless Linux installer](scripts/install.sh) gives each release a
+virtual environment made from the same pinned Python, which its archive carries.
+It uses the distribution's `python3` only to check and unpack the download.
 
 1. The [Rust listener](apps/desktop-runner/src-tauri/src/listener.rs) starts
    the worker and forwards redacted events to the UI. The
