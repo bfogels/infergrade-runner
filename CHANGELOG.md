@@ -7,6 +7,10 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **Eight more files are listed for the capability index,** seven recent models and a smaller file of Muse Glimmer 1.5 30B, so that the two show what the smaller quantization loses. The models are Agent-Venus 35B-A3B,
+  NemoChonk Nano 95B-A7B at 2 bits for a machine with two 24 GB cards, OpenFrogNano 4B, MedGemma 2 26B-A4B and E4B, Apriel Agent 26B-A4B and S5-nano. Each has its digest, its maker's sampler and its levels of reasoning.
+  `infergrade capability-index run --help` names them all.
+
 - **`infergrade start` takes capability index jobs beside ordinary ones.** Experimental. One process takes one job at a time, in turn from the two queues, and needs no option. `--no-capability-index` takes ordinary jobs
   only. Models go to `~/.cache/infergrade/capability-index`, or the folder given with `--files`, and are kept. At each start it says that index results are public once the Hub's public index is open, that models are kept
   and that programs a model writes run in the sandbox. The `admission` pause holds both kinds, and so does a program of a model that may still be running. A Hub or an account without index jobs, a machine without a pinned
