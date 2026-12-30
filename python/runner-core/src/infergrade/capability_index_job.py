@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import datetime
+import functools
 import importlib
 import io
 import os
@@ -31,7 +33,7 @@ import shutil
 import socket
 import sys
 import urllib.parse
-from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane
 from .atomic_json import write_json_atomic
@@ -628,7 +630,12 @@ def _fixed(sentence: str, otherwise: str, known: Iterable[Tuple[str, str]] = ())
 # A report has three kinds of text. What a program compares or a reader looks up (`_FIELDS`) is sent as it is or not at all: nothing in it is ever
 # rewritten, whatever this machine's user is called. A reason that another program gave (`_REASONS`, and every field that is not known here) is
 # sent whole, or its place is taken by a fixed sentence. Runner's own sentences (`_OWN_SENTENCES`) quote such reasons, and quote what was sent.
+# A field that is not known here can hold one of Runner's own words all the same. Such a value is sent as it is where the value itself proves that
+# (`_proven`), and the field's name never does. Two places hold another program's words under a name that says otherwise, and are held to what Runner
+# itself writes there: why a measurement was not made (`_MEASUREMENT_REASON`), and which Python was given by hand (`_python_override`).
 LEFT_OUT = "a local detail was left out here, and the sentence with it"
+# In the place of why a measurement was not made, where that is not one of the measurement's own sentences (`_MEASUREMENT_REASON`).
+MEASUREMENT_FAILED = "the measurement failed, and what it said stays on the machine that ran it"
 _FIELDS = frozenset("""index tier protocol version written commit runtime component components components_counted components_missing diagnostics category name label file
     model_file panel panels harness benchmark unit floor_is regraded_by source repository revision provider accelerator system machine os chip python driver_version cards
     processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed
@@ -646,7 +653,7 @@ _OWN_REASONS = re.compile("|".join((
     r"no room for the customer model: this machine has \d+ GB of memory, and the customer model beside this model(?: and another run's customer)? needs about \d+ GB",
     r"gave up after \d+ minutes: (?:another local model server or benchmark is running|memory pressure is elevated or unknown \(level \w+\)|Another public benchmark run is active\."
     r"|Another harness preparation is running\.)", r"its saved run did not test the model's programs in a sandbox, and the index counts no other",
-    r"the report's replies do not add up to its score", r"the server exited while loading the model")))
+    r"the report's replies do not add up to its score", r"the server exited while loading the model", re.escape(MEASUREMENT_FAILED))))
 # How a reason begins that Runner put before another program's words. That beginning is kept.
 _BEGINNING = re.compile(r"(?:could not be prepared|failed|no sandbox for the model's programs|no room for the customer model|gave up after \d{1,5} minutes): ")
 # What a reason with a local detail in it is about, by a part of it, and the words that are sent in its place. The first that fits.
@@ -664,6 +671,188 @@ _NO_PATH = re.compile(r"(?<![\w/\\.~-])(?:\d+(?:\.\d+)?/\d+(?:\.\d+)?|and/or|n/a
 # Any slash, a drive letter, a home folder by a tilde, an account at a machine, and a machine on a local network.
 _PLACE = re.compile(r"[/\\\u2044\u2215\u29f8\uff0f\uff3c]|(?<![\w.])~(?=[^\W\d])|(?<![^\W\d_])[A-Za-z]:(?=[^\W\d])|[^\W\d][\w.-]{0,64}@[\w-]|[\w-]\.(?:local|lan|internal)\b", re.IGNORECASE)
 _ACCOUNT = re.compile(r"[/\\](?:Users|home)[/\\]+([^/\\'\"\n]+)", re.IGNORECASE)
+
+
+# What a value itself proves to be Runner's own ------------------------------------------------------
+# A field that is in none of the lists above is a reason, whatever it holds, and a reason goes whole when a word in it is what this machine's user is called. Many
+# such fields hold one of Runner's own words: a level of reasoning, a panel, a benchmark, the time of a measurement. A user called `high`, `pro` or `2026` must not
+# take those out of a report, and with them what a Hub compares. So a value there is sent as it is where the value proves that it is Runner's: it is one of the words
+# that Runner's code, its definitions or its panels have for that very place, or it has the one form that Runner writes in that very place, a time of a measurement
+# or a card's memory (`_own_words`). A place lets nothing through by itself: any other text in it is a reason as before. And no form proves anything anywhere else:
+# a number or a time in a reason, or in a field that nobody knows, is another program's text like any other, and goes with the user's name in it.
+_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")  # as the run writes the time of a measurement
+_WHOLE_MIB = re.compile(r"[0-9]{1,9}")  # as nvidia-smi says a card's memory, which the run keeps as text
+_ROWS = (("components",), ("extension", "components"))  # where a report has the rows of its benchmarks
+_CHOSEN = ((), ("escalation", "rungs"))  # where a row has an `at_once_chosen`: its own, and each later reply limit's
+_ANY = "*"  # in a place: any one name, such as a benchmark's
+REASONING_EFFORT = "--reasoning-effort"  # the run's own word in `reasoning.server`, before the level
+UNKNOWN_NAMES = ("refused", "the_default", "a_prompt_of_its_own")  # the lane's three answers to what a chat template makes of a level's name that no template has
+# Why a measurement of how many at once is fastest was not made stands in a row, at `at_once_chosen.measurement.not_measured`. The index's own summary has the
+# same name, `index.not_measured`, and is a list of Runner's sentences. The one in a row is mostly what the lane or the lock said when the measurement broke
+# off: another program's words. So it is told from the summary by where it stands, these three names at the end of its place. And it is not read for a name, as
+# a reason is: a folder can be delivered from another machine or account than the one that made it, whose names nobody here knows. It is sent only where it is
+# one of the sentences that the measurement itself writes (`_said_of_a_measurement`), whatever the user is called. In the place of anything else stands
+# MEASUREMENT_FAILED. What the error said stays in the folder, which is not changed.
+_MEASUREMENT_REASON = ("at_once_chosen", "measurement", "not_measured")
+NOTHING_TO_CHOOSE = "memory allows one at a time, so there is nothing to choose"
+NOT_SETTLED = "the readings did not settle on one number in %d s: %s (tokens a second %s)"
+COULD_NOT_BE_MADE = "the measurement could not be made (%s)"
+_busy_words = lane.readiness_problem  # the lane's own sentences for a machine that is busy, by the function that writes them
+
+
+def _is_a_time(text: str) -> bool:
+    """Whether this is a time as the run writes one, and a time that there is: `2026-99-99T99:99:99Z` is none."""
+    if not _TIME.fullmatch(text):
+        return False
+    try:
+        datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
+def _errors() -> FrozenSet[str]:
+    """The names of the kinds of error that a measurement gives up on: those that Python and its libraries have loaded."""
+    import urllib.error
+    found, todo = set(), [OSError, ValueError, urllib.error.URLError]
+    while todo:
+        kind = todo.pop()
+        if kind.__name__ not in found:
+            found.add(kind.__name__)
+            todo += kind.__subclasses__()
+    return frozenset(found)
+
+
+def _said_of_a_measurement(text: str) -> bool:
+    """Whether this is one of the sentences that the measurement of how many at once is fastest writes itself where it was not made: the fixed ones, the lane's
+    two for a machine that is busy as the lane's own function writes them, the lock's, and the one that names the kind of an error. Not what an error said."""
+    from . import capability_index_at_once as at_once
+    try:
+        locked = tuple(getattr(index_run(), "LOCKED", ()))
+    except lane.HarnessError:
+        locked = ()
+    if text in (NOTHING_TO_CHOOSE, MEASUREMENT_FAILED, _busy_words({}, True), *locked):
+        return True
+    level = re.fullmatch(r"[^()]{1,80} \(level ([0-9]{1,3}|None)\)", text)  # macOS's number for its memory pressure, or none where nobody could read it
+    if level and text == _busy_words({"system": "Darwin", "pressure_level": level.group(1)}, False):
+        return True
+    kind = re.fullmatch(re.escape(COULD_NOT_BE_MADE).replace("%s", "([A-Za-z_][A-Za-z0-9_]{0,60})"), text)
+    if kind and kind.group(1) in _errors():
+        return True
+    before, after = NOT_SETTLED.split("%s", 1)  # around the readings, which are said as `4 at once 277, 8 at once 421`
+    reading = "[0-9]{1,6} at once [0-9]{1,7}"
+    return bool(re.fullmatch(re.escape(before).replace("%d", "[0-9]{1,6}") + "%s(?:, %s)*" % (reading, reading) + re.escape(after % at_once.RANKS_ONLY), text))
+
+
+@functools.lru_cache(maxsize=8)
+def _carried(definitions: Path, resources: Path) -> Tuple[FrozenSet[str], FrozenSet[str]]:
+    """The benchmarks that the index definitions of this Runner name, and the panels that its lane can ask: the names that stand in those files, read once.
+    A panel is a file of the lane's panels, or a set of agent tasks with what a run may name of it: `all`, one of its samples or one task.
+    A name is never looked up by a text of a report, so no text decides which file is opened."""
+    components: set = set()
+    with contextlib.suppress(OSError):
+        for path in sorted(definitions.glob("capability-index-*.json")):
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+                components |= {name for name in lane._load(path)["components"] if isinstance(name, str)}
+    panels: set = set()
+    with contextlib.suppress(OSError):
+        panels = {path.name[:-len(".json")] for path in (resources / "panels").glob("*.json")}
+    with contextlib.suppress(OSError):
+        for path in sorted((resources / "agent_tasks").glob("*.json")):
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+                held = lane._load(path)
+                names = ["all", *(name for name in held if re.fullmatch(r"sample_\d+", name)), *(task["name"] for task in held["tasks"])]
+                panels |= {"%s:%s" % (held["benchmark"], name) for name in names if isinstance(held["benchmark"], str) and isinstance(name, str)}
+    return frozenset(components), frozenset(panels)
+
+
+def _said_of_conversations(text: str) -> bool:
+    """Whether this is the lane's own sentence about tau2's conversations that count as not passed. It holds numbers, so it is no member of a list: it is
+    Runner's where the lane's own function writes exactly this text from the numbers in it."""
+    from . import public_harness_tau2 as tau2
+    numbers = [int(number) for number in re.findall(r"\d{1,9}", text, re.ASCII)]
+    with contextlib.suppress(Exception):  # whatever the function makes of numbers that are no counts: then the text is not proven
+        if not numbers:
+            return text == tau2._in_words(0, 0, {}, 0)
+        parts = len(numbers) - 5  # the conversations, then one number for each part that is said, then the score in two numbers and the other score in two
+        for said in ((0,), (1,), (2,), (0, 1), (0, 2), (1, 2), (0, 1, 2)):
+            if len(said) == parts:
+                counts = [0, 0, 0]
+                for place, number in zip(said, numbers[1:]):
+                    counts[place] = number
+                if text == tau2._in_words(numbers[0], numbers[1 + parts], {"agent": counts[0], "customer": counts[1]}, counts[2]):
+                    return True
+    return False
+
+
+def _own_words() -> Dict[Tuple[str, ...], Any]:
+    """For each place of a report that is in none of the lists of fields and holds one of Runner's own words: those words, or a rule for them. A place is the
+    names that lead to it from the top of a report, a list counting for nothing, and `_ANY` for one name.
+
+    Every word is taken from where Runner has it: a level of reasoning from the lane's usual names and the models that the run lists, a benchmark from the
+    definitions, a panel from the lane's panel files, and the rest from the constants of the code that writes the field. Two stand in that code without a
+    name (`REASONING_EFFORT`, `UNKNOWN_NAMES`); a test holds them to what the code writes. Where the index run cannot be loaded there is no report, and its
+    words are left out here: then such a field is a reason, as it was. What an override was set to, where that is one text, is no part of this: `value` is
+    a field that is sent as it is."""
+    from . import capability_index_at_once as at_once, public_harness_escalate as escalate
+    try:
+        run = index_run()
+    except lane.HarnessError:
+        run = None
+    components, panels = _carried(definition.FOLDER, lane._resources())
+    listed = getattr(run, "MODELS", None) or {}
+    levels = frozenset(lane.USUAL_LEVELS) | {level for model in listed.values() for level in (model.get("reasoning") or {}).get("levels") or () if isinstance(level, str)}
+    highest = frozenset(filter(None, [getattr(run, "HIGHEST", None)]))
+    locator = frozenset(value for value in (getattr(run, "NOT_PUBLIC", None) or {}).values() if isinstance(value, str))
+    template = {("names",): frozenset(lane.USUAL_LEVELS), ("rendered_like",): frozenset(lane.USUAL_LEVELS), ("unknown_name",): frozenset(UNKNOWN_NAMES)}
+    chosen = {("memory", "decided_by"): frozenset((escalate.BEFORE_THE_LOAD, escalate.AFTER_THE_LOAD)),
+              ("measured_at",): _is_a_time, ("measurement", "measured"): _is_a_time, ("measurement", "not_measured"): _said_of_a_measurement,
+              ("measurement", "readings_are"): frozenset((at_once.RANKS_ONLY,)), ("measurement", "texts"): frozenset((at_once.SETTINGS["texts"],)),
+              ("measurement", "sampler", "samplers"): frozenset(at_once.SAMPLER["samplers"])}
+    row = {("batch", "whole"): panels, (_queue_field(), "asked_with"): panels,
+           ("escalation", "re_asks_expected"): frozenset((escalate.CONTINUED, escalate.ASKED_AGAIN)), ("escalation", "re_asks_why"): frozenset(escalate.WHY.values()),
+           ("conversations", "counted_as_not_passed", "in_words"): _said_of_conversations,
+           **{("server", "reasoning", "template", *place): words for place, words in template.items()},
+           **{(*before, "at_once_chosen", *place): words for before in _CHOSEN for place, words in chosen.items()}}
+    return {
+        ("setup", "reasoning", "asked"): levels | highest | {batches.OFF},
+        ("setup", "reasoning", "server"): levels | {REASONING_EFFORT},
+        ("setup", "overrides", "value", "asked"): components, ("setup", "overrides", "value", "not_asked"): components,  # of `components`
+        ("setup", "overrides", "value", _ANY): panels,  # of `extras` and `extension`, by benchmark
+        ("setup", "model", "source", "locator"): locator,
+        ("setup", "machine", "gpus", "memory.total"): _WHOLE_MIB.fullmatch,  # a card's memory in MiB
+        ("batch", "components", _ANY, "whole"): panels,
+        **{("setup", "reasoning_confirmed", "template", *place): words for place, words in template.items()},
+        **{(*rows, *place): words for rows in _ROWS for place, words in row.items()}}
+
+
+def _queue_field() -> str:
+    """The lane's name for what a row says of a benchmark that was asked in one queue with others."""
+    from . import public_harness_queue as queue
+    return queue.FIELD
+
+
+def _proven(at: Tuple[str, ...], text: str, own: Mapping[Tuple[str, ...], Any]) -> bool:
+    """Whether this text, at this place, is Runner's own by what it is: a word that Runner has for the place, or the one form that Runner writes there.
+    A place that is not in `own` proves nothing, whatever the text looks like."""
+    words = own.get(at)
+    if words is None and len(at) > 1:
+        words = own.get((*at[:-1], _ANY)) or own.get((*at[:-2], _ANY, at[-1]))
+    return words is not None and (bool(words(text)) if callable(words) else text in words) and not _names_a_place(text)
+
+
+def _python_override(at: Tuple[str, ...], found: Any) -> Optional[str]:
+    """The text of a `python` override that is not sent: what the probe of a Python that was given by hand printed, where that is more than its version.
+    None for every other value. The run keeps only a version since this was found, and a folder from before can hold a wrapper's whole line."""
+    from . import capability_index_evidence as evidence
+    if at != ("setup", "overrides") or not isinstance(found, dict) or found.get("name") != "python" or not isinstance(found.get("value"), str):
+        return None
+    return None if evidence.python_said(found["value"]) == found["value"] else found["value"]
+
+
+def _python_not_known() -> str:
+    from . import capability_index_evidence as evidence
+    return evidence.PYTHON_NOT_KNOWN
 
 
 def _spellings(text: str) -> List[str]:
@@ -719,46 +908,59 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
     is not safe: "no room in /Volumes/Model Drive/x" does not say where the path ends. `users` are the names of this machine and its user, and
     the accounts that a path in the report or in `folders` names are added, because a run can come from another machine.
     A field that a program compares is never changed for a name in it: the tier stays `quick` where the user is called so. One that holds
-    a path is no such field, and is treated as a reason.
+    a path is no such field, and is treated as a reason. In a field that is not known here, one of Runner's own words for that place stays too,
+    and so does the time of a measurement in the place of one (`_proven`): the level stays `high` where the user is called so. Any other
+    text there is a reason. Why a measurement was not made is sent only where it is one of the measurement's own sentences, and otherwise as one
+    fixed sentence, whoever the user is: a folder can come from another machine. The version of a Python that was given by hand is sent only
+    as a version: what else its probe printed is not sent, and the report says that the version is not known.
     """
-    texts: List[Tuple[str, str]] = []
+    texts: List[Tuple[Tuple[str, ...], str, str]] = []
 
     def kind(key: str, above: str) -> str:
         return above if above in _BY_COMPONENT else key
 
-    def listen(found: Any, key: str) -> None:
+    def own_sentence(key: str, at: Tuple[str, ...]) -> bool:
+        return key in _OWN_SENTENCES and at[-3:] != _MEASUREMENT_REASON
+
+    def listen(found: Any, key: str, at: Tuple[str, ...]) -> None:
         if isinstance(found, str):
-            texts.append((key, found))
+            texts.append((at, key, found))
+        if _python_override(at, found) is not None:
+            texts.append((at, "", found["value"]))  # no field any more: a reason, for the sentences that quote it
         for name, one in found.items() if isinstance(found, dict) else ((key, one) for one in found) if isinstance(found, list) else ():
-            listen(one, kind(str(name), key) if isinstance(found, dict) else key)
+            listen(one, kind(str(name), key) if isinstance(found, dict) else key, (*at, str(name)) if isinstance(found, dict) else at)
 
     def is_field(key: str, text: str) -> bool:
         return (key in _FIELDS or key.endswith("sha256") or key in _CODES and bool(re.fullmatch(r"[\w.:+-]*", text))) and (key == "repository" and bool(_REPOSITORY.fullmatch(text)) or not _names_a_place(text))
 
-    listen(value, "")
+    listen(value, "", ())
     names = {name for name in users if name}
     names |= {name.split(".")[0] for name in names}  # a machine's name without its network's
-    for text in (*(text for _key, text in texts), *map(str, folders)):
+    for text in (*(text for _at, _key, text in texts), *map(str, folders)):
         for account in (account for one in _spellings(text) for account in _ACCOUNT.findall(_without_links(one, _PUBLIC_LINK)) if account.lower() != "shared"):
             names |= {account.strip(), account.split()[0] if account.split() else ""}
     names = {name for name in names if len(name) > 1}
-    changed = {text: _reason(text, names) for key, text in texts if key not in _OWN_SENTENCES and not is_field(key, text)}
+    own = _own_words()
+    # A reason is what no program compares, what is none of Runner's own sentences, and what is not proven to be Runner's own word in its place.
+    changed = {text: _reason(text, names) for at, key, text in texts if not own_sentence(key, at) and not is_field(key, text) and not _proven(at, text, own)}
     changed = {text: sent for text, sent in changed.items() if text != sent}
     quoted = re.compile("|".join(map(re.escape, sorted(changed, key=len, reverse=True)))) if changed else None
 
-    def sendable(found: Any, key: str) -> Any:
+    def sendable(found: Any, key: str, at: Tuple[str, ...]) -> Any:
         if isinstance(found, str):
             if is_field(key, found):
                 return found
-            if key not in _OWN_SENTENCES:
-                return changed.get(found, found)
+            if not own_sentence(key, at):
+                return found if _proven(at, found, own) else MEASUREMENT_FAILED if at[-3:] == _MEASUREMENT_REASON else changed.get(found, found)
             found = quoted.sub(lambda match: changed[match.group(0)], found) if quoted else found
             return LEFT_OUT if _names_a_place(found) else found
         if isinstance(found, list):
-            return [sendable(one, key) for one in found]
-        return {LEFT_OUT if isinstance(name, str) and _names_a_place(name) else name: sendable(one, kind(str(name), key)) for name, one in found.items()} \
+            return [sendable(one, key, at) for one in found]
+        if _python_override(at, found) is not None:
+            found = {**found, "value": _python_not_known()}
+        return {LEFT_OUT if isinstance(name, str) and _names_a_place(name) else name: sendable(one, kind(str(name), key), (*at, str(name))) for name, one in found.items()} \
             if isinstance(found, dict) else found
-    return sendable(value, "")
+    return sendable(value, "", ())
 
 
 def for_the_hub(report: Mapping[str, Any]) -> Dict[str, Any]:
