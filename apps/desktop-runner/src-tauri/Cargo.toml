@@ -29,7 +29,7 @@ tauri-plugin-process = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-updater = "2"
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "signal", "time"] }
 url = "2.5.4"
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]

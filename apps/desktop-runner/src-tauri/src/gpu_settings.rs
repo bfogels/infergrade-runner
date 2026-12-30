@@ -197,10 +197,9 @@ async fn action(app: &AppHandle, args: Vec<String>) -> Result<Value, String> {
             command = command.env(name, value);
         }
     }
-    let (mut events, child) = command
-        .env("INFERGRADE_CONFIG_DIR", crate::runner_config_dir()?)
-        .spawn()
-        .map_err(|_| "Could not start GPU controls.")?;
+    let command = command.env("INFERGRADE_CONFIG_DIR", crate::runner_config_dir()?);
+    let (mut events, child) =
+        crate::background::start(command).map_err(|_| "Could not start GPU controls.")?;
     let mut terminated = false;
     let result = tokio::time::timeout(std::time::Duration::from_secs(45), async {
         let mut output = Vec::new();

@@ -15,6 +15,14 @@ class Gone(RuntimeError):
     """The folder is not there, or something else is at its path."""
 
 
+def can_be_made(path: Path) -> bool:
+    """Whether nothing is at this path, and a folder could be made there."""
+    if os.path.lexists(path):
+        return False
+    above = next(place for place in path.parents if os.path.lexists(place))
+    return above.is_dir() and os.access(above, os.W_OK | os.X_OK)
+
+
 class KeptFolder:
     """`own`: Runner's own folder, which `make` makes where it is missing. One that a person chose is never made, and neither is a folder above it.
 
@@ -46,7 +54,10 @@ class KeptFolder:
     def make(self) -> None:
         """Before the first write. Runner's own folder is made if this run has not seen it yet. Any other one has to be there as it was."""
         if self.to_be_made:
-            self.path.mkdir(parents=True, exist_ok=True)
+            try:
+                self.path.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                raise Gone(str(self.path)) from None
             self._take()
         self.check()
 
