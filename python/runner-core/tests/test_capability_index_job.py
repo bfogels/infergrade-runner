@@ -625,7 +625,8 @@ class StandInRun(Worker):
                     self.assertNotIn(private, json.dumps(sent))
                 self.assertEqual(len(self.holds()), 2)
                 self.assertEqual({tuple(one["may_still_run"]) for one in cleanup_hold.entries(self.work / "state", self.work / "cache")}, {(54321,)})
-                self.assertIn("Check and end PID 54321 first. Then end the hold with: infergrade experimental-worker --clear-hold --state %s" % (self.work / "state"), self.said[-1])
+                self.assertIn("Check and end PID 54321 first. Then end the hold with: infergrade experimental-worker --clear-hold %s --state %s" % (
+                    cleanup_hold.shown_as(self.work / "state", self.work / "cache"), self.work / "state"), self.said[-1])
 
     def test_a_held_machine_starts_nothing_for_any_worker_until_a_person_ends_the_hold(self):
         hub, self.ends = FakeHub(JOB), "left"
@@ -635,7 +636,7 @@ class StandInRun(Worker):
             fresh = FakeHub(JOB)  # another job waits
             queue = jobs.Queue("http://127.0.0.1:1")
             queue.call = fresh.call
-            with self.subTest(state=state.name, cache=cache.name), self.assertRaisesRegex(jobs.OnHold, "PID 54321 first.*--clear-hold --state"):
+            with self.subTest(state=state.name, cache=cache.name), self.assertRaisesRegex(jobs.OnHold, "PID 54321 first.*--clear-hold [0-9a-f]{16} --state"):
                 jobs.work_once(queue, self.setups, state, cache, self.said.append)
             self.assertEqual((fresh.calls, fresh.status, len(self.calls)), ([], "queued", 1))
         self.assertIn("by job-00000001", self.clear())
@@ -675,7 +676,7 @@ class StandInRun(Worker):
         held = start(*run)
         self.assertEqual((held.returncode, held.stdout), (2, ""), held.stderr)
         self.assertIn("error: this machine is on hold", held.stderr)
-        self.assertIn("--clear-hold --state %s" % (self.work / "state"), held.stderr)
+        self.assertRegex(held.stderr, "--clear-hold [0-9a-f]{16} --state %s" % (self.work / "state"))
         self.assertEqual(start("--clear-hold").returncode, 0)
         self.assertEqual(self.holds(), [])
         self.assertNotIn("on hold", start(*run).stderr)  # it gets as far as the Hub, which is not there
@@ -763,7 +764,7 @@ class StandInRun(Worker):
 
     def test_a_worker_killed_between_the_runs_note_and_the_hold_is_held_when_the_job_is_claimed_again(self):
         hub, self.ends = FakeHub(JOB), "left"
-        with mock.patch.object(cleanup_hold, "write", side_effect=SystemExit), self.assertRaises(SystemExit):
+        with mock.patch.object(cleanup_hold, "keep", side_effect=SystemExit), self.assertRaises(SystemExit):
             self.once(hub)
         self.assertEqual((self.holds(), hub.status), ([], "claimed"))
         self.assertEqual((self.once(hub)["status"], hub.status, len(self.holds()), len(self.calls)), ("failed", "failed", 2, 1))

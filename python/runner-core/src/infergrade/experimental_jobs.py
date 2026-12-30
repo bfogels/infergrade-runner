@@ -299,6 +299,7 @@ class Queue:
     def __init__(self, api_url: str, api_token: Optional[str] = None) -> None:
         self.api_url, self.api_token = api_url, api_token
         self.said_public = False  # whether this worker has said that index results are public
+        self.left: Optional[Dict[str, Any]] = None  # what a job of this process left running, until that is written down. While it is there nothing may start
 
     def say_public(self, say: Callable[[str], None]) -> None:
         """Before the first index report that this worker sends, wherever the report comes from. One that offers the index has said it when it started."""
@@ -559,7 +560,10 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         job = validate_job(claimed["job"])
         folder.mkdir(exist_ok=True, mode=0o700)
         if failed.is_file() and not (folder / "result.json").is_file():  # it failed before, and the Hub did not hear about it
-            raise JobError(lane._load(failed)["reason"])
+            why = lane._load(failed)["reason"]
+            if why == cleanup_hold.REASON:  # ending the hold takes this file away, so nobody has looked: the hold itself could not be written then
+                raise lane.CleanupUnconfirmed("an earlier attempt of this job may have left a program of the model running")
+            raise JobError(why)
         if (folder / "job.json").is_file() and lane._load(folder / "job.json") != job:
             raise JobError("the Hub changed a job this Runner already started")
         write_json_atomic(str(folder / "job.json"), job, durable=True)
@@ -581,7 +585,11 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
                 write_json_atomic(str(saved), key, durable=True)
         run_says = index_job.Progress(say, folder / "index" / "runs") if job["type"] == index_job.JOB_TYPE else say
         with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop, lambda: cleanup_hold.present(state, cache), lambda: getattr(run_says, "now", None), say):
-            report = run_job(job, folder, setups, cache, run_says, machine)
+            try:
+                report = run_job(job, folder, setups, cache, run_says, machine)
+            except lane.CleanupUnconfirmed as error:  # known before anything else can fail, also what ends the run around it
+                queue.left = cleanup_hold.entry(state, cache, job_id, claim_id, str(error), error.pids)
+                raise
         if stop.reason == "denied":
             return "unconfirmed", ACCESS_REFUSED
         if stop.reason == "lost":
@@ -595,21 +603,11 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         return "unconfirmed", None
     except ClaimEnded:
         return "lost", None
-    except lane.CleanupUnconfirmed as error:
-        # No interruption, also where one came with it: the job must not come back by itself. The hold is there before the Hub hears anything.
-        written = cleanup_hold.write(state, cache, job_id, claim_id, str(error), error.pids)
-        stop.request("interrupted")  # this worker ends here
-        with contextlib.suppress(OSError):
-            write_json_atomic(str(failed), {"reason": cleanup_hold.REASON}, durable=True)
-        say(str(error))
-        say(how_it_ended(job_id, "failed", cleanup_hold.REASON))
-        say(cleanup_hold.in_words(state, cache))
-        if not written:
-            say("the hold could not be written to the disk, so do not start the worker again before you have checked")
-        if stop.reason in ("denied", "lost"):
-            return ("unconfirmed" if stop.reason == "denied" else "lost"), cleanup_hold.REASON
-        return ("failed" if queue.settle(job_id, claim_id, "fail", cleanup_hold.REASON) else "unconfirmed"), cleanup_hold.REASON
     except (InterruptedError, RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
+        if isinstance(error, lane.CleanupUnconfirmed) and queue.left is None:
+            queue.left = cleanup_hold.entry(state, cache, job_id, claim_id, str(error), error.pids)
+        if queue.left is not None:
+            return _left_running(queue, queue.left, failed, stop, say)
         if stop.reason == "denied":
             return "unconfirmed", ACCESS_REFUSED
         if stop.reason == "lost":
@@ -630,6 +628,28 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         return ("failed" if queue.settle(job_id, claim_id, "fail", reason) else "unconfirmed"), reason
 
 
+def _left_running(queue: Queue, left: Mapping[str, Any], failed: Path, stop: Stop, say: Callable[[str], None]) -> Tuple[str, str]:
+    """The end of a job after which a program of the model may still run. `queue.left` holds this process from before the first step here
+    that can fail, and lets go only when the hold is on the disk, where a person can end it."""
+    # No interruption, also where one came with it: the job must not come back by itself. The hold is there before the Hub hears anything.
+    stop.request("interrupted")  # the worker ends here
+    job_id, claim_id = left["job_id"], left["claim_id"]
+    written = cleanup_hold.keep(left)
+    words = cleanup_hold.in_words(Path(left["state"]), Path(left["cache"])) if written else cleanup_hold.unwritten_in_words(left)
+    if written:
+        queue.left = None
+    with contextlib.suppress(OSError):
+        write_json_atomic(str(failed), {"reason": cleanup_hold.REASON}, durable=True)
+    say(left["problem"])
+    say(how_it_ended(job_id, "failed", cleanup_hold.REASON))
+    say(words)
+    if not written:
+        say("the hold could not be written to the disk, so do not start the worker again before you have checked")
+    if stop.reason in ("denied", "lost"):
+        return ("unconfirmed" if stop.reason == "denied" else "lost"), cleanup_hold.REASON
+    return ("failed" if queue.settle(job_id, claim_id, "fail", cleanup_hold.REASON) else "unconfirmed"), cleanup_hold.REASON
+
+
 # Command line -----------------------------------------------------------------------------------
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -646,13 +666,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--only-ready", action="store_true", help="Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job.")
     parser.add_argument("--once", action="store_true", help="Run at most one job, then stop.")
     parser.add_argument("--poll-seconds", type=float, default=15.0)
-    parser.add_argument("--clear-hold", action="store_true", help="Run no job. End the hold after a program that a model wrote may have been left running. "
-                                                                  "Check and end what the worker named first.")
+    parser.add_argument("--clear-hold", nargs="?", const=True, default=False, metavar="HOLD", help="Run no job. End the hold after a program that a model wrote may have been left running. "
+                                                                                                 "Check and end what the worker named first. With the name that the worker gave the hold, only that one ends: if anything was added since, nothing does.")
 
 
-def clear_hold(state: Path, cache: Path) -> int:
+def clear_hold(state: Path, cache: Path, shown: Optional[str] = None) -> int:
     held = cleanup_hold.present(state, cache)
-    for one in cleanup_hold.clear(state, cache):
+    try:
+        ended = cleanup_hold.clear(state, cache, shown)
+    except cleanup_hold.Changed as error:
+        print("%s\n%s" % (error, cleanup_hold.in_words(state, cache)), file=sys.stderr)
+        return 3
+    for one in ended:
         print("was held since %s by %s: %s" % (one.get("at"), one.get("job_id"), one.get("problem")), file=sys.stderr)
     print("the hold has ended; the worker can be started again" if held else "there is no hold on this machine", file=sys.stderr)
     return 0
@@ -666,7 +691,7 @@ def command(args: argparse.Namespace, api_url: str) -> int:
                                 tuple(dict.fromkeys(getattr(args, "offer_draft", None) or ())))
     try:
         if getattr(args, "clear_hold", False):
-            return clear_hold(state, lane.default_cache())
+            return clear_hold(state, lane.default_cache(), None if args.clear_hold is True else args.clear_hold)
         # This CLI runs in its own process. Keep transport precedence, but
         # consume all three variables before any helper inherits the environment.
         run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip()
