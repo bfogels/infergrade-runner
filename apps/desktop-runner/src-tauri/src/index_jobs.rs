@@ -940,7 +940,7 @@ mod tests {
         index.end_clearing("0123456789abcdef", true, "").unwrap();
         assert_eq!(bench.shown(&index, true)["state"], "waiting");
         // No disk has taken it yet, so there is nothing to end.
-        index.hear("this machine is on hold: words. Check and end PID 7 first. The hold could not be written to the disk. Free some room there");
+        index.hear("this machine is on hold: words. Check and end PID 7 first. The hold could not be written down: words");
         let shown = bench.shown(&index, true);
         assert_eq!(shown["hold"], json!({"pids": [7], "name": null}));
         assert!(index.begin_clearing("").is_err());

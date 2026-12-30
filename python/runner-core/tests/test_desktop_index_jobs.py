@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from infergrade import capability_index_definition as definition
 from infergrade import cleanup_hold
@@ -90,10 +91,12 @@ class CommandTests(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.address = "http://127.0.0.1:%d" % server.server_address[1]
 
+    more = {}  # what else is in the environment of what is started
+
     def start(self, *words, token=TOKEN):
         environment = {key: value for key, value in os.environ.items() if not key.startswith("INFERGRADE_")}
         environment.update(PYTHONPATH=str(PACKAGE.parent), PYTHONDONTWRITEBYTECODE="1", INFERGRADE_CONFIG_DIR=str(self.work / "config"),
-                           INFERGRADE_HARNESS_CACHE_DIR=str(self.work / "cache"), **({"INFERGRADE_HUB_TOKEN": token} if token else {}))
+                           INFERGRADE_HARNESS_CACHE_DIR=str(self.work / "cache"), **({"INFERGRADE_HUB_TOKEN": token} if token else {}), **self.more)
         process = subprocess.Popen([sys.executable, "-m", "infergrade.cli", *words], env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(process.communicate)
         self.addCleanup(process.kill)
@@ -163,14 +166,39 @@ class CommandTests(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(self.asked("/v1/runs/claim") + self.asked("/v1/experimental-jobs/claim"), [])
         # Something is added after the person was shown the first: the app's command ends neither, and names both.
-        shown = cleanup_hold.shown_as(self.state, self.work / "cache")
+        shown = cleanup_hold.look(self.state, self.work / "cache").name
         self.assertTrue(cleanup_hold.write(self.state, self.work / "cache", "xjob-0123456789abcdef", "1" * 32, "something was left", [54321]))
         ended = self.start("experimental-worker", "--clear-hold", shown, "--state", str(self.state), token=None)
         _out, err = ended.communicate(timeout=60)
         self.assertEqual(ended.returncode, 3)
-        self.assertRegex(err, r"(?m)^this machine is on hold: .*--clear-hold %s --state " % cleanup_hold.shown_as(self.state, self.work / "cache"))
+        self.assertRegex(err, r"(?m)^this machine is on hold: .*--clear-hold %s --state " % cleanup_hold.look(self.state, self.work / "cache").name)
         self.assertTrue(cleanup_hold.present(self.state, self.work / "cache"))
         process.send_signal(signal.SIGINT)
+
+    def test_what_the_app_starts_gives_its_helpers_no_token_whichever_jobs_it_takes(self):
+        """The app's own words, its token in the environment, and stand-ins for the two llama.cpp programs that the setup looks at first."""
+        saw, program = self.work / "saw", self.work / "llama"
+        program.write_text("#!/bin/sh\nenv | grep -c 'INFERGRADE_[A-Z]*_TOKEN' >> %s\necho 'version: 1'\n" % saw)
+        program.chmod(0o755)
+        for words in ((), ("--files", str(self.work / "models")), ("--no-capability-index",)):
+            for run_token in ({}, {"INFERGRADE_RUN_TOKEN": "a-token-of-one-run"}):
+                with self.subTest(words=words, run_token=bool(run_token)), mock.patch.object(self, "more", {**run_token, "INFERGRADE_LLAMA_CPP_CLI": str(program), "INFERGRADE_LLAMA_CPP_SERVER": str(program)}):
+                    Hub.asked.clear()
+                    saw.unlink(missing_ok=True)
+                    process = self.start("start", "--api-url", self.address, "--worker-id", "runner_one", "--execution-mode", "local_native", "--poll-interval-seconds", "0.2", "--state", str(self.state), *words)
+                    if run_token:  # refused before a helper was started and before the Hub was asked
+                        _out, err = process.communicate(timeout=60)
+                        self.assertEqual((process.returncode, saw.exists(), Hub.asked), (1, False, []))
+                        self.assertIn("INFERGRADE_RUN_TOKEN is set", err)
+                        self.assertNotIn("a-token", err)
+                        continue
+                    until = time.monotonic() + 60
+                    while not self.asked("/v1/runs/claim") and time.monotonic() < until:
+                        time.sleep(0.05)
+                    process.send_signal(signal.SIGINT)
+                    process.wait(timeout=30)
+                    self.assertEqual(set(saw.read_text().split()), {"0"})
+                    self.assertEqual({sent for _path, sent, _body in Hub.asked}, {"Bearer " + TOKEN})
 
 
 if __name__ == "__main__":

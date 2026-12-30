@@ -59,7 +59,7 @@ test("a hold is ended only after a person says that they checked, for the progra
   await early.controller.look();
   await early.controller.clearHold();
   assert.deepEqual([early.seen.asked, early.seen.cleared], [[], []]);
-  assert.match(renderIndexJobs({ state: unwritten }), /could not write this to the disk yet[^]*data-index-clear hidden/);
+  assert.match(renderIndexJobs({ state: unwritten }), /could not write this down yet[^]*data-index-clear hidden/);
   const free = bench(status());
   await free.controller.look();
   await free.controller.clearHold();
