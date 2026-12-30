@@ -157,12 +157,13 @@ Start a long-lived local runner that listens for Hub-backed local jobs.
 | `--hostname` | `HOSTNAME` |  |
 | `--poll-interval-seconds` | `POLL_INTERVAL_SECONDS` |  |
 | `--max-jobs` | `MAX_JOBS` |  |
-| `--once` |  |  |
-| `--autopilot` |  | Materialize and execute the paired benchmark agent's bounded Hub work plan, then exit. |
-| `--simulate` |  | Use simulated execution when the local runner claims jobs. |
-| `--capability-index` |  | Also take capability index jobs that name their own model. This machine downloads the model, a pinned server and the benchmark tools, and sends each finished run to the Hub. |
-| `--files` | `DIR` | With --capability-index: folder for the models and servers that it downloads. Default: capability_index_files in the --state folder. |
-| `--state` | `DIR` | With --capability-index: folder for its jobs and results. Default: ~/.infergrade/experimental-jobs |
+| `--once` |  | Take at most one ordinary job, then stop. Takes no capability index job. |
+| `--autopilot` |  | Materialize and execute the paired benchmark agent's bounded Hub work plan, then exit. Takes no capability index job. |
+| `--simulate` |  | Use simulated execution when the local runner claims jobs. Takes no capability index job. |
+| `--capability-index` |  | The default: also take capability index jobs, one job of either kind at a time. This machine downloads the model that a job names, a pinned server and the benchmark tools, and sends each finished run to the Hub. |
+| `--no-capability-index` |  | Take ordinary jobs only. |
+| `--files` | `DIR` | Folder for the models and servers that capability index jobs download. Default: ~/.cache/infergrade/capability-index |
+| `--state` | `DIR` | Folder for capability index jobs and their results. Default: ~/.infergrade/experimental-jobs |
 | `--json` |  | Print the final machine-readable worker summary. |
 | `--api-token` | `API_TOKEN` | Optional Hub/API token. Falls back to INFERGRADE_HUB_TOKEN, then INFERGRADE_API_TOKEN, then a paired local runner profile if unset. |
 

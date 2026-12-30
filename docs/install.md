@@ -36,6 +36,11 @@ llama.cpp build. It may ask for administrator access for the packages. It does n
 The second command shows a link. Open it, approve the machine, and Runner starts to [take jobs](hub-jobs.md). Leave it out
 if you only want local runs.
 
+**Later, `~/.local/bin/infergrade start` is all that a server needs.** It takes the benchmarks and the
+[capability index runs](hub-jobs.md#capability-index-jobs) that you queue on the Hub, one at a time. Index runs download their models to
+`~/.cache/infergrade/capability-index`; `--files <folder>` puts them on another disk. Their benchmark tools need Python 3.11 to 3.13 on the
+system. Without one, `start` says so and takes the other benchmarks.
+
 - A llama.cpp that you selected before is kept. It is verified and never upgraded silently.
 - A failed setup keeps the previous version working.
 - An NVIDIA machine without a usable card stops with the reason. It does not turn into a CPU run.

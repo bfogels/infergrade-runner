@@ -1,4 +1,4 @@
-"""`infergrade start --capability-index`: one process takes ordinary jobs and capability index jobs, one at a time.
+"""`infergrade start`: one process takes ordinary jobs and capability index jobs, one at a time.
 
 The real listener loop, the real worker code and the real index run, with a stand-in Hub, lane and machine. Nothing is fetched and no model runs.
 """
@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+from pathlib import Path
 import signal
 import sys
 import threading
@@ -114,19 +115,19 @@ class ListenerTests(RealRunHere):
         self.assertEqual(len(self.told), before)
         self.assertFalse([one for one in threading.enumerate() if "tell" in str(getattr(one, "_target", ""))])
 
-    def test_without_the_option_nothing_changes(self):
+    def test_no_capability_index_leaves_ordinary_jobs_alone(self):
         self.ordinary = [{"run_id": "run_1"}]
         self.assertEqual(self.listen(), "stopped")
         plain = (list(self.order), list(self.told), list(self.said))
         self.assertEqual(plain[0], ["ordinary asked", "ordinary ran", "ordinary asked", "ordinary asked", "ordinary asked"])
         self.assertEqual((self.hub.calls, (self.work / "state").exists()), ([], False))
         self.assertFalse([line for line in self.said if "index" in line.lower()])
-        # The command hands the loop nothing new, and does not even load the other side.
+        # The command hands the loop what it did before there were index jobs, and does not even load the other side.
         loop, prepared = mock.Mock(return_value={}), mock.patch.object(cli, "prepare_native_listener_runtime")
         environment = {"INFERGRADE_HUB_TOKEN": TOKEN}
         with mock.patch.object(cli, "run_worker_loop", loop), prepared, mock.patch.dict(os.environ, environment), mock.patch.dict(sys.modules, {"infergrade.worker.index_queue": None}), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(["start", "--api-url", API, "--execution-mode", "local_native", "--worker-id", "w"]), 0)
+            self.assertEqual(cli.main(["start", "--api-url", API, "--execution-mode", "local_native", "--worker-id", "w", "--no-capability-index"]), 0)
             self.assertEqual(os.environ["INFERGRADE_HUB_TOKEN"], TOKEN)
         self.assertEqual(set(loop.call_args.kwargs), {"api_url", "execution_mode", "worker_id", "hostname", "api_token", "run_token", "simulate", "poll_interval_seconds", "max_jobs", "emit_progress"})
 
@@ -134,15 +135,70 @@ class ListenerTests(RealRunHere):
         loop = mock.Mock(return_value={})
         with mock.patch.object(cli, "run_worker_loop", loop), mock.patch.object(cli, "prepare_native_listener_runtime"), contextlib.redirect_stdout(io.StringIO()), \
                 mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": TOKEN, "INFERGRADE_API_TOKEN": "another"}):
-            cli.main(["start", "--api-url", API, "--execution-mode", "local_native", "--worker-id", "w", "--capability-index", "--files", str(self.files), "--state", str(self.work / "mine")])
+            line = ["start", "--api-url", API, "--execution-mode", "local_native", "--worker-id", "w"]
+            cli.main([*line, "--files", str(self.files), "--state", str(self.work / "mine")])
             self.assertFalse({"INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN", "INFERGRADE_RUN_TOKEN"} & set(os.environ))
         made = loop.call_args.kwargs["index_jobs"]
         self.assertEqual((made.state, made.machine, made.queue.api_url, made.queue.api_token, loop.call_args.kwargs["api_token"]),
                          (self.work / "mine", index_job.Machine(self.files, True), API, TOKEN, TOKEN))
-        for words in (["--capability-index", "--once"], ["--capability-index", "--simulate"], ["--capability-index", "--autopilot"], ["--files", "x"], ["--state", "x"]):
-            with self.subTest(words), self.assertRaisesRegex(SystemExit, "--capability-index"):
-                cli.main(["start", "--api-url", API, *words])
-        self.assertEqual(loop.call_count, 1)
+        self.assertIsNone(loop.call_args.kwargs["run_token"])
+
+    def test_plain_start_takes_both_kinds_into_folders_of_runners_own(self):
+        loop, folders = mock.Mock(return_value={}), (Path.home() / ".cache/infergrade/capability-index", Path.home() / ".infergrade/experimental-jobs")
+        line = ["start", "--api-url", API, "--execution-mode", "local_native", "--worker-id", "w"]
+        with mock.patch.object(cli, "run_worker_loop", loop), mock.patch.object(cli, "prepare_native_listener_runtime"), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": TOKEN, "INFERGRADE_RUN_TOKEN": "a-run"}):
+            cli.main(line)
+            made = loop.call_args.kwargs["index_jobs"]
+            self.assertEqual((made.machine.files, made.state), (folders[0].resolve(), folders[1]))
+            # The listener keeps the run token that it took out of the environment, for jobs of both kinds.
+            self.assertEqual((loop.call_args.kwargs["run_token"], made.queue.api_token, "INFERGRADE_RUN_TOKEN" in os.environ), ("a-run", "a-run", False))
+            cli.main([*line, "--capability-index"])  # what already passes it goes on
+            self.assertEqual(loop.call_args.kwargs["index_jobs"].machine, made.machine)
+            self.assertFalse(folders[0].exists())  # nothing is made before a job can be taken
+            cli.main([*line, "--simulate"])
+            self.assertNotIn("index_jobs", loop.call_args.kwargs)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli.main([*line, "--capability-index", "--no-capability-index"])
+        for option, name in (("--once", "run_worker_once"), ("--autopilot", "run_agent_work_loop")):  # as before: neither looks at the index queue
+            with self.subTest(option), mock.patch.object(cli, name, return_value={}) as once, mock.patch.object(cli, "prepare_native_listener_runtime"), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.dict(sys.modules, {"infergrade.worker.index_queue": None}):
+                cli.main([*line, option])
+                self.assertNotIn("index_jobs", once.call_args.kwargs)
+
+    def test_the_notice_comes_once_at_the_start_and_before_an_ordinary_job(self):
+        self.ordinary, made = [{"run_id": "run_1"}], self.index_jobs()
+        with mock.patch.object(listener, "execute_run_job", lambda **_: self.said.append("ordinary ran") or {"claimed": True, "completed": True}):
+            self.listen(made)
+        for line in (index_job.WORKER_NOTICE, index_queue.NOTICE, "models and servers that it fetches are kept in %s" % self.files):
+            self.assertEqual(self.said.count(line), 1)
+            self.assertLess(self.said.index(line), self.said.index("ordinary ran"))
+
+    def test_a_folder_that_went_away_holds_index_jobs_and_nothing_is_made_in_its_place(self):
+        made, away = self.index_jobs(), self.work / "taken out"
+        self.assertFalse(made._folder_is_away())
+        self.files.rename(away)
+        self.ordinary = [{"run_id": "run_1"}]
+        self.assertEqual(self.listen(made), "stopped")
+        self.assertEqual((self.order.count("ordinary ran"), self.hub.calls, self.files.exists()), (1, [], False))
+        words = "no capability index jobs are taken: the folder for models is not there, or its drive is not connected: %s" % self.files
+        self.assertEqual(self.said.count(words), 1)
+        # An empty folder of its name that is left on another disk is not it.
+        self.files.mkdir()
+        with mock.patch.object(made, "disk", -1):
+            self.assertEqual(self.listen(made), "stopped")
+        self.assertEqual((self.hub.calls, list(self.files.iterdir()), self.said.count(words)), ([], [], 1))
+        self.files.rmdir()
+        away.rename(self.files)
+        self.assertEqual(self.listen(made, max_jobs=1)["completed_jobs"], 1)
+        self.assertIn(index_queue.TAKEN_AGAIN, self.said)
+
+    def test_a_folder_that_cannot_be_made_costs_the_index_jobs_and_not_the_listener(self):
+        self.files, self.ordinary = self.work / "a file" / "models", [{"run_id": "run_1"}]
+        (self.work / "a file").write_text("no folder")
+        self.assertEqual(self.listen(self.index_jobs()), "stopped")
+        self.assertEqual((self.order.count("ordinary ran"), self.hub.calls), (1, []))
+        self.assertTrue([line for line in self.said if line.startswith(index_queue.NONE_TAKEN + "the folder for models is not there")])
 
     def test_a_killed_index_job_goes_on_from_the_same_folder_before_anything_new(self):
         def kill(component):
@@ -276,24 +332,6 @@ class ListenerTests(RealRunHere):
                 self.assertEqual((self.order.count("ordinary ran"), self.hub.calls), (1, []))
                 self.assertEqual(len([line for line in self.said if line.startswith("no capability index jobs are taken: ") and line.endswith(words)]), 1, self.said)
                 self.assertNotIn(index_job.WORKER_NOTICE, self.said)
-
-    def test_a_folder_that_went_away_holds_index_jobs_and_nothing_is_made_in_its_place(self):
-        made, away = self.index_jobs(), self.work / "taken out"
-        self.files.rename(away)
-        self.ordinary = [{"run_id": "run_1"}]
-        self.assertEqual(self.listen(made), "stopped")
-        self.assertEqual((self.order.count("ordinary ran"), self.hub.calls, self.files.exists()), (1, [], False))
-        words = "no capability index jobs are taken: the folder for models is not there, or its drive is not connected: %s" % self.files
-        self.assertEqual(self.said.count(words), 1)
-        # An empty folder of its name that is left on another disk is not it.
-        self.files.mkdir()
-        with mock.patch.object(made, "disk", -1):
-            self.assertEqual(self.listen(made), "stopped")
-        self.assertEqual((self.hub.calls, list(self.files.iterdir()), self.said.count(words)), ([], [], 1))
-        self.files.rmdir()
-        away.rename(self.files)
-        self.assertEqual(self.listen(made, max_jobs=1)["completed_jobs"], 1)
-        self.assertIn(index_queue.TAKEN_AGAIN, self.said)
 
     def test_the_separate_worker_still_ends_where_it_is_refused(self):
         with mock.patch.object(jobs.Queue, "call", lambda self, path, payload: (403, {})), contextlib.redirect_stderr(io.StringIO()) as said:

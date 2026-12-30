@@ -1,4 +1,4 @@
-"""Capability index jobs for the ordinary listener: `infergrade start --capability-index`.
+"""Capability index jobs for the ordinary listener, `infergrade start`, which takes them unless it is started with --no-capability-index.
 
 The jobs wait in the Hub's experimental queue, and `experimental_jobs.work_once` takes and finishes them here as it does for the
 separate worker, with the same folder, lock, recovery and rules. What this adds is what the listener needs beside it: when to
@@ -25,6 +25,14 @@ PRESENCE_SECONDS = 30.0
 WORKING = "Running a capability index job."
 NONE_TAKEN = "no capability index jobs are taken: "
 TAKEN_AGAIN = "capability index jobs are taken again"
+NOTICE = ("Runner does not delete the models that it downloads for index jobs. Programs that a model writes are run to test them, in Runner's sandbox and nowhere else. "
+          "To take ordinary jobs only, start with --no-capability-index.")
+
+
+def default_files() -> Path:
+    """The folder for the models and servers of index jobs, beside Runner's other caches. Not the one of ordinary jobs' models, `artifacts`: that is
+    kept by a record of its own, which a size limit and a clearing go by, and an index run puts its files down by their plain names."""
+    return Path.home() / ".cache" / "infergrade" / "capability-index"
 
 
 class _Held(Exception):
@@ -65,9 +73,7 @@ class IndexJobs:
         self.state, self.api_url, self.say = state, api_url, say
         self.seldom = experimental_jobs.Seldom(say)
         self.machine = index_job.Machine(files, True)
-        if files:
-            files.mkdir(parents=True, exist_ok=True)
-        self.disk = files.stat().st_dev if files else None
+        self.disk: Optional[int] = None  # the one that the folder for models was on when it was first used
         self.queue = _Queue(self, api_url, api_token)
         self.working = threading.Event()  # a job was taken and is not finished
         self.finish_only = self.had_claim = self.announced = False
@@ -81,14 +87,20 @@ class IndexJobs:
     def on_hold(self) -> bool:
         return cleanup_hold.present(self.state, lane.default_cache())
 
+    def begin(self) -> None:
+        """At the start and before any job: what an index job does here and who sees its result, or why there are none."""
+        with contextlib.suppress(RuntimeError, OSError, ValueError, KeyError, TypeError):  # the first turn meets it again and says it
+            self._can_run()
+
     def turn(self, runner: RunnerStatus) -> Dict[str, Any]:
         """Take and finish at most one job. {"claimed": whether one ended here, "completed": whether with a result, "stop": whether a person asked to stop}."""
         if time.monotonic() < self.next_look:
             return {}
         self.had_claim = self.has_claim()
         try:
-            away = self._folder_is_away()
-            self.finish_only = away or not self._can_run()
+            can_run = self._can_run()
+            away = can_run and self._folder_is_away()
+            self.finish_only = away or not can_run
             if self.finish_only and not self.had_claim:
                 return self._wait(WAIT_SECONDS if away else RARELY_SECONDS)
             with self._presence(runner):
@@ -125,12 +137,16 @@ class IndexJobs:
     def _folder_is_away(self) -> bool:
         """Whether the folder for models is gone, as with a drive that was taken out. A folder of its name on another disk is not it: a model
         written there would fill the wrong one."""
-        if self.machine.files is None:
+        files = self.machine.files
+        if files is None:
             return False
         with contextlib.suppress(OSError):
-            if self.machine.files.is_dir() and self.machine.files.stat().st_dev == self.disk:
+            if self.disk is None:
+                files.mkdir(parents=True, exist_ok=True)
+                self.disk = files.stat().st_dev
+            if files.is_dir() and files.stat().st_dev == self.disk:
                 return False
-        self._say_once(NONE_TAKEN + "the folder for models is not there, or its drive is not connected: %s" % self.machine.files)
+        self._say_once(NONE_TAKEN + "the folder for models is not there, or its drive is not connected: %s" % files)
         return True
 
     def _can_run(self) -> bool:
@@ -150,6 +166,7 @@ class IndexJobs:
             self.announced = self.queue.said_public = True
             for line in experimental_jobs.beginning(self.api_url, self.machine, [index_job.JOB_TYPE], {}, self.state)[1:]:
                 self.say(line)
+            self.say(NOTICE)
         return True
 
     def _no_access(self, status: int) -> Dict[str, Any]:

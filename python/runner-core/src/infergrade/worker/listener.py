@@ -77,6 +77,8 @@ def run_worker_loop(
     last_claim_error_summary: Optional[str] = None
     if emit_progress:
         emit_progress("✓ Runner connected · waiting for benchmarks from InferGrade Hub.")
+    if index_jobs is not None:
+        index_jobs.begin()
 
     def index_turn() -> bool:
         """One look at the index queue. Whether a job of it ended here."""

@@ -7,8 +7,10 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
-- **`infergrade start --capability-index` takes capability index jobs beside ordinary ones.** Experimental and off by default. One process takes one job at a time, in turn from the two queues. `infergrade admission pause`
-  holds both kinds. A Hub or an account without index jobs, a machine without a pinned server and one without a Python for the benchmark tools are each said once, and ordinary jobs go on.
+- **`infergrade start` takes capability index jobs beside ordinary ones.** Experimental. One process takes one job at a time, in turn from the two queues, and needs no option. `--no-capability-index` takes ordinary jobs
+  only. Models go to `~/.cache/infergrade/capability-index`, or the folder given with `--files`, and are kept. At each start it says that index results are public once the Hub's public index is open, that models are kept
+  and that programs a model writes run in the sandbox. The `admission` pause holds both kinds, and so does a program of a model that may still be running. A Hub or an account without index jobs, a machine without a pinned
+  server or without a Python for the benchmark tools, and a missing folder for models are each said once, and ordinary jobs go on. `--once`, `--autopilot` and `--simulate` take no index job.
   `infergrade experimental-worker` stays as it is.
 - **The desktop app has a switch for capability index runs,** in Settings, off by default, with a folder for models. It shows what runs and how far, a drive that is missing, and what to do when a program that a model wrote may still
   be running.
