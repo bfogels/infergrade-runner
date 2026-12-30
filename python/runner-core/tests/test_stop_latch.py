@@ -1,5 +1,6 @@
 """A listener that the desktop app started stops when it is asked, also where the signal came too early, and when the app is gone."""
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -23,8 +24,12 @@ import json, os, signal, sys, time
 from pathlib import Path
 folder = Path(sys.argv.pop(1)); setup = sys.argv.pop(1)
 note = lambda word: open(folder / "notes", "a").write(word + "\n")
-from infergrade import cli
+from infergrade import cli, stop_latch
 from infergrade.worker import listener
+late = float(os.environ.pop("TEST_READER_LATE", "0"))
+if late:  # the thread was started, and has its turn only later
+    listen = stop_latch.Latch._listen
+    stop_latch.Latch._listen = lambda self, pipe: (time.sleep(late), listen(self, pipe))
 def prepare(**_):
     if setup == "deaf":  # as a signal that comes before Python can hear it
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -84,18 +89,20 @@ class ListenerCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
 
-    def start(self, setup="none", leash=True, words=("start", "--no-capability-index", "--execution-mode", "local_native", "--worker-id", "r", "--poll-interval-seconds", "0.1")):
+    def start(self, setup="none", leash=True, late=0.0, stdin=subprocess.PIPE, words=("start", "--no-capability-index", "--execution-mode", "local_native", "--worker-id", "r", "--poll-interval-seconds", "0.1")):
         env = dict(os.environ, HOME=str(self.folder), USERPROFILE=str(self.folder), INFERGRADE_CONFIG_DIR=str(self.folder / "config"), INFERGRADE_HARNESS_CACHE_DIR=str(self.folder / "cache"),
                    PYTHONPATH=str(ROOT / "python/runner-core/src"), INFERGRADE_HUB_TOKEN="fixture-token")
         for name in ("INFERGRADE_API_TOKEN", "INFERGRADE_RUN_TOKEN", stop_latch.ENV):
             env.pop(name, None)
         if leash:
             env[stop_latch.ENV] = "1"
+        if late:
+            env["TEST_READER_LATE"] = str(late)
         api = ["--api-url", "http://127.0.0.1:%d" % self.hub.server_port]
-        child = subprocess.Popen([sys.executable, "-c", CHILD, str(self.folder), setup, words[0], *api, *words[1:]], env=env, stdin=subprocess.PIPE,
+        child = subprocess.Popen([sys.executable, "-c", CHILD, str(self.folder), setup, words[0], *api, *words[1:]], env=env, stdin=stdin,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         self.addCleanup(child.stderr.close)
-        self.addCleanup(lambda: child.stdin.closed or child.stdin.close())
+        self.addCleanup(lambda: child.stdin and child.stdin.close())
         self.addCleanup(lambda: child.poll() is None and (child.kill(), child.wait()))
         return child
 
@@ -209,6 +216,109 @@ class LatchTests(ListenerCase):
             code, said = self.ends(child)
             self.assertEqual(code, 130, said)
             self.assertNotIn(stop_latch.HEARD, said)
+
+
+class LateReaderTests(ListenerCase):
+    """The thread that waits beside the listener can have its turn at any time. What is in the pipe counts from the start."""
+
+    def end(self, child, word):
+        self.ask(child, sent=False) if word else child.stdin.close()
+
+    def test_what_is_in_the_pipe_at_the_start_ends_it_before_it_asks_the_hub_for_anything(self):
+        for late in (0, 0.015, 0.025, 0.05, 60):
+            for word in (True, False):
+                with self.subTest(late=late, word=word):
+                    self.hub.jobs = ["next", "job"]
+                    child = self.start(late=late)
+                    self.end(child, word)
+                    code, said = self.ends(child, 20)
+                    self.assertEqual((code, self.hub.asked, self.notes()), (130, [], []), said)
+                    self.assertEqual(said.count(stop_latch.HEARD), 1)
+                    self.assertNotIn("Traceback", said)
+
+    def test_what_comes_while_it_starts_ends_it_before_it_registers(self):
+        for word in (True, False):
+            with self.subTest(word=word):
+                for name in ("notes", "go"):
+                    (self.folder / name).unlink(missing_ok=True)
+                child = self.start("slow", late=60)
+                self.until(lambda: self.notes() == ["ready"])
+                self.end(child, word)
+                (self.folder / "go").touch()
+                code, said = self.ends(child, 20)
+                self.assertEqual((code, self.hub.asked), (130, []), said)
+
+    def test_what_comes_between_two_claims_ends_it_before_the_next(self):
+        for word in (True, False):
+            with self.subTest(word=word):
+                self.hub.asked[:] = []
+                child = self.start(late=60)
+                self.until(lambda: self.hub.asked.count("claim") >= 2)
+                self.end(child, word)
+                before = self.hub.asked.count("claim")
+                code, said = self.ends(child, 20)
+                self.assertEqual(code, 130, said)
+                self.assertLessEqual(self.hub.asked.count("claim") - before, 1)  # one can have been on its way
+
+    def test_a_job_is_given_back_when_the_thread_has_its_turn(self):
+        self.hub.jobs = ["next", "job"]
+        child = self.start(late=1.5)
+        self.until(lambda: "job" in self.notes())
+        child.stdin.close()
+        code, said = self.ends(child)
+        self.assertEqual((code, self.notes(), self.hub.jobs), (130, ["ready", "job", "given back"], ["next"]), said)
+
+    def test_a_stdin_that_can_bring_no_word_counts_as_an_app_that_is_gone(self):
+        code, said = self.ends(self.start(stdin=subprocess.DEVNULL), 20)
+        self.assertEqual((code, self.hub.asked), (130, []), said)
+
+
+class PipeTests(unittest.TestCase):
+    def test_a_look_waits_for_nothing_and_takes_nothing(self):
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        began = time.monotonic()
+        self.assertEqual(stop_latch._waiting(read), 0)
+        self.assertLess(time.monotonic() - began, 1)
+        os.write(write, b"stop\n")
+        self.assertEqual([stop_latch._waiting(read) for _ in range(3)], [5, 5, 5])
+        os.close(write)
+        self.assertEqual(stop_latch._waiting(read), 5)  # the word stays a word after the app has left
+        os.read(read, 5)
+        self.assertIsNone(stop_latch._waiting(read))
+
+    def test_what_is_closed_brings_no_word(self):
+        read, write = os.pipe()
+        os.close(read)
+        os.close(write)
+        self.assertIsNone(stop_latch._waiting(read))
+
+    def test_the_look_on_windows_is_a_peek(self):
+        """With a stand-in for the system's own function: no Python test of Runner runs on Windows."""
+        answers, handles = [(1, 0), (1, 5), (0, 0)], []
+
+        def peek(handle, buffer, size, read, count, left):
+            handles.append((handle, buffer, size, read, left))
+            good, count._obj.value = answers.pop(0)
+            return good
+
+        library, console = mock.Mock(PeekNamedPipe=mock.Mock(side_effect=peek)), mock.Mock(get_osfhandle=lambda pipe: pipe + 1000)
+        with mock.patch.object(stop_latch.os, "name", "nt"), mock.patch.object(ctypes, "WinDLL", lambda *_, **__: library, create=True), mock.patch.dict(sys.modules, msvcrt=console):
+            self.assertEqual([stop_latch._waiting(7) for _ in range(3)], [0, 5, None])
+            console.get_osfhandle = mock.Mock(side_effect=OSError)
+            self.assertIsNone(stop_latch._waiting(7))
+        self.assertEqual(handles, [(1007, None, 0, None, None)] * 3)
+
+    def test_the_waiting_thread_of_windows_never_reads(self):
+        looks = [0, 0, 5, 5]
+        latch = stop_latch.Latch()
+        with mock.patch.object(stop_latch.os, "name", "nt"), mock.patch.object(stop_latch, "_waiting", lambda _pipe: looks.pop(0)), \
+                mock.patch.object(stop_latch.os, "read") as read, mock.patch.object(stop_latch.signal, "raise_signal") as raised, \
+                mock.patch.object(stop_latch, "PEEK_SECONDS", 0.001), mock.patch.object(sys, "__stderr__", None):
+            latch._listen(3)
+        self.assertEqual(looks, [])
+        read.assert_not_called()
+        raised.assert_not_called()
 
 
 class ExperimentalWorkerTests(unittest.TestCase):
