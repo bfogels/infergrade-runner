@@ -6,7 +6,7 @@ runs ``llama-batched-bench`` from the catalog-pinned managed llama.cpp build
 at a time, and returns an internal record dict plus a short human summary.
 The record is not part of the Runner contract and has no exported schema.
 
-What it measures (see docs/speed_bench.md):
+What it measures (see docs/speed-and-capacity.md):
 
 * A distinct, labelled experimental workload. A "depth" of D filled tokens is
   a D-token synthetic prompt processed from an empty cache (prompt tok/s),

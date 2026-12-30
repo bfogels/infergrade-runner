@@ -10,7 +10,6 @@ benchmarks, one step after the other, within 10 hours. A failed step does not st
 The same command again continues and keeps every finished step. The archive is written after
 every step. It holds reports, digests and a hardware summary. Questions, replies, logs, paths,
 host name and GPU serial numbers stay in the output folder on this machine.
-See docs/server_packet_b.md.
 """
 
 from __future__ import annotations

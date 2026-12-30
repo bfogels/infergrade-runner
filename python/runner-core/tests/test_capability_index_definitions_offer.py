@@ -40,7 +40,7 @@ def old_hub_fits(field, job):
 
 
 def new_hub_fits(field, job):
-    """The rule of docs/experimental_worker.md for a Hub that reads `definitions`. For a claim without it the old rule stands."""
+    """The rule for a Hub that reads `definitions`. For a claim without it the old rule stands."""
     if "definitions" not in field:
         return old_hub_fits(field, job)
     one = field["definitions"].get(job["index"])

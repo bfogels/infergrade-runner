@@ -16,7 +16,7 @@ would fail here.
 
 Every refusal is a `HarnessError`. As with the lane's own, the words before the first ": " go to the Hub and the
 rest stays in this worker's output, because a sentence of another program can name a folder of this machine.
-See docs/experimental_worker.md.
+See docs/hub-jobs.md.
 """
 from __future__ import annotations
 

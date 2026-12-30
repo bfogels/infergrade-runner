@@ -13,7 +13,7 @@ One command asks one model the index's components and writes `index-report.txt`.
 answer reading and grading are the pinned public harnesses' own (EvalScope and Inspect). This command
 only starts the pinned llama-server, hands each panel to the public benchmark lane and adds up what the
 lane reports. The same command again continues a stopped run. The run itself uploads nothing; `deliver` sends a finished one.
-See docs/capability_index_run.md.
+See docs/capability-index.md.
 """
 
 from __future__ import annotations

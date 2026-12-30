@@ -4,7 +4,7 @@ Lays out the pinned data where inspect_evals looks for it and reads whole conver
 from Inspect's native log. Contains no prompt, parser or scorer: inspect_evals asks,
 runs the simulated tools and grades. A conversation is one item, never its turns.
 A single-turn item is the shortest conversation: one request and one reply, and no tool is run.
-See docs/bfcl_multi_turn.md and docs/bfcl_single_turn.md.
+See runtime/public_harness/bfcl/README.md.
 """
 
 from __future__ import annotations

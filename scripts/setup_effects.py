@@ -12,7 +12,7 @@ continues a stopped run.
 Nothing here writes a prompt, reads a reply or grades. Which runs may be compared, the interval of a difference and
 every statement about it are the lane's own (public_harness_compare, paired_difference, exact_margin, unit_margin).
 This command pairs the runs by panel, adds up the questions and says the result in words.
-See docs/setup_effects.md.
+See docs/comparing-setups.md.
 """
 
 from __future__ import annotations

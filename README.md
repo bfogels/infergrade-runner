@@ -91,8 +91,9 @@ an instruction-following benchmark. Downloading a model comes on top.
   GPQA Diamond and the ones that run code written by a model.
 - **The supported engine is llama.cpp with GGUF files.** Work with other engines is experimental.
 - **The capability index is experimental.** It combines public benchmarks such as GPQA Diamond and LiveCodeBench into one
-  number for a model file. A quick run of a 4B model took 81 minutes on one RTX 4090, and the longer tiers have not
-  been run to the end yet. `infergrade capability-index describe` shows what it asks.
+  number for a model file. The Standard tier asks 160 questions and gives an estimate. Complete asks 416 and covers tool use
+  too. With an earlier candidate of the index, a whole run of Complete's questions and one uncounted benchmark took 6 hours and
+  20 minutes for a 30B mixture-of-experts model on an RTX 5090. `infergrade capability-index describe` shows what it asks.
 
 ## What leaves your machine
 
@@ -104,6 +105,9 @@ an instruction-following benchmark. Downloading a model comes on top.
   a validation record and, when there is one, a record of the llama.cpp build go with it.
 - **A failed run sends its error message.** If a model does not load, that includes the last lines of the llama.cpp log.
 - **Results and error messages can contain folder paths** from your machine, and those often contain your user name.
+- **A capability index result sent to InferGrade is public there once its public index is open.** Until then only your
+  account can see it. It cannot be deleted there, only retracted. A run by hand sends nothing unless you deliver it. The
+  experimental worker sends each index run that it finishes.
 - **Not uploaded:** the model file and the separate files with the model's raw replies.
 - **Downloads:** models come from wherever their address points, often Hugging Face; llama.cpp from GitHub; the images of
   Docker benchmarks from GitHub's registry. Opening **Advanced** in the app's Settings fetches a list of llama.cpp builds
@@ -135,7 +139,14 @@ infergrade doctor
 
 ## Documentation
 
-- [Documentation index](docs/README.md): guides for the app, servers, benchmarks, GPUs and recovery
+- [Install](docs/install.md): the desktop app, a Linux server, a source checkout
+- [Runtimes and GPUs](docs/runtimes.md): systems, cards and llama.cpp builds
+- [Benchmarks](docs/benchmarks.md): what can be asked, and how to choose
+- [Capability index](docs/capability-index.md): one number for a model file
+- [Runner and the Hub](docs/hub-jobs.md): pair a machine, take jobs, and what is sent
+- [Troubleshooting](docs/troubleshooting.md): failed installs, pairings, runs and uploads
+- [Third-party licenses](docs/contributing/third-party-licenses.md): code and data from others
+- [Documentation index](docs/README.md): all guides and the reference
 - [Architecture](ARCHITECTURE.md): how the parts fit together
 - [Changelog](CHANGELOG.md): what changed in each release
 

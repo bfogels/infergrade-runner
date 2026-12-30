@@ -3,7 +3,7 @@
 Plans the next `endpoint-performance` run from the results so far, then turns them into an
 answer. It never starts an engine. The plan depends only on the specification and the
 results, so it can stop and continue at any point.
-See docs/endpoint_tuner.md.
+See docs/speed-and-capacity.md.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ QUALITY = ("no_loss", "loss", "unresolved")
 BUSY = 0.75
 REQUESTS = 90  # per run: 30 conversations of 3 questions, repeated without a pause in a long run
 
-# The decision rules. docs/endpoint_tuner.md explains them and reports how often they are wrong.
+# The decision rules. tests/simulated_endpoints.py measures how often they are wrong on invented servers.
 PASS_RISK = 0.10  # accept only if a setup exactly at the limit would do this well at most this often
 SLOW_RISK = 0.01  # reject only if a setup exactly at the limit would do this badly at most this often
 CLEAR_ROOM = 0.8  # one run is enough only if the time at the required share is within 80% of the target

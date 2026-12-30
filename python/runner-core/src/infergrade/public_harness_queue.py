@@ -23,7 +23,7 @@ bytes, the same grading and the same checks. What is different is who starts the
 Programs that a model wrote are tested only when no other benchmark has a question left, as in an ordinary run: their tests
 have time limits, and a busy server beside them could change a grade.
 
-See docs/capability_index_one_queue.md.
+See docs/capability-index.md.
 """
 from __future__ import annotations
 

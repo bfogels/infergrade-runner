@@ -1,5 +1,5 @@
 {
-  "what": "The llama.cpp builds of the capability index and the public-harness lane. A run fetches `current` and nothing else; the others are earlier pins, kept so that their results are still known. Written by scripts/propose_llama_cpp_pin.py. When it may move: docs/llama_cpp_update_procedure.md.",
+  "what": "The llama.cpp builds of the capability index and the public-harness lane. A run fetches `current` and nothing else; the others are earlier pins, kept so that their results are still known. Written by scripts/propose_llama_cpp_pin.py. When it may move: docs/contributing/runtime-updates.md.",
   "current": "b13714",
   "builds": {
     "b13714": {

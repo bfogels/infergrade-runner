@@ -20,7 +20,7 @@ and are left alone where it is not prepared.
 
 The batch panels of the current index's definition (`--only gpqa-diamond-batch`, `--only ifbench-batch` and so on): each a
 stretch of a benchmark's fixed order that the batches before it do not hold, and the standard tier's panel where no panel
-of that many batches was there (docs/capability_index_batches.md). GPQA Diamond's need no harness: the complete panel lists
+of that many batches was there (docs/capability-index.md). GPQA Diamond's need no harness: the complete panel lists
 a digest of every question. The others take one figure each from the benchmark's own pinned data, so they are made and
 checked only where that data is prepared, and are left alone elsewhere: IFBench, MRCR and LiveCodeBench a digest of the
 batch's rows in the data file, MMLU-Pro what guessing scores on the batch's questions, tau2 retail how many of the batch's

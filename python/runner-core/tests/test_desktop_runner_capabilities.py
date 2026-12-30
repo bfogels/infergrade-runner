@@ -149,7 +149,7 @@ class DesktopRunnerCapabilityTests(unittest.TestCase):
 
         runner_readme = read("README.md")
         desktop_readme = read("apps/desktop-runner/README.md")
-        first_user_path = read("docs/first_outside_user_path.md")
+        first_user_path = read("docs/install.md")
 
         self.assertIn("**Docker is optional.** Your first local benchmark does not need it.", runner_readme)
         self.assertIn("Docker will not be required for the first local benchmark", desktop_readme)

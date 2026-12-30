@@ -2,7 +2,7 @@
 
   PYTHONPATH=python/runner-core/src:python/runner-core/tests python3 python/runner-core/tests/simulated_endpoints.py --seeds 300
 
-prints the rates in docs/endpoint_tuner.md. Each surface is an idea of how setups could
+prints how often the tuner is wrong. Each surface is an idea of how setups could
 differ, not a model of any engine. Every seed also moves its speeds and sizes a little.
 """
 import argparse

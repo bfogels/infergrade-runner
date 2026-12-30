@@ -3,7 +3,7 @@
 Starts EvalScope's own AutomationBench adapter, reads what it saved for every task and counts what happened in it.
 Contains no prompt, parser or scorer: Zapier's package writes the instructions, runs the simulated apps and checks
 the end state, and EvalScope's adapter hands it the client of the model server. A task is one item.
-See docs/automation_bench.md.
+See runtime/public_harness/automation_bench/README.md.
 """
 
 from __future__ import annotations

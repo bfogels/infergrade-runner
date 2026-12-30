@@ -4,7 +4,7 @@ Runs both builds on this machine with one pinned model file per architecture and
 loading, device, memory, chat template, tool calls, thinking, answers and speed. A check
 passes, fails or is not proven, and only a full set of passes makes a build "qualified",
 for exactly those files on that platform. The outcome is written to a record. Nothing else
-changes: no pin, catalog, selection, score or ranking. See docs/engine_qualification.md.
+changes: no pin, catalog, selection, score or ranking.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from infergrade.process_locks import file_lock
 from infergrade.statistical_bounds import wilson_score_interval
 
 RECORD_VERSION = "infergrade.engine_qualification_record.experimental_v4"
-# Fixed before any build is tried, and part of every record. docs/engine_qualification.md gives the reasons.
+# Fixed before any build is tried, and part of every record.
 RULES: Dict[str, Any] = {
     "context_tokens": 8192, "load_tries": 2,
     "short_questions": 30, "long_questions": 4, "answer_tokens": 256, "alternatives": 10,

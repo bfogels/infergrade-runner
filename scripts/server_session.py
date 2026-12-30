@@ -11,7 +11,7 @@ What to run is in runtime/server_session/queue.json, in the repository. A step i
 and each kind is one of this repository's own scripts with checked arguments: nothing in a queue can name another
 command, a Python, a server binary or a path outside the session folder. Every step has its own folder, log and
 exit code under one session folder. The same command again continues: a finished step is never repeated, and a
-step whose definition changed runs again in a new folder. See docs/server_session.md.
+step whose definition changed runs again in a new folder.
 """
 
 from __future__ import annotations
@@ -1515,7 +1515,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     known = {"run": run, "plan": plan, "status": status, "summary": summary, "fetch-file": fetch_file}
     if not argv or (argv[0] not in known and argv[0] not in ("-h", "--help")):
         argv.insert(0, "run")  # the one command: `python3 scripts/server_session.py`
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], epilog="Without a command: run. See docs/server_session.md.")
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], epilog="Without a command: run. The top of this file describes it.")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (("run", "Run the queue, or continue it. The default."), ("plan", "What would run, with downloads and disk. Changes nothing."),
                        ("status", "What is done, running, failed and left."), ("summary", "Print the text to paste back again and write the bundle again.")):
